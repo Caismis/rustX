@@ -383,11 +383,6 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
     assert_eq!(opened[1].request_id, audit.snapshot_history()[1].request_id);
     assert_eq!(model.requests()[0], model.requests()[1]);
     assert_eq!(assistant_texts(&audit), vec!["accepted".to_owned()]);
-    assert_eq!(audit.publication_audits.len(), 1);
-    assert_eq!(
-        audit.publication_audits[0].request_id,
-        audit.snapshot_history()[0].request_id
-    );
     assert!(
         audit
             .event_history
@@ -1002,27 +997,12 @@ async fn failed_partial_publication_settles_before_retry_and_stays_noncanonical(
             && error.kind == ModelErrorKind::Transport
             && error.retry_disposition == ModelRetryDisposition::Transient
     )));
-    assert_eq!(publication.audits().len(), 1);
-    assert_eq!(
-        publication.audits()[0].kind,
-        rustx::publication::PublicationAuditKind::Incomplete
-    );
-    assert!(publication.audits()[0].content.iter().any(|block| {
-        matches!(
-            block,
-            rustx::publication::PublicationAuditBlock::Text { text, .. }
-                if text == "failed partial"
-        )
-    }));
     let trace = publication.trace();
     assert!(matches!(
         trace.as_slice(),
         [
             common::PublicationObservation::Opened(_),
-            common::PublicationObservation::Settled(
-                _,
-                rustx::publication::PublicationAuditKind::Incomplete
-            ),
+            common::PublicationObservation::Discarded(_),
             common::PublicationObservation::Opened(_),
         ]
     ));
@@ -1035,11 +1015,11 @@ async fn failed_partial_publication_settles_before_retry_and_stays_noncanonical(
             .count(),
         1
     );
-    assert!(publication.released_text().contains("failed partial"));
+    assert!(!publication.released_text().contains("failed partial"));
 }
 
-/// A completed proposed `ToolCall` from a failed request remains an audit-only
-/// publication and never crosses the Tool Plane execution frontier.
+/// A completed proposed `ToolCall` from a failed request never crosses the
+/// Tool Plane execution frontier.
 #[tokio::test]
 async fn failed_tool_call_proposal_never_executes() {
     let scripted = ScriptedCall {
@@ -1090,11 +1070,6 @@ async fn failed_tool_call_proposal_never_executes() {
     let audit = finish_execution(execution, &tool_runtime, &publication).await;
 
     assert!(calls.borrow().is_empty(), "failed proposal never executes");
-    assert_eq!(audit.publication_audits.len(), 1);
-    assert_eq!(
-        audit.publication_audits[0].proposed_call_ids(),
-        vec![rustx::runtime::identity::ToolCallId::new("failed-call")]
-    );
     assert!(audit.event_history.iter().all(|event| {
         !matches!(
             event,

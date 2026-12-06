@@ -1155,8 +1155,6 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<TranscriptPage, ConversationStoreError> {
         let connection = self.lock()?;
         let messages = serde_json::to_string(&cut.messages).map_err(|e| storage(e.to_string()))?;
-        let publications =
-            serde_json::to_string(&cut.publications).map_err(|e| storage(e.to_string()))?;
         // The bootstrap prefix is immutable canonical history. Subsequent
         // canonical membership comes from captured semantic receipts, never
         // the current ledger head. Pending rows are supplied below from C.
@@ -1166,13 +1164,11 @@ impl CanonicalStore for SqliteConversationStore {
              WHERE (t.native_reference_kind='message' AND EXISTS
                (SELECT 1 FROM message_ledger m WHERE m.message_id=t.native_reference_id)
                AND (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?2))))
-             OR (t.native_reference_kind='publication_audit' AND
-               (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?3))))
              OR (t.native_reference_kind='inherited_turn' AND t.position<=?1)
              OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND EXISTS
-               (SELECT 1 FROM events e WHERE e.sequence=(SELECT CAST(substr(t.native_reference_id,length(conversation_id)+8) AS INTEGER) FROM rustx_store WHERE id=1) AND e.event_id=t.native_reference_id AND e.sequence<=?4
-                UNION ALL SELECT 1 FROM events e INDEXED BY events_alias_idx WHERE e.event_id=t.native_reference_id AND e.event_id != e.conversation_id || '-event-' || e.sequence AND e.sequence<=?4))
-             ORDER BY t.position DESC LIMIT ?5",
+               (SELECT 1 FROM events e WHERE e.sequence=(SELECT CAST(substr(t.native_reference_id,length(conversation_id)+8) AS INTEGER) FROM rustx_store WHERE id=1) AND e.event_id=t.native_reference_id AND e.sequence<=?3
+                UNION ALL SELECT 1 FROM events e INDEXED BY events_alias_idx WHERE e.event_id=t.native_reference_id AND e.event_id != e.conversation_id || '-event-' || e.sequence AND e.sequence<=?3))
+             ORDER BY t.position DESC LIMIT ?4",
             )
             .map_err(|e| storage(e.to_string()))?;
         let references = statement
@@ -1180,7 +1176,6 @@ impl CanonicalStore for SqliteConversationStore {
                 params![
                     seq_to_i64(cut.bootstrap_through)?,
                     messages,
-                    publications,
                     seq_to_i64(cut.journal_through)?,
                     TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT + 1
                 ],

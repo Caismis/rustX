@@ -17,7 +17,6 @@ macro_rules! table {
                 observation_statistics BLOB CHECK(observation_statistics IS NULL OR length(observation_statistics)<=49152),
                 reading_mutation_revision INTEGER NOT NULL DEFAULT 0 CHECK(reading_mutation_revision >= 0),
                 logical_step_sequence INTEGER NOT NULL CHECK(logical_step_sequence >= 0),
-                pending_unresolved_output_stream_id TEXT,
                 bootstrap_initialized INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_initialized IN (0,1)),
                 recovery_frontier BLOB CHECK(recovery_frontier IS NULL OR typeof(recovery_frontier)='blob'),
                 canonical_identity_through INTEGER NOT NULL DEFAULT 0 CHECK(canonical_identity_through >= 0),

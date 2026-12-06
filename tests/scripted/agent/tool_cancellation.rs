@@ -23,7 +23,7 @@ use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
-use rustx::publication::{PublicationAudit, PublicationFrame, PublicationStreamStart};
+use rustx::publication::{PublicationFrame, PublicationStreamStart};
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId};
 use rustx::runtime::types::CancellationReason;
 use rustx::tools::ToolProgressCapability;
@@ -242,14 +242,6 @@ impl AgentExecutionObserver for NoopObserver {
         _receipt: &rustx::publication::PublicationFrameReceipt,
     ) {
     }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        _audit: &PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
-    ) {
-    }
 }
 
 struct GatedPreToolPolicy {
@@ -338,14 +330,6 @@ impl AgentExecutionObserver for CancelOnToolEvent {
         _attempt_id: &AttemptId,
         _frame: &PublicationFrame,
         _receipt: &rustx::publication::PublicationFrameReceipt,
-    ) {
-    }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        _audit: &PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
     ) {
     }
 }

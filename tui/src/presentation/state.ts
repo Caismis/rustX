@@ -40,7 +40,6 @@ import type {
   RuntimeClientTranscriptCursor,
   InteractionSettlement,
   InteractionSubject,
-  PublicationAudit,
   SessionModelView,
   TodoSnapshot,
   ToolCallId,
@@ -91,14 +90,6 @@ export interface StreamingMessage {
   blocks: StreamingBlock[];
 }
 
-/** A noncanonical Assistant publication audit shown as historical output. */
-export interface TranscriptPublicationAudit {
-  kind: "publication_audit";
-  key: string;
-  cursor: RuntimeClientTranscriptCursor;
-  audit: PublicationAudit;
-}
-
 /** A historical interaction request audit, never an actionable prompt. */
 export interface TranscriptInteractionRequested {
   kind: "interaction_requested";
@@ -138,7 +129,6 @@ export type TranscriptEntry =
   | { kind: "attempt_terminal"; key: string; cursor: RuntimeClientTranscriptCursor; turn: Extract<import("../protocol/app-server.ts").RuntimeClientTranscriptItem, { type: "attempt_terminal" }>["turn"] }
   | TranscriptCommitted
   | StreamingMessage
-  | TranscriptPublicationAudit
   | TranscriptInteractionRequested
   | TranscriptInteractionSettled
   | TranscriptConfigurationApplied;
@@ -178,7 +168,6 @@ export interface PresentationState {
   inbound: InboundDiagnostics;
   /** Runtime-owned live interactions, reconstructed from snapshot/events. */
   pendingInteractions: DisplayInteraction[];
-  publicationSettlements: import("../../../protocol/app-server/v87.ts").RuntimeClientPublicationSettlementRecord[];
   deferredTranscriptEntries: import("../../../protocol/app-server/v87.ts").CheckpointPageItem[];
   messageDescriptors: import("../../../protocol/app-server/v87.ts").RuntimeClientMessageDescriptor[];
   jobs: RuntimeClientJob[];

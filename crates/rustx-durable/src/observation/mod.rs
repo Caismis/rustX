@@ -180,9 +180,6 @@ pub struct MessageHeaderPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptHeader {
     pub tool_calls: Vec<crate::observation::tool::ForegroundToolExecution>,
-    #[serde(default)]
-    pub publication_settlement:
-        Option<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
     pub cursor: super::TranscriptCursor,
     pub reference_kind: String,
     pub reference_id: String,
@@ -594,15 +591,6 @@ pub struct SurfaceBoundaryHeaderPage {
     pub through: rustx_conversation::SurfaceRevision,
     pub total: u64,
     pub boundaries: Vec<SurfaceBoundaryHeader>,
-    pub next_offset: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AuditBlockHeaderPage {
-    pub cut: ObservationReadCut,
-    pub total: u64,
-    pub offset: u64,
-    pub headers: Vec<MessageBlockHeader>,
     pub next_offset: Option<u64>,
 }
 

@@ -515,6 +515,7 @@ describe("lifecycle progression", () => {
         type: "assistant_message_started" as const,
         attempt_id: "a1",
         message_id: "m1",
+        request_id: "r1",
       },
       {
         type: "tool_call_started" as const, position: 0, foreground_position: 0,
@@ -568,7 +569,7 @@ describe("lifecycle progression", () => {
       attempt_id: "a1",
       model: attemptModel("alpha/model-a"),
     });
-    push({ type: "assistant_message_started", attempt_id: "a1", message_id: "m1" });
+    push({ type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" });
     push({
       type: "tool_call_started", position: 0, foreground_position: 0,
       attempt_id: "a1",

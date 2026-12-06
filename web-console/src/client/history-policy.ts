@@ -12,7 +12,7 @@ export const HISTORY_MIN_TURNS = 2;
 export const HISTORY_MAX_MESSAGES = 500;
 export function transcriptWindowReady(entries: readonly RuntimeClientTranscriptEntry[]) {
   const turns = new Set(entries.flatMap(entry => entry.turn_process ? [attemptOwnerKey(entry.turn_process)] : []));
-  const messages = entries.filter(entry => entry.item.type === 'publication_audit' || entry.item.type === 'message'
+  const messages = entries.filter(entry => entry.item.type === 'message'
     && (entry.item.message.role === 'assistant' || entry.item.message.role === 'user' && isPlainMessageKind(entry.item.message.kind))).length;
   return messages >= HISTORY_MAX_MESSAGES || messages >= HISTORY_MIN_MESSAGES && turns.size >= HISTORY_MIN_TURNS;
 }

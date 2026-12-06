@@ -22,7 +22,6 @@ function sourceIdentity(source: ContentSource): readonly unknown[] {
       return [source.type, source.journal_sequence];
     case 'canonical_message_block':
       return [source.type, source.component, canonicalLocatorKey(source.locator), source.block_index];
-    case 'durable_transcript_audit':
     case 'live_publication_prefix':
       return [source.type, source.component, source.stream_id, source.message_id,
         source.attempt_id, source.turn_id, source.publication_request_id, source.block_index];

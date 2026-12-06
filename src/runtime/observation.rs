@@ -144,11 +144,8 @@ pub(crate) enum ConversationObservation {
         attempt_id: Option<AttemptId>,
         receipt: crate::durable::TranscriptCommitReceipt,
     },
-    /// Finite audit settlement captured in the native publication transaction.
-    AuditSettled {
-        attempt_id: AttemptId,
-        receipt: crate::durable::PublicationAuditReceipt,
-    },
+    /// A live generation closed without a canonical commit.
+    PublicationDiscarded { start: PublicationStreamStart },
     /// One canonical message commit (the loop's commit observation seam;
     /// the internal committed-message events reference identity only).
     #[cfg(test)]
@@ -365,7 +362,6 @@ impl ConversationObservation {
             Self::CanonicalCommitted { receipt, .. } => {
                 Some(receipt.observation.read_cut.read.journal)
             }
-            Self::AuditSettled { receipt, .. } => Some(receipt.read_cut.read.journal),
 
             Self::CollectionProof { observation, .. }
             | Self::ToolOccurrenceProof { observation, .. } => observation.source_sequence(),
@@ -512,7 +508,6 @@ pub(crate) trait PublicationProjectionCommit: Send + Sync {
         &self,
         receipt: &crate::durable::GoalObservationReceipt,
     ) -> NativeReceiptInstallation;
-    fn native_audit(&self, attempt: &AttemptId, receipt: &crate::durable::PublicationAuditReceipt);
     fn native_pending(
         &self,
         receipt: Option<&crate::durable::PendingObservationReceipt>,
@@ -788,16 +783,6 @@ impl ObservationFanout {
             projection.native_goal(receipt)
         } else {
             NativeReceiptInstallation::Unavailable
-        }
-    }
-
-    pub(crate) fn native_audit(
-        &self,
-        attempt: &AttemptId,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        if let Some(projection) = self.publication_projection.get() {
-            projection.native_audit(attempt, receipt);
         }
     }
 

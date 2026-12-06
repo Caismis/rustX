@@ -60,56 +60,6 @@ const publication = () => {
   return checkpointSnapshot(initial);
 };
 
-it('T14/T19 deferred native audit records positive settlement while leaving a later publication and execution untouched', () => {
-  const state = publication();
-  const settlement = {...auditIdentity,stream_id:'stream-old',message_id:'message-old',kind:'incomplete' as const,settled_at:'2026-10-13T00:00:00Z',block_count:'9007199254740993'};
-  const read_cut={...checkpoint(state).read_cut.source_cut!,read:{conversation_id:state.conversation_id,journal:'0',transcript:'1',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'1',pending_through:'0',pending_total:'0'},ledger_through:'0',transcript_total:'1',surface_revision:'0',inherited_through:'0'};
-  const settlement_head=[{settlement,transcript_cursor:'1',read_cut}];
-  const next=fold(state,{type:'assistant_publication_deferred_settled',attempt_id:'attempt',settlement,settlement_head,transcript_cursor:'1',read_cut,content:[],collections:[]});
-  expect(next.publication_settlements).toBe(settlement_head);
-  expect(next.attempt).toBe(state.attempt);
-  expect(contentBindings(next)).toEqual(contentBindings(state));
-  expect(next.messages).toBe(state.messages);
-});
-
-it('T14/T19 exact audit settlement retires only its publication bytes and preserves canonical and execution distinctions', () => {
-  const state=publication();
-  const audit={...auditIdentity,kind:'unaccepted' as const,content:[],settled_at:'2026-10-13T00:00:00Z'};
-  const next=fold(state,{type:'assistant_publication_settled',attempt_id:'attempt',audit,transcript_cursor:'1',settlement_head:[]});
-  expect(next.attempt!.in_flight).toBeUndefined();
-  expect(next.attempt!.phase).toBe(state.attempt!.phase);
-  expect(next.messages).toBe(state.messages);
-  expect(contentBindings(next)).toEqual([]);
-});
-
-it('T14/T19 an audit with another stream cannot retire a live prefix through a shared message identity', () => {
-  const state=publication();
-  const next=fold(state,{type:'assistant_publication_settled',attempt_id:'attempt',audit:{...auditIdentity,stream_id:'another-stream',kind:'incomplete',content:[],settled_at:'2026-10-13T00:00:00Z'},transcript_cursor:'1',settlement_head:[]});
-  expect(next.attempt).toBe(state.attempt);
-  expect(contentBindings(next)).toEqual(contentBindings(state));
-});
-
-it.each(['assistant_publication_settled','assistant_publication_deferred_settled'] as const)('T14/T19 %s cannot retire a retry at H=0 through its reused Message', type => {
-  const initial=checkpoint({...snapshot(),attempt:{attempt_id:'attempt',turn:2,phase:{type:'running'},in_flight:{message_id:auditIdentity.message_id,request_id:auditIdentity.request_id,blocks:[]},foreground:[]}});
-  initial.content=[];
-  const state=checkpointSnapshot(initial);
-  const settlement={...auditIdentity,stream_id:'retired-stream',turn_id:'retired-turn',request_id:'retired-request',kind:'unaccepted' as const,settled_at:'2026-10-13T00:00:00Z',block_count:'0'};
-  const read_cut=initial.read_cut.source_cut!;
-  const settlement_head=[{settlement,transcript_cursor:'1',read_cut}];
-  const event:RuntimeClientEvent=type==='assistant_publication_settled'
-    ? {type,attempt_id:'attempt',audit:{...settlement,content:[]},transcript_cursor:'1',settlement_head}
-    : {type,attempt_id:'attempt',settlement,transcript_cursor:'1',settlement_head,read_cut,content:[],collections:[]};
-  const next=fold(state,event);
-  expect(next.publication_settlements).toBe(settlement_head);
-  expect(next.attempt).toBe(state.attempt);
-  expect(observationCheckpoint(next,'1')!.snapshot.attempt?.in_flight?.request_id).toBe(auditIdentity.request_id);
-  expect(contentBindings(next)).toEqual([]);
-  const current={...settlement,...auditIdentity};
-  const accepted=fold(next,{type:'assistant_publication_settled',attempt_id:'attempt',audit:{...current,content:[]},transcript_cursor:'2',settlement_head});
-  expect(accepted.attempt!.in_flight).toBeUndefined();
-  expect(accepted.attempt!.phase).toBe(state.attempt!.phase);
-});
-
 it('T14 a new native transition leaves the captured checkpoint metadata at C unchanged', () => {
   const initial=checkpoint(snapshot(),'4');
   const state=checkpointSnapshot(initial);

@@ -522,7 +522,6 @@ fn transcript_message_header(
         }
         TranscriptHeader {
             tool_calls: Vec::new(),
-            publication_settlement: None,
             cursor,
             reference_kind: kind,
             reference_id: id,
@@ -544,7 +543,6 @@ fn transcript_message_header(
     } else {
         TranscriptHeader {
             tool_calls: Vec::new(),
-            publication_settlement: None,
             cursor,
             reference_kind: kind,
             reference_id: id,
@@ -1395,112 +1393,6 @@ pub fn surface_boundaries(
         boundaries,
         next_offset: (next < total).then_some(next),
     })
-}
-
-/// Reads native audit positions first, so absent derived evidence cannot silently shrink the head.
-pub fn publication_settlement_head(
-    connection: &Connection,
-    conversation: &ConversationId,
-    at: &ObservationReadCut,
-) -> Result<
-    Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-    ConversationStoreError,
-> {
-    validate(connection, conversation, at)?;
-    let mut statement = connection.prepare_cached("SELECT t.position,CASE WHEN t.reference_kind=t.native_reference_kind AND t.reference_id=t.native_reference_id THEN t.header_json END,t.journal_position FROM transcript_entries t INDEXED BY transcript_entries_audit_position_idx WHERE t.native_reference_kind='publication_audit' AND t.position<=?1 ORDER BY t.position DESC LIMIT 32").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map([seq_to_i64(at.read.transcript)?], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, Option<Vec<u8>>>(1)?,
-                row.get::<_, Option<u64>>(2)?,
-            ))
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut records = Vec::with_capacity(HEADER_PAGE_MAX);
-    for row in rows {
-        let (position, bytes, journal) = row.map_err(|error| storage(error.to_string()))?;
-        let bytes = bytes.ok_or_else(|| storage("native audit settlement header unavailable"))?;
-        if journal.is_none_or(|journal| journal > at.read.journal) {
-            return Err(storage("audit header is outside published native cut"));
-        }
-        let header: TranscriptHeader =
-            serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-        let record = header
-            .publication_settlement
-            .ok_or_else(|| storage("native positive audit settlement evidence unavailable"))?;
-        if record.transcript_cursor.get() != position {
-            return Err(storage("native audit settlement placement mismatch"));
-        }
-        records.push(record);
-    }
-    records.reverse();
-    Ok(records)
-}
-
-pub fn audit_blocks(
-    connection: &Connection,
-    conversation: &ConversationId,
-    at: &ObservationReadCut,
-    transcript: u64,
-    offset: u64,
-    requested: usize,
-) -> Result<crate::observation::AuditBlockHeaderPage, ConversationStoreError> {
-    validate(connection, conversation, at)?;
-    let limit = limit(requested)?;
-    if transcript > at.read.transcript {
-        return Err(storage("audit position exceeds native cut"));
-    }
-    let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM transcript_entries WHERE position=?1 AND reference_kind='publication_audit' AND journal_position<=?2",params![transcript,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let header: TranscriptHeader =
-        serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-    let total = header
-        .publication_settlement
-        .ok_or_else(|| storage("audit settlement source unavailable"))?
-        .settlement
-        .block_count;
-    if offset > total {
-        return Err(storage("audit block offset exceeds source"));
-    }
-    let mut statement=connection.prepare_cached("SELECT header_json FROM audit_observation_blocks WHERE transcript_position=?1 AND ordinal>=?2 ORDER BY ordinal LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(params![transcript, offset, limit], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let headers = rows
-        .map(|row| {
-            let bytes = row.map_err(|error| storage(error.to_string()))?;
-            serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
-        })
-        .collect::<Result<Vec<_>, ConversationStoreError>>()?;
-    let next = offset + headers.len() as u64;
-    if headers.len() as u64 != (total - offset).min(limit as u64) {
-        return Err(storage("audit block source layout incomplete"));
-    }
-    Ok(crate::observation::AuditBlockHeaderPage {
-        cut: at.clone(),
-        total,
-        offset,
-        headers,
-        next_offset: (next < total).then_some(next),
-    })
-}
-
-#[must_use]
-pub fn audit_summary(
-    audit: &rustx_publication::PublicationAudit,
-) -> crate::PublicationAuditSummary {
-    crate::PublicationAuditSummary {
-        stream_id: (audit.stream_id.as_str().len() <= 256).then(|| audit.stream_id.clone()),
-        message_id: (audit.message_id.as_str().len() <= 256).then(|| audit.message_id.clone()),
-        attempt_id: (audit.attempt_id.as_str().len() <= 256).then(|| audit.attempt_id.clone()),
-        turn_id: (audit.turn_id.as_str().len() <= 256).then(|| audit.turn_id.clone()),
-        request_id: (audit.request_id.as_str().len() <= 256).then(|| audit.request_id.clone()),
-        kind: audit.kind,
-        settled_at: audit.settled_at,
-        block_count: audit.content.len() as u64,
-    }
 }
 
 impl<'read, 'connection> ValidatedCut<'read, 'connection> {

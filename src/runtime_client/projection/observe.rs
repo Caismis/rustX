@@ -23,7 +23,7 @@ pub(super) fn invalidates_read_domains(observation: &ConversationObservation) ->
         }
         ConversationObservation::JournalSourceReady => false,
         ConversationObservation::CanonicalCommitted { .. }
-        | ConversationObservation::AuditSettled { .. }
+        | ConversationObservation::PublicationDiscarded { .. }
         | ConversationObservation::PendingReceipt(_) => true,
         #[cfg(test)]
         ConversationObservation::InboundEnqueued(_)
@@ -740,7 +740,7 @@ impl RuntimeClientProjection {
             ConversationObservation::Committed { .. } => &["messages", "transcript", "attempt"],
             ConversationObservation::PublicationOpened { .. }
             | ConversationObservation::Publication { .. } => &["attempt"],
-            ConversationObservation::AuditSettled { .. } => &["attempt", "transcript"],
+            ConversationObservation::PublicationDiscarded { .. } => &["attempt"],
             ConversationObservation::PendingReceipt(_) => &["inbound"],
             #[cfg(test)]
             ConversationObservation::InboundEnqueued(_)

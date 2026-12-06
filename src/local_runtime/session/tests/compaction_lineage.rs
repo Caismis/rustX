@@ -5,7 +5,6 @@ use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
-use crate::durable::RequestStore;
 
 /// A `todo` result committed by the source, exactly as the native tool
 /// publishes one: the complete post-mutation list as the result's
@@ -473,13 +472,6 @@ fn a_copy_branches_where_its_source_branches() {
         &clone_fork.session_id,
         &clone_fork.conversation_id,
     );
-    assert_eq!(
-        clone_fork_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("fork carryover state"),
-        None,
-        "fork destinations never inherit execution-recovery carryover"
-    );
 
     assert_eq!(clone_editor, vec![text("C")]);
     assert_eq!(
@@ -566,13 +558,6 @@ fn a_tree_node_of_a_copy_branches_where_its_source_branches() {
         &catalog,
         &clone_node.session_id,
         &clone_node.conversation_id,
-    );
-    assert_eq!(
-        clone_node_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("tree carryover state"),
-        None,
-        "tree destinations never inherit execution-recovery carryover"
     );
     assert_eq!(
         canonical_shapes(&clone_node_store),

@@ -66,6 +66,7 @@ describe("assistant text", () => {
         type: "assistant_message_started" as const,
         attempt_id: "a1",
         message_id: "m1",
+        request_id: "r1",
       },
       contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"final answer"}, 0, 1),
     ]) {
@@ -382,76 +383,6 @@ describe("inbound provenance", () => {
 });
 
 describe("durable transcript audits", () => {
-  const publicationAudit = {
-    stream_id: "stream-audit",
-    attempt_id: "attempt-1",
-    turn_id: "turn-1",
-    request_id: "request-1",
-    message_id: "provisional-1",
-    kind: "incomplete" as const,
-    content: [
-      {
-        kind: "proposed_tool_call" as const,
-        block_index: 0,
-        call_id: "call-proposed",
-        tool_id: "tool-read",
-        name: "Read",
-        arguments: '{"arguments":{"file_path":".agents/skills/read/SKILL.md"}}',
-        complete: true,
-      },
-    ],
-    settled_at: "2026-08-24T12:00:00Z",
-  };
-
-  it("renders incomplete and unaccepted publication output as noncanonical audit", () => {
-    const state = stateOf({
-      transcript: {
-        entries: [
-          {
-            cursor: transcriptCursor(1),
-            item: { type: "publication_audit", audit: publicationAudit },
-          },
-          {
-            cursor: transcriptCursor(2),
-            item: {
-              type: "publication_audit",
-              audit: { ...publicationAudit, stream_id: "stream-unaccepted", kind: "unaccepted" },
-            },
-          },
-        ],
-      },
-    });
-    const blocks = renderTranscript(state, prefs());
-    const rendered = blocks.map(blockText).join("\n");
-
-    assert.match(rendered, /assistant output · incomplete · noncanonical/);
-    assert.match(rendered, /assistant output · unaccepted · noncanonical/);
-    assert.match(rendered, /proposed tool call · Read · not accepted · not executed/);
-    assert.match(rendered, /file_path/);
-    assert.equal(
-      blocks.every((block) => block.kind === "text"),
-      true,
-      "a publication audit never becomes a ToolCard or foreground Tool Plane row",
-    );
-    assert.equal(correlateTools(state).byCallId.size, 0);
-  });
-
-  it("T14 T19 displays retained deferred publication facts without inventing execution settlement", () => {
-    const readCut: import('../../protocol/app-server/v87.ts').ObservationReadCut = {
-      read:{conversation_id:"conv_fa9ad201-0211-7faa-814a-edfd1f23f3e2",journal:"0",transcript:"7",mutation_revision:"0",ledger_through:"0",surface_revision:"0",transcript_total:"1",pending_through:"0",pending_total:"0"},
-      ledger_through:"0",transcript_total:"1",surface_revision:"0",inherited_through:"0",
-    };
-    const record = {settlement:{stream_id:null,message_id:null,attempt_id:null,turn_id:null,request_id:null,kind:"incomplete" as const,settled_at:"2026-08-24T12:00:00Z",block_count:"100"},transcript_cursor:"7",read_cut:readCut};
-    const state = stateOf({publication_settlements:[record]});
-    const rendered = transcriptString(state);
-    assert.match(rendered, /Publication incomplete · 100 blocks · retained content deferred/);
-    assert.equal(state.attempt, undefined);
-    assert.equal(correlateTools(state).byCallId.size, 0);
-    const loaded = stateOf({publication_settlements:[record],transcript:{entries:[{cursor:"7",item:{type:"publication_audit",audit:publicationAudit}}]}});
-    assert.doesNotMatch(transcriptString(loaded), /retained content deferred/);
-    assert.match(transcriptString(loaded), /assistant output · incomplete · noncanonical/);
-  });
-
   it("renders historical interaction audits without restoring an actionable prompt", () => {
     const state = stateOf({
       transcript: {

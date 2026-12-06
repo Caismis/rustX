@@ -460,11 +460,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 PRIMARY KEY(ledger_position,block_index),
                 FOREIGN KEY(ledger_position,message_id) REFERENCES message_ledger(position,message_id)
             );
-            CREATE TABLE IF NOT EXISTS audit_observation_blocks (
-                transcript_position INTEGER NOT NULL REFERENCES transcript_entries(position) ON DELETE CASCADE,
-                ordinal INTEGER NOT NULL CHECK(ordinal>=0),header_json BLOB NOT NULL CHECK(length(header_json)<=16384),
-                PRIMARY KEY(transcript_position,ordinal)
-            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS transcript_entries (
                 header_json BLOB CHECK(header_json IS NULL OR length(header_json)<=16384),
                 tool_result_json BLOB CHECK(tool_result_json IS NULL OR length(tool_result_json)<=16384),
@@ -621,10 +616,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 receipt_digest TEXT NOT NULL,
                 receipt_json TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS publication_audits (
-                stream_id TEXT PRIMARY KEY,
-                audit_json TEXT NOT NULL
-            );
+
             CREATE UNIQUE INDEX IF NOT EXISTS rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE BINARY);
             ", crate::sqlite::schema::events::table!(), ";
             CREATE UNIQUE INDEX IF NOT EXISTS events_alias_idx ON events(event_id) WHERE event_id != conversation_id || '-event-' || sequence;
@@ -633,7 +625,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS events_trace_owner_idx ON events(observation_trace_owner,observation_kind) WHERE observation_trace_owner IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_assistant_ledger_idx ON events(observation_assistant_ledger) WHERE observation_assistant_ledger IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_aggregate_heads_idx ON events(observation_aggregate_heads) WHERE observation_aggregate_heads>0;
-            CREATE INDEX IF NOT EXISTS transcript_entries_audit_position_idx ON transcript_entries(position) WHERE native_reference_kind='publication_audit';
             CREATE INDEX IF NOT EXISTS events_observation_tool_lifecycle_idx ON events(observation_tool_ledger,observation_tool_block,observation_tool_phase) WHERE observation_tool_phase IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_observation_tool_idx ON events(event_tool_call_id,attempt_key,event_kind) WHERE event_tool_call_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS events_attempt_heads_idx ON events(attempt_key,observation_attempt_heads) WHERE observation_attempt_heads>0;
@@ -689,7 +680,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     }
     connection
         .execute(
-            "INSERT OR IGNORE INTO rustx_store(id,conversation_id,next_inbound_sequence,next_event_sequence,next_transcript_position,logical_step_sequence,pending_unresolved_output_stream_id) VALUES(1,'',0,0,0,0,NULL)",
+            "INSERT OR IGNORE INTO rustx_store(id,conversation_id,next_inbound_sequence,next_event_sequence,next_transcript_position,logical_step_sequence) VALUES(1,'',0,0,0,0)",
             [],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema root: {error}")))?;

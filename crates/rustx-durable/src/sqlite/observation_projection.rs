@@ -58,8 +58,8 @@ fn view(
         }
         _ => None,
     });
-    // Local activation observes pending inputs, publication audits and terminal
-    // controls as well as canonical messages. An inherited activation instead
+    // Local activation observes pending inputs and terminal controls as well as
+    // canonical messages. An inherited activation instead
     // uses the destination's translated canonical prefix, never the source's T.
     let transcript_anchor: u64 = if activation.destination_installation.is_none() {
         connection.query_row(

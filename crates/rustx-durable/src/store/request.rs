@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{AttemptId, MessageId, PublicationStreamId, RequestId};
+use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
 use crate::{ConversationStoreError, TranscriptCommitReceipt, TranscriptCursor};
 
@@ -214,25 +214,6 @@ pub trait RequestStore: Send + Sync + 'static {
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
     ) -> Result<ModelTurnStartCommit, ConversationStoreError>;
-    /// Reads the one pending unresolved-output source, when one exists. The
-    /// pointer is durable recovery state only; its body authority remains the
-    /// keyed Publication Audit.
-    fn load_pending_unresolved_output_stream_id(
-        &self,
-    ) -> Result<Option<PublicationStreamId>, ConversationStoreError>;
-    /// Commits an attempt terminal together with the replacement pending
-    /// unresolved-output source selected for its terminally unresolved model
-    /// step. `None` explicitly clears a previously pending source. Live
-    /// settlement and startup recovery call the same identity-keyed selector
-    /// before entering this transition. The event and pointer are one semantic
-    /// transaction so a recovery prefix can never expose one without the
-    /// other; a newly unresolved step replaces any older pointer rather than
-    /// extending a chain.
-    fn commit_attempt_terminal_with_carryover(
-        &self,
-        event: RuntimeEventEnvelope,
-        pending_source: Option<PublicationStreamId>,
-    ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
     /// Reads the most recent journal emission for the producer and semantic key.
     fn latest_contribution_emission(
         &self,

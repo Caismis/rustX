@@ -8,13 +8,10 @@
 use super::PUBLICATION_CAPTURE_WORK;
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static DESCRIPTOR_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
-use super::{audit_summary, block, cut, has_text_preview, identity, kind, message_locator};
+use super::{block, cut, has_text_preview, identity, kind, message_locator};
 use crate::observation::capture::Capture;
-use crate::observation::cut::ContentBinding;
 use crate::observation::transcript::RuntimeClientTranscriptEntry;
-use crate::observation::{
-    HEADER_ENCODED_MAX, HEADER_PAGE_MAX, MessageBlockHeader, MessageHeader, TranscriptHeader,
-};
+use crate::observation::{HEADER_ENCODED_MAX, HEADER_PAGE_MAX, MessageHeader, TranscriptHeader};
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{Connection, ConversationStoreError, Transaction, params, seq_to_i64, storage};
 use rustx_types::message::types::{InboundKind, MessageBlock};
@@ -480,56 +477,9 @@ fn entry_header(
     let conversation = identity(connection)?;
     let mut capture = Capture::new(1);
     let display = capture.transcript_entry(entry, &conversation, &["display".into()]);
-    if let crate::observation::transcript::RuntimeClientTranscriptItem::PublicationAudit { audit } =
-        &entry.item
-    {
-        for (index, block) in audit.content.iter().take(HEADER_PAGE_MAX).enumerate() {
-            if let rustx_publication::PublicationAuditBlock::ProposedToolCall {
-                block_index,
-                name,
-                ..
-            } = block
-                && name.len() > 1024
-            {
-                let source = rustx_types::observation::content::ContentSource::DurableTranscriptAudit {
-                    component:
-                        rustx_types::observation::content::PublicationContentComponent::BlockMetadata,
-                    stream_id: audit.stream_id.clone(),
-                    message_id: audit.message_id.clone(),
-                    attempt_id: audit.attempt_id.clone(),
-                    turn_id: audit.turn_id.clone(),
-                    publication_request_id: audit.request_id.clone(),
-                    block_index: *block_index,
-                };
-                if let Some(reference) = crate::sqlite::content::descriptor(
-                    connection,
-                    &conversation,
-                    &source,
-                    rustx_types::observation::content::ContentRepresentation::CanonicalJsonV1,
-                )? {
-                    capture.content.push(
-                        crate::observation::cut::ContentBinding {
-                            source_path: None,
-                            path: vec![
-                                "display".into(),
-                                "item".into(),
-                                "audit".into(),
-                                "content".into(),
-                                index.to_string(),
-                            ],
-                            content_ref: reference.into(),
-                            deferred: true,
-                        }
-                        .into(),
-                    );
-                }
-            }
-        }
-    }
     let deferred = display.is_none() || !capture.content.is_empty();
     let header = TranscriptHeader {
         tool_calls: Vec::new(),
-        publication_settlement: None,
         cursor: entry.cursor.into(),
         reference_kind: kind.into(),
         reference_id: if id.len() <= 256 {
@@ -651,7 +601,6 @@ fn terminal_header(
 ) -> TranscriptHeader {
     TranscriptHeader {
         tool_calls: Vec::new(),
-        publication_settlement: None,
         cursor,
         reference_kind: kind.into(),
         reference_id: if event.event_id.as_str().len() <= 256 {
@@ -713,7 +662,6 @@ fn other_native_header(
     else {
         return Ok(TranscriptHeader {
             tool_calls: Vec::new(),
-            publication_settlement: None,
             cursor,
             reference_kind: kind.into(),
             reference_id: if event.event_id.as_str().len() <= 256 {
@@ -795,7 +743,7 @@ pub fn index_item(
         )?
         .ok_or_else(|| storage("inherited terminal process unavailable"))?;
         return store_transcript_header(transaction,kind,id,TranscriptHeader {
-            tool_calls:Vec::new(),publication_settlement:None,cursor,reference_kind:kind.into(),reference_id:id.into(),message:None,
+            tool_calls:Vec::new(),cursor,reference_kind:kind.into(),reference_id:id.into(),message:None,
             display:Some(crate::observation::transcript::RuntimeClientTranscriptEntry { cursor:crate::observation::transcript::RuntimeClientTranscriptCursor::new(cursor.get()), item:crate::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal{turn:process}, tool_calls:Vec::new(),turn_process:None,completed_response:None,response_pending:false }),
             content:Vec::new(),collections:Vec::new(),deferred:false,
         });
@@ -847,208 +795,6 @@ pub fn index_blocks(
                 block(connection, message, index, kind, value, field)?;
             }
         }
-    }
-    Ok(())
-}
-
-pub fn index_audit(
-    connection: &Connection,
-    audit: &rustx_publication::PublicationAudit,
-    cursor: crate::TranscriptCursor,
-) -> Result<(), ConversationStoreError> {
-    let conversation = identity(connection)?;
-    let mut capture = Capture::new(1);
-    let display = capture
-        .audit(audit, &conversation, &["display".into()])
-        .map(|audit| RuntimeClientTranscriptEntry {
-            response_pending: false,
-            cursor: cursor.into(),
-            tool_calls: Vec::new(),
-            turn_process: None,
-            completed_response: None,
-            item: crate::observation::transcript::RuntimeClientTranscriptItem::PublicationAudit {
-                audit,
-            },
-        });
-    audit_metadata_bindings(connection, audit, &conversation, &mut capture)?;
-    for frontier in &mut capture.collections {
-        frontier.domain = format!("transcript.entries.{}.item.audit.content", cursor.get());
-        frontier.revision = cursor.get();
-    }
-    let deferred = display.is_none()
-        || !capture.content.is_empty()
-        || capture
-            .collections
-            .iter()
-            .any(|collection| collection.loaded < collection.total);
-    index_audit_blocks(connection, audit, &conversation, cursor)?;
-    let header = TranscriptHeader {
-        tool_calls: Vec::new(),
-        publication_settlement: Some(
-            crate::observation::transcript::RuntimeClientPublicationSettlementRecord {
-                settlement: audit_summary(audit).into(),
-                transcript_cursor: cursor.into(),
-                read_cut: cut(connection, &conversation)?,
-            },
-        ),
-        cursor,
-        reference_kind: "publication_audit".into(),
-        reference_id: if audit.stream_id.as_str().len() <= 256 {
-            audit.stream_id.as_str().into()
-        } else {
-            format!("transcript:{}", cursor.get())
-        },
-        message: None,
-        display,
-        content: capture
-            .content
-            .into_iter()
-            .map(crate::observation::metadata::MetadataFragment::into_owned)
-            .collect(),
-        collections: capture.collections,
-        deferred,
-    };
-    store_transcript_header(
-        connection,
-        "publication_audit",
-        audit.stream_id.as_str(),
-        header,
-    )
-}
-
-pub fn audit_metadata_bindings(
-    connection: &Connection,
-    audit: &rustx_publication::PublicationAudit,
-    conversation: &ConversationId,
-    capture: &mut Capture,
-) -> Result<(), ConversationStoreError> {
-    for (index, block) in audit.content.iter().take(HEADER_PAGE_MAX).enumerate() {
-        if let rustx_publication::PublicationAuditBlock::ProposedToolCall {
-            block_index,
-            name,
-            call_id,
-            tool_id,
-            ..
-        } = block
-            && (name.len() > 1024 || call_id.as_str().len() > 256 || tool_id.as_str().len() > 256)
-        {
-            let source = rustx_types::observation::content::ContentSource::DurableTranscriptAudit {
-                component:
-                    rustx_types::observation::content::PublicationContentComponent::BlockMetadata,
-                stream_id: audit.stream_id.clone(),
-                message_id: audit.message_id.clone(),
-                attempt_id: audit.attempt_id.clone(),
-                turn_id: audit.turn_id.clone(),
-                publication_request_id: audit.request_id.clone(),
-                block_index: *block_index,
-            };
-            if let Some(reference) = crate::sqlite::content::descriptor(
-                connection,
-                conversation,
-                &source,
-                rustx_types::observation::content::ContentRepresentation::CanonicalJsonV1,
-            )? {
-                capture.content.push(
-                    crate::observation::cut::ContentBinding {
-                        source_path: None,
-                        path: vec![
-                            "display".into(),
-                            "item".into(),
-                            "audit".into(),
-                            "content".into(),
-                            index.to_string(),
-                        ],
-                        content_ref: reference.into(),
-                        deferred: true,
-                    }
-                    .into(),
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn index_audit_blocks(
-    connection: &Connection,
-    audit: &rustx_publication::PublicationAudit,
-    conversation: &ConversationId,
-    cursor: crate::TranscriptCursor,
-) -> Result<(), ConversationStoreError> {
-    for (ordinal, block) in audit.content.iter().enumerate() {
-        use rustx_publication::PublicationAuditBlock as Block;
-        use rustx_types::observation::content::{
-            ContentRepresentation as Rep, ContentSource, PublicationContentComponent as Component,
-        };
-        let (block_index, kind, representation, field) = match block {
-            Block::Text { block_index, .. } => (*block_index, "text", Rep::Utf8Text, "text"),
-            Block::Reasoning { block_index, .. } => {
-                (*block_index, "reasoning", Rep::Utf8Text, "text")
-            }
-            Block::Refusal { block_index, .. } => (*block_index, "refusal", Rep::Utf8Text, "text"),
-            Block::ProposedToolCall { block_index, .. } => (
-                *block_index,
-                "proposed_tool_call",
-                Rep::RawJsonUtf8,
-                "arguments",
-            ),
-        };
-        let source = |component| ContentSource::DurableTranscriptAudit {
-            component,
-            stream_id: audit.stream_id.clone(),
-            message_id: audit.message_id.clone(),
-            attempt_id: audit.attempt_id.clone(),
-            turn_id: audit.turn_id.clone(),
-            publication_request_id: audit.request_id.clone(),
-            block_index,
-        };
-        let value = crate::observation::bounded::bounded_item_bytes(block, 1024)
-            .and_then(|_| crate::observation::bounded::structural_value(block));
-        let deferred = value.is_none();
-        let mut content = Vec::new();
-        if deferred {
-            if let Some(reference) = crate::sqlite::content::descriptor(
-                connection,
-                conversation,
-                &source(Component::Payload),
-                representation,
-            )? {
-                content.push(ContentBinding {
-                    source_path: None,
-                    path: vec![field.into()],
-                    content_ref: reference.into(),
-                    deferred: true,
-                });
-            }
-            if let Some(reference) = crate::sqlite::content::descriptor(
-                connection,
-                conversation,
-                &source(Component::BlockMetadata),
-                Rep::CanonicalJsonV1,
-            )? {
-                content.push(ContentBinding {
-                    source_path: None,
-                    path: Vec::new(),
-                    content_ref: reference.into(),
-                    deferred: true,
-                });
-            }
-        }
-        let row = MessageBlockHeader {
-            block_index,
-            kind: kind.into(),
-            value,
-            content,
-            deferred,
-        };
-        let bytes = bounded_bytes(&row, HEADER_ENCODED_MAX)
-            .ok_or_else(|| storage("audit block descriptor exceeds native bound"))?;
-        connection
-            .execute(
-                "INSERT INTO audit_observation_blocks VALUES(?1,?2,?3)",
-                params![cursor.get(), ordinal as u64, bytes],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     }
     Ok(())
 }

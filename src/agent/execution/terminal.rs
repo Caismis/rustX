@@ -7,7 +7,6 @@ use crate::context::error::ContextError;
 use crate::conversation::ConversationError;
 use crate::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use crate::model::finish::ModelFinishReason;
-use crate::runtime::identity::PublicationStreamId;
 use crate::runtime::interaction::InteractionFailure;
 use crate::runtime::types::{CancellationReason, RuntimeError};
 
@@ -15,12 +14,6 @@ use crate::runtime::types::{CancellationReason, RuntimeError};
 pub(super) enum TerminalCommitState {
     Ready,
     Blocked,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TerminalCarryoverDecision {
-    Undecided,
-    Replace(Option<PublicationStreamId>),
 }
 
 /// The terminal outcome of the whole attempt.
@@ -254,16 +247,7 @@ impl AgentExecution<'_> {
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
-        let persisted = match std::mem::replace(
-            &mut self.logical_step.terminal_carryover_decision,
-            TerminalCarryoverDecision::Undecided,
-        ) {
-            TerminalCarryoverDecision::Replace(source) => self
-                .store
-                .commit_attempt_terminal_with_carryover(envelope, source),
-            TerminalCarryoverDecision::Undecided => self.store.append_event(envelope),
-        };
-        match persisted {
+        match self.store.append_event(envelope) {
             Ok(envelope) => self.record_persisted_event(envelope),
             Err(error) => {
                 // The execution state machine has settled, but the durable

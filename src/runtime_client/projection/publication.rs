@@ -488,10 +488,6 @@ pub(super) fn event_kind(event: &RuntimeClientEvent) -> &'static str {
     match event {
         RuntimeClientEvent::MessageCommitted { .. } => "message_committed",
         RuntimeClientEvent::MessageDescriptorCommitted { .. } => "message_descriptor_committed",
-        RuntimeClientEvent::AssistantPublicationSettled { .. } => "assistant_publication_settled",
-        RuntimeClientEvent::AssistantPublicationDeferredSettled { .. } => {
-            "assistant_publication_deferred_settled"
-        }
         RuntimeClientEvent::ToolCallAssembled { .. } => "tool_call_assembled",
         RuntimeClientEvent::ToolOccurrenceRebound { .. } => "tool_occurrence_rebound",
         RuntimeClientEvent::PendingHeadChanged { .. } => "pending_head_changed",

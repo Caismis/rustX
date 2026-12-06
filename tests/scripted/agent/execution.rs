@@ -269,10 +269,6 @@ async fn text_execution_completes_with_exact_trace() {
         0,
         "the complete final output uses its canonical receipt"
     );
-    assert!(
-        result.publication_audits.is_empty(),
-        "a canonically accepted stream never produces an audit"
-    );
     assert_outcome(
         &result,
         &AttemptOutcome::Completed {
@@ -415,10 +411,9 @@ async fn model_failure_before_content_fails_attempt() {
     );
 }
 
-/// A model failure after partial content settles the publication as a durable
-/// non-canonical audit, while committing no Assistant message.
+/// A failure before the first checkpoint drops buffered output.
 #[tokio::test]
-async fn model_failure_after_partial_content_commits_nothing() {
+async fn model_failure_before_publication_checkpoint_drops_buffered_output() {
     let model = fake(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::Emit(text(0, "partial")),
@@ -431,26 +426,7 @@ async fn model_failure_after_partial_content_commits_nothing() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
 
-    assert_eq!(
-        result.released_publication_text(),
-        "partial",
-        "failed partial output remains released as publication evidence"
-    );
-    let audit = result
-        .publication_audits
-        .first()
-        .expect("the stream settled as an audit");
-    assert_eq!(
-        audit.kind,
-        rustx::publication::PublicationAuditKind::Incomplete,
-        "publication never reached its own durable terminal"
-    );
-    assert_eq!(audit.content.len(), 1, "the failed text block is audited");
-    assert!(matches!(
-        &audit.content[0],
-        rustx::publication::PublicationAuditBlock::Text { text, .. }
-            if text == "partial"
-    ));
+    assert_eq!(result.released_publication_text(), "");
     assert!(
         !result
             .event_history
@@ -1501,10 +1477,7 @@ async fn cancellation_during_continuation_generation() {
         result.event_history.last(),
         Some(RuntimeEvent::AttemptCancelled { .. })
     ));
-    assert!(
-        !result.publication_frames.is_empty(),
-        "continuation output released before cancellation stays in the publication trace"
-    );
+
     assert_outcome(
         &result,
         &AttemptOutcome::Cancelled {

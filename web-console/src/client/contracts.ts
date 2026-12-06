@@ -1,7 +1,6 @@
 import type { LifecycleFacts } from './session-lifecycle/port';
 import type { lifecycleAvailability } from './session-lifecycle/machine';
 import type { TraceCache } from './trace';
-import type { PublicationHead } from './publication-heads';
 import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
@@ -50,7 +49,6 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   summary?: SessionSummary;
   threadStatus?:ThreadStatusEntry;
   snapshot?: RuntimeClientSnapshot;
-  publicationHeads?: readonly PublicationHead[];
   checkpoint?: import('../../../protocol/app-server/v87').RuntimeClientCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
   interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v87').CheckpointReadCut;body:import('../../../protocol/app-server/v87').RoutedInteraction};

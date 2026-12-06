@@ -366,13 +366,6 @@ fn clone_uses_exact_revision_and_isolates_execution_identity_domains() {
     let destination_session = prepared.session_id.clone();
     let destination_conversation = prepared.conversation_id.clone();
     let destination_store = store_for(&catalog, &destination_session, &destination_conversation);
-    assert_eq!(
-        destination_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("clone carryover state"),
-        None,
-        "clone destinations never inherit execution-recovery carryover"
-    );
     let cloned_before_source_mutation = destination_store
         .load_canonical()
         .expect("clone canonical history");
@@ -506,13 +499,6 @@ fn clone_preserves_todo_state_but_starts_a_fresh_execution_epoch() {
         .prepare_clone_session(&state(), &source)
         .expect("prepare clone");
     let destination_store = store_for(&catalog, &prepared.session_id, &prepared.conversation_id);
-    assert_eq!(
-        destination_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("clone carryover state"),
-        None,
-        "clone destinations never inherit execution-recovery carryover"
-    );
 
     assert_eq!(todo_list_of(&destination_store), expected_todo);
     assert_eq!(
@@ -676,13 +662,6 @@ fn clone_and_fork_use_retained_surface_revision_after_real_compaction() {
         &catalog,
         &prepared_fork.session_id,
         &prepared_fork.conversation_id,
-    );
-    assert_eq!(
-        fork_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("fork carryover state"),
-        None,
-        "fork destinations never inherit execution-recovery carryover"
     );
     assert_eq!(
         fork_store.load_canonical().expect("fork history").len(),

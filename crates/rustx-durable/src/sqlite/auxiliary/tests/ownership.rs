@@ -1653,24 +1653,16 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
         )
         .unwrap();
     assert_eq!(primary_p(&store), None);
-    let counts: (u64, u64) = {
-        let connection = store.lock().unwrap();
-        (
-            connection
-                .query_row(
-                    "SELECT count(*) FROM documents WHERE kind='live'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap(),
-            connection
-                .query_row("SELECT count(*) FROM publication_audits", [], |row| {
-                    row.get(0)
-                })
-                .unwrap(),
+    let count: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM documents WHERE kind='live'",
+            [],
+            |row| row.get(0),
         )
-    };
-    assert_eq!(counts, (0, 0));
+        .unwrap();
+    assert_eq!(count, 0);
 
     let mut agent_completion = auxiliary_envelope(
         &store,

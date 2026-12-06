@@ -11,14 +11,11 @@
 //! control rendezvous where it is executing nothing. Nothing here sleeps to
 //! reach a state, polls for one, or infers a race from log ordering.
 
-use crate::durable::{TranscriptEntry, TranscriptItem};
+use crate::durable::TranscriptItem;
 use crate::events::types::RuntimeEvent;
 use crate::message::types::{
     AgentStatusModuleId, AssistantContentBlock, InboundKind, MessageBlock, UserContentBlock,
 };
-use crate::model::UnresolvedOutputSettlement;
-use crate::publication::PublicationAuditKind;
-use crate::runtime::identity::PublicationStreamId;
 use crate::runtime::recovery::{AttemptRecoveryClass, ResumeDisposition};
 use crate::tools::types::ToolExecutionStatus;
 
@@ -117,28 +114,6 @@ fn assert_publication_implication(durable: &Durable) {
             assert!(has_p(durable), "a publication terminal exists without P");
         }
     }
-}
-
-/// The publication audits the reopened transcript exposes, in order.
-fn audit_kinds(entries: &[TranscriptEntry]) -> Vec<PublicationAuditKind> {
-    entries
-        .iter()
-        .filter_map(|entry| match &entry.item {
-            TranscriptItem::PublicationAudit { audit } => Some(audit.kind),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The rendered content of every publication audit in the reopened transcript.
-fn audit_text(entries: &[TranscriptEntry]) -> String {
-    entries
-        .iter()
-        .filter_map(|entry| match &entry.item {
-            TranscriptItem::PublicationAudit { audit } => Some(format!("{:?}", audit.content)),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The whole canonical history of one lineage, rendered for identity search.
@@ -1016,7 +991,6 @@ fn kill_before_settlement_loses_only_the_held_prefix() {
     let report = durable.recover();
     assert_eq!(report.publication_classes().len(), 0);
     assert_eq!(report.resume(), ResumeDisposition::BlockedIndeterminate);
-    assert_eq!(audit_kinds(&durable.transcript()).len(), 0);
     assert!(!has_c(&durable), "recovery never fabricates the Assistant");
 }
 
@@ -1026,9 +1000,9 @@ fn structural_finish_failure_is_incomplete_without_p() {
     let lab = Lab::new();
     let mut process = lab.spawn(
         child::STRUCTURAL_FAILURE,
-        Some("before:terminalize_publication_audit"),
+        Some("before:discard_publication"),
     );
-    process.wait_reached("before:terminalize_publication_audit");
+    process.wait_reached("before:discard_publication");
     process.sigkill();
 
     let durable = lab.durable();
@@ -1067,10 +1041,8 @@ fn p_committed_and_u_missing_is_incomplete() {
     assert_publication_implication(&durable);
 
     let report = durable.recover();
-    assert_eq!(
-        report.publication_classes()[0].kind,
-        PublicationAuditKind::Incomplete
-    );
+    assert_eq!(report.reconciliation().discarded_publications.len(), 1);
+    assert_eq!(durable.unsettled_publications(), []);
     assert!(
         matches!(
             report.attempt_class(),
@@ -1101,14 +1073,8 @@ fn u_committed_and_c_missing_is_unaccepted() {
     assert_publication_implication(&durable);
 
     let report = durable.recover();
-    assert_eq!(
-        report.publication_classes()[0].kind,
-        PublicationAuditKind::Unaccepted
-    );
-    assert_eq!(
-        audit_kinds(&durable.transcript()),
-        vec![PublicationAuditKind::Unaccepted]
-    );
+    assert_eq!(report.reconciliation().discarded_publications.len(), 1);
+    assert_eq!(durable.unsettled_publications(), []);
     assert!(
         !durable
             .canonical()
@@ -1187,17 +1153,6 @@ fn first_publication_write_killed_before_commit_leaves_no_empty_audit() {
                 report.publication_classes().is_empty(),
                 "no output to audit at {gate}"
             );
-            assert_eq!(
-                report.reconciliation().publication_audits,
-                [] as [(
-                    crate::runtime::identity::PublicationStreamId,
-                    crate::publication::frame::PublicationAuditKind
-                ); 0]
-            );
-            assert_eq!(
-                audit_kinds(&durable.transcript()),
-                [] as [crate::publication::frame::PublicationAuditKind; 0]
-            );
             assert!(!has_c(&durable) && !has_tool_start(&durable));
             assert_publication_implication(&durable);
         }
@@ -1225,10 +1180,6 @@ fn c_committed_settles_canonically_without_an_audit() {
     assert!(
         report.publication_classes().is_empty(),
         "an accepted stream never terminalizes as an audit"
-    );
-    assert!(
-        audit_kinds(&durable.transcript()).is_empty(),
-        "no audit item exists for accepted output"
     );
 }
 
@@ -1294,272 +1245,6 @@ fn an_uncommitted_proposal_never_becomes_an_execution() {
     assert!(
         tool_results(&durable.canonical()).is_empty(),
         "an audited proposal has no canonical result slot to repair"
-    );
-}
-
-/// A publication audit is never conversation history: it never enters the
-/// Message Ledger. A terminally unresolved audit may be carried once, but only
-/// as the separately typed request-only value frozen in the later snapshot.
-#[test]
-fn a_publication_audit_carryover_stays_request_only() {
-    let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::REJECTED_TOOL_TURN,
-        Some("after:commit_publication_terminal"),
-    );
-    process.wait_reached("after:commit_publication_terminal");
-    process.sigkill();
-    let durable = lab.durable();
-    durable.recover();
-
-    assert!(
-        !audit_text(&durable.transcript()).is_empty(),
-        "the rejected output audit body exists"
-    );
-    assert!(
-        !durable
-            .canonical()
-            .iter()
-            .any(|message| matches!(message, MessageBlock::Assistant(_))),
-        "the audit is not canonical history"
-    );
-    let initial_snapshot = durable
-        .request_snapshots()
-        .into_iter()
-        .next()
-        .expect("initial request snapshot");
-    let source = PublicationStreamId::for_request(
-        &initial_snapshot.identity.attempt_id,
-        &initial_snapshot.provisional_message_id,
-    );
-    assert_eq!(
-        durable
-            .store()
-            .load_pending_unresolved_output_stream_id()
-            .expect("pending carryover source"),
-        Some(source.clone())
-    );
-
-    // A reopened runtime issues a new request. Its canonical context still
-    // contains only Ledger identities, while the selected audit appears in a
-    // distinct frozen request-only field.
-    let mut resumed = lab.spawn(child::COLD_RESUME, None);
-    resumed.resume_until("settled");
-    resumed.sigkill();
-
-    let durable = lab.durable();
-    let canonical_ids: Vec<String> = durable
-        .canonical()
-        .iter()
-        .map(|message| crate::conversation::message_id_of(message).to_string())
-        .collect();
-    for snapshot in durable.request_snapshots() {
-        for id in &snapshot.request_context_ids {
-            assert!(
-                canonical_ids.contains(&id.to_string()),
-                "request context {id} is not a canonical message"
-            );
-        }
-    }
-    let snapshots = durable.request_snapshots();
-    let resumed_snapshot = snapshots.get(1).expect("resumed request snapshot");
-    assert_eq!(
-        resumed_snapshot.unresolved_output_carryover_source,
-        Some(source.clone())
-    );
-    assert_eq!(
-        resumed_snapshot
-            .unresolved_output_carryover
-            .as_ref()
-            .map(|carryover| carryover.source_stream_id.clone()),
-        Some(source)
-    );
-    assert_eq!(
-        resumed_snapshot
-            .unresolved_output_carryover
-            .as_ref()
-            .map(|carryover| carryover.source_settlement),
-        Some(UnresolvedOutputSettlement::Unaccepted)
-    );
-    assert!(
-        resumed_snapshot
-            .request_context_ids
-            .iter()
-            .all(|id| *id != initial_snapshot.provisional_message_id),
-        "carryover has no canonical MessageId in the frozen context"
-    );
-    assert!(
-        audit_kinds(&durable.transcript()).contains(&PublicationAuditKind::Unaccepted),
-        "the audit remains publication evidence after reopen"
-    );
-}
-
-/// Publication evidence may commit before the attempt terminal transition,
-/// but the attempt terminal and pending carryover pointer are one semantic
-/// transaction. Two real process deaths prove the recovery prefix:
-/// recovery #1 can settle the audit and die before the terminal transaction;
-/// recovery #2 derives the same request identity, selects the same audit, and
-/// commits both facts together. The later primary start consumes that one
-/// pointer exactly once.
-#[test]
-fn unresolved_output_carryover_recovery_reuses_the_same_audit_across_second_crash() {
-    let lab = Lab::new();
-    let mut first = lab.spawn(
-        child::UNRESOLVED_CARRYOVER,
-        Some("before:commit_attempt_terminal"),
-    );
-    first.wait_reached("before:commit_attempt_terminal");
-    first.sigkill();
-
-    let durable = lab.durable();
-    let snapshots = durable.request_snapshots();
-    let snapshot = snapshots.first().expect("the unresolved request snapshot");
-    let source = PublicationStreamId::for_request(
-        &snapshot.identity.attempt_id,
-        &snapshot.provisional_message_id,
-    );
-    assert_eq!(
-        durable
-            .store()
-            .load_pending_unresolved_output_stream_id()
-            .expect("pending source before terminal commit"),
-        None,
-        "a rolled-back producer transition exposes no pointer"
-    );
-    assert_eq!(
-        durable
-            .store()
-            .load_publication_audit(&source)
-            .expect("publication audit lookup")
-            .expect("publication evidence committed before the producer tx")
-            .kind,
-        PublicationAuditKind::Incomplete
-    );
-    assert!(!durable.has_event(|event| matches!(event, RuntimeEvent::AttemptFailed { .. })));
-
-    // Startup recovery #1 reaches the same semantic producer transaction and
-    // is killed while it is open. Nothing from that transaction is visible.
-    let mut second = lab.spawn(child::COLD_RESUME, Some("before:commit_attempt_terminal"));
-    second.wait_reached("before:commit_attempt_terminal");
-    second.sigkill();
-    let durable = lab.durable();
-    assert!(!durable.has_event(|event| matches!(event, RuntimeEvent::AttemptFailed { .. })));
-    assert_eq!(
-        durable
-            .store()
-            .load_pending_unresolved_output_stream_id()
-            .expect("pending source after recovery #1 crash"),
-        None
-    );
-
-    // Startup recovery #2 uses the same durable last-started request and the
-    // same descending keyed selector. Its successful terminal commit installs
-    // the source; the ordinary request that follows consumes it at model start.
-    let mut third = lab.spawn(child::COLD_RESUME, None);
-    third.resume_until("settled");
-    third.sigkill();
-    let durable = lab.durable();
-    assert_eq!(
-        durable
-            .store()
-            .load_pending_unresolved_output_stream_id()
-            .expect("successful primary start consumes carryover"),
-        None
-    );
-    assert_eq!(
-        durable.count_events(|event| matches!(event, RuntimeEvent::AttemptFailed { .. })),
-        1,
-        "the interrupted attempt has exactly one recovery terminal"
-    );
-    let snapshots = durable.request_snapshots();
-    let consumer_snapshot = snapshots
-        .get(1)
-        .expect("the resumed primary request snapshot");
-    assert_eq!(
-        consumer_snapshot.unresolved_output_carryover_source,
-        Some(source),
-        "the resumed request froze the selected source before consuming it"
-    );
-}
-
-/// Internal retry generations are not unresolved logical steps. If the final
-/// retry atomically commits canonical acceptance and its terminal, process
-/// death before publication must not resurrect an earlier partial audit
-/// as carryover.
-#[test]
-fn recovery_of_internal_retry_success_does_not_install_old_carryover() {
-    let lab = Lab::new();
-    let mut process = lab.spawn(
-        child::INTERNAL_RETRY_SUCCESS,
-        Some("after:settle_model_turn"),
-    );
-    process.wait_reached("after:settle_model_turn");
-    process.sigkill();
-
-    let durable = lab.durable();
-    assert_eq!(
-        durable.count_events(|event| matches!(event, RuntimeEvent::ModelRequestStarted { .. })),
-        3,
-        "the two partial generations and final success all started"
-    );
-    assert_eq!(
-        durable
-            .count_events(|event| matches!(event, RuntimeEvent::AssistantMessageCommitted { .. })),
-        1,
-        "only the final retry reached canonical acceptance"
-    );
-    assert!(
-        durable
-            .transcript()
-            .iter()
-            .filter_map(|entry| match &entry.item {
-                TranscriptItem::PublicationAudit { audit } => Some(audit),
-                _ => None,
-            })
-            .count()
-            >= 2,
-        "the earlier retry generations remain publication evidence"
-    );
-    assert_eq!(
-        durable
-            .store()
-            .load_pending_unresolved_output_stream_id()
-            .expect("pending carryover source before recovery"),
-        None,
-        "the accepted final settlement did not install old carryover"
-    );
-
-    // Recovery sees the accepted final retry and terminal in one commit.
-    // It must not choose an older audit for this canonical logical step.
-    let report = durable.recover();
-    assert_eq!(
-        report.attempt_class(),
-        &AttemptRecoveryClass::AlreadyTerminal
-    );
-    assert_eq!(
-        durable
-            .store()
-            .load_pending_unresolved_output_stream_id()
-            .expect("pending carryover source after recovery"),
-        None
-    );
-    assert_eq!(
-        durable.count_events(|event| matches!(event, RuntimeEvent::AttemptFailed { .. })),
-        0,
-        "recovery cannot fabricate failure after atomic final completion"
-    );
-
-    // A later primary request remains ordinary canonical input: no old retry
-    // audit is admitted as request-only context.
-    let mut resumed = lab.spawn(child::COLD_RESUME, None);
-    resumed.resume_until("settled");
-    resumed.sigkill();
-    let snapshots = lab.durable().request_snapshots();
-    assert!(
-        snapshots
-            .last()
-            .is_some_and(|snapshot| snapshot.unresolved_output_carryover_source.is_none()),
-        "the later primary request has no retry-audit carryover"
     );
 }
 
@@ -3191,24 +2876,23 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
         "user, assistant-with-call, tool result, assistant"
     );
 
-    // Incomplete and Unaccepted publication audits.
-    for (gate, kind) in [
-        (
-            "after:event:model_request_completed",
-            PublicationAuditKind::Incomplete,
-        ),
-        (
-            "after:commit_publication_terminal",
-            PublicationAuditKind::Unaccepted,
-        ),
+    for gate in [
+        "after:event:model_request_completed",
+        "after:commit_publication_terminal",
     ] {
         let lab = Lab::new();
         let mut process = lab.spawn(child::REJECTED_TOOL_TURN, Some(gate));
         process.wait_reached(gate);
         process.sigkill();
         let durable = lab.durable();
-        durable.recover();
-        assert_eq!(audit_kinds(&durable.transcript()), vec![kind]);
+        assert_eq!(
+            durable
+                .recover()
+                .reconciliation()
+                .discarded_publications
+                .len(),
+            1
+        );
     }
 
     // The interaction audit.
@@ -3252,18 +2936,27 @@ fn the_transcript_pages_every_durable_owner_after_process_death() {
 /// with a client-facing consumer attached.
 #[test]
 fn client_presence_at_crash_time_changes_no_durable_result() {
+    let recovered_view = |durable: Durable| {
+        durable.recover();
+        let mut transcript = durable.transcript();
+        for entry in &mut transcript {
+            if let TranscriptItem::Message {
+                message: MessageBlock::User(message),
+            } = &mut entry.item
+            {
+                // Independent submissions use the wall clock.
+                message.timestamp = None;
+            }
+        }
+        (shapes(&durable.canonical()), transcript)
+    };
     let gate = "during:model_settlement_frames";
 
     let with_client = Lab::new();
     let mut process = with_client.spawn(child::TEXT_TURN, Some(gate));
     process.wait_reached(gate);
     process.sigkill();
-    let durable = with_client.durable();
-    durable.recover();
-    let attached = (
-        shapes(&durable.canonical()),
-        audit_kinds(&durable.transcript()),
-    );
+    let attached = recovered_view(with_client.durable());
 
     let without_client = Lab::new();
     let mut process = without_client.spawn(child::TEXT_TURN_NO_CLIENT, Some(gate));
@@ -3274,12 +2967,7 @@ fn client_presence_at_crash_time_changes_no_durable_result() {
     // travelled the whole real admission path.
     process.wait_reached(gate);
     process.sigkill();
-    let durable = without_client.durable();
-    durable.recover();
-    let detached = (
-        shapes(&durable.canonical()),
-        audit_kinds(&durable.transcript()),
-    );
+    let detached = recovered_view(without_client.durable());
 
     assert_eq!(attached, detached);
 }
@@ -3313,10 +3001,8 @@ fn streaming_output_and_pending_inbound_compose() {
     assert_publication_implication(&durable);
 
     let report = durable.recover();
-    assert_eq!(
-        report.publication_classes()[0].kind,
-        PublicationAuditKind::Incomplete
-    );
+    assert_eq!(report.reconciliation().discarded_publications.len(), 1);
+    assert_eq!(durable.unsettled_publications(), []);
     assert_eq!(report.pending_inbound(), 1, "the pending item is preserved");
     assert_eq!(
         report.resume(),

@@ -1464,18 +1464,6 @@ impl AgentExecutionObserver for StatusParkObserver {
             frame: frame.clone(),
         });
     }
-
-    fn observe_publication_settled(
-        &self,
-        attempt_id: &AttemptId,
-        _audit: &crate::publication::PublicationAudit,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        self.apply(ConversationObservation::AuditSettled {
-            attempt_id: attempt_id.clone(),
-            receipt: receipt.clone(),
-        });
-    }
 }
 
 /// The controlling half of the anchor race.
@@ -2049,22 +2037,6 @@ impl AgentExecutionObserver for EventPathObserver {
             frame: frame.clone(),
         });
         self.drain_client_events(&mut projection);
-    }
-
-    fn observe_publication_settled(
-        &self,
-        attempt_id: &AttemptId,
-        _audit: &crate::publication::PublicationAudit,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        {
-            let mut projection = self.projection.lock().expect("projection lock");
-            projection.apply(ConversationObservation::AuditSettled {
-                attempt_id: attempt_id.clone(),
-                receipt: receipt.clone(),
-            });
-            self.drain_client_events(&mut projection);
-        }
     }
 }
 
@@ -2787,96 +2759,6 @@ fn durable_read_cut_retires_stale_results_without_overwriting_semantics() {
     ));
     assert!(projection.snapshot_ref().shutting_down);
     assert!(projection.read_domain_cut().is_some());
-}
-
-/// The receipt fold is the CPU linearization point. A late audit retains
-/// its positive fact but cannot clear a replacement with the same message.
-#[test]
-fn t14_t19_audit_receipt_fences_exact_stream_and_preserves_deferred_settlement_head() {
-    let mut projection = projection();
-    projection.apply(event_observation(RuntimeEvent::AttemptStarted {
-        attempt_id: attempt(),
-    }));
-    apply_publication_open(&mut projection);
-    let original = stream_start();
-    let store = crate::durable::SqliteConversationStore::in_memory(
-        projection.snapshot.conversation_id.clone(),
-    )
-    .unwrap();
-    store.initialize(&[]).unwrap();
-    let cut = store.observation_read_cut().unwrap();
-    projection.source_cut = Some(cut.clone());
-    let receipt = |start: &crate::publication::PublicationStreamStart, position: u64| {
-        crate::durable::PublicationAuditReceipt {
-            summary: crate::durable::PublicationAuditSummary {
-                stream_id: Some(start.stream_id.clone()),
-                message_id: Some(start.message_id.clone()),
-                attempt_id: Some(start.attempt_id.clone()),
-                turn_id: Some(start.turn_id.clone()),
-                request_id: Some(start.request_id.clone()),
-                kind: crate::publication::PublicationAuditKind::Incomplete,
-                settled_at: chrono::Utc::now(),
-                block_count: 73,
-            },
-            transcript_cursor: crate::durable::TranscriptCursor::new(position),
-            read_cut: cut.clone(),
-            header: crate::durable::observation::TranscriptHeader {
-                tool_calls: Vec::new(),
-                publication_settlement: None,
-                cursor: crate::durable::TranscriptCursor::new(position),
-                reference_kind: "publication_audit".into(),
-                reference_id: format!("transcript:{position}"),
-                message: None,
-                display: None,
-                content: Vec::new(),
-                collections: Vec::new(),
-                deferred: true,
-            },
-        }
-    };
-    let mut replacement = original.clone();
-    replacement.stream_id =
-        crate::runtime::identity::PublicationStreamId::new("replacement-same-message");
-    replacement.request_id = RequestId::new("replacement-request");
-    projection.apply(ConversationObservation::PublicationOpened {
-        attempt_id: attempt(),
-        start: replacement.clone(),
-    });
-    let execution_phase = projection.snapshot.attempt.as_ref().unwrap().phase.clone();
-    let events = projection.fold_audit_receipt(attempt(), receipt(&original, 1));
-    assert_eq!(projection.publication_start.as_ref(), Some(&replacement));
-    assert!(
-        projection
-            .snapshot
-            .attempt
-            .as_ref()
-            .unwrap()
-            .in_flight
-            .is_some()
-    );
-    assert!(
-        matches!(&events[0],RuntimeClientEvent::AssistantPublicationDeferredSettled {settlement,settlement_head,..} if settlement.block_count==73 && settlement_head.len()==1)
-    );
-    let events = projection.fold_audit_receipt(attempt(), receipt(&replacement, 2));
-    assert!(projection.publication_start.is_none());
-    assert!(
-        projection
-            .snapshot
-            .attempt
-            .as_ref()
-            .unwrap()
-            .in_flight
-            .is_none()
-    );
-    assert!(
-        matches!(&events[0],RuntimeClientEvent::AssistantPublicationDeferredSettled {settlement_head,..} if settlement_head==projection.snapshot.publication_settlements.value())
-    );
-    assert_eq!(projection.snapshot.publication_settlements.len(), 2);
-    assert_eq!(
-        projection.snapshot.attempt.as_ref().unwrap().phase,
-        execution_phase,
-        "Publication audit is not execution settlement"
-    );
 }
 
 fn stream_start() -> crate::publication::PublicationStreamStart {
@@ -6148,50 +6030,6 @@ fn t14_native_canonical_boundary_independent_checkpoint_capture() {
         )
         .unwrap();
     }
-}
-
-#[test]
-fn t14_t19_hidden_canonical_dependency_fences_a_native_audit_without_a_t_gap() {
-    let fixture = crate::durable::SqliteConversationStore::hidden_context_audit_fixture();
-    let mut projection = projection();
-    projection.snapshot.conversation_id = fixture.before.read.conversation_id.clone();
-    projection
-        .initialize_descriptor_heads(fixture.store.as_ref(), fixture.before.clone())
-        .unwrap();
-    projection.set_inspection_frontier(fixture.before.read.journal);
-    projection.initialize_publication_view();
-    let initial = projection.checkpoint_read_cut();
-    assert!(fixture.context.transcript_cursor.is_none());
-    assert_eq!(fixture.audit.transcript_cursor.get(), 1);
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::AuditSettled {
-            attempt_id: fixture.audit.summary.attempt_id.clone().unwrap(),
-            receipt: fixture.audit.clone(),
-        });
-    });
-    assert_eq!(projection.native_canonical_highwater, 1);
-    assert_eq!(projection.canonical_observed_through, 0);
-    assert_eq!(
-        projection.checkpoint_read_cut(),
-        initial,
-        "audit cannot publish SourceCutNone across an uninstalled hidden C"
-    );
-    assert!(matches!(
-        projection.validate_source_prefix(),
-        Err(super::RuntimeClientError::ReadCutExpired)
-    ));
-    publish_source_fact(&mut projection, |projection| {
-        projection.apply(ConversationObservation::CanonicalCommitted {
-            attempt_id: None,
-            receipt: fixture.context,
-        });
-    });
-    assert_eq!(projection.cursor.get(), initial.revision + 1);
-    assert_eq!(projection.snapshot.publication_settlements.len(), 1);
-    assert_eq!(
-        projection.checkpoint_read_cut().source_cut.unwrap(),
-        fixture.store.observation_read_cut().unwrap()
-    );
 }
 
 #[test]

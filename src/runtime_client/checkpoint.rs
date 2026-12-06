@@ -423,12 +423,6 @@ pub(crate) fn observation_metadata(
                 .flat_map(|header| &header.content)
                 .map(|binding| Arc::clone(&binding.content_ref))
                 .collect::<Vec<_>>(),
-            Observation::AuditSettled { receipt, .. } => receipt
-                .header
-                .content
-                .iter()
-                .map(|binding| Arc::clone(&binding.content_ref))
-                .collect::<Vec<_>>(),
             #[cfg(test)]
             Observation::Committed { block, .. } => message_metadata(store, block),
             _ => Vec::new(),

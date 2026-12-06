@@ -237,8 +237,8 @@ pub(super) fn publication_start(snapshot: &RequestSnapshot) -> PublicationStream
 }
 
 #[test]
-fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
-    for audit in [false, true] {
+fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
+    for discard in [false, true] {
         let (store, snapshot, outcome) = snapshot_fixture();
         let bytes: usize = store
             .lock()
@@ -277,10 +277,10 @@ fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
         store.commit_publication_terminal(&start, &[frame]).unwrap();
         assert_eq!(take_snapshot_work(), (2, 2 * bytes));
         assert_eq!(take_configuration_decodes(), 1);
-        if audit {
-            store
-                .terminalize_publication_audit(&start, Utc::now())
-                .unwrap();
+        if discard {
+            store.discard_publication(&start).unwrap();
+            assert_eq!(take_snapshot_work(), (0, 0));
+            assert_eq!(take_configuration_decodes(), 0);
         } else {
             let message = MessageBlock::Assistant(AssistantMessageBlock {
                 id: start.message_id.clone(),
@@ -301,8 +301,8 @@ fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
                 .commit_canonical_publication(&start.stream_id, &message, committed)
                 .unwrap();
             assert_eq!(store.load_canonical().unwrap(), vec![message]);
+            assert_snapshot_and_configuration_work(bytes);
         }
-        assert_snapshot_and_configuration_work(bytes);
         assert_eq!(
             store.load_request_snapshot(&snapshot.request_id).unwrap(),
             snapshot

@@ -501,8 +501,6 @@ pub(crate) struct ClientInner {
     #[cfg(test)]
     publication_commit_hook: Mutex<Option<PublicationCommitHook>>,
     #[cfg(test)]
-    audit_commit_hook: Mutex<Option<AuditCommitHook>>,
-    #[cfg(test)]
     snapshot_read_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     #[cfg(test)]
     checkpoint_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -528,9 +526,6 @@ type ManualCompactionResponseGate = (
 #[cfg(test)]
 type ReadDomainHook =
     Box<dyn FnOnce() -> Result<(), crate::durable::ConversationStoreError> + Send>;
-
-#[cfg(test)]
-type AuditCommitHook = Box<dyn FnOnce(&ClientInner) + Send>;
 
 #[cfg(test)]
 type PublicationCommitHook = Box<dyn FnMut(&ClientInner, &[ConversationObservation], bool) + Send>;

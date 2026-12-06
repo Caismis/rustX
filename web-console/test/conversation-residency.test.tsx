@@ -40,7 +40,7 @@ it('streaming publications update the transcript but do not render AppFrame or c
   await server.attached('A');
   const emit = (event: RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event } });
   emit({ type: 'attempt_started', attempt_id: 'exact-attempt' });
-  emit({ type: 'assistant_message_started', attempt_id: 'exact-attempt', message_id: 'exact-message' });
+  emit({ type: 'assistant_message_started', attempt_id: 'exact-attempt', message_id: 'exact-message', request_id: 'request' });
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   const message = input(), seat = message.closest('[data-composer-seat]'), header = screen.getByLabelText('Session title').closest('header');

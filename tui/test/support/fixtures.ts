@@ -267,7 +267,7 @@ export function snapshot(
       })),
     };
   return {
-    publication_settlements: [], trace_updates: [], trace: { records: [] }, message_descriptors:[],
+    trace_updates: [], trace: { records: [] }, message_descriptors:[],
     goal: null,
     // Plugins are absent unless explicitly authored.
     effective_plugins: { goal: null, agent_status: null, todo: null },

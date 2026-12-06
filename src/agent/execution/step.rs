@@ -7,10 +7,10 @@ use super::recovery::SemanticGenerationRecovery;
 use super::recovery::{SemanticGenerationAnomaly, transient_retry_delay_ms};
 use super::request::{FrozenCarryover, FrozenLogicalInput};
 use super::stream::{ModelInvocation, StreamTerminal};
-use super::terminal::{Terminal, TerminalCarryoverDecision, TerminalCommitState};
+use super::terminal::{Terminal, TerminalCommitState};
 use super::{
-    AgentExecution, AgentExecutionResult, DurableFailureKind,
-    MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN, MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
+    AgentExecution, AgentExecutionResult, MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN,
+    MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
 };
 use crate::context::AcceptedContext;
 use crate::durable::observation::NativeObservationBatch;
@@ -77,10 +77,6 @@ pub(super) struct LogicalStep {
     /// A terminal cannot be recorded until publication evidence and the
     /// carryover source-selection decision are durably ready.
     pub(super) terminal_commit_state: TerminalCommitState,
-    /// The producer decision frozen after the current unresolved step's audit
-    /// settles. `Some(None)` is meaningful: the new unresolved step replaces
-    /// any older pending source with an explicit clear.
-    pub(super) terminal_carryover_decision: TerminalCarryoverDecision,
 }
 
 impl LogicalStep {
@@ -98,7 +94,6 @@ impl LogicalStep {
             last_started_request: None,
             model_step: LogicalModelStepState::NotStarted,
             terminal_commit_state: TerminalCommitState::Ready,
-            terminal_carryover_decision: TerminalCarryoverDecision::Undecided,
         }
     }
 }
@@ -342,64 +337,17 @@ impl<'a> AgentExecution<'a> {
 
     /// Executes one turn and settles its publication stream exactly once.
     ///
-    /// This is the one mutual-exclusion point of the three publication
-    /// settlements. A turn that reached canonical acceptance already cleared
-    /// its stream through the compound C transition; every other exit —
-    /// cancellation, model failure, structural assembly rejection, preflight
-    /// rejection, a durable failure — leaves the stream open here and it
-    /// terminalizes as an audit. Canonical acceptance and audit
-    /// terminalization can therefore never both happen for one stream.
+    /// Canonical acceptance settles the stream in the compound commit.
+    /// Other exits retire any stream still open.
     async fn run_turn(&mut self, attempt: Option<RuntimeEventEnvelope>) -> Option<Terminal> {
         let terminal = Box::pin(self.run_turn_body(attempt)).await;
         if !self.publication_settlement_failed
-            && let Err(error) = self.settle_publication_audit()
+            && let Err(error) = self.discard_publication()
         {
             self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
             return Some(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
-        }
-        if terminal.is_some()
-            && matches!(
-                self.logical_step.model_step,
-                LogicalModelStepState::Unresolved
-            )
-        {
-            let Some(last_started_request) = self.logical_step.last_started_request.as_ref() else {
-                self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-                let message =
-                    "an unresolved logical model step has no durable last-started request";
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(message.to_owned());
-                return Some(Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: message.to_owned(),
-                        },
-                    },
-                });
-            };
-            match crate::publication::select_unresolved_output_source(last_started_request, |id| {
-                self.store.load_publication_audit(id)
-            }) {
-                Ok(source) => {
-                    self.logical_step.terminal_carryover_decision =
-                        TerminalCarryoverDecision::Replace(source);
-                }
-                Err(error) => {
-                    self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-                    let message = format!(
-                        "unresolved-output carryover source selection failed before attempt terminal: {error}"
-                    );
-                    self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                    self.durable_failure = Some(message.clone());
-                    return Some(Terminal::Failed {
-                        failure: AttemptFailure::Runtime {
-                            error: RuntimeError::DurableStore { message },
-                        },
-                    });
-                }
-            }
         }
         terminal
     }

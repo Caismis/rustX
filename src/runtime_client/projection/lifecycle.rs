@@ -39,7 +39,6 @@ pub(super) fn initial_client_snapshot(
         durability_failure: None,
         messages: initial_messages,
         message_descriptors: Vec::new(),
-        publication_settlements: Vec::new(),
         transcript: crate::observation::transcript::RuntimeClientTranscriptPage::default(),
         trace: crate::observation::trace::TracePage::default(),
         trace_updates: Vec::new(),

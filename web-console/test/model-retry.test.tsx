@@ -116,7 +116,7 @@ it('exact native publication ownership activates an earlier incomplete retry wit
   const ui=render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
   expect(ui.container.querySelector('[data-active]')).toBeNull();
   const publish=async(message_id:string)=>act(async()=>{
-   server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'assistant_message_started',attempt_id:'attempt-a',message_id}}});
+   server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'assistant_message_started',attempt_id:'attempt-a',message_id, request_id: 'request'}}});
   });
   await publish('another-request');expect(ui.container.querySelector('[data-active]')).toBeNull();
   const retryMessage = request.request?.assistant_message_id;
@@ -140,7 +140,7 @@ it('places each native retry chain before its first retained publication without
   expect(modelRetryPlacements([recovery, timeout, restarted], new Set(['message-1', 'message-3']))[0].beforeMessageId).toBe('message-3');
 });
 
-it.each(['message', 'audit'] as const)('retains independent collapsed retry records at their own %s after completion, process expansion and reattachment', async publication => {
+it('retains independent collapsed retry records at their own message after completion, process expansion and reattachment', async () => {
   const server = new Server(), state = snapshot();
   const first = retry(), second = retry();
   first.state = second.state = 'completed'; second.id = 'step-two-retry'; second.location.step_id = '2'; second.request!.assistant_message_id = 'step-two-reply';
@@ -154,17 +154,13 @@ it.each(['message', 'audit'] as const)('retains independent collapsed retry reco
     { cursor: '3', item: { type: 'message', message: { role: 'assistant', id: 'step-two-reply', content: [{ type: 'reasoning', text: 'Second recovered reasoning' }] } }, turn_process: process },
     { cursor: '4', item: { type: 'message', message: { role: 'assistant', id: 'final-reply', content: [{ type: 'text', text: 'Final reply' }] } }, turn_process: process },
   ] };
-  if (publication === 'audit') state.transcript.entries![1].item = { type: 'publication_audit', audit: {
-    stream_id: 'retry-stream', attempt_id: 'attempt-a', turn_id: '1', request_id: 'request-1', message_id: 'message-1',
-    kind: 'incomplete', content: [{ kind: 'text', block_index: 0, text: 'First recovered reply' }], settled_at: '2026-10-10T00:00:00Z',
-  } };
   server.snapshots.set('A', state); await server.attached('A');
   try {
     const ui = render(<ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/>);
     const notices = () => [...ui.container.querySelectorAll<HTMLDetailsElement>('[data-model-retry]')];
     expect(notices()).toHaveLength(2);
     const anchors = notices().map(row => row.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key'));
-    expect(anchors).toEqual([publication === 'audit' ? 'publication:2' : 'message:message-1', 'message:step-two-reply']);
+    expect(anchors).toEqual(['message:message-1', 'message:step-two-reply']);
     for (const row of notices()) { expect(row.open).toBe(false); expect(row.closest('[hidden]')).toBeNull(); expect(row.hasAttribute('data-active')).toBe(false); }
     const firstReply = ui.getByText('First recovered reply');
     expect(notices()[0].compareDocumentPosition(firstReply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

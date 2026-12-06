@@ -13,8 +13,7 @@ pub(crate) mod document;
 pub mod snapshot;
 
 use self::contribution::{
-    consume_pending_carryover_tx, read_contribution_head, read_logical_step_progress_tx,
-    validate_contribution_start, validate_pending_carryover_source_tx,
+    read_contribution_head, read_logical_step_progress_tx, validate_contribution_start,
     verify_contribution_start_tx, verify_frozen_contributions_tx,
 };
 use self::snapshot::{
@@ -50,9 +49,7 @@ use rustx_types::events::types::{
 };
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{
-    AttemptId, ConversationId, EventId, MessageId, PublicationStreamId, RequestId,
-};
+use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId, MessageId, RequestId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -173,86 +170,6 @@ impl RequestStore for SqliteConversationStore {
             .fetch_add(1, Ordering::SeqCst);
         let connection = self.lock()?;
         read_contribution_head(&connection, producer, key)
-    }
-    fn load_pending_unresolved_output_stream_id(
-        &self,
-    ) -> Result<Option<PublicationStreamId>, ConversationStoreError> {
-        let connection = self.lock()?;
-        let value: Option<String> = connection
-            .query_row_cached(
-                "SELECT pending_unresolved_output_stream_id FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("pending carryover lookup: {error}"))
-            })?;
-        Ok(value.map(PublicationStreamId::new))
-    }
-    fn commit_attempt_terminal_with_carryover(
-        &self,
-        event: RuntimeEventEnvelope,
-        pending_source: Option<PublicationStreamId>,
-    ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
-        if !is_terminal(&event.event)
-            || !matches!(
-                event.event,
-                RuntimeEvent::AttemptCompleted { .. }
-                    | RuntimeEvent::AttemptCancelled { .. }
-                    | RuntimeEvent::AttemptTimedOut { .. }
-                    | RuntimeEvent::AttemptLimitExceeded { .. }
-                    | RuntimeEvent::AttemptFailed { .. }
-            )
-        {
-            return Err(ConversationStoreError::InvalidReference(
-                "carryover terminal transition accepts only attempt terminal events".to_owned(),
-            ));
-        }
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("attempt terminal transaction: {error}"),
-                )
-            })?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        {
-            self.terminal_event_attempts.fetch_add(1, Ordering::SeqCst);
-            if Self::consume(&self.fail_terminal_event_remaining) {
-                return Err(storage("fault injected: terminal event commit"));
-            }
-            if Self::consume(&self.fail_event_remaining) {
-                return Err(storage("fault injected: event commit"));
-            }
-        }
-        validate_pending_carryover_source_tx(&transaction, &event, pending_source.as_ref())?;
-        process_death::reach_event("before:attempt_terminal", &event.event);
-        let persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        let source = pending_source.as_ref().map(PublicationStreamId::as_str);
-        transaction
-            .execute(
-                "UPDATE rustx_store SET pending_unresolved_output_stream_id=?1 WHERE id=1",
-                [source],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("install pending carryover source: {error}"),
-                )
-            })?;
-        process_death::reach("before:commit_attempt_terminal");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("attempt terminal commit: {error}"))
-        })?;
-        process_death::reach("after:commit_attempt_terminal");
-        Ok(persisted.event)
     }
     fn current_logical_step_progress(&self) -> Result<u64, ConversationStoreError> {
         let connection = self.lock()?;
@@ -857,7 +774,6 @@ impl SqliteConversationStore {
         } else {
             Vec::new()
         };
-        consume_pending_carryover_tx(transaction, snapshot)?;
         let result = request_start_observation_tx(
             transaction,
             &self.conversation_id,

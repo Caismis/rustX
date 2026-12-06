@@ -129,11 +129,12 @@ fn warmed_turn_write_work_is_fixed() {
     // also keeps the cost independent of previously adopted inputs.
     // Tool transitions use canonical ownership and skip the proposal table's
     // per-frame and per-transition statements.
+    // Removing the audit transcript path simplifies the remaining transcript reads.
     let expected = [
         TurnWork {
             calls: 464,
             prepares: 24,
-            steps: 14_909,
+            steps: 14_864,
             commits: 7,
             wal_frames: 224,
             event_index_entries: 58,
@@ -141,7 +142,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 1068,
             prepares: 50,
-            steps: 32_329,
+            steps: 32_240,
             commits: 13,
             wal_frames: 507,
             event_index_entries: 112,

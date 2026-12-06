@@ -18,7 +18,7 @@ it('native message id keeps both row and Assistant element through canonical cor
   const ui = render(<ConversationLive client={s.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/>);
   await act(async () => {
     emit(s, { type: 'attempt_started', attempt_id: 'a' });
-    emit(s, { type: 'assistant_message_started', attempt_id: 'a', message_id: 'm' });
+    emit(s, { type: 'assistant_message_started', attempt_id: 'a', message_id: 'm', request_id: 'request' });
   });
   await act(async () => { emit(s, contentAdvance({attempt_id:'a',message_id:'m',block_index:0,kind:'reasoning',delta:'reasoning stays expanded'}, 0, 1)); });
   const reasoning = ui.container.querySelector('[data-variant="think"]')!;

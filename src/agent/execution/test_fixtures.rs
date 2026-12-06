@@ -339,7 +339,6 @@ pub(super) struct RecordingObserver {
     pub(super) frames: Mutex<Vec<PublicationFrame>>,
     /// The audits of every stream that settled without canonical
     /// acceptance.
-    pub(super) audits: Mutex<Vec<crate::publication::PublicationAudit>>,
     /// The live (not yet durable) foreground tool progress reports, in
     /// observation order (Issue #178).
     pub(super) tool_progress: Mutex<Vec<(ToolCallId, crate::tools::types::ToolProgress)>>,
@@ -453,18 +452,6 @@ impl AgentExecutionObserver for RecordingObserver {
             .lock()
             .expect("observer frame lock")
             .push(frame.clone());
-    }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        audit: &crate::publication::PublicationAudit,
-        _receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        self.audits
-            .lock()
-            .expect("observer audit lock")
-            .push(audit.clone());
     }
 
     fn observe_tool_progress(

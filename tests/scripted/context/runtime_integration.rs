@@ -1745,19 +1745,11 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
         opened[0].message_id, opened[1].message_id,
         "the retry freezes its own provisional Assistant identity"
     );
-    assert_eq!(publication.audits().len(), 1);
-    assert_eq!(
-        publication.audits()[0].kind,
-        rustx::publication::PublicationAuditKind::Incomplete
-    );
     assert_eq!(
         publication.trace(),
         vec![
             common::PublicationObservation::Opened(opened[0].stream_id.clone()),
-            common::PublicationObservation::Settled(
-                opened[0].stream_id.clone(),
-                rustx::publication::PublicationAuditKind::Incomplete,
-            ),
+            common::PublicationObservation::Discarded(opened[0].stream_id.clone()),
             common::PublicationObservation::Opened(opened[1].stream_id.clone()),
         ],
         "the abandoned stream settles before the retry stream opens"

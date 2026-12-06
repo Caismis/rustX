@@ -319,7 +319,7 @@ use crate::model::session::{
     AttemptModelSnapshot, SessionModelConfig, SessionModelState, SessionModelView,
 };
 use crate::model::{ModelRequest, RequestIdentity, invocation::ModelInvocationError};
-use crate::publication::{PublicationAudit, PublicationFrame, PublicationStreamStart};
+use crate::publication::{PublicationFrame, PublicationStreamStart};
 use crate::runtime::configuration_commit::{
     AdmittedConfiguration, ConfigurationCut, PreparedConfiguration, StagedConfiguration,
 };

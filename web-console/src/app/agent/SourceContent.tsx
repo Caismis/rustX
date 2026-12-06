@@ -7,20 +7,6 @@ import type { AppServerClient } from '../../client/app-server';
 export { readContentText } from '../../client/content-text';
 import { readContentText } from '../../client/content-text';
 
-/** An immutable audit seals exactly the released bytes of its named stream. */
-function sealedPublication(previous: readonly ContentRef[], next: readonly ContentRef[]): boolean {
-  return previous.length === next.length && previous.length > 0 && previous.every((before,index) => {
-    const after = next[index]!, from = before.source, to = after.source;
-    return from.type === 'live_publication_prefix' && to.type === 'durable_transcript_audit'
-      && before.conversation_id === after.conversation_id && before.representation === after.representation
-      && before.readable_end === after.readable_end
-      && from.component === 'payload' && to.component === 'payload' && from.block_index === to.block_index
-      && from.stream_id === to.stream_id && from.message_id === to.message_id
-      && from.attempt_id === to.attempt_id && from.turn_id === to.turn_id
-      && from.publication_request_id === to.publication_request_id;
-  });
-}
-
 /** Only a monotonic frontier of the same released live text can retain bytes. */
 function advancingPublication(previous: readonly ContentRef[], next: readonly ContentRef[]): boolean {
   return previous.length === next.length && previous.length > 0 && previous.every((before, index) => {
@@ -48,20 +34,19 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
   const [state, setState] = useState<{ identity: string; scope: string; client: typeof client; read: typeof read; presentationOwner?: symbol; references: ContentRef[]; text: string[] }>();
   const [failure, setFailure] = useState<{ identity: string; client: typeof client; read: typeof read; presentationOwner?: symbol; message: string }>();
   const sameOwner = state?.scope === scope && state.client === client && state.read === read && state.presentationOwner === presentationOwner;
-  const sealed = sameOwner && sealedPublication(state.references, references);
   const active = owned();
-  const loaded = active && sameOwner && (state.identity === identity || sealed || advancingPublication(state.references, references)) ? state : undefined;
+  const loaded = active && sameOwner && (state.identity === identity || advancingPublication(state.references, references)) ? state : undefined;
   const error = active && failure?.identity === identity && failure.client === client && failure.read === read && failure.presentationOwner === presentationOwner ? failure.message : undefined;
   const released = useRef<{ owner: symbol; references: ContentRef[]; text: string[] }>(undefined);
   const displayReferences = selected.length ? references : bindings.map(binding => binding.content_ref);
   const previous = released.current;
   const exact = previous && previous.references.length === displayReferences.length && previous.references.every((ref, index) => contentRefKey(ref) === contentRefKey(displayReferences[index]));
-  if (!presentationOwner || previous && (previous.owner !== presentationOwner || !exact && !sealedPublication(previous.references, displayReferences) && !advancingPublication(previous.references, displayReferences))) released.current = undefined;
+  if (!presentationOwner || previous && (previous.owner !== presentationOwner || !exact && !advancingPublication(previous.references, displayReferences))) released.current = undefined;
   if (loaded && presentationOwner) released.current = { owner: presentationOwner, references: loaded.references, text: loaded.text };
   if (!selected.length && presentationOwner && inlineText !== undefined && displayReferences.length === 1 && displayReferences[0].representation === 'utf8_text' && new TextEncoder().encode(inlineText).length === displayReferences[0].readable_end) released.current = { owner: presentationOwner, references: displayReferences, text: [inlineText] };
   useEffect(() => {
     if (!active || !selected.length) { setState(undefined); setFailure(undefined); return; }
-    if (!read && (!client || !target) || sealed) return;
+    if (!read && (!client || !target)) return;
     setFailure(undefined);
     let mounted = true;
     const current = () => mounted && latest.current.identity === identity && latest.current.client === client && latest.current.read === read && latest.current.presentationOwner === presentationOwner && latestOwned.current();

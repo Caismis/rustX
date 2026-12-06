@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SourceContent } from '../src/app/agent/SourceContent';
 import { Server } from './fixture';
@@ -136,29 +136,6 @@ it('rejects a source substitution without publishing its bytes',async()=>{
  await ui.findByRole('alert');expect(ui.queryByText('bad')).toBeNull();
 });
 
-it('a native immutable audit keeps the exact already loaded publication without rereading expired live bytes', async () => {
- const live = reference('partial', 3);
- if(live.source.type!=='live_publication_prefix')throw Error('live source');
- const frozen:ContentRef = {...live,source:{...live.source,type:'durable_transcript_audit'}};
- const read=vi.fn(async(ref:ContentRef)=>chunk(ref,new TextEncoder().encode('old')));
- const ui=render(<SourceContent bindings={[binding(live)]} owned={()=>true} read={read}/>);
- const body=await ui.findByText('old');
- ui.rerender(<SourceContent bindings={[binding(frozen)]} owned={()=>true} read={read}/>);
- expect(ui.getByText('old')).toBe(body);expect(read).toHaveBeenCalledTimes(1);
-});
-
-it.each(['stream','request','length','conversation'] as const)('an audit with different %s cannot reuse loaded live bytes', async change => {
- const live=reference('partial',3);
- if(live.source.type!=='live_publication_prefix')throw Error('live source');
- const frozen:ContentRef={...live,conversation_id:change==='conversation'?'another':live.conversation_id,readable_end:change==='length'?4:3,
-   source:{...live.source,type:'durable_transcript_audit',stream_id:change==='stream'?'another':live.source.stream_id,publication_request_id:change==='request'?'another':live.source.publication_request_id}};
- const text=change==='length'?'news':'new';
- const read=vi.fn(async(ref:ContentRef)=>chunk(ref,new TextEncoder().encode(ref.source.type==='live_publication_prefix'?'old':text)));
- const ui=render(<SourceContent bindings={[binding(live)]} owned={()=>true} read={read}/>);await ui.findByText('old');
- ui.rerender(<SourceContent bindings={[binding(frozen)]} owned={()=>true} read={read}/>);
- await ui.findByText(text);expect(read).toHaveBeenCalledTimes(2);expect(ui.queryByText('old')).toBeNull();
-});
-
 it('a finite browser body reads the missing native bytes even when the native header was inline', async () => {
  const server=new Server();await server.attached('A');
  try {
@@ -176,51 +153,6 @@ it('a stale local binding path cannot override an explicit native message identi
   const ui=render(<JournalSourceProvider source={{client:server.client,target:server.target('A'),cut:()=>undefined,owned:()=>true}} content={[data]} messages={[message]}><Message message={message}/></JournalSourceProvider>);
   expect(ui.getByText('Current body')).toBeTruthy();
   expect(server.requests.some(row=>row.request.method==='conversation/contentRead')).toBe(false);
- }finally{cleanup();server.client.disconnect();}
-});
-
-it('partial-response copy reads only the exact immutable audit stream and omits reasoning', async () => {
- const {Server}=await import('./fixture'),{JournalSourceProvider}=await import('../src/app/agent/ObservationSource'),{CopyMessage}=await import('../src/app/agent/TurnTail');
- const copied=vi.spyOn(await import('../src/presentation/primitives/clipboard'),'writeClipboard').mockResolvedValue(true);
- const server=new Server();await server.attached('A');
- try {
-  const text='Complete frozen body',bytes=new TextEncoder().encode(text),live=reference('partial',bytes.length);
-  if(live.source.type!=='live_publication_prefix')throw Error('live source');
-  const ref:ContentRef={...live,source:{...live.source,type:'durable_transcript_audit'}};
-  const wrong:ContentRef={...ref,source:{...live.source,type:'durable_transcript_audit',stream_id:'another-stream'}};
-  server.handlers.set('conversation/contentRead',request=>{if(request.method!=='conversation/contentRead')throw Error('method');expect(request.params.content_ref).toEqual(ref);return {type:'content_chunk',chunk:chunk(ref,bytes)};});
-  const publication={stream_id:'stream-A',attempt_id:'attempt-A',turn_id:'turn-A',request_id:'request-A',message_id:'partial',kind:'incomplete' as const,settled_at:'2026-10-20T00:00:00Z',content:[{kind:'text' as const,block_index:0,text:''},{kind:'reasoning' as const,block_index:1,text:'Private reasoning'}]};
-  const ui=render(<JournalSourceProvider source={{client:server.client,target:server.target('A'),cut:()=>undefined,owned:()=>true}} content={[binding(wrong),binding(ref)]}><CopyMessage text="" publication={publication}/></JournalSourceProvider>);
-  fireEvent.click(ui.getByRole('button',{name:'Copy'}));await waitFor(()=>expect(copied).toHaveBeenCalledWith(text));
- }finally{cleanup();server.client.disconnect();}
-});
-
-it.each(['live','child','history'] as const)('%s messages fill their existing body automatically and never render metadata readers',async kind=>{
- const {Server,readCut}=await import('./fixture');
- const {JournalSourceProvider}=await import('../src/app/agent/ObservationSource');
- const {Message}=await import('../src/app/agent/Message');
- const {CopyMessage}=await import('../src/app/agent/TurnTail');
- const clipboard=await import('../src/presentation/primitives/clipboard');
- const copied=vi.spyOn(clipboard,'writeClipboard').mockResolvedValue(true);
- const server=new Server();if(kind==='history')await server.connect();else await server.attached('A');
- try {
-  const text='正文自动补全：你好🙂',bytes=new TextEncoder().encode(text),id='original-message',base=reference(id,bytes.length);
-  const ref:ContentRef=kind==='history'?{...base,source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:17},block_index:0}}:base;
-  const data=binding(ref);if(kind==='history')data.path=['transcript','entries','0','item','message','content','0','text'];
-  const message={id,role:'assistant' as const,content:[{type:'text' as const,text:'正文预览'}]},cut={read:readCut(),ledger_through:'17',transcript_total:'1',surface_revision:'0',inherited_through:'0'};
-  const metadata={...data,content_ref:{...ref,representation:'canonical_json_v1' as const,readable_end:16384,source:{...ref.source,component:'block_metadata' as const}}};
-  server.handlers.set(kind==='history'?'session/historyContentRead':'conversation/contentRead',request=>{
-   if(request.method!=='session/historyContentRead'&&request.method!=='conversation/contentRead')throw Error('method');
-   expect(request.params.content_ref).toEqual(ref);expect(request.params.max_bytes).toBe(65536);
-   if(request.method==='session/historyContentRead')expect(request.params.cut).toEqual(cut);else expect(request.params.agent_id).toBe(kind==='child'?'child':null);
-   return {type:'content_chunk',chunk:chunk(ref,bytes.slice(request.params.offset,request.params.offset===0?2:bytes.length),request.params.offset)};
-  });
-  const source=kind==='history'?{client:server.client,sessionId:'A',nodeId:'original-node',historyCut:cut,cut:()=>undefined,owned:()=>true}:{client:server.client,target:server.target('A'),agentId:kind==='child'?'child':undefined,cut:()=>undefined,owned:()=>true};
-  const ui=render(<JournalSourceProvider source={source} content={[data,metadata]} messages={[message]} transcript={{entries:[{cursor:'1',item:{type:'message',message}}]}}><Message message={message}/><CopyMessage text="正文预览" messageId={message.id}/></JournalSourceProvider>);
-  await ui.findByText(text);expect(ui.queryByText('正文预览')).toBeNull();expect(ui.queryByText(/16384|Read content|内容延迟加载|Content deferred/)).toBeNull();expect(ui.queryByRole('button',{name:/Read content|Read original/})).toBeNull();
-  const reads=server.requests.filter(row=>row.request.method=== (kind==='history'?'session/historyContentRead':'conversation/contentRead'));expect(reads).toHaveLength(2);
-  fireEvent.click(ui.getByRole('button',{name:'Copy'}));await waitFor(()=>expect(copied).toHaveBeenCalledWith(text));
-  if(kind==='history')expect(server.requests.some(row=>row.request.method==='thread/resume')).toBe(false);
  }finally{cleanup();server.client.disconnect();}
 });
 

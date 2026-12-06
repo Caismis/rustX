@@ -694,14 +694,6 @@ impl AgentExecutionObserver for Recorder {
         _receipt: &rustx::publication::PublicationFrameReceipt,
     ) {
     }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        _audit: &rustx::publication::PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
-    ) {
-    }
 }
 
 fn inbound(id: &str, text: &str) -> UserMessageBlock {

@@ -5,7 +5,6 @@ use super::tool::{
     inline_message_id, inline_tool_id,
 };
 use chrono::{DateTime, Utc};
-use rustx_publication::PublicationAudit;
 use rustx_types::events::interaction::{InteractionSettlement, InteractionSubject};
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
@@ -168,11 +167,6 @@ pub enum RuntimeClientTranscriptItem {
         /// The canonical or durably accepted message.
         message: MessageBlock,
     },
-    /// A noncanonical Assistant publication audit.
-    PublicationAudit {
-        /// The bounded immutable publication audit.
-        audit: PublicationAudit,
-    },
     /// A historical interaction request audit. It is never a live waiter.
     InteractionRequested {
         /// Durable Event Journal event identity.
@@ -310,13 +304,7 @@ pub fn transcript_header_view(
                             descriptor
                         })
                         .as_ref()
-                        .and_then(super::bounded::structural_value)
-                        .or_else(|| {
-                            header
-                                .publication_settlement
-                                .as_ref()
-                                .and_then(super::bounded::structural_value)
-                        }),
+                        .and_then(super::bounded::structural_value),
                     content: header.content,
                     deferred: true,
                 });
@@ -348,9 +336,6 @@ fn transcript_entry_view(
 
         crate::TranscriptItem::Message { message } => {
             RuntimeClientTranscriptItem::Message { message }
-        }
-        crate::TranscriptItem::PublicationAudit { audit } => {
-            RuntimeClientTranscriptItem::PublicationAudit { audit }
         }
         crate::TranscriptItem::InteractionRequested { event } => {
             let audit = interaction_requested_view(event)?;
@@ -560,43 +545,6 @@ fn validate_interaction_audit_scope(
         return Ok(());
     }
     Err("interaction audit has an inconsistent native execution scope".into())
-}
-
-/// Positive native audit settlement when its retained content is deferred.
-/// This is Publication Plane authority, not canonical C or execution settlement.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeClientPublicationSettlement {
-    pub stream_id: Option<rustx_types::runtime::identity::PublicationStreamId>,
-    pub message_id: Option<MessageId>,
-    pub attempt_id: Option<AttemptId>,
-    pub turn_id: Option<TurnId>,
-    pub request_id: Option<rustx_types::runtime::identity::RequestId>,
-    pub kind: rustx_publication::PublicationAuditKind,
-    pub settled_at: chrono::DateTime<chrono::Utc>,
-    pub block_count: u64,
-}
-/// Exact source placement and native cut of one positive publication settlement.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeClientPublicationSettlementRecord {
-    pub settlement: RuntimeClientPublicationSettlement,
-    pub transcript_cursor: RuntimeClientTranscriptCursor,
-    pub read_cut: crate::observation::ObservationReadCut,
-}
-impl From<crate::PublicationAuditSummary> for RuntimeClientPublicationSettlement {
-    fn from(summary: crate::PublicationAuditSummary) -> Self {
-        Self {
-            stream_id: summary.stream_id,
-            message_id: summary.message_id,
-            attempt_id: summary.attempt_id,
-            turn_id: summary.turn_id,
-            request_id: summary.request_id,
-            kind: summary.kind,
-            settled_at: summary.settled_at,
-            block_count: summary.block_count,
-        }
-    }
 }
 
 pub mod prepared;

@@ -1,36 +1,12 @@
 //! Store contract for the durable publication plane (Issue #108).
 
 use crate::{CommittedModelTurn, ModelTurnSettlement};
-use chrono::{DateTime, Utc};
-use rustx_publication::{
-    PublicationAudit, PublicationFrame, PublicationStreamRecord, PublicationStreamStart,
-};
+use rustx_publication::{PublicationFrame, PublicationStreamRecord, PublicationStreamStart};
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::PublicationStreamId;
 
-use crate::{ConversationStoreError, TranscriptCommitReceipt, TranscriptCursor};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct PublicationAuditReceipt {
-    pub summary: PublicationAuditSummary,
-    pub transcript_cursor: TranscriptCursor,
-    pub header: crate::observation::TranscriptHeader,
-    pub read_cut: crate::observation::ObservationReadCut,
-}
-
-/// Exact positive settlement and source identities, independent of body size.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PublicationAuditSummary {
-    pub stream_id: Option<rustx_types::runtime::identity::PublicationStreamId>,
-    pub attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
-    pub turn_id: Option<rustx_types::runtime::identity::TurnId>,
-    pub request_id: Option<rustx_types::runtime::identity::RequestId>,
-    pub message_id: Option<rustx_types::runtime::identity::MessageId>,
-    pub kind: rustx_publication::PublicationAuditKind,
-    pub settled_at: chrono::DateTime<chrono::Utc>,
-    pub block_count: u64,
-}
+use crate::{ConversationStoreError, TranscriptCommitReceipt};
 
 /// The durable publication plane of the conversation Store (Issue #108).
 ///
@@ -141,30 +117,14 @@ pub trait PublicationStore: Send + Sync + 'static {
         message: &MessageBlock,
         event: RuntimeEventEnvelope,
     ) -> Result<(RuntimeEventEnvelope, TranscriptCommitReceipt), ConversationStoreError>;
-    /// Terminalizes one unsettled publication stream as an audit.
-    ///
-    /// The audit kind is derived from durable evidence alone — U present
-    /// means [`Unaccepted`](rustx_publication::PublicationAuditKind::Unaccepted),
-    /// U absent means [`Incomplete`](rustx_publication::PublicationAuditKind::Incomplete)
-    /// — so a caller can never mislabel a settlement. The transition
-    /// consolidates the transient frames into one bounded immutable audit,
-    /// removes the staging rows, and permanently forbids canonical
-    /// acceptance of that stream.
-    fn terminalize_publication_audit(
+    /// Closes a live generation and removes its append revisions.
+    fn discard_publication(
         &self,
         start: &PublicationStreamStart,
-        timestamp: DateTime<Utc>,
-    ) -> Result<(PublicationAudit, PublicationAuditReceipt), ConversationStoreError>;
-    /// Loads every publication stream that has not settled, for recovery
-    /// classification. The records carry frozen identities and the durable
-    /// P/U evidence only; nothing here consults a provider or a workspace.
+    ) -> Result<(), ConversationStoreError>;
+
+    /// Loads stream generations still open after the last committed transition.
     fn load_unsettled_publication_streams(
         &self,
     ) -> Result<Vec<PublicationStreamRecord>, ConversationStoreError>;
-    /// Loads one bounded immutable publication audit, when the stream settled
-    /// as an audit.
-    fn load_publication_audit(
-        &self,
-        stream_id: &PublicationStreamId,
-    ) -> Result<Option<PublicationAudit>, ConversationStoreError>;
 }

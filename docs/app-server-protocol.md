@@ -72,7 +72,8 @@ reads, configuration auto-application, Workflow, MCP, file-delivery, Scheduler a
 Auxiliary capabilities retain their native owners and current documented APIs.
 
 The combined release also carries independent Trace repair with bounded
-refresh progress and retained read-cut ownership.
+refresh progress and retained read-cut ownership. Publication audits have
+been removed from the transcript and checkpoint.
 
 ## Agent Plugin management (v87)
 

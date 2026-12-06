@@ -48,8 +48,6 @@ it('T09/T12 each closed source and its read evidence remain distinct', () => {
   const canonical = reference(1, 4);
   const publication = {component:'payload' as const,stream_id:'s',message_id:'m',attempt_id:'a',turn_id:'t',publication_request_id:'r',block_index:0};
   const live: ContentRef = {...canonical,source:{type:'live_publication_prefix',...publication}};
-  const audit: ContentRef = {...live,source:{type:'durable_transcript_audit',...publication}};
-  expect(contentSourceKey(live)).not.toBe(contentSourceKey(audit));
   expect(contentSourceKey(canonical)).not.toBe(contentSourceKey(live));
   const reordered: ContentRef = {...live,source:{block_index:0,publication_request_id:'r',turn_id:'t',attempt_id:'a',message_id:'m',stream_id:'s',component:'payload',type:'live_publication_prefix'}};
   expect(sameContentRef(live,reordered)).toBe(true);

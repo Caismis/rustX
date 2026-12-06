@@ -73,15 +73,6 @@ impl ClientInner {
         if domain == "trace.records" {
             return super::super::trace::checkpoint_page(self.store.as_ref(), cut, offset, limit);
         }
-        if super::super::audit_observation::selection(domain).is_some() {
-            return super::super::audit_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            );
-        }
         if domain == "pending_interactions" {
             return self.pending_page(cut, offset, limit);
         }

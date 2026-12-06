@@ -339,10 +339,6 @@ export type RuntimeClientTranscriptEntry = NonNullable<
   RuntimeClientTranscriptPage["entries"]
 >[number];
 export type RuntimeClientTranscriptItem = RuntimeClientTranscriptEntry["item"];
-export type PublicationAudit = Extract<
-  RuntimeClientTranscriptItem,
-  { type: "publication_audit" }
->["audit"];
 export type InteractionSettlement = Extract<
   RuntimeClientTranscriptItem,
   { type: "interaction_settled" }

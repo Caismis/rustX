@@ -35,7 +35,7 @@ use std::sync::atomic::AtomicUsize;
 use sha2::{Digest, Sha256};
 
 use rustx_conversation::SurfaceRevision;
-use rustx_publication::{PublicationAudit, PublicationFrame, PublicationPayload};
+use rustx_publication::{PublicationFrame, PublicationPayload};
 use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId, PublicationStreamId};
 
@@ -152,13 +152,6 @@ pub enum RequestStartFaultOperation {
     AfterContributionEventInsert,
 }
 
-pub struct HiddenContextAuditFixture {
-    pub store: Arc<SqliteConversationStore>,
-    pub before: crate::observation::ObservationReadCut,
-    pub context: crate::TranscriptCommitReceipt,
-    pub audit: crate::PublicationAuditReceipt,
-}
-
 /// Shared Journal observation binding retained by native scoped writers.
 type JournalObserverBinding = Option<(Arc<dyn super::presentation::JournalObserver>, u64)>;
 
@@ -216,8 +209,6 @@ pub struct SqliteConversationStore {
     pub fail_publication_frames_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_publication_terminal_remaining: Arc<AtomicUsize>,
-    #[cfg(any(test, feature = "test-hooks"))]
-    pub fail_publication_audit_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_workflow_snapshot_remaining: Arc<AtomicUsize>,
 }
@@ -740,8 +731,6 @@ impl SqliteConversationStore {
             #[cfg(any(test, feature = "test-hooks"))]
             fail_publication_terminal_remaining: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-hooks"))]
-            fail_publication_audit_remaining: Arc::new(AtomicUsize::new(0)),
-            #[cfg(any(test, feature = "test-hooks"))]
             fail_workflow_snapshot_remaining: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -887,13 +876,6 @@ impl SqliteConversationStore {
         self.fail_publication_terminal_remaining
             .store(count, Ordering::SeqCst);
     }
-    /// Fails the next `count` publication audit terminalizations.
-    #[cfg(target_os = "linux")]
-    #[cfg(any(test, feature = "test-hooks"))]
-    pub fn arm_fail_publication_audit_times(&self, count: usize) {
-        self.fail_publication_audit_remaining
-            .store(count, Ordering::SeqCst);
-    }
     /// Fails the next `count` atomic Workflow snapshot start commits.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn arm_fail_workflow_snapshot_times(&self, count: usize) {
@@ -908,11 +890,6 @@ impl SqliteConversationStore {
     pub fn arm_fail_accept_times(&self, count: usize) {
         self.fail_accept_remaining
             .fetch_add(count, Ordering::SeqCst);
-    }
-    #[cfg(any(test, feature = "test-hooks"))]
-    #[must_use]
-    pub fn hidden_context_audit_fixture() -> HiddenContextAuditFixture {
-        test_support::hidden_context_audit_fixture()
     }
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn arm_fail_next_adopt_commit(&self) {

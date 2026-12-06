@@ -2632,47 +2632,6 @@
             },
             "type": {
               "type": "string",
-              "const": "durable_transcript_audit"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "component",
-            "stream_id",
-            "message_id",
-            "attempt_id",
-            "turn_id",
-            "publication_request_id",
-            "block_index"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "component": {
-              "$ref": "#/$defs/PublicationContentComponent"
-            },
-            "stream_id": {
-              "$ref": "#/$defs/PublicationStreamId"
-            },
-            "message_id": {
-              "$ref": "#/$defs/MessageId"
-            },
-            "attempt_id": {
-              "$ref": "#/$defs/AttemptId"
-            },
-            "turn_id": {
-              "$ref": "#/$defs/TurnId"
-            },
-            "publication_request_id": {
-              "$ref": "#/$defs/RequestId"
-            },
-            "block_index": {
-              "$ref": "#/$defs/ContentBlockIndex"
-            },
-            "type": {
-              "type": "string",
               "const": "live_publication_prefix"
             }
           },
@@ -17253,25 +17212,6 @@
           ]
         },
         {
-          "description": "A noncanonical Assistant publication audit.",
-          "type": "object",
-          "properties": {
-            "audit": {
-              "description": "The bounded immutable publication audit.",
-              "$ref": "#/$defs/PublicationAudit"
-            },
-            "type": {
-              "type": "string",
-              "const": "publication_audit"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "audit"
-          ]
-        },
-        {
           "description": "A historical interaction request audit. It is never a live waiter.",
           "type": "object",
           "properties": {
@@ -18031,195 +17971,6 @@
         "result"
       ]
     },
-    "PublicationAudit": {
-      "description": "One bounded immutable audit of a settled non-canonical publication.",
-      "type": "object",
-      "properties": {
-        "stream_id": {
-          "description": "The settled publication stream.",
-          "$ref": "#/$defs/PublicationStreamId"
-        },
-        "attempt_id": {
-          "description": "The attempt that owned the stream.",
-          "$ref": "#/$defs/AttemptId"
-        },
-        "turn_id": {
-          "description": "The turn that owned the stream.",
-          "$ref": "#/$defs/TurnId"
-        },
-        "request_id": {
-          "description": "The provider request the stream published.",
-          "$ref": "#/$defs/RequestId"
-        },
-        "message_id": {
-          "description": "The provisional canonical identity the stream published under. No\ncanonical message exists under it.",
-          "$ref": "#/$defs/MessageId"
-        },
-        "kind": {
-          "description": "Which of the two audit settlements this is.",
-          "$ref": "#/$defs/PublicationAuditKind"
-        },
-        "content": {
-          "description": "The consolidated committed-for-release content, in block order.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/PublicationAuditBlock"
-          }
-        },
-        "settled_at": {
-          "description": "When the audit terminalized.",
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "stream_id",
-        "attempt_id",
-        "turn_id",
-        "request_id",
-        "message_id",
-        "kind",
-        "content",
-        "settled_at"
-      ]
-    },
-    "PublicationAuditKind": {
-      "description": "The audit settlement kinds — the two terminal settlements that are not\ncanonical conversation acceptance.",
-      "oneOf": [
-        {
-          "description": "Publication reached U, but the Assistant was never accepted.",
-          "type": "string",
-          "const": "unaccepted"
-        },
-        {
-          "description": "Publication never reached its own durable terminal boundary.",
-          "type": "string",
-          "const": "incomplete"
-        }
-      ]
-    },
-    "PublicationAuditBlock": {
-      "description": "One consolidated block of an immutable publication audit.\n\nConsolidation is what keeps the audit bounded: a stream that staged ten\nthousand frames leaves one audit object whose size is the released output,\nnever O(number-of-frames) permanent staging rows.",
-      "oneOf": [
-        {
-          "description": "The complete released text of one output block.",
-          "type": "object",
-          "properties": {
-            "block_index": {
-              "description": "The output block.",
-              "$ref": "#/$defs/ContentBlockIndex"
-            },
-            "text": {
-              "description": "The released text.",
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "text"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "block_index",
-            "text"
-          ]
-        },
-        {
-          "description": "The complete released reasoning of one output block.",
-          "type": "object",
-          "properties": {
-            "block_index": {
-              "description": "The output block.",
-              "$ref": "#/$defs/ContentBlockIndex"
-            },
-            "text": {
-              "description": "The released reasoning text.",
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "reasoning"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "block_index",
-            "text"
-          ]
-        },
-        {
-          "description": "The complete released refusal of one output block.",
-          "type": "object",
-          "properties": {
-            "block_index": {
-              "description": "The output block.",
-              "$ref": "#/$defs/ContentBlockIndex"
-            },
-            "text": {
-              "description": "The released refusal text.",
-              "type": "string"
-            },
-            "kind": {
-              "type": "string",
-              "const": "refusal"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "block_index",
-            "text"
-          ]
-        },
-        {
-          "description": "A released **model tool-call proposal**.\n\nIts presence in an audit proves only that rustX committed the proposal\nfor release. It is never evidence that the call was authorized,\nstarted, or executed.",
-          "type": "object",
-          "properties": {
-            "block_index": {
-              "description": "The output block.",
-              "$ref": "#/$defs/ContentBlockIndex"
-            },
-            "call_id": {
-              "description": "The proposal identity.",
-              "$ref": "#/$defs/ToolCallId"
-            },
-            "tool_id": {
-              "description": "The registry-facing tool identity the model named.",
-              "$ref": "#/$defs/ToolId"
-            },
-            "name": {
-              "description": "The tool name the model named.",
-              "type": "string"
-            },
-            "arguments": {
-              "description": "The released raw argument text, exactly as far as it was released.",
-              "type": "string"
-            },
-            "complete": {
-              "description": "Whether the proposal finished assembling before the stream ended.\nA partial proposal can never have been executed.",
-              "type": "boolean"
-            },
-            "kind": {
-              "type": "string",
-              "const": "proposed_tool_call"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "block_index",
-            "call_id",
-            "tool_id",
-            "name",
-            "arguments",
-            "complete"
-          ]
-        }
-      ]
-    },
     "InteractionSubject": {
       "description": "The bounded terminal answer facts used by all interaction layers.",
       "oneOf": [
@@ -18900,14 +18651,6 @@
           "items": {
             "$ref": "#/$defs/RuntimeClientMessageDescriptor"
           }
-        },
-        "publication_settlements": {
-          "description": "Native projection-selected settlement head; retained audit bodies remain in storage.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/RuntimeClientPublicationSettlementRecord"
-          },
-          "default": []
         },
         "transcript": {
           "description": "The bounded newest page of the derived durable transcript. This is\ndistinct from `messages`: the latter is the current Surface working\nset, while this page remains readable after compaction excludes messages\nfrom the model projection. Older pages are fetched through `transcript_page_get`.",
@@ -19713,100 +19456,6 @@
         "metadata_deferred",
         "encoded_bytes",
         "metadata_domain"
-      ]
-    },
-    "RuntimeClientPublicationSettlementRecord": {
-      "description": "Exact source placement and native cut of one positive publication settlement.",
-      "type": "object",
-      "properties": {
-        "settlement": {
-          "$ref": "#/$defs/RuntimeClientPublicationSettlement"
-        },
-        "transcript_cursor": {
-          "$ref": "#/$defs/RuntimeClientTranscriptCursor"
-        },
-        "read_cut": {
-          "$ref": "#/$defs/ObservationReadCut"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "settlement",
-        "transcript_cursor",
-        "read_cut"
-      ]
-    },
-    "RuntimeClientPublicationSettlement": {
-      "description": "Positive native audit settlement when its retained content is deferred.\nThis is Publication Plane authority, not canonical C or execution settlement.",
-      "type": "object",
-      "properties": {
-        "stream_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PublicationStreamId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "message_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MessageId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "attempt_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AttemptId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "turn_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TurnId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "request_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RequestId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "kind": {
-          "$ref": "#/$defs/PublicationAuditKind"
-        },
-        "settled_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "block_count": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "settled_at",
-        "block_count"
       ]
     },
     "RuntimeClientAttempt": {
@@ -24471,102 +24120,29 @@
           ]
         },
         {
-          "description": "The in-flight Assistant publication settled without ever becoming a\ncanonical Assistant message (Issue #108).\n\nThe carried audit is what rustX durably committed **for release**: an\nupper bound on what the client may have displayed, never proof that\nanything was perceived. Its\n[`ProposedToolCall`](crate::publication::PublicationAuditBlock::ProposedToolCall)\nentries are model proposals that were never authorized and never\nexecuted — a transcript consumer must present them differently from\nthe [`ToolExecutionStarted`](Self::ToolExecutionStarted) /\n[`ToolExecutionSettled`](Self::ToolExecutionSettled) Tool Plane facts.\nThe audit is a noncanonical derived transcript item, not a Message\nLedger message or an execution fact.",
+          "description": "A live generation closed without a canonical Assistant message.",
           "type": "object",
           "properties": {
-            "settlement_head": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/RuntimeClientPublicationSettlementRecord"
-              }
-            },
             "attempt_id": {
-              "description": "The attempt that streamed the publication.",
               "$ref": "#/$defs/AttemptId"
             },
-            "audit": {
-              "description": "The bounded immutable audit of the settled stream.",
-              "$ref": "#/$defs/PublicationAudit"
+            "message_id": {
+              "$ref": "#/$defs/MessageId"
             },
-            "transcript_cursor": {
-              "description": "The durable transcript position of this noncanonical audit.",
-              "$ref": "#/$defs/RuntimeClientTranscriptCursor"
+            "request_id": {
+              "$ref": "#/$defs/RequestId"
             },
             "type": {
               "type": "string",
-              "const": "assistant_publication_settled"
+              "const": "assistant_message_discarded"
             }
           },
           "additionalProperties": false,
           "required": [
             "type",
-            "settlement_head",
             "attempt_id",
-            "audit",
-            "transcript_cursor"
-          ]
-        },
-        {
-          "description": "The native stream settled, with retained audit content available by bounded reads.",
-          "type": "object",
-          "properties": {
-            "settlement_head": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/RuntimeClientPublicationSettlementRecord"
-              }
-            },
-            "attempt_id": {
-              "$ref": "#/$defs/AttemptId"
-            },
-            "settlement": {
-              "$ref": "#/$defs/RuntimeClientPublicationSettlement"
-            },
-            "audit": {
-              "description": "Bounded retained prefix, never a claim that deferred content is empty.",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/PublicationAudit"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "transcript_cursor": {
-              "$ref": "#/$defs/RuntimeClientTranscriptCursor"
-            },
-            "read_cut": {
-              "description": "Exact immutable source evidence captured by the native audit transaction.",
-              "$ref": "#/$defs/ObservationReadCut"
-            },
-            "content": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/ContentBinding"
-              }
-            },
-            "collections": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/CollectionFrontier"
-              }
-            },
-            "type": {
-              "type": "string",
-              "const": "assistant_publication_deferred_settled"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "settlement_head",
-            "attempt_id",
-            "settlement",
-            "transcript_cursor",
-            "read_cut",
-            "content",
-            "collections"
+            "message_id",
+            "request_id"
           ]
         },
         {
@@ -27031,7 +26607,7 @@
             }
           ]
         },
-        "publication_settlements": {
+        "trace_updates": {
           "anyOf": [
             {
               "$ref": "#/$defs/ListDelta8"
@@ -27041,7 +26617,7 @@
             }
           ]
         },
-        "trace_updates": {
+        "pending_interactions": {
           "anyOf": [
             {
               "$ref": "#/$defs/ListDelta9"
@@ -27051,7 +26627,7 @@
             }
           ]
         },
-        "pending_interactions": {
+        "jobs": {
           "anyOf": [
             {
               "$ref": "#/$defs/ListDelta10"
@@ -27061,7 +26637,7 @@
             }
           ]
         },
-        "jobs": {
+        "agents": {
           "anyOf": [
             {
               "$ref": "#/$defs/ListDelta11"
@@ -27071,20 +26647,10 @@
             }
           ]
         },
-        "agents": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ListDelta12"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "statuses": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ListDelta13"
+              "$ref": "#/$defs/ListDelta12"
             },
             {
               "type": "null"
@@ -27370,7 +26936,7 @@
         "values": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/RuntimeClientPublicationSettlementRecord"
+            "$ref": "#/$defs/TraceLifecycle"
           }
         },
         "patches": {
@@ -27401,7 +26967,7 @@
         "values": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/TraceLifecycle"
+            "$ref": "#/$defs/RuntimeClientInteractionHeader"
           }
         },
         "patches": {
@@ -27432,7 +26998,7 @@
         "values": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/RuntimeClientInteractionHeader"
+            "$ref": "#/$defs/RuntimeClientJob"
           }
         },
         "patches": {
@@ -27463,37 +27029,6 @@
         "values": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/RuntimeClientJob"
-          }
-        },
-        "patches": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ListItemDelta3"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "slots",
-        "values"
-      ]
-    },
-    "ListDelta12": {
-      "type": "object",
-      "properties": {
-        "slots": {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0,
-            "maximum": 4294967295
-          }
-        },
-        "values": {
-          "type": "array",
-          "items": {
             "$ref": "#/$defs/RuntimeClientAgent"
           }
         },
@@ -27510,7 +27045,7 @@
         "values"
       ]
     },
-    "ListDelta13": {
+    "ListDelta12": {
       "type": "object",
       "properties": {
         "slots": {

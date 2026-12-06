@@ -12,7 +12,6 @@ use crate::{
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
-use rustx_publication::PublicationAudit;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{AssistantContentBlock, InboundKind, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
@@ -267,33 +266,6 @@ pub fn load_transcript_item(
                 )));
             }
             Ok(TranscriptItem::Message { message })
-        }
-        "publication_audit" => {
-            let json: String = connection
-                .query_row(
-                    "SELECT audit_json FROM publication_audits WHERE stream_id=?1",
-                    [reference_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("transcript publication audit lookup: {error}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(format!(
-                        "transcript publication audit reference {reference_id} has no durable audit"
-                    ))
-                })?;
-            let audit: PublicationAudit = decode(&json, "transcript publication audit")?;
-            if audit.stream_id.as_str() != reference_id {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "transcript publication audit reference {reference_id} contains a different stream"
-                )));
-            }
-            Ok(TranscriptItem::PublicationAudit { audit })
         }
         "interaction_event" | "configuration_event" | "attempt_terminal" => {
             load_transcript_event(connection, reference_kind, reference_id)

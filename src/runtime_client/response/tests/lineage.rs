@@ -497,7 +497,6 @@ fn lineage_preserves_success_failed_and_terminal_only_turns_in_native_order() {
                 bootstrap_through: bootstrap.entries.last().unwrap().cursor.get(),
                 journal_through: 0,
                 messages: Vec::new(),
-                publications: Vec::new(),
                 pending: Vec::new(),
             })
             .unwrap();

@@ -94,15 +94,6 @@ pub enum ContentSource {
         locator: CanonicalContentLocator,
         block_index: ContentBlockIndex,
     },
-    DurableTranscriptAudit {
-        component: PublicationContentComponent,
-        stream_id: PublicationStreamId,
-        message_id: MessageId,
-        attempt_id: AttemptId,
-        turn_id: TurnId,
-        publication_request_id: RequestId,
-        block_index: ContentBlockIndex,
-    },
     LivePublicationPrefix {
         component: PublicationContentComponent,
         stream_id: PublicationStreamId,
@@ -140,19 +131,6 @@ impl ContentSource {
                 locator,
                 block_index,
             } => (component.key(), locator.key(), block_index.get()),
-            Self::DurableTranscriptAudit {
-                component,
-                stream_id,
-                block_index,
-                ..
-            } => (
-                match component {
-                    PublicationContentComponent::Payload => "audit",
-                    PublicationContentComponent::BlockMetadata => "audit_block_metadata",
-                },
-                std::borrow::Cow::Borrowed(stream_id.as_str()),
-                block_index.get(),
-            ),
             Self::LivePublicationPrefix {
                 component,
                 stream_id,

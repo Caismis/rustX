@@ -1,6 +1,6 @@
 //! Publication and canonical acceptance of model output: the open release
 //! stream of the in-flight request, the compound canonical commits that
-//! settle it, its audit terminalization, and Event Journal emission.
+//! settle it, and Event Journal emission.
 
 use super::terminal::{CanonicalCommitError, TerminalCommitState};
 use super::{AgentExecution, DurableFailureKind};
@@ -83,8 +83,7 @@ impl AgentExecution<'_> {
                 self.event_envelope(event),
             )
             .map_err(CanonicalCommitError::Durable)?;
-        // The stream settled canonically: the Ledger is the long-term
-        // authority and no audit may ever be created for it.
+        // The committed Assistant now owns the output.
         self.publication = None;
         self.install_observed_canonical(prepared, &receipt);
         self.record_persisted_event(persisted);
@@ -385,13 +384,8 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Settles a still-open publication stream as an audit.
-    ///
-    /// The audit kind is derived by the durable store from P/U evidence
-    /// alone, so this path can never mislabel an Incomplete publication as
-    /// Unaccepted (or the reverse) no matter which control-flow exit reached
-    /// it. Canonical acceptance of the stream becomes permanently forbidden.
-    pub(super) fn settle_publication_audit(&mut self) -> Result<(), RuntimeError> {
+    /// Discards transient output after a generation ends without acceptance.
+    pub(super) fn discard_publication(&mut self) -> Result<(), RuntimeError> {
         if self.durable_failure.is_none()
             && self
                 .publication
@@ -399,54 +393,23 @@ impl AgentExecution<'_> {
                 .is_some_and(|publication| publication.provider_completion.is_some())
         {
             self.commit_publication_terminal()?;
-        } // A failed request may have ended before the coalescer's normal byte
-        // or latency boundary. Flush that pending payload first so the audit
-        // retains every partial text/reasoning/refusal/tool proposal that was
-        // already emitted by the provider.
-        if self.has_buffered_publication() {
-            self.flush_publication();
-            if let Some(message) = self.durable_failure.clone() {
-                return Err(RuntimeError::DurableStore { message });
-            }
         }
-        let Some(start) = self
-            .publication
-            .as_ref()
-            .map(|publication| publication.start.clone())
-        else {
+        let Some(publication) = self.publication.as_ref() else {
             return Ok(());
         };
-        match self.store.terminalize_publication_audit(&start, Utc::now()) {
-            Ok((audit, receipt)) => {
-                // Only remove the in-memory owner after the durable
-                // settlement committed. A failed first write leaves no
-                // durable stream; earlier staged output remains recoverable.
-                self.publication.take();
-                if let Some(observer) = self.observer {
-                    observer.observe_publication_settled(
-                        &self.request.attempt_id,
-                        &audit,
-                        &receipt,
-                    );
-                }
-                Ok(())
-            }
-            Err(error) => {
-                let message =
-                    format!("the publication audit could not be terminalized durably: {error}");
-                self.record_publication_failure(&message);
-                self.publication_settlement_failed = true;
-                self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-                Err(RuntimeError::DurableStore { message })
-            }
+        let start = publication.start.clone();
+        if let Err(error) = self.store.discard_publication(&start) {
+            let message = format!("could not discard live publication: {error}");
+            self.record_publication_failure(&message);
+            self.publication_settlement_failed = true;
+            self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
+            return Err(RuntimeError::DurableStore { message });
         }
-    }
-
-    /// Whether the open publication stream is holding buffered payload.
-    fn has_buffered_publication(&self) -> bool {
-        self.publication
-            .as_ref()
-            .is_some_and(|publication| !publication.coalescer.is_empty())
+        self.publication.take();
+        if let Some(observer) = self.observer {
+            observer.observe_publication_discarded(&start);
+        }
+        Ok(())
     }
 
     /// Records a publication-plane durability failure exactly once.

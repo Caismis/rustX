@@ -28,8 +28,7 @@ use crate::observation::resource_source::RuntimeClientResourcesView;
 use crate::observation::status::AgentStatusView;
 use crate::observation::tool::{ForegroundToolExecution, JournalFieldRef};
 use crate::observation::transcript::{
-    RuntimeClientMessageDescriptor, RuntimeClientPublicationSettlementRecord,
-    RuntimeClientTranscriptCursor, RuntimeClientTranscriptPage,
+    RuntimeClientMessageDescriptor, RuntimeClientTranscriptCursor, RuntimeClientTranscriptPage,
 };
 
 use chrono::{DateTime, Utc};
@@ -120,9 +119,6 @@ pub struct RuntimeClientSnapshot {
     /// available through `ConversationStore` APIs.
     pub messages: Vec<MessageBlock>,
     pub message_descriptors: Vec<std::sync::Arc<RuntimeClientMessageDescriptor>>,
-    /// Native projection-selected settlement head; retained audit bodies remain in storage.
-    #[serde(default)]
-    pub publication_settlements: Vec<RuntimeClientPublicationSettlementRecord>,
     /// The bounded newest page of the derived durable transcript. This is
     /// distinct from `messages`: the latter is the current Surface working
     /// set, while this page remains readable after compaction excludes messages

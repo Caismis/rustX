@@ -134,7 +134,6 @@ export function stepGroups(entries: readonly RuntimeClientTranscriptEntry[], bod
     if (!key) continue;
     // Frozen partial prose stays in transcript order like an Assistant reply,
     // never inside a Tool/reasoning group or a raw recovery disclosure.
-    if (item.type === 'publication_audit') { flush(); continue; }
     if (item.type === 'attempt_terminal' || item.type === 'message' && item.message.role === 'tool') continue;
     const seat: StepPiece[] = [];
     pieces.set(entry.cursor, seat);

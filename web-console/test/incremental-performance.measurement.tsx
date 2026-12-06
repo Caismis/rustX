@@ -61,7 +61,7 @@ it('fixed 420 long response measurement', async () => {
   const attempt_id = 'attempt-A', message_id = 'answer';
   let next: RuntimeClientSnapshot = { ...snapshot(), attempt: { attempt_id, phase: { type: 'running' }, turn: 0, in_flight: { message_id, blocks: [] } } };
   await emit({ type: 'attempt_started', attempt_id }, next);
-  await emit({ type: 'assistant_message_started', attempt_id, message_id }, next);
+  await emit({ type: 'assistant_message_started', attempt_id, message_id, request_id: 'request' }, next);
   const reasoning = { type: 'reasoning' as const, block_index: 1, text: 'Reasoning before the long response.' };
   next = { ...next, attempt: { ...next.attempt!, in_flight: { message_id, blocks: [reasoning] } } };
   await emit(contentAdvance({attempt_id:attempt_id,message_id:message_id,block_index:1,kind:'reasoning',delta:reasoning.text}, 0, 1), next);

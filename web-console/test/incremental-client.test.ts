@@ -13,7 +13,7 @@ function emit(s: Server, cursor: string, event: RuntimeClientEvent) {
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor, event } });
 }
 const started: RuntimeClientEvent = { type: 'attempt_started', attempt_id: 'attempt' };
-const open: RuntimeClientEvent = { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message' };
+const open: RuntimeClientEvent = { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' };
 const delta = (base=0): RuntimeClientEvent => contentAdvance({attempt_id:'attempt',message_id:'message',block_index:0,kind:'text',delta:'x'}, base, base + 1);
 it('production client consumes 100 contiguous deltas once with zero snapshot RPCs', async () => {
   const s = await create(); emit(s, '1', started); emit(s, '2', open);

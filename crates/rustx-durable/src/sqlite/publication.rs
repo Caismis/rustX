@@ -1,9 +1,7 @@
 //! The durable publication plane: streams, staged frames, terminals, and audits.
 
 use super::request::configuration;
-use super::request::snapshot::{
-    ensure_publication_stream_tx, require_started_request_with_validation,
-};
+use super::request::snapshot::ensure_publication_stream_tx;
 use crate::sqlite::statements::FixedStatements;
 use rusqlite::OptionalExtension;
 pub(in crate::sqlite) mod document;
@@ -11,21 +9,18 @@ mod held;
 mod live_content;
 pub(super) use held::{HeldPublication, retire_committed_prefix};
 
-use super::canonical::ledger::append_transcript_reference;
 use super::journal::validate_canonical_event_for_message;
 use super::request::snapshot::require_started_request_tx;
 use super::{
-    SqliteConversationStore, append_validation, content, decode, encode, nonnegative, observation,
+    SqliteConversationStore, append_validation, decode, encode, nonnegative, observation,
     observation_receipt, optional_display_layout, seq_to_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
-use crate::{ConversationStoreError, PublicationStore, TranscriptCommitReceipt, TranscriptCursor};
-use chrono::{DateTime, Utc};
+use crate::{ConversationStoreError, PublicationStore, TranscriptCommitReceipt};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use rustx_publication::{
-    PublicationAudit, PublicationFrame, PublicationSettlement, PublicationStreamRecord,
-    PublicationStreamStart, consolidate_audit_content,
+    PublicationFrame, PublicationSettlement, PublicationStreamRecord, PublicationStreamStart,
 };
 use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::MessageBlock;
@@ -257,121 +252,39 @@ impl PublicationStore for SqliteConversationStore {
         process_death::reach("after:commit_canonical_publication");
         Ok((persisted.event, receipt))
     }
-    #[allow(clippy::too_many_lines)] // One transaction validates the complete publication settlement before commit.
-    fn terminalize_publication_audit(
+    fn discard_publication(
         &self,
         start: &PublicationStreamStart,
-        timestamp: DateTime<Utc>,
-    ) -> Result<(PublicationAudit, crate::PublicationAuditReceipt), ConversationStoreError> {
+    ) -> Result<(), ConversationStoreError> {
+        process_death::reach("before:discard_publication");
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("publication audit transaction: {error}"),
-                )
-            })?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_publication_audit_remaining) {
-            return Err(storage("fault injected: publication audit commit"));
-        }
-        let stream_id = &start.stream_id;
-        let mut requests = configuration::Validation::new(&transaction);
-        let stream = ensure_publication_stream_tx(&mut requests, &self.conversation_id, start)?;
-        let (snapshot, _, completed_sequence) = require_started_request_with_validation(
-            &mut requests,
-            &self.conversation_id,
-            &stream.start.request_id,
-        )?;
-        validate_publication_generation(&snapshot, &stream.start)?;
-        if let Some(settlement) = stream.settlement {
-            return Err(ConversationStoreError::PublicationViolation(format!(
-                "publication stream {stream_id} already settled as {}",
-                settlement.as_str()
-            )));
-        }
-        if stream.terminal_sequence.is_some()
-            && !request_outcome_is_durable(
-                &transaction,
-                &self.conversation_id,
-                &snapshot,
-                completed_sequence,
-            )?
-        {
-            return Err(ConversationStoreError::PublicationViolation(format!(
-                "publication audit for {stream_id} has U without the exact successful provider outcome"
-            )));
-        }
-        // The kind is derived from durable evidence, never supplied: U
-        // present means the released output was complete but never accepted;
-        // U absent means publication never reached its own terminal boundary.
-        let kind = stream.audit_kind();
-        let frames = document::frames(&transaction, stream_id)?;
-        let content = consolidate_audit_content(&frames);
-        let audit = PublicationAudit {
-            stream_id: stream_id.clone(),
-            attempt_id: stream.start.attempt_id.clone(),
-            turn_id: stream.start.turn_id.clone(),
-            request_id: stream.start.request_id.clone(),
-            message_id: stream.start.message_id.clone(),
-            kind,
-            content,
-            settled_at: timestamp,
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let Some(stream) = document::read(&transaction, &start.stream_id)? else {
+            return Ok(());
         };
-        let _ = optional_display_layout(&transaction, || {
-            content::settle_audit(&transaction, &audit, &frames)
-        })?;
-        let settlement = PublicationSettlement::from(kind);
-        transaction
-            .execute(
-                "INSERT INTO publication_audits(stream_id,audit_json) VALUES(?1,?2)",
-                params![stream_id.as_str(), encode(&audit, "publication audit")?],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("insert publication audit: {error}"))
-            })?;
-        let transcript_cursor =
-            append_transcript_reference(&transaction, "publication_audit", stream_id.as_str())?;
-        // Consolidation replaces the transient frames: the durable footprint
-        // of a settled audit is one bounded object, never O(frames) rows.
-        document::settle(&transaction, stream_id, settlement)?;
-        let receipt = audit_observation_receipt(
+        if &stream.start != start || stream.settlement.is_some() {
+            return Err(ConversationStoreError::PublicationViolation(format!(
+                "cannot discard publication {} outside its open generation",
+                start.stream_id,
+            )));
+        }
+        document::settle(
             &transaction,
-            &self.conversation_id,
-            &audit,
-            transcript_cursor,
+            &start.stream_id,
+            PublicationSettlement::Discarded,
         )?;
-        process_death::reach("before:terminalize_publication_audit");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("publication audit commit: {error}"))
-        })?;
-        process_death::reach("after:terminalize_publication_audit");
-        Ok((audit, receipt))
+        transaction
+            .commit()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
     }
+
     fn load_unsettled_publication_streams(
         &self,
     ) -> Result<Vec<PublicationStreamRecord>, ConversationStoreError> {
         let connection = self.lock()?;
         document::unsettled(&connection, &self.conversation_id)
-    }
-    fn load_publication_audit(
-        &self,
-        stream_id: &PublicationStreamId,
-    ) -> Result<Option<PublicationAudit>, ConversationStoreError> {
-        let connection = self.lock()?;
-        let json: Option<String> = connection
-            .query_row(
-                "SELECT audit_json FROM publication_audits WHERE stream_id=?1",
-                [stream_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("publication audit read: {error}"))
-            })?;
-        json.map(|json| decode(&json, "publication audit"))
-            .transpose()
     }
 }
 
@@ -418,48 +331,6 @@ pub fn rebind_canonical_display(
         }
     })?;
     Ok(())
-}
-
-pub fn audit_observation_receipt(
-    connection: &Connection,
-    conversation: &ConversationId,
-    audit: &PublicationAudit,
-    cursor: TranscriptCursor,
-) -> Result<crate::PublicationAuditReceipt, ConversationStoreError> {
-    let read_cut = observation::cut(connection, conversation)?;
-    let summary = observation::audit_summary(audit);
-    let _ = optional_display_layout(connection, || {
-        observation::index::index_audit(connection, audit, cursor)?;
-        connection.execute("UPDATE transcript_entries SET journal_position=?1 WHERE reference_kind='publication_audit' AND reference_id=?2",params![read_cut.read.journal,audit.stream_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        Ok(())
-    })?;
-    let bytes:Option<Vec<u8>>=connection.query_row("SELECT header_json FROM transcript_entries WHERE reference_kind='publication_audit' AND reference_id=?1",[audit.stream_id.as_str()],|row|row.get(0)).optional().ok().flatten();
-    let header = bytes
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| crate::observation::TranscriptHeader {
-            tool_calls: Vec::new(),
-            publication_settlement: Some(
-                crate::observation::transcript::RuntimeClientPublicationSettlementRecord {
-                    settlement: summary.clone().into(),
-                    transcript_cursor: cursor.into(),
-                    read_cut: read_cut.clone(),
-                },
-            ),
-            cursor,
-            reference_kind: "publication_audit".into(),
-            reference_id: format!("transcript:{}", cursor.get()),
-            message: None,
-            display: None,
-            content: Vec::new(),
-            collections: Vec::new(),
-            deferred: true,
-        });
-    Ok(crate::PublicationAuditReceipt {
-        summary,
-        transcript_cursor: cursor,
-        header,
-        read_cut,
-    })
 }
 
 pub fn prepare_publication_frames_tx(

@@ -340,7 +340,6 @@ impl CheckpointSeed {
         ));
         let message_descriptors = cached!(message_descriptors, |capture| self
             .capture_message_descriptors(capture));
-        budget.value("publication_settlements", &source.publication_settlements);
         // A new durable cut can retain exactly the same transcript rows. Keep
         // their normalized admission with the rows, not with the changing page
         // envelope. Preserve the original deferred/statistics/entries order.
@@ -460,7 +459,6 @@ impl CheckpointSeed {
                     durability_failure,
                     messages: messages.into_owned(),
                     message_descriptors: message_descriptors.into_owned(),
-                    publication_settlements: source.publication_settlements.owned(),
                     transcript: crate::observation::transcript::RuntimeClientTranscriptPage {
                         source_cut: source.transcript.source_cut.clone(),
                         content: source.transcript.content.clone(),
@@ -556,7 +554,6 @@ impl CheckpointSeed {
             }),
             messages: capture.message_page("messages", &source.messages, &source.conversation_id),
             message_descriptors: self.capture_message_descriptors(&mut capture),
-            publication_settlements: source.publication_settlements.owned(),
             transcript: self.capture_transcript(&mut capture),
             trace: crate::observation::trace::TracePage {
                 read_cut: source.trace.read_cut.clone(),

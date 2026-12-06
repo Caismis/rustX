@@ -75,15 +75,14 @@ it('every Session event variant has an explicit transition or documented domain 
   apply({ type: 'resource_generation_updated', plugins: native.effective_plugins, model: native.model!, model_status: {available:true,body_deferred:false,binding_revision:'1'}, approval_mode: 'full_access', capabilities: native.capabilities, resources: native.resources! }); expect(state.effective_approval_mode).toBe('full_access');
   apply({ type: 'session_model_changed', model: native.model!, model_status: {available:true,body_deferred:false,binding_revision:'1'} }); expect(state.model).toBe(native.model);
   expect(state.transcript).toBe(transcript); expect(state.messages).toBe(messages);
-  apply({ type: 'assistant_message_started', attempt_id, message_id: 'unaccepted' });
+  apply({ type: 'assistant_message_started', attempt_id, message_id: 'unaccepted', request_id: 'r' });
   apply({ type: 'tool_call_started', position:0, foreground_position:0, attempt_id, message_id: 'unaccepted', block_index: 0, call: { id: 'exact', tool_id: 'bash', name: 'bash' } });
   apply({ type: 'tool_call_assembled', position:0, foreground_position:0, attempt_id, message_id: 'unaccepted', block_index: 0, call: { id: 'exact', tool_id: 'bash', name: 'bash', arguments: { arguments: { n: 1 } } }, arguments_json: '{"arguments":{"n":1.0}}' });
   expect(state.attempt?.in_flight?.blocks?.[0]).toMatchObject({ arguments: '{"arguments":{"n":1.0}}' });
   apply({ type: 'tool_execution_started', occurrence:{locator:{type:'by_message_id',message_id:'unaccepted'},block_index:0}, attempt_id, tool_call_id: 'exact', tool_id: 'bash' });
   apply({ type: 'tool_execution_progress', occurrence:{locator:{type:'by_message_id',message_id:'unaccepted'},block_index:0}, attempt_id, tool_call_id: 'exact', tool_id: 'bash', progress: { completed: 1, total: 2 } });
   expect(state.attempt?.foreground?.at(-1)?.state).toMatchObject({ type: 'running', progress: { completed: 1, total: 2 } });
-  apply({ type: 'assistant_publication_settled', settlement_head:[], attempt_id, transcript_cursor: '10', audit: { stream_id: 's', attempt_id, turn_id: 't', request_id: 'r', message_id: 'unaccepted', kind: 'unaccepted', content: [], settled_at: audit.timestamp } }); expect(state.attempt?.in_flight).toBeUndefined();
-  apply({type:'assistant_publication_deferred_settled',settlement_head:[],attempt_id,transcript_cursor:'10',settlement:{stream_id:'s',attempt_id,turn_id:'t',request_id:'r',message_id:'unaccepted',kind:'unaccepted',settled_at:audit.timestamp,block_count:'0'},audit:null,read_cut:nativeCheckpoint.read_cut.source_cut!,content:[],collections:[]});
+  apply({ type: 'assistant_message_discarded', attempt_id, message_id: 'unaccepted', request_id: 'r' }); expect(state.attempt?.in_flight).toBeUndefined();
   apply({ type: 'runtime_durability_failed', operation: 'commit', diagnostic: 'failure' }); expect(state.durability_failure).toEqual({ operation: 'commit', diagnostic: 'failure' });
   apply({ type: 'configuration_applied', transcript_cursor: '11', item: { event_id: 'evt', timestamp: audit.timestamp, change: { reason: 'source', previous_binding_revision: '1', binding_revision: '2', domains: ['tools'], tools: { added: { names: ['fetch'], total: 1 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } }, skills: { added: { names: [], total: 0 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } }, instructions_bytes: '0', catalog_bytes: '0' }, instructions: { conversation_id: 'conv', source: { type: 'configuration_instructions', journal_sequence: 11 }, representation: 'utf8_text', content_revision: 1, readable_end: 0 }, catalog: { conversation_id: 'conv', source: { type: 'configuration_catalog', journal_sequence: 11 }, representation: 'utf8_text', content_revision: 1, readable_end: 0 } } });
   apply({type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:checkpoint(state).read_cut,content:[],collections:[]}});
@@ -114,7 +113,7 @@ it('every Session event variant has an explicit transition or documented domain 
     interaction_pending: true, interaction_settled: true, interaction_removed: true, interaction_audit_requested: true, interaction_audit_settled: true,
     context_compaction_operation_updated: true, context_compaction_started: true, context_compaction_progressed: true, context_compaction_cancelled: true, context_compaction_skipped: true, context_compaction_failed: true, context_compacted: true,
     assistant_message_started: true,
-    tool_call_started: true, tool_call_assembled: true, assistant_publication_settled: true, assistant_publication_deferred_settled: true,
+    tool_call_started: true, tool_call_assembled: true, assistant_message_discarded: true,
     tool_execution_started: true, tool_execution_progress: true, tool_execution_settled: true, message_committed: true,
     agent_status_composed: true, pending_inbound_changed: true, inbound_enqueued: true, inbound_drained: true,
     job_updated: true, agent_updated: true, capability_updated: true, resource_generation_updated: true,

@@ -26,7 +26,7 @@ export function snapshot(id = 'A'): RuntimeClientSnapshot {
     settings_evidence: 'live_session',
     conversation_id: `conversation-${id}`, shutting_down: false, effective_approval_mode: 'plan',
     workflows: { revision: '0', runs: [], omitted_runs: 0 }, messages: [], transcript: { entries: [] }, trace_updates: [], trace: { records: [] },
-    message_descriptors:[], publication_settlements:[], inbound: {}, capabilities: { configured_tools: [], revision: '0' }, pending_interactions: [],
+    message_descriptors:[], inbound: {}, capabilities: { configured_tools: [], revision: '0' }, pending_interactions: [],
   };
 }
 export function checkpoint(value: RuntimeClientSnapshot, cursor = '0'): import('../../protocol/app-server/v87').RuntimeClientCheckpoint {

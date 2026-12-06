@@ -133,7 +133,7 @@ it('C18 hundreds of streamed deltas never read Session configuration and never f
   const s = await session({ ...cfg3Application(), scope: 'A' });
   await screen.findByText(waiting);
   await act(async () => emit(s, { type: 'attempt_started', attempt_id: 'attempt' }));
-  await act(async () => emit(s, { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message' }));
+  await act(async () => emit(s, { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' }));
   for (let delta = 0; delta < 300; delta++) {
     await act(async () => emit(s, contentAdvance({ attempt_id: 'attempt', message_id: 'message', block_index: 0, kind: 'text', delta: 'x' }, delta, delta + 1)));
     expect(unavailableLine()).toBeNull();

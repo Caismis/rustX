@@ -7,8 +7,7 @@ use crate::observation::interaction::RuntimeClientInteractionHeader;
 use crate::observation::resource_source::RuntimeClientResourcesView;
 use crate::observation::status::AgentStatusView;
 use crate::observation::transcript::{
-    RuntimeClientPublicationSettlementRecord, RuntimeClientTranscriptCursor,
-    RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage,
+    RuntimeClientTranscriptCursor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage,
 };
 use crate::runtime::identity::ConversationId;
 use crate::runtime::types::ApprovalMode;
@@ -128,7 +127,6 @@ pub(crate) struct SharedSnapshot {
     pub(crate) durability_failure: CowDomain<Option<RuntimeDurabilityFailure>>,
     pub(crate) messages: CowDomain<Vec<MessageBlock>>,
     pub(crate) message_descriptors: CowDomain<RuntimeClientMessageDescriptorHead>,
-    pub(crate) publication_settlements: CowDomain<Vec<RuntimeClientPublicationSettlementRecord>>,
     pub(crate) transcript: SharedTranscript,
     pub(crate) trace: SharedTrace,
     pub(crate) trace_updates: CowDomain<Vec<crate::observation::trace::TraceLifecycle>>,
@@ -158,7 +156,6 @@ impl From<RuntimeClientSnapshot> for SharedSnapshot {
             durability_failure,
             messages,
             message_descriptors,
-            publication_settlements,
             transcript,
             trace,
             trace_updates,
@@ -189,7 +186,6 @@ impl From<RuntimeClientSnapshot> for SharedSnapshot {
                 .into_iter()
                 .collect::<RuntimeClientMessageDescriptorHead>()
                 .into(),
-            publication_settlements: publication_settlements.into(),
             transcript: transcript.into(),
             trace: trace.into(),
             trace_updates: trace_updates.into(),
@@ -222,7 +218,6 @@ impl SharedSnapshot {
             durability_failure: self.durability_failure.owned(),
             messages: self.messages.owned(),
             message_descriptors: self.message_descriptors.iter().cloned().collect(),
-            publication_settlements: self.publication_settlements.owned(),
             transcript: self.transcript.owned(),
             trace: self.trace.owned(),
             trace_updates: self.trace_updates.owned(),
@@ -256,7 +251,6 @@ impl PartialEq<SharedSnapshot> for RuntimeClientSnapshot {
                 .message_descriptors
                 .iter()
                 .eq(other.message_descriptors.iter())
-            && self.publication_settlements == *other.publication_settlements
             && other.transcript == self.transcript
             && other.trace == self.trace
             && self.trace_updates == *other.trace_updates

@@ -64,7 +64,6 @@ fn snapshot_transcript_excludes_later_tool_results() {
             .get(),
         journal_through: 0,
         messages: vec![MessageId::new("a")],
-        publications: Vec::new(),
         pending: Vec::new(),
     };
     store

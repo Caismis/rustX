@@ -138,8 +138,6 @@ impl RuntimeClientHost {
             #[cfg(test)]
             publication_commit_hook: Mutex::new(None),
             #[cfg(test)]
-            audit_commit_hook: Mutex::new(None),
-            #[cfg(test)]
             snapshot_read_hook: Mutex::new(None),
             #[cfg(test)]
             checkpoint_read_hook: Mutex::new(None),
@@ -241,8 +239,6 @@ impl RuntimeClientHost {
             trace_cut_hook: Mutex::new(None),
             #[cfg(test)]
             publication_commit_hook: Mutex::new(None),
-            #[cfg(test)]
-            audit_commit_hook: Mutex::new(None),
             #[cfg(test)]
             snapshot_read_hook: Mutex::new(None),
             #[cfg(test)]

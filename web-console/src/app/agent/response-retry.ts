@@ -71,8 +71,8 @@ function retryPresentation(view: SessionView | undefined, locator: CanonicalCont
   return { edited, view: { ...view, snapshot: { ...view.snapshot, messages: view.snapshot.messages.filter((message, index) => index <= inputIndex || ids.has(message.id)),
     attempt: null, transcript, message_descriptors: view.snapshot.message_descriptors?.filter(descriptor => locators.has(canonicalLocatorKey(descriptor.locator)) || isInput(descriptor)
       || descriptor.identity != null && ids.has(descriptor.identity)).map(descriptor => isInput(descriptor)
-        ? { ...descriptor, turn_process: undefined, completed_response: undefined } : descriptor), publication_settlements: [], pending_interactions: [] },
-    publicationHeads: [], history: { epoch: view.history?.epoch ?? 0,
+        ? { ...descriptor, turn_process: undefined, completed_response: undefined } : descriptor), pending_interactions: [] },
+    history: { epoch: view.history?.epoch ?? 0,
       page: history } } };
 }
 

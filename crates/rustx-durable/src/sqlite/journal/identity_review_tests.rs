@@ -110,7 +110,6 @@ fn identity_review_parent_nonkey_writes_do_not_scan_history() {
         "retained_transcript_count=retained_transcript_count,reading_mutation_revision=reading_mutation_revision+1",
         "observation_statistics=observation_statistics",
         "logical_step_sequence=logical_step_sequence+1",
-        "pending_unresolved_output_stream_id='probe'",
         "bootstrap_initialized=1",
     ];
     let store = store();

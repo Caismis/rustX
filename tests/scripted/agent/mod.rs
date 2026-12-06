@@ -14,7 +14,6 @@
 //! cross that feature's boundary; they never re-prove the state machines
 //! owned here.
 
-mod carryover;
 mod deadlines;
 mod execution;
 mod generation_safety;

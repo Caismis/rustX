@@ -183,7 +183,7 @@ const snapshotFields = {
   shutting_down:'scalar',effective_approval_mode:'scalar',durability_failure:'scalar',trace:'scalar',
   attempt:'scalar',inbound:'scalar',context:'scalar',capabilities:'scalar',resources:'scalar',
   model:'scalar',model_status:'scalar',todos:'scalar',goal:'scalar',
-  messages:'list',message_descriptors:'list',publication_settlements:'list',trace_updates:'list',
+  messages:'list',message_descriptors:'list',trace_updates:'list',
   pending_interactions:'list',jobs:'list',agents:'list',statuses:'list',transcript:'transcript',
 } satisfies Record<keyof SnapshotDelta, 'scalar'|'list'|'transcript'>;
 function applySnapshotDelta(base: Snapshot, edit: SnapshotDelta): Snapshot {
@@ -319,12 +319,8 @@ export function foldRuntimeEvent(state: Snapshot, event: Event): Snapshot {
     if (event.type === 'attempt_settled') return source.attempt_id === event.attempt_id;
     if (event.type === 'message_committed') return source.message_id === event.message.id;
     if (event.type === 'message_descriptor_committed') return event.descriptor.identity === source.message_id;
-    if (event.type === 'assistant_publication_settled' || event.type === 'assistant_publication_deferred_settled') {
-      const audit = event.type === 'assistant_publication_settled' ? event.audit : event.settlement;
-      return audit.attempt_id === source.attempt_id && audit.message_id === source.message_id
-        && audit.stream_id === source.stream_id && audit.turn_id === source.turn_id
-        && audit.request_id === source.publication_request_id;
-    }
+    if (event.type === 'assistant_message_discarded') return source.attempt_id === event.attempt_id
+      && source.message_id === event.message_id && source.publication_request_id === event.request_id;
     return false;
   };
   const retained = [...metadata].filter(([, binding]) => !retired(binding));
@@ -402,22 +398,10 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
       // installs new window rows at a new cut.
       return { ...next, messages: upsert(state.messages.filter(message => message.id !== event.evicted_message_id), event.message, message => message.id) };
     }
-    case 'assistant_publication_settled':
-    case 'assistant_publication_deferred_settled': {
-      const audit = event.type === 'assistant_publication_settled' ? event.audit : event.settlement;
-      const next = {...state,publication_settlements:event.settlement_head};
-      if (!attempt?.in_flight || attempt.attempt_id !== event.attempt_id
-        || audit.attempt_id !== attempt.attempt_id || audit.message_id !== attempt.in_flight.message_id) return next;
-      if (attempt.in_flight.request_id != null && attempt.in_flight.request_id !== audit.request_id) return next;
-      const live = contentBindings(state).filter(binding => binding.content_ref.source.type === 'live_publication_prefix'
-        && binding.content_ref.source.message_id === attempt.in_flight!.message_id);
-      if (live.some(binding => {
-        const source = binding.content_ref.source;
-        return source.type === 'live_publication_prefix' && (source.stream_id !== audit.stream_id
-          || source.turn_id !== audit.turn_id || source.publication_request_id !== audit.request_id);
-      })) return next;
-      return {...next,attempt:{...attempt,in_flight:undefined}};
-    }
+    case 'assistant_message_discarded':
+      return attempt?.in_flight && attempt.attempt_id === event.attempt_id
+        && attempt.in_flight.message_id === event.message_id && attempt.in_flight.request_id === event.request_id
+        ? {...state,attempt:{...attempt,in_flight:undefined}} : state;
     // The native owner supplies a complete merged bounded head, including
     // rows exposed when another owner's pending request settles.
     case 'pending_head_changed': return {...state,pending_interactions:event.head};

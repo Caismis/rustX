@@ -9,12 +9,11 @@ use crate::sqlite::{decode, nonnegative, storage};
 use crate::{ContributionEmissionRecord, ConversationStoreError};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
-use rustx_publication::PublicationAudit;
 use rustx_types::events::types::{
     RuntimeEvent, RuntimeEventEnvelope, contribution_emission_event_id,
 };
 use rustx_types::message::types::{ContributionEmission, MessageBlock};
-use rustx_types::runtime::identity::{MessageId, PublicationStreamId};
+use rustx_types::runtime::identity::MessageId;
 use std::collections::BTreeSet;
 
 pub fn validate_contribution_emission_shape(
@@ -423,87 +422,4 @@ pub fn validate_carryover_snapshot(
             snapshot.request_id
         ))),
     }
-}
-
-pub fn consume_pending_carryover_tx(
-    transaction: &Transaction<'_>,
-    snapshot: &RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
-    let Some(source) = snapshot.unresolved_output_carryover_source.as_ref() else {
-        return Ok(());
-    };
-    if snapshot.identity.retry_number != 0 {
-        return Ok(());
-    }
-    let pending: Option<String> = transaction
-        .query_row_cached(
-            "SELECT pending_unresolved_output_stream_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("pending carryover consume probe: {error}"))
-        })?;
-    if pending.as_deref() != Some(source.as_str()) {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request {} attempted to consume pending carryover {}, but the durable pending source is {:?}",
-            snapshot.request_id, source, pending
-        )));
-    }
-    transaction
-        .execute(
-            "UPDATE rustx_store SET pending_unresolved_output_stream_id=NULL WHERE id=1",
-            [],
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("consume pending carryover: {error}"))
-        })?;
-    Ok(())
-}
-
-pub fn validate_pending_carryover_source_tx(
-    transaction: &Transaction<'_>,
-    event: &RuntimeEventEnvelope,
-    source: Option<&PublicationStreamId>,
-) -> Result<(), ConversationStoreError> {
-    let Some(source) = source else {
-        return Ok(());
-    };
-    let Some(attempt_id) = event.attempt_id.as_ref() else {
-        return Err(ConversationStoreError::InvalidReference(
-            "pending carryover requires an attempt-scoped terminal event".to_owned(),
-        ));
-    };
-    let Some(audit_json): Option<String> = transaction
-        .query_row(
-            "SELECT audit_json FROM publication_audits WHERE stream_id=?1",
-            [source.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("pending carryover audit probe: {error}"))
-        })?
-    else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "pending carryover source {source} has no durable Publication Audit"
-        )));
-    };
-    let audit: PublicationAudit = decode(&audit_json, "pending carryover audit")?;
-    if audit.stream_id != *source || audit.attempt_id != *attempt_id {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "pending carryover source {source} does not belong to terminal attempt {attempt_id}"
-        )));
-    }
-    if !matches!(
-        audit.kind,
-        rustx_publication::PublicationAuditKind::Incomplete
-            | rustx_publication::PublicationAuditKind::Unaccepted
-    ) || rustx_publication::render_unresolved_output_carryover(&audit).is_none()
-    {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "pending carryover source {source} is not a meaningful unresolved Publication Audit"
-        )));
-    }
-    Ok(())
 }

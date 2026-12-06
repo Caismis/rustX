@@ -43,7 +43,7 @@ export function useModelRetryFeedback(client: AppServerClient, sessionId: string
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const messageIds = useMemo(() => {
     const ids = new Set(entries.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id]
-      : entry.item.type === 'publication_audit' ? [entry.item.audit.message_id] : []));
+      : []));
     if (streamingId) ids.add(streamingId);
     return ids;
   }, [entries, streamingId]);

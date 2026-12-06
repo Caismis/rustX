@@ -419,21 +419,6 @@ pub trait ObservationStore: Send + Sync + 'static {
         cut: &crate::observation::ObservationReadCut,
         transcript: u64,
     ) -> Result<Option<crate::observation::turn::TurnProcessView>, ConversationStoreError>;
-    fn audit_block_header_page(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        transcript: u64,
-        offset: u64,
-        limit: usize,
-    ) -> Result<crate::observation::AuditBlockHeaderPage, ConversationStoreError>;
-    /// Projection settlement head at this exact published native source cut.
-    fn publication_settlement_head(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-    ) -> Result<
-        Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-        ConversationStoreError,
-    >;
     fn observation_trace_total(&self, through: u64) -> Result<u64, ConversationStoreError>;
     /// Finite occupancy evidence at the original native reading's journal cut.
     fn observation_occupancy(

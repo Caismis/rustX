@@ -585,15 +585,6 @@ fn t08_t19_bounded_content_reference_and_chunk_contract_round_trip() {
             },
             block_index: ContentBlockIndex::new(0),
         },
-        ContentSource::DurableTranscriptAudit {
-            component: rustx::observation::content::PublicationContentComponent::Payload,
-            stream_id: PublicationStreamId::new("stream"),
-            message_id: MessageId::new("message"),
-            attempt_id: AttemptId::new("attempt"),
-            turn_id: TurnId::new("turn"),
-            publication_request_id: RequestId::new("publication-request"),
-            block_index: ContentBlockIndex::new(0),
-        },
         ContentSource::LivePublicationPrefix {
             component: rustx::observation::content::PublicationContentComponent::Payload,
             stream_id: PublicationStreamId::new("stream"),

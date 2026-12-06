@@ -1,11 +1,11 @@
 //! Transaction-owned byte indexes. A 64 KiB range touches at most nine 8 KiB
 //! stream rows or two 64 KiB immutable rows. Binary artifacts authenticate
 //! at most two complete 64 KiB file chunks.
-use super::content_metadata::{AssistantMetadata, AuditMetadata, MessageMetadata};
+use super::content_metadata::{AssistantMetadata, MessageMetadata};
 use super::{
     AssistantContentBlock, Connection, ConversationId, ConversationStoreError, MessageBlock,
-    OptionalExtension, PublicationAudit, PublicationFrame, PublicationPayload, PublicationStreamId,
-    Serialize, params, storage,
+    OptionalExtension, PublicationFrame, PublicationPayload, PublicationStreamId, Serialize,
+    params, storage,
 };
 use crate::sqlite::statements::FixedStatements;
 use base64::Engine;
@@ -24,7 +24,7 @@ const STREAM_SEGMENT_BYTES: usize = 8_192;
 // Tool arguments. Keep their geometry aligned with the live suffixes.
 fn segment_bytes(kind: &str, representation: Rep) -> usize {
     match (kind, representation) {
-        ("live" | "audit", Rep::Utf8Text | Rep::RawJsonUtf8) | ("canonical", Rep::RawJsonUtf8) => {
+        ("live", Rep::Utf8Text | Rep::RawJsonUtf8) | ("canonical", Rep::RawJsonUtf8) => {
             STREAM_SEGMENT_BYTES
         }
         _ => SEGMENT_BYTES,
@@ -262,14 +262,6 @@ fn validate_source(
             turn_id,
             publication_request_id,
             ..
-        }
-        | Source::DurableTranscriptAudit {
-            stream_id,
-            message_id,
-            attempt_id,
-            turn_id,
-            publication_request_id,
-            ..
         } => {
             if [
                 stream_id.as_str(),
@@ -294,35 +286,8 @@ fn validate_source(
             {
                 return Err(invalid());
             }
-            let settlement = record.settlement;
-            if matches!(source, Source::DurableTranscriptAudit { .. }) {
-                let retained: bool = connection
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM publication_audits WHERE stream_id=?1)",
-                        [stream_id.as_str()],
-                        |row| row.get(0),
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-                if !retained {
-                    return Err(invalid());
-                }
-            }
-            match source {
-                Source::LivePublicationPrefix { .. } if settlement.is_some() => {
-                    return Err(invalid());
-                }
-                Source::DurableTranscriptAudit { .. }
-                    if !matches!(
-                        settlement,
-                        Some(
-                            rustx_publication::PublicationSettlement::Incomplete
-                                | rustx_publication::PublicationSettlement::Unaccepted
-                        )
-                    ) =>
-                {
-                    return Err(invalid());
-                }
-                _ => {}
+            if record.settlement.is_some() {
+                return Err(invalid());
             }
         }
         // Retained only by the change fact's own transition; the frontier
@@ -1130,80 +1095,6 @@ pub fn settle_canonical(
     }
     Ok(())
 }
-pub fn settle_audit(
-    connection: &Connection,
-    audit: &PublicationAudit,
-    frames: &[PublicationFrame],
-) -> Result<(), ConversationStoreError> {
-    for frame in frames {
-        if let PublicationPayload::ProposedToolCallCompleted { block_index, call } = &frame.payload
-        {
-            super::content_encoding::put_json(
-                connection,
-                (
-                    "audit",
-                    audit.stream_id.as_str(),
-                    block_index.get(),
-                    Rep::CanonicalJsonV1,
-                ),
-                1,
-                &call.arguments,
-            )?;
-        }
-    }
-    for block in &audit.content {
-        let (index, representation, bytes) = match block {
-            rustx_publication::PublicationAuditBlock::Text { block_index, text }
-            | rustx_publication::PublicationAuditBlock::Reasoning { block_index, text }
-            | rustx_publication::PublicationAuditBlock::Refusal { block_index, text } => {
-                (block_index.get(), Rep::Utf8Text, text.as_bytes())
-            }
-            rustx_publication::PublicationAuditBlock::ProposedToolCall {
-                block_index,
-                arguments,
-                ..
-            } => (block_index.get(), Rep::RawJsonUtf8, arguments.as_bytes()),
-        };
-        put(
-            connection,
-            ("audit", audit.stream_id.as_str(), index, representation),
-            1,
-            bytes,
-            false,
-        )?;
-    }
-    for block in &audit.content {
-        if let rustx_publication::PublicationAuditBlock::ProposedToolCall {
-            block_index,
-            call_id,
-            tool_id,
-            name,
-            complete,
-            ..
-        } = block
-        {
-            super::content_encoding::put_json(
-                connection,
-                (
-                    "audit_block_metadata",
-                    audit.stream_id.as_str(),
-                    block_index.get(),
-                    Rep::CanonicalJsonV1,
-                ),
-                1,
-                &AuditMetadata {
-                    block_index,
-                    call_id,
-                    tool_id,
-                    name,
-                    complete,
-                }
-                .tagged(),
-            )?;
-        }
-    }
-    Ok(())
-}
 
 pub fn canonical_raw_arguments(
     connection: &Connection,
@@ -1464,15 +1355,16 @@ pub fn validate_source_cut(
     }
     super::observation::validate(connection, conversation, cut)?;
     validate_source(connection, &reference.source)?;
-    let allowed=match &reference.source {
-        Source::CanonicalMessageBlock {locator,..}=> {
-            let position=canonical_position(connection,locator)?;
+    let allowed = match &reference.source {
+        Source::CanonicalMessageBlock { locator, .. } => {
+            let position = canonical_position(connection, locator)?;
             position<=cut.ledger_through && connection.query_row("SELECT journal_position<=?2 AND (position IS NULL OR position<=?3) FROM transcript_entries WHERE ledger_position=?1",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
-        },
-        Source::DurableTranscriptAudit {stream_id,..}=>connection.query_row("SELECT position<=?2 AND journal_position<=?3 FROM transcript_entries WHERE reference_kind='publication_audit' AND reference_id=?1",params![stream_id.as_str(),cut.read.transcript,cut.read.journal],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false),
-        Source::LivePublicationPrefix {..}=>true,
+        }
+        Source::LivePublicationPrefix { .. } => true,
         Source::ConfigurationInstructions { journal_sequence }
-        | Source::ConfigurationCatalog { journal_sequence } => *journal_sequence <= cut.read.journal,
+        | Source::ConfigurationCatalog { journal_sequence } => {
+            *journal_sequence <= cut.read.journal
+        }
     };
     if !allowed {
         return Err(invalid());

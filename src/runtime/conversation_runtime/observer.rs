@@ -5,7 +5,7 @@ use super::{
     AgentExecutionObserver, AgentStatusObservation, Arc, AttemptId, BackgroundExecutionSnapshot,
     BackgroundObserver, CapabilityObserver, CapabilitySnapshot, ConversationObservation,
     InboundObserver, InteractionObserver, InteractionOutcome, InteractionRef, MessageBlock,
-    PublicationAudit, PublicationFrame, PublicationStreamStart, RuntimeEvent, RuntimeInner, Weak,
+    PublicationFrame, PublicationStreamStart, RuntimeEvent, RuntimeInner, Weak,
 };
 use crate::durable::observation::NativeObservationBatch;
 
@@ -190,6 +190,12 @@ impl AgentExecutionObserver for RuntimeObserver {
         }
     }
 
+    fn observe_publication_discarded(&self, start: &PublicationStreamStart) {
+        self.push(ConversationObservation::PublicationDiscarded {
+            start: start.clone(),
+        });
+    }
+
     fn observe_publication_opened(&self, attempt_id: &AttemptId, start: &PublicationStreamStart) {
         if let Some(inner) = self.inner.upgrade()
             && let Some(fanout) = inner.pending.get()
@@ -208,19 +214,6 @@ impl AgentExecutionObserver for RuntimeObserver {
             && let Some(fanout) = inner.pending.get()
         {
             fanout.publication_frame(attempt_id, frame, receipt);
-        }
-    }
-
-    fn observe_publication_settled(
-        &self,
-        attempt_id: &AttemptId,
-        _audit: &PublicationAudit,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        if let Some(inner) = self.inner.upgrade()
-            && let Some(fanout) = inner.pending.get()
-        {
-            fanout.native_audit(attempt_id, receipt);
         }
     }
 

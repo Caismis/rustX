@@ -19,7 +19,7 @@ function transcriptDelta(base:RuntimeClientCheckpoint['snapshot']['transcript'],
 }
 function snapshotDelta(base:RuntimeClientCheckpoint['snapshot'], next:RuntimeClientCheckpoint['snapshot']):SnapshotDelta {
   const edit: Record<string,unknown>={};
-  const lists=['messages','message_descriptors','publication_settlements','trace_updates','pending_interactions','jobs','agents','statuses'];
+  const lists=['messages','message_descriptors','trace_updates','pending_interactions','jobs','agents','statuses'];
   for(const key of Object.keys({...base,...next})) {
     const a=(base as unknown as Record<string,unknown>)[key],b=(next as unknown as Record<string,unknown>)[key];
     if(JSON.stringify(a)===JSON.stringify(b))continue;

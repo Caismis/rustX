@@ -3,12 +3,11 @@
 use crate::AdoptedBatch;
 use crate::inbound::InboundSequence;
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
-use rustx_publication::PublicationAudit;
 use rustx_publication::PublicationFrame;
 use rustx_publication::PublicationStreamStart;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::{MessageBlock, UserMessageBlock};
-use rustx_types::runtime::identity::{ConversationId, EventId, MessageId, PublicationStreamId};
+use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
 use serde::{Deserialize, Serialize};
 
 use crate::ConversationStoreError;
@@ -559,11 +558,6 @@ pub enum TranscriptItem {
         /// The canonical or durably accepted message body.
         message: MessageBlock,
     },
-    /// A noncanonical Assistant publication audit.
-    PublicationAudit {
-        /// The bounded audit body owned by the publication plane.
-        audit: PublicationAudit,
-    },
     /// A historical requested interaction audit fact.
     InteractionRequested {
         /// The Event Journal envelope that owns the audit body.
@@ -631,7 +625,6 @@ pub struct TranscriptSnapshotCut {
     pub bootstrap_through: u64,
     pub journal_through: u64,
     pub messages: Vec<MessageId>,
-    pub publications: Vec<PublicationStreamId>,
     pub pending: Vec<(TranscriptCursor, UserMessageBlock)>,
 }
 

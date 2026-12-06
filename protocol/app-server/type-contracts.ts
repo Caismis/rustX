@@ -121,15 +121,8 @@ const exactDuration: typeof tool.result.duration_ms = '18446744073709551615';
 const roundedDuration: typeof tool.result.duration_ms = 18446744073709551615;
 void exactDuration; void roundedDuration;
 
-// A deferred audit retains the native-selected positive settlement head even
-// when its original publication body is unavailable in the loaded page.
-import type { RuntimeClientEvent, RuntimeClientPublicationSettlement } from './v87.js';
-const auditBlocks: RuntimeClientPublicationSettlement['block_count'] = '18446744073709551615';
-// @ts-expect-error Publication block counts must never be rounded JSON numbers.
-const roundedAuditBlocks: RuntimeClientPublicationSettlement['block_count'] = 18446744073709551615;
-const auditHead: Extract<RuntimeClientEvent,{type:'assistant_publication_deferred_settled'}>['settlement_head'] = [];
-const traceHead: Extract<RuntimeClientEvent,{type:'read_domains_updated'}>['trace'] = {records:[],next_cursor:null};
-void auditBlocks; void roundedAuditBlocks; void auditHead; void traceHead;
+const traceHead: Extract<import('./v87.js').RuntimeClientEvent,{type:'read_domains_updated'}>['trace'] = {records:[],next_cursor:null};
+void traceHead;
 
 // Deferred display owners never become executable control identities.
 const deferredObservedAttempt:import('./v87.js').RuntimeClientAttempt={attempt_id:null,attempt_id_source:{type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:9000}},phase:{type:'incomplete'},turn:0,foreground:[],model:null,execution_settings:null};

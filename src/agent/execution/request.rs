@@ -4,12 +4,12 @@
 //! this module commits; the prepared turn becomes durable only through the
 //! start arbitration in the sibling `start` module.
 
+use super::AgentExecution;
 #[cfg(test)]
 use super::attribution;
 use super::compaction::{CompactionInput, CompactionNeed};
 use super::start::RequestObservationIdentity;
 use super::terminal::Terminal;
-use super::{AgentExecution, DurableFailureKind};
 use crate::agent::lifecycle::{PreStepBatch, PreStepDecision};
 use crate::context::error::{ContextError, ContextErrorKind};
 use crate::context::projection::ContextProjection;
@@ -222,7 +222,6 @@ impl AgentExecution<'_> {
             )));
         }
         self.logical_step.deferred_compaction = None;
-        self.freeze_pending_carryover()?;
         // The pending fresh inbound turn's canonical consistency is an
         // Agent Loop contract, checked before and independently of the
         // launch's native Agent Extension composition (Issue #256): an
@@ -531,109 +530,6 @@ impl AgentExecution<'_> {
             )));
         }
         self.finalize_model_turn(&staged_context, staged)
-    }
-
-    /// Freezes the pending source identity's bounded Publication Audit once
-    /// for this logical step. The audit is the sole body authority; the
-    /// process-local copy is only the immutable value later frozen into each
-    /// request snapshot of this step.
-    fn freeze_pending_carryover(&mut self) -> Result<(), Terminal> {
-        let source = self
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .map_err(|error| {
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(format!(
-                    "pending unresolved-output carryover could not be loaded: {error}"
-                ));
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: format!(
-                                "pending unresolved-output carryover could not be loaded: {error}"
-                            ),
-                        },
-                    },
-                }
-            })?;
-        let Some(source) = source else {
-            return Ok(());
-        };
-        let audit = self
-            .store
-            .load_publication_audit(&source)
-            .map_err(|error| {
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(format!(
-                    "pending unresolved-output carryover audit could not be loaded: {error}"
-                ));
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: format!(
-                                "pending unresolved-output carryover audit could not be loaded: {error}"
-                            ),
-                        },
-                    },
-                }
-            })?
-            .ok_or_else(|| {
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(format!(
-                    "pending unresolved-output carryover source {source} has no Publication Audit"
-                ));
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: format!(
-                                "pending unresolved-output carryover source {source} has no Publication Audit"
-                            ),
-                        },
-                    },
-                }
-            })?;
-        let Some(full) = crate::publication::render_unresolved_output_carryover(&audit) else {
-            self.durable_failure_kind = Some(DurableFailureKind::Publication);
-            let message = format!(
-                "pending unresolved-output carryover source {source} has no meaningful renderable audit content"
-            );
-            self.durable_failure = Some(message.clone());
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime {
-                    error: RuntimeError::DurableStore { message },
-                },
-            });
-        };
-        if full.source_stream_id != source {
-            let message = format!(
-                "pending unresolved-output carryover source {source} disagrees with its audit identity {}",
-                full.source_stream_id
-            );
-            self.durable_failure_kind = Some(DurableFailureKind::Publication);
-            self.durable_failure = Some(message.clone());
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime {
-                    error: RuntimeError::DurableStore { message },
-                },
-            });
-        }
-        self.logical_step.frozen_carryover =
-            Some(FrozenCarryover {
-                full,
-                level: CarryoverDetailLevel::Full,
-                // The fixed native anchor is known before dynamic context is
-                // staged. Fresh inbound is the only eligible message-relative
-                // anchor; a continuation always places carryover after the
-                // existing canonical projection and before newly admitted
-                // request context.
-                anchor: Some(self.pending_fresh_inbound.as_ref().map_or(
-                    RequestOnlyInsertionAnchor::AfterCanonical,
-                    |fresh| {
-                        RequestOnlyInsertionAnchor::BeforeMessage(fresh.message_ids()[0].clone())
-                    },
-                )),
-            });
-        Ok(())
     }
 
     /// Validates the pending fresh inbound turn against canonical history.

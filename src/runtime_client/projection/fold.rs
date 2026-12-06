@@ -173,10 +173,22 @@ impl RuntimeClientProjection {
                 attempt_id,
                 receipt,
             } => self.fold_canonical_receipt(attempt_id.as_ref(), receipt),
-            ConversationObservation::AuditSettled {
-                attempt_id,
-                receipt,
-            } => self.fold_audit_receipt(attempt_id, receipt),
+            ConversationObservation::PublicationDiscarded { start } => {
+                if self.publication_start.as_ref() == Some(&start) {
+                    self.publication_start = None;
+                    self.live_frontiers.clear();
+                    if let Some(attempt) = self.snapshot.attempt.as_mut() {
+                        attempt.in_flight = super::shared_snapshot::CowDomain::default();
+                    }
+                    vec![RuntimeClientEvent::AssistantMessageDiscarded {
+                        attempt_id: start.attempt_id,
+                        message_id: start.message_id,
+                        request_id: start.request_id,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
             #[cfg(test)]
             ConversationObservation::Committed {
                 attempt_id,

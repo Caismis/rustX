@@ -542,27 +542,6 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
             projection.native_receipt_installation()
         })
     }
-    fn native_audit(
-        &self,
-        attempt: &crate::runtime::identity::AttemptId,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        let Some(inner) = self.inner.upgrade() else {
-            return;
-        };
-        commit_display(&inner.state, &inner.publication_gate, |projection| {
-            projection.publication_commit_scope(true, true);
-            projection.apply(ConversationObservation::AuditSettled {
-                attempt_id: attempt.clone(),
-                receipt: receipt.clone(),
-            });
-            projection.publication_commit_scope(false, true);
-        });
-        #[cfg(test)]
-        if let Some(hook) = inner.audit_commit_hook.lock().unwrap().take() {
-            hook(&inner);
-        }
-    }
     fn native_pending(
         &self,
         receipt: Option<&crate::durable::PendingObservationReceipt>,

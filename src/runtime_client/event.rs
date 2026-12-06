@@ -41,7 +41,6 @@ use crate::observation::transcript::{
     RuntimeClientTranscriptCursor, RuntimeClientTranscriptInteractionRequested,
     RuntimeClientTranscriptInteractionSettled,
 };
-use crate::publication::PublicationAudit;
 use crate::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolExecutionId, ToolId};
 use crate::runtime::inbound::InboundSequence;
 use crate::runtime::interaction::{InteractionOutcome, InteractionRef};
@@ -327,43 +326,11 @@ pub enum RuntimeClientEvent {
         arguments_ref: Option<crate::observation::content::ContentRef>,
     },
 
-    /// The in-flight Assistant publication settled without ever becoming a
-    /// canonical Assistant message (Issue #108).
-    ///
-    /// The carried audit is what rustX durably committed **for release**: an
-    /// upper bound on what the client may have displayed, never proof that
-    /// anything was perceived. Its
-    /// [`ProposedToolCall`](crate::publication::PublicationAuditBlock::ProposedToolCall)
-    /// entries are model proposals that were never authorized and never
-    /// executed — a transcript consumer must present them differently from
-    /// the [`ToolExecutionStarted`](Self::ToolExecutionStarted) /
-    /// [`ToolExecutionSettled`](Self::ToolExecutionSettled) Tool Plane facts.
-    /// The audit is a noncanonical derived transcript item, not a Message
-    /// Ledger message or an execution fact.
-    AssistantPublicationSettled {
-        settlement_head:
-            Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-        /// The attempt that streamed the publication.
+    /// A live generation closed without a canonical Assistant message.
+    AssistantMessageDiscarded {
         attempt_id: AttemptId,
-        /// The bounded immutable audit of the settled stream.
-        audit: Box<PublicationAudit>,
-        /// The durable transcript position of this noncanonical audit.
-        transcript_cursor: RuntimeClientTranscriptCursor,
-    },
-
-    /// The native stream settled, with retained audit content available by bounded reads.
-    AssistantPublicationDeferredSettled {
-        settlement_head:
-            Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-        attempt_id: AttemptId,
-        settlement: crate::observation::transcript::RuntimeClientPublicationSettlement,
-        /// Bounded retained prefix, never a claim that deferred content is empty.
-        audit: Option<Box<PublicationAudit>>,
-        transcript_cursor: RuntimeClientTranscriptCursor,
-        /// Exact immutable source evidence captured by the native audit transaction.
-        read_cut: crate::durable::observation::ObservationReadCut,
-        content: Vec<crate::observation::cut::ContentBinding>,
-        collections: Vec<crate::observation::cut::CollectionFrontier>,
+        message_id: MessageId,
+        request_id: crate::runtime::identity::RequestId,
     },
 
     /// The same provisional block acquired its canonical immutable locator at C.

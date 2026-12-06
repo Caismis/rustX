@@ -239,10 +239,6 @@ impl RuntimeClientProjection {
             &self.snapshot.conversation_id,
             &self.snapshot.transcript.entries,
         );
-        self.snapshot.publication_settlements = (store
-            .publication_settlement_head(&cut)
-            .map_err(RuntimeClientError::observation_store_error)?)
-        .into();
         let references = messages
             .headers
             .iter()

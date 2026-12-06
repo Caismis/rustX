@@ -63,7 +63,6 @@ import type {
   TranscriptInteractionRequested,
   TranscriptInteractionSettled,
   TranscriptConfigurationApplied,
-  TranscriptPublicationAudit,
 } from "../../presentation/state.ts";
 import type {
   AgentStatusView,
@@ -191,10 +190,6 @@ export function renderTranscript(
   for(const row of state.deferredTranscriptEntries ?? []) {
     blocks.push({kind:"text",key:`deferred-transcript:${row.offset}`,text:`Transcript record ${row.offset} · content deferred; /content loads bounded source bytes`});
     for(const status of context.statuses.byCursor.get(String(row.offset)) ?? [])blocks.push(statusBlock(status,status.opportunities.fresh_inbound != null ? 'attached' : 'standalone'));
-  }
-  for (const record of state.publicationSettlements) {
-    if (state.transcript.some(entry => entry.kind === "publication_audit" && entry.cursor === record.transcript_cursor)) continue;
-    blocks.push({kind: "text", key: `publication-settlement:${record.transcript_cursor}`, text: `Publication ${record.settlement.kind} · ${record.settlement.block_count} blocks · retained content deferred; /observation loads bounded source details`});
   }
   const descriptorProcesses=new Set(state.transcript.flatMap(entry=>entry.kind==='committed'&&entry.turnProcess?[attemptOwnerKey(entry.turnProcess)]:[]));
   for(const descriptor of messageDescriptors(state)) {
@@ -333,8 +328,6 @@ export function renderEntryBlocks(
       return renderStreaming(entry, context);
     case "committed":
       return renderCommitted(entry, context);
-    case "publication_audit":
-      return renderPublicationAudit(entry);
     case "interaction_requested":
       return renderInteractionRequested(entry);
     case "interaction_settled":
@@ -391,53 +384,6 @@ function statusBlock(
     text: renderAgentStatusAnnotation(status, form),
     // Deliberately no band: the user band belongs to what the human said.
   };
-}
-
-/** Renders noncanonical publication output without creating Tool Plane cards. */
-function renderPublicationAudit(
-  entry: TranscriptPublicationAudit,
-): TranscriptBlock[] {
-  const audit = entry.audit;
-  const heading =
-    audit.kind === "incomplete" ? "incomplete" : "unaccepted";
-  const blocks: TranscriptBlock[] = [
-    {
-      kind: "text",
-      key: `${entry.key}:heading`,
-      text: role.warning(`▌ assistant output · ${heading} · noncanonical`),
-    },
-  ];
-  for (const [index, block] of audit.content.entries()) {
-    const key = `${entry.key}:${index}`;
-    switch (block.kind) {
-      case "text":
-        blocks.push({ kind: "markdown", key, markdown: block.text });
-        break;
-      case "reasoning":
-        blocks.push({
-          kind: "text",
-          key,
-          text: role.reasoning(block.text),
-        });
-        break;
-      case "refusal":
-        blocks.push(refusalBlock(key, block.text));
-        break;
-      case "proposed_tool_call":
-        blocks.push({
-          kind: "text",
-          key,
-          text: [
-            role.warning(
-              `◇ proposed tool call · ${block.name} · not accepted · not executed`,
-            ),
-            ...bar(block.arguments, style.dim),
-          ].join("\n"),
-        });
-        break;
-    }
-  }
-  return blocks;
 }
 
 /** Renders durable interaction evidence as historical, non-actionable text. */

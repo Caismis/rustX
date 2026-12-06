@@ -3,7 +3,7 @@ use crate::durable::{
     ConversationStore,
     observation::NativeObservationBatch,
     reading::ConversationReadCut,
-    {GoalObservationReceipt, PendingObservationReceipt, PublicationAuditReceipt},
+    {GoalObservationReceipt, PendingObservationReceipt},
 };
 use crate::events::types::RuntimeEventEnvelope;
 use crate::runtime::{
@@ -100,9 +100,6 @@ impl NativeJournalRecorder {
             ConversationObservation::CanonicalCommitted { receipt, .. } => {
                 self.through(receipt.observation.read_cut.read.journal);
             }
-            ConversationObservation::AuditSettled { receipt, .. } => {
-                self.through(receipt.read_cut.read.journal);
-            }
             ConversationObservation::InteractionPending {
                 audit: Some((event, _)),
                 ..
@@ -175,9 +172,6 @@ impl PublicationProjectionCommit for NativeJournalRecorder {
     }
     fn native_goal(&self, receipt: &GoalObservationReceipt) -> NativeReceiptInstallation {
         self.batch(receipt.native.as_deref())
-    }
-    fn native_audit(&self, _attempt: &AttemptId, receipt: &PublicationAuditReceipt) {
-        self.through(receipt.read_cut.read.journal);
     }
     fn native_pending(
         &self,

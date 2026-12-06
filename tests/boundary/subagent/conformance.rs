@@ -1561,14 +1561,6 @@ async fn failed_attempt_publication_stays_child_local() {
             .all(|text| !text.contains("PARTIAL-LEAK")),
         "the failed attempt's publication never committed: {child_texts:?}"
     );
-    assert!(
-        child
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("child carryover pointer")
-            .is_none(),
-        "an internal retry success installs no carryover"
-    );
 
     assert_parent_terminal_publication(&plane, "FINAL-ANSWER");
     child
@@ -1652,14 +1644,6 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
     // A retry-exhausted child durably retains its pending carryover
     // pointer; that is child-local residue and must not be special-cased
     // away (the pointer's body authority is the child Publication Audit).
-    assert!(
-        child
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("child carryover pointer")
-            .is_some(),
-        "the retry-exhausted child keeps its pending carryover pointer"
-    );
 
     // The parent-facing settlement: exactly one Failed publication, one
     // Runtime-authored notice, bounded diagnostic, and none of the failed
@@ -1671,14 +1655,6 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
     assert_eq!(
         terminal_publications(&parent_events),
         vec![SubagentTerminalState::Failed]
-    );
-    assert!(
-        plane
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("parent carryover pointer")
-            .is_none(),
-        "child carryover never crosses the conversation boundary"
     );
     let texts = parent_pending_texts(&plane);
     assert_eq!(texts.len(), 1, "exactly one parent-facing notice");
@@ -1788,21 +1764,6 @@ async fn child_carryover_never_enters_parent_conversation_or_requests() {
 
     // The child kept its carryover residue; the parent conversation never
     // gained one.
-    assert!(
-        child
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("child carryover pointer")
-            .is_some()
-    );
-    assert!(
-        parent
-            .plane
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("parent carryover pointer")
-            .is_none()
-    );
 
     // Every model request the parent ever issued is free of the child's
     // partial output and of any carryover rendering of it.

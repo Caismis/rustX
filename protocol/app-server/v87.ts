@@ -2028,16 +2028,6 @@ export type ContentSource =
       turn_id: TurnId;
       publication_request_id: RequestId;
       block_index: ContentBlockIndex;
-      type: 'durable_transcript_audit';
-    }
-  | {
-      component: PublicationContentComponent;
-      stream_id: PublicationStreamId;
-      message_id: MessageId;
-      attempt_id: AttemptId;
-      turn_id: TurnId;
-      publication_request_id: RequestId;
-      block_index: ContentBlockIndex;
       type: 'live_publication_prefix';
     }
   | {
@@ -4843,103 +4833,6 @@ export type OpenAiResponsesContinuation =
       };
     };
 /**
- * One consolidated block of an immutable publication audit.
- *
- * Consolidation is what keeps the audit bounded: a stream that staged ten
- * thousand frames leaves one audit object whose size is the released output,
- * never O(number-of-frames) permanent staging rows.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PublicationAuditBlock".
- */
-export type PublicationAuditBlock =
-  | {
-      /**
-       * A stable index identifying one content block within the ordered content
-       * list of the canonical message being assembled.
-       *
-       * Streaming facts (text deltas, reasoning deltas, provider continuation
-       * state, tool-call content) reference the block they belong to by this
-       * index, so interleaved and multiple blocks remain unambiguous without
-       * exposing any provider-specific block id type.
-       */
-      block_index: number;
-      /**
-       * The released text.
-       */
-      text: string;
-      kind: 'text';
-    }
-  | {
-      /**
-       * A stable index identifying one content block within the ordered content
-       * list of the canonical message being assembled.
-       *
-       * Streaming facts (text deltas, reasoning deltas, provider continuation
-       * state, tool-call content) reference the block they belong to by this
-       * index, so interleaved and multiple blocks remain unambiguous without
-       * exposing any provider-specific block id type.
-       */
-      block_index: number;
-      /**
-       * The released reasoning text.
-       */
-      text: string;
-      kind: 'reasoning';
-    }
-  | {
-      /**
-       * A stable index identifying one content block within the ordered content
-       * list of the canonical message being assembled.
-       *
-       * Streaming facts (text deltas, reasoning deltas, provider continuation
-       * state, tool-call content) reference the block they belong to by this
-       * index, so interleaved and multiple blocks remain unambiguous without
-       * exposing any provider-specific block id type.
-       */
-      block_index: number;
-      /**
-       * The released refusal text.
-       */
-      text: string;
-      kind: 'refusal';
-    }
-  | {
-      /**
-       * A stable index identifying one content block within the ordered content
-       * list of the canonical message being assembled.
-       *
-       * Streaming facts (text deltas, reasoning deltas, provider continuation
-       * state, tool-call content) reference the block they belong to by this
-       * index, so interleaved and multiple blocks remain unambiguous without
-       * exposing any provider-specific block id type.
-       */
-      block_index: number;
-      /**
-       * Provider/model-issued opaque correlation string, scoped to a request/publication.
-       * Not a rustX global identity: canonical ownership uses `ToolCallOccurrenceRef`.
-       */
-      call_id: string;
-      /**
-       * Identifies a tool definition in the capability set.
-       */
-      tool_id: string;
-      /**
-       * The tool name the model named.
-       */
-      name: string;
-      /**
-       * The released raw argument text, exactly as far as it was released.
-       */
-      arguments: string;
-      /**
-       * Whether the proposal finished assembling before the stream ended.
-       * A partial proposal can never have been executed.
-       */
-      complete: boolean;
-      kind: 'proposed_tool_call';
-    };
-/**
  * The bounded set of text shapes rustX can validate deterministically.
  *
  * Only formats rustX can prove are supported. A schema asking for a format
@@ -5158,14 +5051,6 @@ export type MessageBlock =
   | (ToolMessageBlock & {
       role: 'tool';
     });
-/**
- * The audit settlement kinds — the two terminal settlements that are not
- * canonical conversation acceptance.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PublicationAuditKind".
- */
-export type PublicationAuditKind = 'unaccepted' | 'incomplete';
 /**
  * One ordered block of an in-flight Assistant message.
  *
@@ -6286,31 +6171,10 @@ export type RuntimeClientEvent =
       type: 'tool_call_assembled';
     }
   | {
-      settlement_head: RuntimeClientPublicationSettlementRecord[];
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      audit: PublicationAudit1;
-      /**
-       * The cursor domain of durable transcript paging.
-       */
-      transcript_cursor: string;
-      type: 'assistant_publication_settled';
-    }
-  | {
-      settlement_head: RuntimeClientPublicationSettlementRecord[];
       attempt_id: AttemptId;
-      settlement: RuntimeClientPublicationSettlement;
-      /**
-       * Bounded retained prefix, never a claim that deferred content is empty.
-       */
-      audit?: PublicationAudit2 | null;
-      transcript_cursor: RuntimeClientTranscriptCursor;
-      read_cut: ObservationReadCut1;
-      content: ContentBinding[];
-      collections: CollectionFrontier[];
-      type: 'assistant_publication_deferred_settled';
+      message_id: MessageId;
+      request_id: RequestId;
+      type: 'assistant_message_discarded';
     }
   | {
       attempt_id: AttemptId;
@@ -6577,10 +6441,6 @@ export type RuntimeClientTranscriptItem =
             role: 'tool';
           });
       type: 'message';
-    }
-  | {
-      audit: PublicationAudit;
-      type: 'publication_audit';
     }
   | {
       /**
@@ -13519,10 +13379,6 @@ export interface RuntimeClientTranscriptEntry {
         type: 'message';
       }
     | {
-        audit: PublicationAudit;
-        type: 'publication_audit';
-      }
-    | {
         /**
          * Identifies one durable runtime event.
          */
@@ -14591,59 +14447,6 @@ export interface ToolExecutionResult2 {
   managed_output?: ManagedOutputContinuation | null;
 }
 /**
- * The bounded immutable publication audit.
- */
-export interface PublicationAudit {
-  /**
-   * Identifies one user-facing publication stream (Issue #108, FND-03).
-   *
-   * A publication stream is the durable release plane of exactly one
-   * provider request: it is the identity under which committed-for-release
-   * frames are staged, under which the publication terminal marker
-   * commits, and under which the stream settles exactly once as canonical,
-   * unaccepted, or incomplete. It is deliberately distinct from
-   * [`RequestId`] (the provider execution fact) and from [`MessageId`]
-   * (the canonical conversation fact), because publication durability is
-   * a separate plane from both.
-   */
-  stream_id: string;
-  /**
-   * Identifies one attempt to execute an agent manifest.
-   */
-  attempt_id: string;
-  /**
-   * Identifies one turn within an attempt.
-   */
-  turn_id: string;
-  /**
-   * Identifies one actual provider-neutral model request.
-   *
-   * A request identity is distinct from an attempt, turn, retry ordinal,
-   * and Event Journal sequence. Primary requests derive the `request:`
-   * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
-   * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
-   * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
-   * request. Identity alone grants no execution permission.
-   */
-  request_id: string;
-  /**
-   * Identifies a committed canonical message block.
-   */
-  message_id: string;
-  /**
-   * Which of the two audit settlements this is.
-   */
-  kind: 'unaccepted' | 'incomplete';
-  /**
-   * The consolidated committed-for-release content, in block order.
-   */
-  content: PublicationAuditBlock[];
-  /**
-   * When the audit terminalized.
-   */
-  settled_at: string;
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ReviewSpecification".
  */
@@ -15221,10 +15024,6 @@ export interface RuntimeClientSnapshot {
    */
   messages: MessageBlock[];
   message_descriptors: RuntimeClientMessageDescriptor[];
-  /**
-   * Native projection-selected settlement head; retained audit bodies remain in storage.
-   */
-  publication_settlements?: RuntimeClientPublicationSettlementRecord[];
   transcript: RuntimeClientTranscriptPage1;
   trace: TracePage1;
   /**
@@ -15621,34 +15420,6 @@ export interface RuntimeClientDeliveryItem {
   metadata_deferred: boolean;
   encoded_bytes: string;
   metadata_domain: string;
-}
-/**
- * Exact source placement and native cut of one positive publication settlement.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientPublicationSettlementRecord".
- */
-export interface RuntimeClientPublicationSettlementRecord {
-  settlement: RuntimeClientPublicationSettlement;
-  transcript_cursor: RuntimeClientTranscriptCursor;
-  read_cut: ObservationReadCut;
-}
-/**
- * Positive native audit settlement when its retained content is deferred.
- * This is Publication Plane authority, not canonical C or execution settlement.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientPublicationSettlement".
- */
-export interface RuntimeClientPublicationSettlement {
-  stream_id?: PublicationStreamId | null;
-  message_id?: MessageId | null;
-  attempt_id?: AttemptId | null;
-  turn_id?: TurnId | null;
-  request_id?: RequestId | null;
-  kind: PublicationAuditKind;
-  settled_at: string;
-  block_count: string;
 }
 /**
  * One bounded newest-or-older page of derived transcript history.
@@ -18403,31 +18174,10 @@ export interface RuntimeClientProtocolEvent {
         type: 'tool_call_assembled';
       }
     | {
-        settlement_head: RuntimeClientPublicationSettlementRecord[];
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        audit: PublicationAudit1;
-        /**
-         * The cursor domain of durable transcript paging.
-         */
-        transcript_cursor: string;
-        type: 'assistant_publication_settled';
-      }
-    | {
-        settlement_head: RuntimeClientPublicationSettlementRecord[];
         attempt_id: AttemptId;
-        settlement: RuntimeClientPublicationSettlement;
-        /**
-         * Bounded retained prefix, never a claim that deferred content is empty.
-         */
-        audit?: PublicationAudit2 | null;
-        transcript_cursor: RuntimeClientTranscriptCursor;
-        read_cut: ObservationReadCut1;
-        content: ContentBinding[];
-        collections: CollectionFrontier[];
-        type: 'assistant_publication_deferred_settled';
+        message_id: MessageId;
+        request_id: RequestId;
+        type: 'assistant_message_discarded';
       }
     | {
         attempt_id: AttemptId;
@@ -19175,12 +18925,11 @@ export interface SnapshotDelta {
   goal?: Changed40 | null;
   messages?: ListDelta7 | null;
   message_descriptors?: ListDelta6 | null;
-  publication_settlements?: ListDelta8 | null;
-  trace_updates?: ListDelta9 | null;
-  pending_interactions?: ListDelta10 | null;
-  jobs?: ListDelta11 | null;
-  agents?: ListDelta12 | null;
-  statuses?: ListDelta13 | null;
+  trace_updates?: ListDelta8 | null;
+  pending_interactions?: ListDelta9 | null;
+  jobs?: ListDelta10 | null;
+  agents?: ListDelta11 | null;
+  statuses?: ListDelta12 | null;
   transcript?: TranscriptDelta | null;
 }
 /**
@@ -19473,7 +19222,7 @@ export interface ListDelta7 {
  */
 export interface ListDelta8 {
   slots: number[];
-  values: RuntimeClientPublicationSettlementRecord[];
+  values: TraceLifecycle[];
   patches?: ListItemDelta3[];
 }
 /**
@@ -19482,7 +19231,7 @@ export interface ListDelta8 {
  */
 export interface ListDelta9 {
   slots: number[];
-  values: TraceLifecycle[];
+  values: RuntimeClientInteractionHeader[];
   patches?: ListItemDelta3[];
 }
 /**
@@ -19491,7 +19240,7 @@ export interface ListDelta9 {
  */
 export interface ListDelta10 {
   slots: number[];
-  values: RuntimeClientInteractionHeader[];
+  values: RuntimeClientJob[];
   patches?: ListItemDelta3[];
 }
 /**
@@ -19500,7 +19249,7 @@ export interface ListDelta10 {
  */
 export interface ListDelta11 {
   slots: number[];
-  values: RuntimeClientJob[];
+  values: RuntimeClientAgent[];
   patches?: ListItemDelta3[];
 }
 /**
@@ -19508,15 +19257,6 @@ export interface ListDelta11 {
  * via the `definition` "ListDelta12".
  */
 export interface ListDelta12 {
-  slots: number[];
-  values: RuntimeClientAgent[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta13".
- */
-export interface ListDelta13 {
   slots: number[];
   values: AgentStatusView[];
   patches?: ListItemDelta3[];
@@ -20010,125 +19750,6 @@ export interface RuntimeClientToolCall1 {
   name: string;
   arguments?: unknown;
   metadata_ref?: ContentRef | null;
-}
-/**
- * The bounded immutable audit of the settled stream.
- */
-export interface PublicationAudit1 {
-  /**
-   * Identifies one user-facing publication stream (Issue #108, FND-03).
-   *
-   * A publication stream is the durable release plane of exactly one
-   * provider request: it is the identity under which committed-for-release
-   * frames are staged, under which the publication terminal marker
-   * commits, and under which the stream settles exactly once as canonical,
-   * unaccepted, or incomplete. It is deliberately distinct from
-   * [`RequestId`] (the provider execution fact) and from [`MessageId`]
-   * (the canonical conversation fact), because publication durability is
-   * a separate plane from both.
-   */
-  stream_id: string;
-  /**
-   * Identifies one attempt to execute an agent manifest.
-   */
-  attempt_id: string;
-  /**
-   * Identifies one turn within an attempt.
-   */
-  turn_id: string;
-  /**
-   * Identifies one actual provider-neutral model request.
-   *
-   * A request identity is distinct from an attempt, turn, retry ordinal,
-   * and Event Journal sequence. Primary requests derive the `request:`
-   * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
-   * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
-   * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
-   * request. Identity alone grants no execution permission.
-   */
-  request_id: string;
-  /**
-   * Identifies a committed canonical message block.
-   */
-  message_id: string;
-  /**
-   * Which of the two audit settlements this is.
-   */
-  kind: 'unaccepted' | 'incomplete';
-  /**
-   * The consolidated committed-for-release content, in block order.
-   */
-  content: PublicationAuditBlock[];
-  /**
-   * When the audit terminalized.
-   */
-  settled_at: string;
-}
-/**
- * One bounded immutable audit of a settled non-canonical publication.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PublicationAudit".
- */
-export interface PublicationAudit2 {
-  /**
-   * Identifies one user-facing publication stream (Issue #108, FND-03).
-   *
-   * A publication stream is the durable release plane of exactly one
-   * provider request: it is the identity under which committed-for-release
-   * frames are staged, under which the publication terminal marker
-   * commits, and under which the stream settles exactly once as canonical,
-   * unaccepted, or incomplete. It is deliberately distinct from
-   * [`RequestId`] (the provider execution fact) and from [`MessageId`]
-   * (the canonical conversation fact), because publication durability is
-   * a separate plane from both.
-   */
-  stream_id: string;
-  /**
-   * Identifies one attempt to execute an agent manifest.
-   */
-  attempt_id: string;
-  /**
-   * Identifies one turn within an attempt.
-   */
-  turn_id: string;
-  /**
-   * Identifies one actual provider-neutral model request.
-   *
-   * A request identity is distinct from an attempt, turn, retry ordinal,
-   * and Event Journal sequence. Primary requests derive the `request:`
-   * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
-   * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
-   * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
-   * request. Identity alone grants no execution permission.
-   */
-  request_id: string;
-  /**
-   * Identifies a committed canonical message block.
-   */
-  message_id: string;
-  /**
-   * Which of the two audit settlements this is.
-   */
-  kind: 'unaccepted' | 'incomplete';
-  /**
-   * The consolidated committed-for-release content, in block order.
-   */
-  content: PublicationAuditBlock[];
-  /**
-   * When the audit terminalized.
-   */
-  settled_at: string;
-}
-/**
- * Exact immutable source evidence captured by the native audit transaction.
- */
-export interface ObservationReadCut1 {
-  read: ConversationReadCut;
-  ledger_through: string;
-  transcript_total: string;
-  surface_revision: SurfaceRevision;
-  inherited_through: TranscriptCursor;
 }
 /**
  * A bounded structured progress notification of one tool execution.

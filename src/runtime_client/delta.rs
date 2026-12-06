@@ -468,7 +468,6 @@ snapshot_delta! {
     lists {
         messages: crate::message::types::MessageBlock => (),
         message_descriptors: Arc<crate::observation::transcript::RuntimeClientMessageDescriptor> => DescriptorDelta,
-        publication_settlements: crate::observation::transcript::RuntimeClientPublicationSettlementRecord => (),
         trace_updates: crate::observation::trace::TraceLifecycle => (),
         pending_interactions: crate::observation::interaction::RuntimeClientInteractionHeader => (),
         jobs: super::snapshot::RuntimeClientJob => (),

@@ -867,33 +867,6 @@ impl ObservationStore for SqliteConversationStore {
         observation::validate(&connection, &self.conversation_id, cut)?;
         observation_members::transcript_process(&connection, cut, transcript)
     }
-    fn audit_block_header_page(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        transcript: u64,
-        offset: u64,
-        limit: usize,
-    ) -> Result<crate::observation::AuditBlockHeaderPage, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation::audit_blocks(
-            &connection,
-            &self.conversation_id,
-            cut,
-            transcript,
-            offset,
-            limit,
-        )
-    }
-    fn publication_settlement_head(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-    ) -> Result<
-        Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-        ConversationStoreError,
-    > {
-        let connection = self.lock()?;
-        observation::publication_settlement_head(&connection, &self.conversation_id, cut)
-    }
     fn observation_trace_total(&self, through: u64) -> Result<u64, ConversationStoreError> {
         let connection = self.lock()?;
         observation_statistics::trace_total(&connection, through)

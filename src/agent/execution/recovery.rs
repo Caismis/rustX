@@ -273,10 +273,8 @@ impl AgentExecution<'_> {
         if self.cancellation.is_cancelled() {
             return Err(self.cancelled_terminal());
         }
-        // The abandoned publication is a durable predecessor of this
-        // regeneration: the discarded generation's deltas settle into the
-        // publication audit, never into canonical history.
-        if let Err(error) = self.settle_publication_audit() {
+        // Retire the abandoned publication before opening another generation.
+        if let Err(error) = self.discard_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
@@ -332,7 +330,7 @@ impl AgentExecution<'_> {
         // The abandoned publication is a durable predecessor of this retry.
         // It must settle before compaction, a retry snapshot/start commit, or
         // the second adapter invocation can occur.
-        if let Err(error) = self.settle_publication_audit() {
+        if let Err(error) = self.discard_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
@@ -479,15 +477,14 @@ impl AgentExecution<'_> {
     }
 
     /// Settles the failed request's publication before recording a transient
-    /// retry schedule. Failed deltas remain in the durable publication audit;
-    /// no failed stream can stay open while the next request is admitted.
+    /// retry schedule so the next request can open its own stream.
     pub(super) fn schedule_transient_retry(
         &mut self,
         failed_request_id: RequestId,
         retry_number: u32,
         retry_delay_ms: u64,
     ) -> Result<(), Terminal> {
-        if let Err(error) = self.settle_publication_audit() {
+        if let Err(error) = self.discard_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
