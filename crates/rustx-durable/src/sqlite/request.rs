@@ -143,18 +143,11 @@ impl RequestStore for SqliteConversationStore {
         // same transaction as the snapshot and the start fact: a failure
         // anywhere below rolls all of it back, so request-scoped context
         // can never become canonical without its request starting.
-        let associations = super::associations::persist(
-            &transaction,
-            &snapshot.tool_associations,
-            &snapshot.request_id,
-            &self.conn.history_cache,
-        )?;
         let mut persisted = self.insert_fresh_start_tx(
             &transaction,
             context,
             snapshot,
             timestamp,
-            &associations,
             admission_epoch,
         )?;
         if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_types::message::types::InboundKind::Context(rustx_types::message::types::ContextKind::HookContinuation))) {
@@ -167,7 +160,6 @@ impl RequestStore for SqliteConversationStore {
             crate::sqlite::sqlite_error(&error, format!("request start commit: {error}"))
         })?;
         process_death::reach("after:commit_model_turn_start");
-        associations.commit(&self.conn.history_cache);
         persisted.verified_snapshot = Some(Box::new(snapshot.clone()));
         Ok(persisted)
     }
@@ -444,7 +436,6 @@ fn index_request_read_layouts(
     transaction: &Transaction<'_>,
     snapshot: &RequestSnapshot,
     retry_message_id: Option<&MessageId>,
-    context: &[MessageBlock],
     event: &RuntimeEventEnvelope,
     request_trace_prepared: bool,
 ) -> Result<(), ConversationStoreError> {
@@ -464,9 +455,6 @@ fn index_request_read_layouts(
             observation_trace::request_core(transaction, event, snapshot)
         })?;
     }
-    let _ = optional_display_layout(transaction, || {
-        observation_trace::index_context(transaction, event.sequence, snapshot, context)
-    })?;
     Ok(())
 }
 
@@ -679,7 +667,6 @@ impl SqliteConversationStore {
         context: &[MessageBlock],
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
-        associations: &super::associations::Selection,
         admission_epoch: u64,
     ) -> Result<crate::ModelTurnStartCommit, ConversationStoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -724,12 +711,8 @@ impl SqliteConversationStore {
         let retry_message_id =
             reading::attempt_prompt(transaction, &snapshot.identity.attempt_id, through)?;
         let input_json = document::encode_input(snapshot)?;
-        let (json, configuration) = configuration::persist(
-            transaction,
-            snapshot,
-            &associations.binding,
-            input_json.len(),
-        )?;
+        let (json, configuration) =
+            configuration::persist(transaction, snapshot, input_json.len())?;
         // The document and the matching start position commit together.
         let start_sequence = sequence_from_i64(
             seq_to_i64(through)?
@@ -776,7 +759,6 @@ impl SqliteConversationStore {
         } // Validate the original stored R and its immutable C dependencies once,
         // after insertion (including any native SQLite trigger effects).
         validate_fresh_input_binding(transaction, snapshot, &document, &configuration)?;
-        associations.authenticate(transaction, &self.conn.history_cache)?;
         let input =
             if warm && self.conn.history_cache.epoch.load(Ordering::Acquire) == admission_epoch {
                 None
@@ -857,7 +839,6 @@ impl SqliteConversationStore {
             transaction,
             snapshot,
             retry_message_id.as_ref(),
-            context,
             &persisted.event,
             persisted.facts.request_trace_prepared,
         )?; // Todo progress is a conversation-owned semantic coordinate, not a
@@ -890,7 +871,6 @@ impl SqliteConversationStore {
         if !(trigger_free && self.conn.event_guard.can_prepare(transaction)?) {
             validate_fresh_input_binding(transaction, snapshot, &document, &configuration)?;
         }
-        associations.authenticate(transaction, &self.conn.history_cache)?;
         if self.conn.history_cache.epoch.load(Ordering::Acquire) != validated_epoch {
             reconstruct_request_start_reference(transaction, &result.started, Some(&json))?;
         }

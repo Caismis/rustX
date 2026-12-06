@@ -8,7 +8,6 @@ use rustx_types::tools::types::ModelToolDefinition;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use sha2::Digest;
 
-const ASSOCIATION_FIELD_BYTES: usize = b"\"association_binding\":,".len();
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const REFERENCE_BYTES: usize = b"\"prompt_digest\":\"\",\"catalog_digest\":\"\",".len() + 128;
 const EMPTY_CONFIGURATION_BYTES: usize =
@@ -19,7 +18,7 @@ const PROMPT: &str = "system-prompt";
 const CATALOG: &str = "tool-catalog";
 // ?3 supplies the normalization overhead. Size checks precede allocation.
 pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
-pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67109560 THEN 67108865 WHEN json_valid(snapshot_json) THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3-octet_length(json_extract(snapshot_json,'$.association_binding'))-23 ELSE octet_length(snapshot_json) END";
+pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3 ELSE octet_length(snapshot_json) END";
 
 #[derive(Serialize)]
 struct PromptRef<'a> {
@@ -36,7 +35,6 @@ struct Prompt {
 struct Metadata {
     prompt_digest: String,
     catalog_digest: String,
-    association_binding: crate::sqlite::associations::Binding,
     #[serde(flatten)]
     snapshot: RequestSnapshot,
 }
@@ -45,7 +43,6 @@ struct MetadataRef<'a> {
     snapshot: &'a RequestSnapshot,
     prompt_digest: &'a str,
     catalog_digest: &'a str,
-    association_binding: &'a crate::sqlite::associations::Binding,
 }
 impl Serialize for MetadataRef<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -84,7 +81,7 @@ impl Serialize for MetadataRef<'_> {
             permission_mode: _,
             permission_task_message: _,
         } = s;
-        let fields = 30
+        let fields = 29
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
             + usize::from(s.unresolved_output_carryover.is_some())
@@ -97,8 +94,7 @@ impl Serialize for MetadataRef<'_> {
                 state.serialize_field(stringify!($field), &s.$field)?
             };
         }
-        state.serialize_field("tool_associations", &[] as &[u8])?;
-        state.serialize_field("association_binding", self.association_binding)?;
+        field!(tool_associations);
         field!(history_cut);
         state.serialize_field("input", &[] as &[u8])?;
         field!(images);
@@ -188,17 +184,10 @@ fn invalid(detail: &str) -> ConversationStoreError {
 fn materialized_bytes(
     metadata: usize,
     configuration: usize,
-    binding: &crate::sqlite::associations::Binding,
 ) -> Result<usize, ConversationStoreError> {
-    let binding_bytes = serde_json::to_vec(binding)
-        .map_err(|e| storage(e.to_string()))?
-        .len()
-        + ASSOCIATION_FIELD_BYTES;
     metadata
-        .checked_sub(binding_bytes)
-        .and_then(|n| n.checked_sub(REFERENCE_BYTES))
-        .and_then(|n| n.checked_add(configuration))
-        .and_then(|n| n.checked_sub(EMPTY_CONFIGURATION_BYTES))
+        .checked_add(configuration)
+        .and_then(|bytes| bytes.checked_sub(NORMALIZATION_OVERHEAD))
         .ok_or_else(|| invalid("frozen request configuration byte geometry"))
 }
 
@@ -336,7 +325,6 @@ pub struct Validation<'transaction, 'connection> {
 struct ValidatedRequest {
     metadata: String,
     configuration: FreshConfiguration,
-    association_binding: crate::sqlite::associations::Binding,
     snapshot: Arc<RequestSnapshot>,
 }
 impl<'transaction, 'connection> Validation<'transaction, 'connection> {
@@ -358,24 +346,18 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
             && request.metadata == json
             && request.configuration.matches(self.transaction)?
         {
-            crate::sqlite::associations::validate_binding(
-                self.transaction,
-                &request.association_binding,
-            )?;
             return Ok(Arc::clone(&request.snapshot));
         }
         // A changed cell gets the original bounded, digest-authenticated typed
         // read. In particular, a coherently rehashed invalid JSON/type cannot
         // inherit validation from the prior request or configuration digest.
         self.request = None;
-        let (mut snapshot, configuration, association_binding, _) =
-            read(self.transaction, json, MAX_BYTES)?;
+        let (mut snapshot, configuration, _) = read(self.transaction, json, MAX_BYTES)?;
         decode_configuration(&mut snapshot, &configuration)?;
         let snapshot = Arc::new(snapshot);
         self.request = Some(ValidatedRequest {
             metadata: json.to_owned(),
             configuration,
-            association_binding,
             snapshot: Arc::clone(&snapshot),
         });
         Ok(snapshot)
@@ -388,7 +370,6 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
 pub fn persist(
     connection: &Transaction<'_>,
     snapshot: &RequestSnapshot,
-    association_binding: &crate::sqlite::associations::Binding,
     input_bytes: usize,
 ) -> Result<(String, FreshConfiguration), ConversationStoreError> {
     let configuration = FreshConfiguration::capture(snapshot)?;
@@ -397,26 +378,13 @@ pub fn persist(
             snapshot,
             prompt_digest: &configuration.prompt.digest,
             catalog_digest: &configuration.catalog.digest,
-            association_binding,
         },
-        MAX_BYTES + REFERENCE_BYTES + 512,
+        MAX_BYTES + NORMALIZATION_OVERHEAD,
     )?;
-    let bytes = materialized_bytes(json.len(), configuration.bytes(), association_binding)?
+    materialized_bytes(json.len(), configuration.bytes())?
         .checked_add(input_bytes.saturating_sub(2))
         .filter(|&bytes| bytes <= MAX_BYTES)
         .ok_or_else(|| invalid("frozen request exceeds storage byte budget"))?;
-    let association_limit = MAX_BYTES - bytes + 2;
-    if snapshot
-        .tool_associations
-        .encoded_len_upper_bound()
-        .is_none_or(|upper| upper > association_limit)
-    {
-        crate::context_resources::bounded_encoded_len(
-            &snapshot.tool_associations,
-            association_limit,
-        )
-        .map_err(|_| invalid("frozen request exceeds storage byte budget"))?;
-    }
     let scope: String = connection
         .query_row(
             "SELECT conversation_id FROM rustx_store WHERE id=1",
@@ -436,19 +404,10 @@ fn read(
     connection: &Connection,
     json: &str,
     max_bytes: usize,
-) -> Result<
-    (
-        RequestSnapshot,
-        FreshConfiguration,
-        crate::sqlite::associations::Binding,
-        usize,
-    ),
-    ConversationStoreError,
-> {
+) -> Result<(RequestSnapshot, FreshConfiguration, usize), ConversationStoreError> {
     let Metadata {
         prompt_digest,
         catalog_digest,
-        association_binding,
         snapshot,
     } = crate::sqlite::decode(json, "native request metadata")?;
     if [prompt_digest.as_str(), catalog_digest.as_str()]
@@ -458,21 +417,14 @@ fn read(
         || !snapshot.system_sections.is_empty()
         || !snapshot.tool_definitions.is_empty()
         || !snapshot.input.is_empty()
-        || !snapshot.tool_associations.is_empty()
     {
         return Err(invalid(
             "normalized frozen request configuration has an invalid shape",
         ));
     }
-    crate::sqlite::associations::validate_binding(connection, &association_binding)?;
     let configuration_limit = max_bytes
         .min(MAX_BYTES)
         .checked_add(NORMALIZATION_OVERHEAD)
-        .and_then(|n| {
-            n.checked_add(
-                serde_json::to_vec(&association_binding).ok()?.len() + ASSOCIATION_FIELD_BYTES,
-            )
-        })
         .and_then(|n| n.checked_sub(json.len()))
         .unwrap_or(0);
     let prompt = FrozenDocument::read(connection, PROMPT, prompt_digest, configuration_limit)?;
@@ -483,7 +435,7 @@ fn read(
         configuration_limit - prompt.json.len(),
     )?;
     let configuration = FreshConfiguration { prompt, catalog };
-    let bytes = materialized_bytes(json.len(), configuration.bytes(), &association_binding)?;
+    let bytes = materialized_bytes(json.len(), configuration.bytes())?;
     if bytes > MAX_BYTES {
         return Err(invalid("frozen request record exceeds the byte budget"));
     }
@@ -497,7 +449,7 @@ fn read(
         let (reads, bytes) = work.get();
         work.set((reads + 1, bytes + configuration.bytes()));
     });
-    Ok((snapshot, configuration, association_binding, bytes))
+    Ok((snapshot, configuration, bytes))
 }
 
 pub fn full(
@@ -505,31 +457,8 @@ pub fn full(
     json: &str,
     max_bytes: usize,
 ) -> Result<(RequestSnapshot, usize), ConversationStoreError> {
-    let (mut snapshot, configuration, association_binding, bytes) =
-        read(connection, json, max_bytes)?;
+    let (mut snapshot, configuration, bytes) = read(connection, json, max_bytes)?;
     decode_configuration(&mut snapshot, &configuration)?;
-    // A raw ID can be larger than its normalized wire label. Native fact
-    // decoding has its own hard bound; the public logical budget below charges
-    // the exact request-bound array, preserving the original byte geometry.
-    let history = crate::sqlite::associations::load(connection, &association_binding, MAX_BYTES)?;
-    let coordinates = association_binding.coordinates(&snapshot);
-    snapshot.tool_associations = crate::model::occurrence::FrozenToolAssociations::from_history(
-        history,
-        snapshot.request_id.clone(),
-        coordinates,
-    );
-    // Flat reconstruction keeps the same public byte budget, including IDs
-    // bound only at read time. Never charge just the compact root descriptor.
-    let association_bytes =
-        crate::context_resources::bounded_encoded_len(&snapshot.tool_associations, max_bytes)?;
-    let bytes = bytes
-        .checked_add(association_bytes.saturating_sub(2))
-        .ok_or_else(|| invalid("frozen request byte overflow"))?;
-    if bytes > max_bytes {
-        return Err(crate::context_resources::bound(
-            "historical frozen request exceeds materialization bound",
-        ));
-    }
     Ok((snapshot, bytes))
 }
 

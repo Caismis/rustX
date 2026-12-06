@@ -5040,6 +5040,17 @@
             }
           ]
         },
+        "context": {
+          "description": "Canonical Context delivered by this contribution emission.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TraceContextPresentation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "request": {
           "anyOf": [
             {
@@ -5449,6 +5460,124 @@
         "truncated"
       ]
     },
+    "TraceContextPresentation": {
+      "description": "One canonical request Context fact introduced by one actual request.\n\nIdentity and order come from the immutable `RequestSnapshot`; content\ncomes from keyed Message Ledger reads. Neither the browser nor Trace\nitself decides which request introduced a Context fact: the request that\ncommitted the identity atomically with its own start did.",
+      "type": "object",
+      "properties": {
+        "emitted": {
+          "description": "This Context also has an original emission record in the captured cut.",
+          "type": "boolean"
+        },
+        "message_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locator": {
+          "$ref": "#/$defs/CanonicalContentLocator"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceFieldSource"
+          }
+        },
+        "producer": {
+          "description": "Exact producer from the committed accepted-contribution record.",
+          "$ref": "#/$defs/ContextContributorIdentity"
+        },
+        "context_kind": {
+          "$ref": "#/$defs/TraceContextKind"
+        },
+        "source": {
+          "description": "The exact native producer, copied from the canonical message's own\n`UserSource`. It is never inferred from the context family, the\ncontributor list, the assembly generation, message order, text, or\nthe current extension registry.",
+          "$ref": "#/$defs/TraceContextSource"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TracePreview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceArtifact"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "locator",
+        "fields",
+        "producer",
+        "context_kind",
+        "source",
+        "attachments",
+        "truncated"
+      ]
+    },
+    "TraceContextKind": {
+      "description": "The closed presentation family of one admitted model-visible context fact.\n\nThis is a presentation vocabulary, not the internal `ContextKind` payload:\na complete `GoalSnapshot` or Agent Status generation metadata never enters\na pageable summary through it.",
+      "type": "string",
+      "enum": [
+        "hook_continuation",
+        "native_environment",
+        "goal_status",
+        "runtime_tool_observation",
+        "extension_environment",
+        "agent_status"
+      ]
+    },
+    "TraceContextSource": {
+      "description": "The exact native producer of one admitted request Context fact.\n\nRequest-scoped canonical Context has exactly one admission path — Context\nAssembly — and that path derives exactly two provenances, so this\nvocabulary is closed at two cases. The remaining `UserSource`\nnamespaces belong to other core-owned inbound paths and cannot reach\nrequest Context; a snapshot identity that claimed one would be an\ninvariant violation, reported as such rather than widening this type.\n\nA certified extension keeps its **exact** logical identity. A coarse\nnamespace would make two different extensions contributing the same\ncontext family indistinguishable in Trace, which is precisely the\nquestion a reader asks about extension-owned context. The identity is\nassigned by rustX during admission; a contributor never supplies it.",
+      "oneOf": [
+        {
+          "description": "rustX itself: native runtime observation, Goal and Agent Status.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "runtime"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "One certified extension, named by its exact logical identity.",
+          "type": "object",
+          "properties": {
+            "contributor": {
+              "$ref": "#/$defs/CertifiedExtensionIdentity"
+            },
+            "type": {
+              "type": "string",
+              "const": "certified_extension"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "contributor"
+          ]
+        }
+      ]
+    },
     "TraceRequestSummary": {
       "description": "Bounded request facts carried by a pageable summary row.\n\nThe historical request input — system prompt, reconstructed context, Tool\ndefinitions — is deliberately absent. It lives in detail so a page of 32\nrequests does not carry 32 complete model contexts.",
       "type": "object",
@@ -5701,120 +5830,6 @@
         "changed",
         "unchanged",
         "previous_unavailable"
-      ]
-    },
-    "TraceContextPresentation": {
-      "description": "One canonical request Context fact introduced by one actual request.\n\nIdentity and order come from the immutable `RequestSnapshot`; content\ncomes from keyed Message Ledger reads. Neither the browser nor Trace\nitself decides which request introduced a Context fact: the request that\ncommitted the identity atomically with its own start did.",
-      "type": "object",
-      "properties": {
-        "message_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MessageId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "locator": {
-          "$ref": "#/$defs/CanonicalContentLocator"
-        },
-        "fields": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TraceFieldSource"
-          }
-        },
-        "producer": {
-          "description": "Exact producer from the committed accepted-contribution record.",
-          "$ref": "#/$defs/ContextContributorIdentity"
-        },
-        "context_kind": {
-          "$ref": "#/$defs/TraceContextKind"
-        },
-        "source": {
-          "description": "The exact native producer, copied from the canonical message's own\n`UserSource`. It is never inferred from the context family, the\ncontributor list, the assembly generation, message order, text, or\nthe current extension registry.",
-          "$ref": "#/$defs/TraceContextSource"
-        },
-        "preview": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TracePreview"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "attachments": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/TraceArtifact"
-          }
-        },
-        "truncated": {
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "locator",
-        "fields",
-        "producer",
-        "context_kind",
-        "source",
-        "attachments",
-        "truncated"
-      ]
-    },
-    "TraceContextKind": {
-      "description": "The closed presentation family of one admitted model-visible context fact.\n\nThis is a presentation vocabulary, not the internal `ContextKind` payload:\na complete `GoalSnapshot` or Agent Status generation metadata never enters\na pageable summary through it.",
-      "type": "string",
-      "enum": [
-        "hook_continuation",
-        "native_environment",
-        "goal_status",
-        "runtime_tool_observation",
-        "extension_environment",
-        "agent_status"
-      ]
-    },
-    "TraceContextSource": {
-      "description": "The exact native producer of one admitted request Context fact.\n\nRequest-scoped canonical Context has exactly one admission path — Context\nAssembly — and that path derives exactly two provenances, so this\nvocabulary is closed at two cases. The remaining `UserSource`\nnamespaces belong to other core-owned inbound paths and cannot reach\nrequest Context; a snapshot identity that claimed one would be an\ninvariant violation, reported as such rather than widening this type.\n\nA certified extension keeps its **exact** logical identity. A coarse\nnamespace would make two different extensions contributing the same\ncontext family indistinguishable in Trace, which is precisely the\nquestion a reader asks about extension-owned context. The identity is\nassigned by rustX during admission; a contributor never supplies it.",
-      "oneOf": [
-        {
-          "description": "rustX itself: native runtime observation, Goal and Agent Status.",
-          "type": "object",
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "runtime"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "One certified extension, named by its exact logical identity.",
-          "type": "object",
-          "properties": {
-            "contributor": {
-              "$ref": "#/$defs/CertifiedExtensionIdentity"
-            },
-            "type": {
-              "type": "string",
-              "const": "certified_extension"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "contributor"
-          ]
-        }
       ]
     },
     "TraceToolSummary": {

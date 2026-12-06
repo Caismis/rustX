@@ -638,34 +638,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 receipt_digest TEXT NOT NULL,
                 receipt_json TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS tool_association_origin_sets (
-                id INTEGER PRIMARY KEY,
-                digest BLOB NOT NULL UNIQUE CHECK(typeof(digest)='blob' AND length(digest)=32),
-                origins_json TEXT NOT NULL CHECK(typeof(origins_json)='text' AND octet_length(origins_json)<=67108864)
-            );
-            CREATE TABLE IF NOT EXISTS tool_association_nodes (
-                id INTEGER PRIMARY KEY,
-                parent_id INTEGER REFERENCES tool_association_nodes(id),parent_digest BLOB,parent_private_bytes INTEGER,
-                digest BLOB NOT NULL UNIQUE CHECK(typeof(digest)='blob' AND length(digest)=32),
-                count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 8192),
-                private_bytes INTEGER NOT NULL CHECK(private_bytes BETWEEN 1 AND 67108864),
-                association_json TEXT NOT NULL CHECK(typeof(association_json)='text' AND octet_length(association_json)<=67108864),
-                CHECK((count=1 AND parent_id IS NULL AND parent_digest IS NULL AND parent_private_bytes IS NULL) OR
-                      (count>1 AND parent_id<id AND parent_private_bytes BETWEEN 1 AND private_bytes-1 AND typeof(parent_digest)='blob' AND length(parent_digest)=32))
-            );
-            CREATE TABLE IF NOT EXISTS trace_adoption_members (
-                source_sequence INTEGER NOT NULL REFERENCES events(sequence) ON DELETE CASCADE,
-                ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-                ledger_position INTEGER NOT NULL REFERENCES message_ledger(position),
-                identity_digest BLOB NOT NULL CHECK(length(identity_digest)=32),
-                PRIMARY KEY(source_sequence,ordinal)
-            ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS request_trace_contexts (
-                source_sequence INTEGER NOT NULL REFERENCES events(sequence),
-                ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-                header_json BLOB NOT NULL CHECK(length(header_json)<=16384),
-                PRIMARY KEY(source_sequence,ordinal)
-            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS publication_frames (
                 stream_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,

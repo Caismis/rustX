@@ -1498,14 +1498,9 @@ pub mod event_owner_key;
 mod event_owner_key;
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub mod associations;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod auxiliary_lineage;
 #[cfg(not(any(test, feature = "test-hooks")))]
 pub(crate) mod auxiliary_lineage;
-
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod associations;
 
 #[cfg(test)]
 mod optional_layout_tests;

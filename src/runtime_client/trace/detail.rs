@@ -145,6 +145,15 @@ impl TraceProjection<'_> {
             E::WorkflowStarted { .. } => detail.kind = TraceKind::Workflow,
             E::InteractionRequested { .. } => detail.kind = TraceKind::Interaction,
             E::HookRunStarted { .. } | E::HookRunSettled { .. } => detail.kind = TraceKind::Hook,
+            E::ContextContributionEmitted { message_id, .. } => {
+                detail.kind = TraceKind::Context;
+                detail.messages = self
+                    .store
+                    .load_messages(std::slice::from_ref(message_id))?
+                    .iter()
+                    .filter_map(message_detail)
+                    .collect();
+            }
             E::ConfigurationApplied { .. } => detail.kind = TraceKind::Configuration,
             _ => unreachable!("allowlisted anchors only"),
         }

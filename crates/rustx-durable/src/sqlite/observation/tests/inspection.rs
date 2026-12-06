@@ -129,22 +129,6 @@ pub fn inspection_result(store: &SqliteConversationStore, request: &RequestSnaps
         .unwrap();
 }
 
-#[must_use]
-pub fn deny_inspection_original_columns(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    if matches!(
-        context.action,
-        AuthAction::Read {
-            table_name: "canonical_tool_calls",
-            column_name: "commit_sequence" | "assistant_message_id" | "call_id" | "tool_id"
-        }
-    ) {
-        return Authorization::Deny;
-    }
-    deny_trace_original_columns(context)
-}
 #[test]
 fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog() {
     use crate::observation::trace::{TraceFieldKind, TraceFieldSource};
@@ -378,11 +362,6 @@ fn t08_t12_t15_t19_trace_adoption_advances_and_validates_only_selected_native_me
     let cut = store.observation_read_cut().unwrap();
     let native = store.load_canonical().unwrap();
     assert_eq!(native.len(), 19);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_inspection_original_columns))
-        .unwrap();
     assert!(
         store
             .observation_trace_adoption(&before, sequence, 0, 8)
@@ -423,93 +402,33 @@ fn t08_t12_t15_t19_trace_adoption_advances_and_validates_only_selected_native_me
             .observation_trace_adoption(&cut, sequence, u64::MAX, 1)
             .is_err()
     );
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
-    store.lock().unwrap().execute("UPDATE trace_adoption_members SET ledger_position=10 WHERE source_sequence=?1 AND ordinal=8",[sequence]).unwrap();
-    assert!(matches!(
-        store.observation_trace_adoption(&cut, sequence, 8, 1),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "DELETE FROM trace_adoption_members WHERE source_sequence=?1 AND ordinal=8",
+    {
+        let connection = store.lock().unwrap();
+        connection.execute_batch("SAVEPOINT member_damage").unwrap();
+        connection.execute(
+            "UPDATE events SET event_json=json_set(event_json,'$.event.message_ids[8]','absent-member') WHERE sequence=?1",
             [sequence],
-        )
-        .unwrap();
-    assert!(matches!(
-        store.observation_trace_adoption(&cut, sequence, 8, 1),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    // A descriptor does not scan or certify an unrelated unloaded member.
-    assert_eq!(
-        store
-            .observation_trace_adoption(&cut, sequence, 0, 8)
-            .unwrap()
-            .items,
-        first.items
-    );
+        ).unwrap();
+        assert!(matches!(
+            observation_trace::adoption_page(&connection, &cut, sequence, 8, 1),
+            Err(ConversationStoreError::Storage(message)) if message.contains("original adoption member evidence differs")
+        ));
+        assert_eq!(
+            observation_trace::adoption_page(&connection, &cut, sequence, 0, 8)
+                .unwrap()
+                .items,
+            first.items
+        );
+        connection
+            .execute_batch("ROLLBACK TO member_damage; RELEASE member_damage")
+            .unwrap();
+    }
     assert_eq!(store.load_canonical().unwrap(), native);
     assert_eq!(
         store.read_events(Some(sequence - 1), 1).unwrap().events[0],
         batch.adoption.unwrap()
     );
 }
-#[test]
-fn t10_t12_t19_trace_adoption_index_failure_never_refuses_native_adoption() {
-    let store = store();
-    store.initialize(&[]).unwrap();
-    let accepted = store
-        .accept_inbound(draft("original native adoption"))
-        .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER fail_adoption_members BEFORE INSERT ON trace_adoption_members BEGIN SELECT RAISE(FAIL,'optional adoption index'); END;").unwrap();
-    let batch = store.adopt_pending_batch(accepted.sequence, None).unwrap();
-    let event = batch.adoption.as_ref().unwrap();
-    let cut = store.observation_read_cut().unwrap();
-    assert_eq!(
-        store.load_pending().unwrap(),
-        [] as [crate::inbox::PendingInboundItem; 0]
-    );
-    assert_eq!(
-        store.load_canonical().unwrap(),
-        [MessageBlock::User(accepted.message)]
-    );
-    assert_eq!(
-        store
-            .read_events(Some(event.sequence - 1), 1)
-            .unwrap()
-            .events[0],
-        *event
-    );
-    assert!(matches!(
-        store.observation_trace_adoption(&cut, event.sequence, 0, 8),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_adoption_members")
-        .unwrap();
-    let accepted = store
-        .accept_inbound(draft("unaffected native adoption"))
-        .unwrap();
-    let next = store.adopt_pending_batch(accepted.sequence, None).unwrap();
-    let page = store
-        .observation_trace_adoption(
-            &store.observation_read_cut().unwrap(),
-            next.adoption.unwrap().sequence,
-            0,
-            8,
-        )
-        .unwrap();
-    assert_eq!(page.total, 1);
-    assert_eq!(page.items.len(), 1);
-}
-
 pub fn inspection_definition_bytes(
     store: &SqliteConversationStore,
     start: u64,
@@ -631,70 +550,8 @@ fn request_and_assistant_tool_inspection_retain_original_facts() {
     );
 }
 
-fn assert_context_index_damage(
-    connection: &Connection,
-    snapshot: &RequestSnapshot,
-    start: u64,
-    context: &[MessageBlock],
-    damage: &str,
-) {
-    connection
-        .execute_batch("SAVEPOINT context_damage")
-        .unwrap();
-    connection
-        .execute(
-            "DELETE FROM request_trace_contexts WHERE source_sequence=?1",
-            [start],
-        )
-        .unwrap();
-    let mut candidate = snapshot.clone();
-    match damage {
-        "missing_row" => {
-            let missing = MessageId::new("absent-context");
-            candidate.request_context_ids[1] = missing.clone();
-            candidate.contributions[1].message_id = missing;
-        }
-        "missing_summary" => {
-            connection
-                .execute(
-                    "UPDATE message_ledger SET observation_trace_summary=NULL WHERE message_id=?1",
-                    [context[1].id().as_str()],
-                )
-                .unwrap();
-        }
-        "corrupt_summary" => {
-            connection
-                .execute(
-                    "UPDATE message_ledger SET observation_trace_summary=x'7b' WHERE message_id=?1",
-                    [context[1].id().as_str()],
-                )
-                .unwrap();
-        }
-        _ => unreachable!(),
-    }
-    assert!(
-        optional_display_layout(connection, || {
-            observation_trace::index_context(connection, start, &candidate, context)
-        })
-        .unwrap()
-        .is_none(),
-        "{damage}"
-    );
-    let rows: u64 = connection
-        .query_row(
-            "SELECT count(*) FROM request_trace_contexts WHERE source_sequence=?1",
-            [start],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(rows, 0, "{damage}: partial context cannot publish");
-    connection
-        .execute_batch("ROLLBACK TO context_damage; RELEASE context_damage")
-        .unwrap();
-}
-
 #[test]
-fn request_context_index_rebinds_order_and_rolls_back_missing_or_corrupt_evidence() {
+fn request_context_reads_frozen_order_and_rejects_missing_or_corrupt_evidence() {
     let store = store();
     store.initialize(&[]).unwrap();
     let context = [
@@ -721,21 +578,10 @@ fn request_context_index_rebinds_order_and_rolls_back_missing_or_corrupt_evidenc
     connection
         .execute_batch("SAVEPOINT context_rebind")
         .unwrap();
-    connection
-        .execute(
-            "DELETE FROM request_trace_contexts WHERE source_sequence=?1",
-            [start],
-        )
-        .unwrap();
-    let mut reversed = snapshot.clone();
-    reversed.request_context_ids.reverse();
-    assert!(
-        optional_display_layout(&connection, || {
-            observation_trace::index_context(&connection, start, &reversed, &context)
-        })
-        .unwrap()
-        .is_some()
-    );
+    connection.execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.request_context_ids', json_array(?2, ?3)) WHERE kind='request' AND position=?1",
+        params![start, context[1].id().as_str(), context[0].id().as_str()],
+    ).unwrap();
     let actual = observation_trace::context(&connection, &cut, start, 0, 16).unwrap();
     assert_eq!(
         actual.items,
@@ -744,19 +590,14 @@ fn request_context_index_rebinds_order_and_rolls_back_missing_or_corrupt_evidenc
     connection
         .execute_batch("ROLLBACK TO context_rebind; RELEASE context_rebind")
         .unwrap();
-    for damage in ["missing_row", "missing_summary", "corrupt_summary"] {
-        assert_context_index_damage(&connection, &snapshot, start, &context, damage);
+    for damage in ["NULL", "x'7b'"] {
+        connection
+            .execute_batch("SAVEPOINT context_damage")
+            .unwrap();
+        connection.execute(&format!("UPDATE message_ledger SET observation_trace_summary={damage} WHERE message_id=?1"), [context[1].id().as_str()]).unwrap();
+        assert!(observation_trace::context(&connection, &cut, start, 0, 16).is_err());
+        connection
+            .execute_batch("ROLLBACK TO context_damage; RELEASE context_damage")
+            .unwrap();
     }
-    drop(connection);
-    assert_eq!(
-        store
-            .observation_request_context_at(&cut, start, 0, 16)
-            .unwrap()
-            .items,
-        expected.items
-    );
-    assert_eq!(
-        store.load_request_snapshot(&snapshot.request_id).unwrap(),
-        snapshot
-    );
 }

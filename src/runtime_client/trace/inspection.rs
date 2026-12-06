@@ -242,6 +242,7 @@ impl super::TraceProjection<'_> {
             | TraceFactData::BackgroundStart { .. }
             | TraceFactData::SubagentStart { .. }
             | TraceFactData::InteractionStart { .. }
+            | TraceFactData::ContextContribution { .. }
             | TraceFactData::Configuration { .. } => TraceInspectionContent::Lifecycle,
             TraceFactData::RequestStart { .. }
             | TraceFactData::CanonicalToolCommit { .. }

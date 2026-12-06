@@ -55,6 +55,7 @@ impl TraceProjection<'_> {
             fields,
             collections,
             configuration,
+            context,
             ..
         } = facts;
         Ok(TraceRecord {
@@ -94,6 +95,7 @@ impl TraceProjection<'_> {
                 )
             }),
             configuration,
+            context,
             request: summary,
         })
     }

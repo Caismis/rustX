@@ -436,41 +436,17 @@ pub fn tool_request_owner(
 }
 fn adoption(
     connection: &Connection,
-    sequence: u64,
     ids: &[rustx_types::runtime::identity::MessageId],
-    mut pending_members: Option<&mut Vec<AdoptionMember>>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     let mut first = Vec::with_capacity(ids.len().min(8));
     let mut human = true;
     let mut sender = None;
     let mut unanimous = true;
-    for (ordinal, id) in ids.iter().enumerate() {
+    for id in ids {
         let position =
             position(connection, id)?.ok_or_else(|| storage("original adopted C absent"))?;
         if first.len() < 8 {
             first.push(position);
-        }
-        // Numeric membership is captured from the original borrowed adopted IDs.
-        // Its digest binds each selected coordinate to that same native C identity.
-        if let Some(members) = pending_members.as_deref_mut() {
-            let digest: Option<Vec<u8>> = connection.query_row_cached(
-                "SELECT observation_identity_digest FROM message_ledger WHERE position=?1 AND typeof(observation_identity_digest)='blob' AND length(observation_identity_digest)=32",
-                [position], |row| row.get(0),
-            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            members.push(AdoptionMember {
-                ordinal: ordinal as u64,
-                ledger_position: position,
-                digest: digest
-                    .ok_or_else(|| storage("original adopted C identity evidence unavailable"))?,
-            });
-        } else {
-            let inserted = connection.execute_cached(
-                "INSERT INTO trace_adoption_members(source_sequence,ordinal,ledger_position,identity_digest) SELECT ?1,?2,position,observation_identity_digest FROM message_ledger WHERE position=?3 AND typeof(observation_identity_digest)='blob' AND length(observation_identity_digest)=32",
-                params![sequence,ordinal as u64,position],
-            ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            if inserted != 1 {
-                return Err(storage("original adopted C identity evidence unavailable"));
-            }
         }
         let bytes: Option<Vec<u8>> = connection
             .query_row_cached(
@@ -512,14 +488,11 @@ fn core_data(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     fields: &mut Vec<TraceFieldSource>,
-    pending_members: Option<&mut Vec<AdoptionMember>>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     match &event.event {
         E::AttemptStarted { .. } => Ok(TraceFactData::AttemptStart),
         E::TurnStarted => Ok(TraceFactData::StepStart),
-        E::InboundTurnAdopted { message_ids } => {
-            adoption(connection, event.sequence, message_ids, pending_members)
-        }
+        E::InboundTurnAdopted { message_ids } => adoption(connection, message_ids),
         E::ModelRequestStarted { request_id, .. } => {
             alias(
                 fields,
@@ -616,6 +589,9 @@ fn actor_data(
     fields: &mut Vec<TraceFieldSource>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     match &event.event {
+        E::ConfigurationApplied { change } => Ok(TraceFactData::Configuration {
+            change: change.clone(),
+        }),
         E::BackgroundExecutionCommitted {
             execution_id,
             tool_call_id,
@@ -878,13 +854,37 @@ fn foreign_terminal_data(
     };
     Ok(TraceFactData::Terminal(ending))
 }
+fn contribution(
+    connection: &Connection,
+    sequence: u64,
+    message_id: &rustx_types::runtime::identity::MessageId,
+    producer: &rustx_types::runtime::identity::ContextContributorIdentity,
+    request_id: &rustx_types::runtime::identity::RequestId,
+) -> Result<TraceFactData, ConversationStoreError> {
+    let already_emitted: bool = connection.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE event_message_id=?1 AND event_kind='context_contribution_emitted' AND event_request_id=?2 AND sequence<?3)",
+        params![message_id.as_str(), request_id.as_str(), sequence],
+        |row| row.get(0),
+    ).map_err(|error| storage(error.to_string()))?;
+    let ledger_position = if already_emitted {
+        None
+    } else {
+        Some(
+            position(connection, message_id)?
+                .ok_or_else(|| storage("original emitted Context absent"))?,
+        )
+    };
+    Ok(TraceFactData::ContextContribution {
+        ledger_position,
+        producer: producer.clone(),
+    })
+}
 fn data(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     fields: &mut Vec<TraceFieldSource>,
     execution: Option<&super::super::observation_execution::Captured>,
     pending: bool,
-    adoption_members: &mut Vec<AdoptionMember>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     match &event.event {
         E::AttemptStarted { .. }
@@ -896,16 +896,12 @@ fn data(
         | E::ToolExecutionStarted { .. }
         | E::ToolMessageCommitted { .. }
         | E::CompactionStarted { .. }
-        | E::CompactionOperationUpdated { .. } => core_data(
-            connection,
-            event,
-            fields,
-            pending.then_some(adoption_members),
-        ),
+        | E::CompactionOperationUpdated { .. } => core_data(connection, event, fields),
         E::BackgroundExecutionCommitted { .. }
         | E::SubagentOwnershipCommitted { .. }
         | E::WorkflowStarted { .. }
-        | E::InteractionRequested { .. } => actor_data(event, fields),
+        | E::InteractionRequested { .. }
+        | E::ConfigurationApplied { .. } => actor_data(event, fields),
         E::ModelRequestCompleted { .. }
         | E::ModelRequestFailed { .. }
         | E::ToolExecutionCompleted { .. }
@@ -981,21 +977,18 @@ fn data(
                 disposition: Some(*disposition),
             })
         }
-        E::ConfigurationApplied { change } => Ok(TraceFactData::Configuration {
-            change: change.clone(),
-        }),
+        E::ContextContributionEmitted {
+            message_id,
+            producer,
+            request_id,
+            ..
+        } => contribution(connection, event.sequence, message_id, producer, request_id),
         _ => terminal_data(connection, event, fields, execution, pending),
     }
 }
 pub struct Prepared {
     pub bytes: Vec<u8>,
     pub owner: Option<u64>,
-    adoption_members: Vec<AdoptionMember>,
-}
-struct AdoptionMember {
-    ordinal: u64,
-    ledger_position: u64,
-    digest: Vec<u8>,
 }
 impl Prepared {
     pub fn insert_dependencies(
@@ -1003,12 +996,6 @@ impl Prepared {
         connection: &Connection,
         event: &RuntimeEventEnvelope,
     ) -> Result<(), ConversationStoreError> {
-        for member in &self.adoption_members {
-            connection.execute_cached(
-                "INSERT INTO trace_adoption_members(source_sequence,ordinal,ledger_position,identity_digest) VALUES(?1,?2,?3,?4)",
-                params![event.sequence,member.ordinal,member.ledger_position,member.digest],
-            ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        }
         if let E::AssistantMessageCommitted { message_id } = &event.event {
             capture_assistant_relations(connection, event, message_id);
         }
@@ -1092,7 +1079,6 @@ pub fn prepare_event(
         }
     }
     let mut fields = Vec::new();
-    let mut adoption_members = Vec::new();
     let header = TraceFactHeader {
         sequence: event.sequence,
         timestamp: event.timestamp,
@@ -1103,14 +1089,7 @@ pub fn prepare_event(
             .map(crate::observation::RequestOwnerKind::from),
         owner_anchor: terminal_owner(connection, event)?,
         location: location(connection, event, pending)?,
-        fact: data(
-            connection,
-            event,
-            &mut fields,
-            execution,
-            pending,
-            &mut adoption_members,
-        )?,
+        fact: data(connection, event, &mut fields, execution, pending)?,
         bootstrap: bootstrap(connection, event, pending)?,
         canonical_fields_ready,
         fields,
@@ -1118,7 +1097,6 @@ pub fn prepare_event(
     Ok(Some(Prepared {
         bytes: encode_fact(&header)?,
         owner: header.owner_anchor,
-        adoption_members,
     }))
 }
 fn save(connection: &Connection, header: &TraceFactHeader) -> Result<(), ConversationStoreError> {
@@ -1188,7 +1166,6 @@ pub fn prepare_request_core(
     Ok(Prepared {
         bytes: encode_fact(&header)?,
         owner: header.owner_anchor,
-        adoption_members: Vec::new(),
     })
 }
 pub fn tool_status(status: &Status) -> (TraceToolOutcome, Option<TracePreview>) {

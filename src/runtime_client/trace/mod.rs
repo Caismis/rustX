@@ -123,6 +123,7 @@ pub(crate) const ANCHORS: &[&str] = &[
     "workflow_started",
     "interaction_requested",
     "configuration_applied",
+    "context_contribution_emitted",
     "hook_run_started",
     "hook_run_settled",
 ];

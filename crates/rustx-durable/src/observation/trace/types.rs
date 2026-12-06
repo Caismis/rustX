@@ -339,6 +339,9 @@ pub enum TraceContextSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TraceContextPresentation {
+    /// This Context also has an original emission record in the captured cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub emitted: bool,
     pub message_id: Option<MessageId>,
     pub locator: crate::observation::content::CanonicalContentLocator,
     pub fields: Vec<TraceFieldSource>,
@@ -353,6 +356,44 @@ pub struct TraceContextPresentation {
     pub preview: Option<TracePreview>,
     pub attachments: Vec<TraceArtifact>,
     pub truncated: bool,
+}
+
+impl TraceContextPresentation {
+    pub fn from_canonical(
+        canonical: crate::trace::TraceCanonicalSummary,
+        producer: rustx_types::runtime::identity::ContextContributorIdentity,
+        emitted: bool,
+    ) -> Result<Self, crate::ConversationStoreError> {
+        let source = match canonical.source {
+            Some(rustx_types::message::types::UserSource::Runtime) => TraceContextSource::Runtime,
+            Some(rustx_types::message::types::UserSource::Extension { contributor }) => {
+                TraceContextSource::CertifiedExtension { contributor }
+            }
+            _ => {
+                return Err(crate::ConversationStoreError::Storage(String::from(
+                    "native accepted Context source differs",
+                )));
+            }
+        };
+        let context_kind = canonical.context_kind.ok_or_else(|| {
+            crate::ConversationStoreError::Storage(String::from(
+                "native accepted Context kind absent",
+            ))
+        })?;
+        let truncated = canonical.truncated || canonical.attachments.len() > 4;
+        Ok(Self {
+            emitted,
+            message_id: canonical.identity,
+            locator: canonical.locator,
+            fields: canonical.fields,
+            producer,
+            context_kind,
+            source,
+            preview: canonical.preview,
+            attachments: canonical.attachments.into_iter().take(4).collect(),
+            truncated,
+        })
+    }
 }
 
 /// Bounded request facts carried by a pageable summary row.
@@ -473,6 +514,9 @@ pub struct TraceRecord {
     /// One-line content preview, so a ledger row carries meaning rather than
     /// an identity alone.
     pub preview: Option<TracePreview>,
+    /// Canonical Context delivered by this contribution emission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TraceContextPresentation>,
     pub request: Option<TraceRequestSummary>,
     pub tool: Option<TraceToolSummary>,
     pub compaction: Option<TraceCompaction>,

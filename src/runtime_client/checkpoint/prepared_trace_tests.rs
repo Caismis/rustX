@@ -41,6 +41,7 @@ fn record() -> TraceRecord {
         compaction: None,
         calls: Vec::new(),
         configuration: None,
+        context: None,
         configuration_instructions: None,
         configuration_catalog: None,
         native_id: None,

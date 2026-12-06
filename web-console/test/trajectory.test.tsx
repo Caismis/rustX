@@ -86,6 +86,28 @@ function show(cache: TraceCache, load = vi.fn(), older = vi.fn()) {
   return render(<Trajectory cache={cache} loadEarlier={older} onSelect={noop} onLoadDetail={load} />);
 }
 const context = (id: string): TraceContextPresentation => ({locator:{type:'by_message_id',message_id:id},fields:[], message_id: id, producer: { Native: 'workspace_instructions' }, context_kind: 'native_environment', source: { type: 'runtime' }, preview: { text: `Preview ${id}`, truncated: false }, attachments: [], truncated: false });
+
+it('places committed instruction changes and emitted Context at their journal records', () => {
+  const tx = translator('en');
+  const unchanged = { added: { names: [], total: 0 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } };
+  const configuration = traceRecord(2, {
+    kind: 'configuration', request: null, location: {},
+    configuration: { reason: 'source', domains: ['instructions'], previous_binding_revision: '1', binding_revision: '2', tools: unchanged, skills: unchanged, instructions_bytes: '8', catalog_bytes: '2' },
+    configuration_instructions: { conversation_id: 'conversation-a', source: { type: 'configuration_instructions', journal_sequence: 2 }, representation: 'utf8_text', content_revision: 1, readable_end: 8 },
+  });
+  const details = { ...context('emitted-context'), emitted: true };
+  const request = traceRecord(3, { location: { attempt_id: 'next', step_id: '1' } });
+  request.request!.system_prompt.state = 'changed';
+  request.request!.context_additions = [details];
+  const emission = traceRecord(4, { kind: 'context', request: null, location: request.location, context: details });
+  const projection = projectTrajectory(tx, [traceRecord(1), configuration, request, emission]);
+  const items = flattenTrajectory(tx, projection);
+  expect(items.filter(isInspectable).map(item => [item.type, item.owner_record_id])).toEqual([
+    ['RequestBoundary', 'trace:1'], ['SystemPromptCell', 'trace:2'],
+    ['RequestBoundary', 'trace:3'], ['ContextRow', 'trace:4'],
+  ]);
+  expect(ledgerRows(tx, projection, items, new Set(), false).find(item => item.item?.owner_record_id === 'trace:4')?.request).toMatchObject({ owner_record_id: 'trace:3', promptAnchored: true });
+});
 const richRequest = (n = 0) => {
   const record = traceRecord(n);
   record.request!.system_prompt = { state: 'initial', preview: { text: 'Frozen prompt', truncated: false } };

@@ -2205,6 +2205,16 @@ Tool nodes within a Workflow can expose a `definition` field selector in
 model request’s frozen catalog through the usual Trace value reader at the
 same cut.
 
+In v87 a Context contribution emission appears at its original journal position
+as a `context` Trace record. `TraceRecord.context` describes its canonical
+message and carries its content locator. A request’s ordered `context_additions`
+remain available for inspection. An addition with `emitted: true` also has its
+own emission record in the captured cut. Other additions appear at the request
+start that accepted them. Configuration records with the `instructions` domain
+show a System row at the configuration commit. Its
+`configuration_instructions` reference reads the instructions that commit
+installed. Requests retain their frozen effective prompts and tool catalogs.
+
 ## Server-resolved Trace presentation relationships (#372)
 
 Runtime Client 42 -> 43 and App Server 12 -> 13. `TraceRequestSummary` gains

@@ -121,24 +121,14 @@ impl MutationColumns {
                     }
                 })
             }
-            (
-                "tool_association_nodes"
-                | "tool_association_origin_sets"
-                | "projection_head"
-                | "projection_checkpoints",
-                PreUpdateCase::Insert(_),
-            ) => table == "projection_head",
+            ("projection_head" | "projection_checkpoints", PreUpdateCase::Insert(_)) => {
+                table == "projection_head"
+            }
             (
                 "events" | "projection_activations" | "bootstrap_identity",
                 PreUpdateCase::Delete(_),
             )
-            | (
-                "tool_association_nodes"
-                | "tool_association_origin_sets"
-                | "projection_head"
-                | "projection_checkpoints",
-                _,
-            )
+            | ("projection_head" | "projection_checkpoints", _)
             | (_, PreUpdateCase::Unknown) => true,
             _ => false,
         }

@@ -46,6 +46,7 @@ pub enum TraceFactKind {
     HookRunStarted,
     HookRunSettled,
     ConfigurationApplied,
+    ContextContributionEmitted,
     ToolCallRequested,
 }
 #[derive(Debug, Clone)]
@@ -124,6 +125,10 @@ pub enum TraceFactData {
         retry_number: Option<u32>,
         request_id: Option<rustx_types::runtime::identity::RequestId>,
         assistant_message_id: Option<rustx_types::runtime::identity::MessageId>,
+    },
+    ContextContribution {
+        ledger_position: Option<u64>,
+        producer: rustx_types::runtime::identity::ContextContributorIdentity,
     },
     AssistantCommit {
         ledger_position: u64,

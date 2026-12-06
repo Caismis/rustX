@@ -122,22 +122,22 @@ fn warmed_turn_write_work_is_fixed() {
     // dedicated Attempt index did. Commits, WAL frames and index entries are unchanged.
     // Native Todo lookup and Compaction event indexing change the VM work
     // without adding commits or event index entries for ordinary turns.
-    // Each request writes its ordered input in its document, without per-node SQL.
+    // Adoption membership and Tool associations need no derived SQL writes.
     let expected = [
         TurnWork {
-            calls: 483,
+            calls: 479,
             prepares: 24,
-            steps: 14_938,
+            steps: 14_869,
             commits: 7,
-            wal_frames: 234,
+            wal_frames: 233,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1102,
+            calls: 1090,
             prepares: 50,
-            steps: 32_569,
+            steps: 32_311,
             commits: 13,
-            wal_frames: 513,
+            wal_frames: 518,
             event_index_entries: 112,
         },
     ];

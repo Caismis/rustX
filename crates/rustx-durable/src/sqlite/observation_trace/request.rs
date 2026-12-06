@@ -1,11 +1,10 @@
 //! Immutable request relationships, separate from own lifecycle facts.
 use super::{
-    Connection, ConversationStoreError, ObservationReadCut, OptionalExtension,
-    TraceCanonicalSummary, TraceFactData, TraceFieldKind, TraceFieldSource,
-    TraceRequestContextPage, TraceRequestPredecessorHeader, decode, encode, header, params,
-    storage, summary,
+    Connection, ConversationStoreError, ObservationReadCut, OptionalExtension, TraceFactData,
+    TraceFieldKind, TraceFieldSource, TraceRequestContextPage, TraceRequestPredecessorHeader,
+    decode, header, params, storage, summary,
 };
-use crate::observation::trace::{TraceContextPresentation, TraceContextSource};
+use crate::observation::trace::TraceContextPresentation;
 use crate::sqlite::statements::FixedStatements;
 
 pub fn predecessor(
@@ -87,68 +86,6 @@ pub fn retry_failure(
         })
     })
 }
-pub fn index_context(
-    connection: &Connection,
-    start: u64,
-    snapshot: &crate::model::snapshot::RequestSnapshot,
-    _context: &[rustx_types::message::types::MessageBlock],
-) -> Result<(), ConversationStoreError> {
-    if !snapshot.request_context_ids.is_empty() {
-        let mut summary = connection
-            .prepare_cached(
-                "SELECT observation_trace_summary FROM message_ledger WHERE message_id=?1",
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let mut insert = connection.prepare_cached(
-            "INSERT INTO request_trace_contexts(source_sequence,ordinal,header_json) VALUES(?1,?2,?3)",
-        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        for (ordinal, id) in snapshot.request_context_ids.iter().enumerate() {
-            let contribution = snapshot
-                .contributions
-                .iter()
-                .find(|value| &value.message_id == id)
-                .ok_or_else(|| storage("original accepted context owner absent"))?;
-            let bytes: Option<Vec<u8>> = summary
-                .query_row([id.as_str()], |row| row.get(0))
-                .map_err(|error| match error {
-                    rusqlite::Error::QueryReturnedNoRows => {
-                        storage("original accepted context C absent")
-                    }
-                    error => storage(error.to_string()),
-                })?;
-            let canonical: TraceCanonicalSummary =
-                decode(&bytes.ok_or_else(|| storage("native context presentation unavailable"))?)?;
-            let source = match canonical.source {
-                Some(rustx_types::message::types::UserSource::Runtime) => {
-                    TraceContextSource::Runtime
-                }
-                Some(rustx_types::message::types::UserSource::Extension { contributor }) => {
-                    TraceContextSource::CertifiedExtension { contributor }
-                }
-                _ => return Err(storage("native accepted Context source differs")),
-            };
-            let context_kind = canonical
-                .context_kind
-                .ok_or_else(|| storage("native accepted Context kind absent"))?;
-            let truncated = canonical.truncated || canonical.attachments.len() > 4;
-            let value = TraceContextPresentation {
-                message_id: canonical.identity,
-                locator: canonical.locator,
-                fields: canonical.fields,
-                producer: contribution.producer.clone(),
-                context_kind,
-                source,
-                preview: canonical.preview,
-                attachments: canonical.attachments.into_iter().take(4).collect(),
-                truncated,
-            };
-            insert
-                .execute(params![start, ordinal as u64, encode(&value)?])
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-    }
-    Ok(())
-}
 pub fn context(
     connection: &Connection,
     cut: &ObservationReadCut,
@@ -170,19 +107,50 @@ pub fn context(
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, "original request snapshot absent"))?;
     let total = total.ok_or_else(|| storage("native request Context evidence unavailable"))?;
-    let mut statement=connection.prepare_cached("SELECT ordinal,header_json FROM request_trace_contexts WHERE source_sequence=?1 AND ordinal>=?2 AND ordinal<?3 ORDER BY ordinal LIMIT ?4").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    if offset >= total {
+        return Ok(TraceRequestContextPage {
+            total,
+            items: Vec::new(),
+            next_offset: None,
+            domain: format!("trace.records.{start}.context"),
+        });
+    }
+    let mut statement = connection.prepare_cached(
+        "SELECT ids.key, c.observation_trace_summary, metadata.value->'$.producer',
+                EXISTS(SELECT 1 FROM events WHERE event_message_id=ids.value AND event_kind='context_contribution_emitted' AND event_request_id=r.key AND sequence<=?4)
+         FROM document_revisions r
+         JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+         LEFT JOIN message_ledger c ON c.message_id = ids.value
+         LEFT JOIN json_each(r.content, '$.snapshot.contributions') metadata
+           ON metadata.value->>'$.message_id' = ids.value
+         WHERE r.kind = 'request' AND r.position = ?1 AND ids.key >= ?2 AND ids.key < ?3
+         ORDER BY ids.key",
+    ).map_err(|error| storage(error.to_string()))?;
+    let end = offset.saturating_add(limit as u64).min(total);
     let rows = statement
-        .query_map(params![start, offset, total, limit], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        .query_map(params![start, offset, end, cut.read.journal], |row| {
+            Ok((
+                row.get::<_, u64>(0)?,
+                row.get::<_, Option<Vec<u8>>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
         })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        .map_err(|error| storage(error.to_string()))?;
     let mut items = Vec::with_capacity(limit);
     for row in rows {
-        let (ordinal, bytes) = row.map_err(|error| storage(error.to_string()))?;
+        let (ordinal, bytes, producer, emitted) =
+            row.map_err(|error| storage(error.to_string()))?;
         if ordinal != offset + items.len() as u64 {
             return Err(storage("native request Context row missing"));
         }
-        let value: TraceContextPresentation = decode(&bytes)?;
+        let canonical =
+            decode(&bytes.ok_or_else(|| storage("native context presentation unavailable"))?)?;
+        let producer = crate::sqlite::decode(
+            &producer.ok_or_else(|| storage("original accepted context owner absent"))?,
+            "Context producer",
+        )?;
+        let value = TraceContextPresentation::from_canonical(canonical, producer, emitted)?;
         let rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
             position,
         } = value.locator

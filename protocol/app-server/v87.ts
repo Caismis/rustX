@@ -4235,6 +4235,48 @@ export type TraceKind =
   | 'context'
   | 'configuration';
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "NativeContextContributor".
+ */
+export type NativeContextContributor =
+  | 'hook_continuation'
+  | 'goal_status'
+  | 'workspace_instructions'
+  | 'skill_guidance'
+  | 'agent_status'
+  | 'core_system_identity'
+  | 'agent_profile'
+  | 'runtime_tool_observation'
+  | 'permission_reminder';
+/**
+ * The stable logical key of one certified extension.
+ *
+ * Package/content attestation is intentionally not part of this type.  A
+ * package may be upgraded while preserving its logical ordering identity;
+ * the assembly generation records the attestation separately.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CertifiedExtensionIdentity".
+ */
+export type CertifiedExtensionIdentity = string;
+/**
+ * The closed presentation family of one admitted model-visible context fact.
+ *
+ * This is a presentation vocabulary, not the internal `ContextKind` payload:
+ * a complete `GoalSnapshot` or Agent Status generation metadata never enters
+ * a pageable summary through it.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceContextKind".
+ */
+export type TraceContextKind =
+  | 'hook_continuation'
+  | 'native_environment'
+  | 'goal_status'
+  | 'runtime_tool_observation'
+  | 'extension_environment'
+  | 'agent_status';
+/**
  * The identity of one catalog provider.
  *
  * A provider identity is an opaque local name. It never implies an
@@ -4283,48 +4325,6 @@ export type TraceRequestPredecessor =
  * via the `definition` "TraceToolCatalogState".
  */
 export type TraceToolCatalogState = 'initial' | 'changed' | 'unchanged' | 'previous_unavailable';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "NativeContextContributor".
- */
-export type NativeContextContributor =
-  | 'hook_continuation'
-  | 'goal_status'
-  | 'workspace_instructions'
-  | 'skill_guidance'
-  | 'agent_status'
-  | 'core_system_identity'
-  | 'agent_profile'
-  | 'runtime_tool_observation'
-  | 'permission_reminder';
-/**
- * The stable logical key of one certified extension.
- *
- * Package/content attestation is intentionally not part of this type.  A
- * package may be upgraded while preserving its logical ordering identity;
- * the assembly generation records the attestation separately.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CertifiedExtensionIdentity".
- */
-export type CertifiedExtensionIdentity = string;
-/**
- * The closed presentation family of one admitted model-visible context fact.
- *
- * This is a presentation vocabulary, not the internal `ContextKind` payload:
- * a complete `GoalSnapshot` or Agent Status generation metadata never enters
- * a pageable summary through it.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceContextKind".
- */
-export type TraceContextKind =
-  | 'hook_continuation'
-  | 'native_environment'
-  | 'goal_status'
-  | 'runtime_tool_observation'
-  | 'extension_environment'
-  | 'agent_status';
 /**
  * Truthful admission source. Client controls have no model `ToolCall` identity.
  *
@@ -12999,6 +12999,10 @@ export interface TraceRecord {
    * an identity alone.
    */
   preview?: TracePreview | null;
+  /**
+   * Canonical Context delivered by this contribution emission.
+   */
+  context?: TraceContextPresentation | null;
   request?: TraceRequestSummary | null;
   tool?: TraceToolSummary | null;
   compaction?: TraceCompaction | null;
@@ -13066,6 +13070,54 @@ export interface TraceLocation1 {
   step_id_source?: TraceFieldSource | null;
 }
 /**
+ * One canonical request Context fact introduced by one actual request.
+ *
+ * Identity and order come from the immutable `RequestSnapshot`; content
+ * comes from keyed Message Ledger reads. Neither the browser nor Trace
+ * itself decides which request introduced a Context fact: the request that
+ * committed the identity atomically with its own start did.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceContextPresentation".
+ */
+export interface TraceContextPresentation {
+  /**
+   * This Context also has an original emission record in the captured cut.
+   */
+  emitted?: boolean;
+  message_id?: MessageId | null;
+  locator: CanonicalContentLocator;
+  fields: TraceFieldSource[];
+  /**
+   * Exact producer from the committed accepted-contribution record.
+   */
+  producer:
+    | {
+        Native: NativeContextContributor;
+      }
+    | {
+        CertifiedExtension: CertifiedExtensionIdentity;
+      };
+  context_kind: TraceContextKind;
+  /**
+   * The exact native producer, copied from the canonical message's own
+   * `UserSource`. It is never inferred from the context family, the
+   * contributor list, the assembly generation, message order, text, or
+   * the current extension registry.
+   */
+  source:
+    | {
+        type: 'runtime';
+      }
+    | {
+        contributor: CertifiedExtensionIdentity;
+        type: 'certified_extension';
+      };
+  preview?: TracePreview | null;
+  attachments: TraceArtifact[];
+  truncated: boolean;
+}
+/**
  * Bounded request facts carried by a pageable summary row.
  *
  * The historical request input — system prompt, reconstructed context, Tool
@@ -13131,50 +13183,6 @@ export interface TraceSystemPromptPresentation {
    * A present but empty preview records an empty historical prompt.
    */
   preview?: TracePreview | null;
-}
-/**
- * One canonical request Context fact introduced by one actual request.
- *
- * Identity and order come from the immutable `RequestSnapshot`; content
- * comes from keyed Message Ledger reads. Neither the browser nor Trace
- * itself decides which request introduced a Context fact: the request that
- * committed the identity atomically with its own start did.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TraceContextPresentation".
- */
-export interface TraceContextPresentation {
-  message_id?: MessageId | null;
-  locator: CanonicalContentLocator;
-  fields: TraceFieldSource[];
-  /**
-   * Exact producer from the committed accepted-contribution record.
-   */
-  producer:
-    | {
-        Native: NativeContextContributor;
-      }
-    | {
-        CertifiedExtension: CertifiedExtensionIdentity;
-      };
-  context_kind: TraceContextKind;
-  /**
-   * The exact native producer, copied from the canonical message's own
-   * `UserSource`. It is never inferred from the context family, the
-   * contributor list, the assembly generation, message order, text, or
-   * the current extension registry.
-   */
-  source:
-    | {
-        type: 'runtime';
-      }
-    | {
-        contributor: CertifiedExtensionIdentity;
-        type: 'certified_extension';
-      };
-  preview?: TracePreview | null;
-  attachments: TraceArtifact[];
-  truncated: boolean;
 }
 /**
  * Bounded Tool facts carried by a pageable summary row.

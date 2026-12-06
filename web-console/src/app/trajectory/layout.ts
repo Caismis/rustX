@@ -43,7 +43,7 @@ export type InspectableDisplayItem =
   | (Origin & { type: 'WorkflowNode'; parent_record_id: string; workflowNode: WorkflowTraceNode; workflowSource: WorkflowNodes })
   | (Origin & { type: 'SystemPromptCell' })
   | (Origin & { type: 'ContextRow'; context: TraceContextPresentation })
-  | (Origin & { type: 'RequestBoundary' });
+  | (Origin & { type: 'RequestBoundary'; promptAnchored?: boolean });
 /** As in Harness, Turns and Steps are context for records, never selections. */
 export type TurnStructure = Extract<StructuralDisplayItem, { type: 'TurnHeader' }>;
 /** The folded Tool calls of one Assistant record: a toggle, not a record. */
@@ -71,10 +71,10 @@ function origin(record: TraceRecord, tag: string, label: string, preview = '', f
 
 /** Project each native dimension independently. Previews and neighboring requests
  * cannot establish a relationship or erase a fact from the other dimension. */
-export function systemPresentation(tx: Translate, record: TraceRecord): { label: string; facet: TrajectoryFacet } | undefined {
+export function systemPresentation(tx: Translate, record: TraceRecord, promptAnchored = false): { label: string; facet: TrajectoryFacet } | undefined {
   const request = record.request;
   if (!request) return;
-  const prompt = request.system_prompt.state;
+  const prompt = promptAnchored && request.system_prompt.state === 'changed' ? 'unchanged' : request.system_prompt.state;
   const tools = request.tool_catalog;
   const promptLabel = {
     initial: tx('trajectory:layout.initial-system-prompt'), changed: tx('trajectory:layout.system-prompt-updated'),
@@ -136,17 +136,23 @@ export interface TrajectoryProjection {
   sections: TrajectorySection[];
 }
 
-function cellsOf(tx: Translate, record: TraceRecord): InspectableDisplayItem[] {
+function contextCell(tx: Translate, record: TraceRecord, context: TraceContextPresentation): InspectableDisplayItem {
+  return { ...origin(record, 'context', contextKindLabel(tx, context.context_kind), context.preview?.text ?? tx('trajectory:trajectory-inspector.content-unavailable'), 'overview', record.id, canonicalLocatorKey(context.locator)), type: 'ContextRow', context, context_message_id: context.message_id ?? undefined };
+}
+
+function cellsOf(tx: Translate, record: TraceRecord, promptAnchored = false): InspectableDisplayItem[] {
   if (record.kind === 'attempt' || record.kind === 'step') return [];
+  if (record.context) return [contextCell(tx, record, record.context)];
+  if (record.kind === 'configuration') return [{ ...origin(record, 'system', tx('trajectory:layout.system-prompt-updated'), '', 'system-prompt', record.id), type: 'SystemPromptCell' }];
   if (record.kind !== 'request' || !record.request) return [{ ...origin(record, 'record', recordLabel(tx, record), record.preview?.text ?? '', 'overview', record.id), type: 'RecordRow' }];
   const request = record.request;
   const cells: InspectableDisplayItem[] = [];
-  const change = systemPresentation(tx, record);
+  const change = systemPresentation(tx, record, promptAnchored);
   if (change) cells.push({ ...origin(record, 'system', change.label, request.system_prompt.preview?.text ?? (change.facet === 'tools' ? (request.tool_catalog === 'changed' ? tx('trajectory:copy.frozen-tool-catalog-changed') : tx('trajectory:copy.initial-frozen-tool-catalog')) : tx('trajectory:copy.prompt-preview-unavailable')), change.facet, record.id, record.id), type: 'SystemPromptCell' });
   for (const context of request.context_additions) {
-    cells.push({ ...origin(record, 'context', contextKindLabel(tx, context.context_kind), context.preview?.text ?? tx('trajectory:trajectory-inspector.content-unavailable'), 'overview', record.id, canonicalLocatorKey(context.locator)), type: 'ContextRow', context, context_message_id: context.message_id??undefined });
+    if (!context.emitted) cells.push(contextCell(tx, record, context));
   }
-  cells.push({ ...origin(record, 'request-boundary', tx('trajectory:copy.request'), request.model??tx('common:activity.loading'), 'overview', record.id), type: 'RequestBoundary' });
+  cells.push({ ...origin(record, 'request-boundary', tx('trajectory:copy.request'), request.model??tx('common:activity.loading'), 'overview', record.id), type: 'RequestBoundary', ...(promptAnchored && request.system_prompt.state === 'changed' ? { promptAnchored } : {}) });
   return cells;
 }
 
@@ -158,16 +164,22 @@ export function projectTrajectory(tx: Translate, records: readonly TraceRecord[]
   const sections: TrajectorySection[] = [];
   const turns = new Map<string, TrajectoryTurnModel>();
   const groups = new Map<string, TrajectoryGroupModel>();
+  let instructionChange = false;
   for (const record of records) {
     // Harness shows background work and Agent interactions through Tool calls
     // and delivered Context. Lifecycle audits stay out of rows, spans and Turns
     // even when the Tool or notice is on another page.
     if (record.kind === 'background' || record.kind === 'interaction' || record.kind === 'subagent' || record.kind === 'workflow' && record.originating_tool_call_id != null) continue;
-    // Harness shows model-visible changes from the request's prompt and tools.
-    if (record.kind === 'configuration') continue;
+    if (record.kind === 'context' && !record.context && !record.has_detail && !record.message_id && !record.preview) continue;
+    if (record.kind === 'configuration') {
+      if (!record.configuration_instructions || !record.configuration?.domains.includes('instructions')) continue;
+      instructionChange = true;
+    }
+    const promptAnchored = record.kind === 'request' && instructionChange;
+    if (record.kind === 'request') instructionChange = false;
     const attempt = traceAttemptKey(record.location), step = traceStepKey(record.location);
     if (attempt == null) {
-      sections.push({ kind: 'outside', record, cells: cellsOf(tx, record) });
+      sections.push({ kind: 'outside', record, cells: cellsOf(tx, record, promptAnchored) });
       continue;
     }
     let turn = turns.get(attempt);
@@ -186,12 +198,11 @@ export function projectTrajectory(tx: Translate, records: readonly TraceRecord[]
         ? { kind: 'message', label: tx('trajectory:group.message'), records: [], cells: [] }
         : { kind: 'step', stepKey:step,nativeStepId:record.location.step_id??undefined, label: tx('trajectory:group.step', { n: turn.groups.filter(group => group.kind === 'step').length + 1 }), records: [], cells: [] };
       if (step != null) groups.set(key, group);
-      // Attempt-only inputs keep their arrival position; request-owned prompt/context
-      // cells retain their exact Step, including an initial prompt.
+      // Keep rows in native order within each Attempt and Step.
       turn.groups.push(group);
     }
     group.records.push(record);
-    group.cells.push(...cellsOf(tx, record));
+    group.cells.push(...cellsOf(tx, record, promptAnchored));
   }
   return { sections };
 }
@@ -381,7 +392,8 @@ export function ledgerRows(tx: Translate, projection: TrajectoryProjection, item
   for (const item of items) {
     if (item.type === 'TurnHeader') turns.set(item.ownerKey, item);
     if (isInspectable(item)) owners.set(item.owner_record_id, item.record);
-    if (isInspectable(item) && item.record.request) {
+    if (item.type === 'RequestBoundary') requests.set(item.owner_record_id, item);
+    else if (isInspectable(item) && item.record.request && !requests.has(item.owner_record_id)) {
       const marker = cellsOf(tx, item.record).find((cell): cell is Extract<InspectableDisplayItem, { type: 'RequestBoundary' }> => cell.type === 'RequestBoundary')!;
       requests.set(item.owner_record_id, marker);
     }

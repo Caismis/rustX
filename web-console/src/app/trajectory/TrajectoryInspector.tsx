@@ -69,8 +69,13 @@ const TAB_LABEL = {
 export function inspectorTabs(item: InspectableDisplayItem): TrajectoryFacet[] {
   if (item.type === 'WorkflowNode') return item.workflowNode.definition
     ? ['overview', 'input', 'output', 'schema', 'timing'] : ['overview', 'input', 'output', 'timing'];
-  if (item.type === 'SystemPromptCell') return item.record.request?.system_prompt.state === 'changed' || item.record.request?.tool_catalog === 'changed' ? ['diff', 'system-prompt', 'tools'] : ['system-prompt', 'tools'];
-  if (item.type === 'RequestBoundary') return ['overview', 'options', 'usage', 'timing'];
+  if (item.type === 'SystemPromptCell') {
+    if (item.record.kind === 'configuration') return ['system-prompt'];
+    return item.record.request?.system_prompt.state === 'changed' || item.record.request?.tool_catalog === 'changed' ? ['diff', 'system-prompt', 'tools'] : ['system-prompt', 'tools'];
+  }
+  if (item.type === 'RequestBoundary') return item.promptAnchored
+    ? ['overview', 'options', 'usage', 'timing', 'diff', 'system-prompt', 'tools']
+    : ['overview', 'options', 'usage', 'timing'];
   if (item.type === 'ContextRow') return ['overview', 'rendered', 'raw', 'source'];
   switch (item.record.kind) {
     case 'user':

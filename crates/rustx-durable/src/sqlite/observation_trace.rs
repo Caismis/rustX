@@ -21,7 +21,7 @@ pub use event::{
 };
 pub(super) use inspection::definition_at;
 pub use inspection::{adoption_page, tool_definition};
-pub use request::{context, index_context, predecessor, retry_failure};
+pub use request::{context, predecessor, retry_failure};
 
 /// Count and seek at most 1,025 operation-owned source rows. Native
 /// compaction admits at most 256 planned starts and 12 recovery starts.
@@ -147,10 +147,11 @@ impl TraceFactKind {
             Self::HookRunStarted => "hook_run_started",
             Self::HookRunSettled => "hook_run_settled",
             Self::ConfigurationApplied => "configuration_applied",
+            Self::ContextContributionEmitted => "context_contribution_emitted",
         }
     }
     /// Every native Trace fact kind.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::AttemptStarted,
         Self::AttemptCompleted,
         Self::AttemptFailed,
@@ -188,6 +189,7 @@ impl TraceFactKind {
         Self::HookRunStarted,
         Self::HookRunSettled,
         Self::ConfigurationApplied,
+        Self::ContextContributionEmitted,
         Self::ToolCallRequested,
     ];
     #[must_use]
@@ -222,6 +224,7 @@ impl TraceFactKind {
                 | Self::HookRunStarted
                 | Self::HookRunSettled
                 | Self::ConfigurationApplied
+                | Self::ContextContributionEmitted
         )
     }
 }

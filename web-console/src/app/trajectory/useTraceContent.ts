@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v87';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
-import { readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
+import { readBinding, readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
 import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import type { InspectableDisplayItem, TrajectoryFacet } from './layout';
 
@@ -70,6 +70,11 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
         // The selected native locator fixes its blocks extent before the bounded reads.
         const blocks = await readTraceBlocks(reader, cut, [{ domain, total: first.total, revision: '1', loaded: '0' }], current, first, locator);
         return { blocks, attachments: item.context.attachments };
+      }
+      if (item.record.kind === 'configuration' && item.record.configuration_instructions) {
+        const text = await readBinding(reader, cut, { path: [], deferred: true, content_ref: item.record.configuration_instructions }, current);
+        if (typeof text !== 'string') throw Error('Original system prompt is unavailable.');
+        return { request: { effective_system_prompt: { text, truncated: false } } };
       }
       if (item.record.kind !== 'request') return {};
       const request: RequestContent = {}, domain = `${page.domain}.request`;
