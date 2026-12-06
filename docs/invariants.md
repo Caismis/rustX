@@ -625,9 +625,7 @@ Ordinary accepted P/U/C facts share one final commit; observed I/O failures neve
 store carries no on-disk format version: opening an existing database creates any
 missing schema objects idempotently, and there is no migration framework, legacy
 reader or shape fingerprint. Durable Admission binds admission-captured Workflow
-run definition snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`,
-and `workflow_run_snapshots`) atomically to `WorkflowStarted` events through the
-generated workflow-agent node index, without staging tables or mutable YAML fallbacks.
+run definition documents atomically to `WorkflowStarted` events at their journal positions.
 Request fingerprints bind the native JSON Schema capability and the per-Call prepared
 response schema and strategy; these semantics also change fingerprints for text
 requests. Exact run/type/sequence and full-instance/type/sequence indexes bound Workflow
@@ -8563,12 +8561,10 @@ read repair never loads a cold runtime or repeats semantic work. See the
   and compile time. Executable `program_digest` remains strictly independent of
   `source_revision`, `has_source_presentation`, and `editor` layout coordinates.
 - **Single-transaction run start.** `JournalStore::publish_workflow_start` commits
-  `WorkflowStarted`, content-addressed `(workflow_id, program_digest, source_revision)`
-  definition chunks (<= 65,536 bytes per chunk, 16 MiB document bound), and
-  `workflow_run_snapshots` (`ON DELETE CASCADE` on `events(sequence)`) atomically;
-  ordinary `append_event` refuses `RuntimeEvent::WorkflowStarted` so starts cannot
-  bypass snapshot capture, any write failure rolls back all four tables cleanly, and
-  optional observability failures never alter execution outcomes.
+  `WorkflowStarted`, the content-addressed `workflow-definition` document (up to 16 MiB),
+  and the `workflow-run` document at the start event's journal position atomically.
+  Ordinary `append_event` refuses `RuntimeEvent::WorkflowStarted`. Any write failure rolls
+  back the transaction, and optional observability failures never alter execution outcomes.
 - **Cut- and conversation-authorized reads.** Live (`conversation/workflowRunSnapshot*`)
   and cold (`session/workflowRunSnapshot*`) snapshot reads enforce
   `run_id.conversation_id` equality, `ObservationReadCut` (`committed_sequence <=

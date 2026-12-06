@@ -166,7 +166,7 @@ impl JournalStore for SqliteConversationStore {
             .map_err(|error| storage(format!("workflow start transaction: {error}")))?;
         if let Some(existing) = find_event_by_id(&transaction, &event.event_id)? {
             if same_event_ignoring_sequence(&existing, &event) {
-                super::workflow_snapshot::verify_idempotent_binding(
+                super::workflow_documents::verify_idempotent_binding(
                     &transaction,
                     &self.conversation_id,
                     existing.sequence,
@@ -194,7 +194,7 @@ impl JournalStore for SqliteConversationStore {
             event,
         )?;
         process_death::reach("after:workflow_start_event_before_snapshot");
-        super::workflow_snapshot::publish_in_tx(
+        super::workflow_documents::publish_in_tx(
             &transaction,
             &self.conversation_id,
             persisted.event.sequence,
@@ -676,6 +676,7 @@ pub fn persist_agent_authority_tx(
                 conversation_id.as_str(),
                 AUTHORITY_KIND,
                 child_agent_id.as_str(),
+                None,
                 &encoded,
             )?;
             Ok(())

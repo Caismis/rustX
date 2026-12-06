@@ -54,30 +54,11 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::workflow::snapshot::WorkflowRunSnapshotHeader>, ConversationStoreError>
     {
         self.read_at_cut(cut, |connection| {
-            super::super::workflow_snapshot::read_header(
+            super::super::workflow_documents::read_header(
                 connection,
                 &self.conversation_id,
-                cut,
+                cut.read.journal,
                 run_id,
-            )
-        })
-    }
-    fn observation_workflow_run_snapshot_chunk(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        run_id: &rustx_types::runtime::workflow::WorkflowRunId,
-        offset: u64,
-        limit: usize,
-    ) -> Result<Option<crate::workflow::snapshot::WorkflowRunSnapshotChunk>, ConversationStoreError>
-    {
-        self.read_at_cut(cut, |connection| {
-            super::super::workflow_snapshot::read_chunk(
-                connection,
-                &self.conversation_id,
-                cut,
-                run_id,
-                offset,
-                limit,
             )
         })
     }
@@ -93,10 +74,10 @@ impl ObservationStore for SqliteConversationStore {
         ConversationStoreError,
     > {
         self.read_at_cut(cut, |connection| {
-            super::super::workflow_snapshot::read_document(
+            super::super::workflow_documents::read_document(
                 connection,
                 &self.conversation_id,
-                cut,
+                cut.read.journal,
                 run_id,
             )
         })

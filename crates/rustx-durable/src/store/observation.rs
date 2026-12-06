@@ -37,15 +37,6 @@ pub trait ObservationStore: Send + Sync + 'static {
         cut: &crate::observation::ObservationReadCut,
         run_id: &rustx_types::runtime::workflow::WorkflowRunId,
     ) -> Result<Option<crate::workflow::snapshot::WorkflowRunSnapshotHeader>, ConversationStoreError>;
-    /// Bounded chunk (`<= 65_536` bytes, base64 encoded) of an immutable Workflow
-    /// run snapshot, authorized at the caller's read cut and conversation.
-    fn observation_workflow_run_snapshot_chunk(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        run_id: &rustx_types::runtime::workflow::WorkflowRunId,
-        offset: u64,
-        limit: usize,
-    ) -> Result<Option<crate::workflow::snapshot::WorkflowRunSnapshotChunk>, ConversationStoreError>;
     /// Reads and SHA-256-verifies an immutable Workflow run snapshot document
     /// within the conversation and `cut` boundary.
     fn observation_workflow_run_snapshot_document(

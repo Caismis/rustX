@@ -844,7 +844,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     observation_request::state_preview::create_schema(connection)?;
     super::observation_trace::create_catalog_schema(connection)?;
     auxiliary::create_schema(connection)?;
-    super::workflow_snapshot::create_schema(connection)?;
     request_owner_shape::create_schema(connection)?;
     projection::create_auxiliary_lineage_schema(connection)?;
     connection

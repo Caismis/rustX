@@ -83,6 +83,7 @@ pub fn create_document_base(
     scope: &str,
     kind: &str,
     key: &str,
+    position: Option<u64>,
     content: &str,
 ) -> Result<u64, ConversationStoreError> {
     transaction
@@ -91,7 +92,7 @@ pub fn create_document_base(
             rusqlite::params![scope, kind, key],
         )
         .map_err(|error| sql_error("create document", &error))?;
-    store_revision(transaction, scope, kind, key, 1, BASE, None, content)?;
+    store_revision(transaction, scope, kind, key, 1, BASE, position, content)?;
     Ok(1)
 }
 
@@ -246,7 +247,7 @@ fn advance_revision(
 }
 
 /// The newest revision of a live document, or `None` when it is absent or retired.
-fn live_revision(
+pub(crate) fn live_revision(
     connection: &rusqlite::Connection,
     scope: &str,
     kind: &str,
@@ -408,11 +409,12 @@ mod tests {
         );
 
         assert_eq!(
-            create_document_base(&tx, "conv", "authority", "agent-1", "{}").expect("create"),
+            create_document_base(&tx, "conv", "authority", "agent-1", None, "{}").expect("create"),
             1
         );
         assert!(
-            create_document_base(&tx, "conv", "authority", "agent-1", "{\"other\":1}").is_err()
+            create_document_base(&tx, "conv", "authority", "agent-1", None, "{\"other\":1}")
+                .is_err()
         );
         assert_eq!(
             read_document(&tx, "conv", "authority", "agent-1")

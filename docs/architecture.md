@@ -394,8 +394,7 @@ any missing schema objects idempotently, so there is no schema version gate, no
 migration, and no shape fingerprint. The schema stores plugin provenance in MCP tool
 origins, lifecycle hook obligations, input-gate decisions, phase budgets, and
 foreground compaction event indexes for bounded reads after restart. Durable
-Admission binds Workflow run snapshots (`workflow_definition_snapshots`,
-`workflow_snapshot_chunks`, and `workflow_run_snapshots`) together with the
+Admission binds Workflow run snapshots in `documents` and `document_revisions` together with the
 generated workflow-agent node index, and requires independently durable typed
 checkpoints, historical activations/head, idempotent compaction receipts, exact
 request manifests, an explicit owner on every model-request start, and atomic
@@ -7901,12 +7900,10 @@ including optional `editor` presentation). Layout-only edits change `source_revi
 and `snapshot_digest` without altering executable `program_digest` or `tool_identity`.
 
 When a native Workflow run starts, `JournalStore::publish_workflow_start` commits
-`RuntimeEvent::WorkflowStarted`, deduplicated `workflow_definition_snapshots` /
-`workflow_snapshot_chunks` (<= 65,536 bytes per chunk, `MAX_WORKFLOW_DOCUMENT_BYTES`
-16 MiB ceiling), and the `workflow_run_snapshots` binding (foreign-keyed `ON DELETE
-CASCADE` to `events(sequence)`) in one SQLite transaction with no staging rows or
-mutable disk fallback. Best-effort start observability failures never change execution
-outcomes. Reads flow through authorized v86 `conversation/workflowRunSnapshotHeader|Chunk`
+`RuntimeEvent::WorkflowStarted`, the content-addressed `workflow-definition` document
+(up to 16 MiB), and the `workflow-run` binding at the start event's journal position
+in one SQLite transaction. The App Server slices the verified document into transport chunks.
+Best-effort start observability failures never change execution outcomes. Reads flow through authorized v86 `conversation/workflowRunSnapshotHeader|Chunk`
 (`Family::Runtime`) and cold `session/workflowRunSnapshotHeader|Chunk`
 (`Family::History`, enforcing `ObservationReadCut` and conversation binding).
 
