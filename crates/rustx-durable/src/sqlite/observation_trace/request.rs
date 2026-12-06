@@ -53,20 +53,32 @@ pub fn retry_failure(
     through: u64,
 ) -> Result<Option<rustx_types::model::error::ModelErrorKind>, ConversationStoreError> {
     super::super::observation_request::validate_start(connection, start, through)?;
-    let (step,retry):(Option<u64>,Option<u32>)=connection.query_row("SELECT observation_step_anchor,observation_retry_number FROM request_snapshots WHERE started_sequence=?1",[start],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,"original request retry relationship absent"))?;
-    let retry = retry.ok_or_else(|| storage("native retry relationship unavailable"))?;
-    if retry == 0 {
+    let identity: String = connection
+        .query_row_cached(
+            "SELECT event_json->'$.event.owner.identity' FROM events WHERE sequence=?1",
+            [start],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage(error.to_string()))?;
+    let mut identity: crate::model::snapshot::RequestIdentity =
+        crate::sqlite::decode(&identity, "request identity")?;
+    let Some(retry) = identity.retry_number.checked_sub(1) else {
         return Ok(None);
-    }
-    let step = step.ok_or_else(|| storage("native retry Step unavailable"))?;
-    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (1,3,5,7) AND sequence>?1 AND sequence<?2 AND sequence<=?3)",params![step,start,through],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    };
+    identity.retry_number = retry;
+    let Some(previous) =
+        crate::sqlite::request::document::position(connection, &identity.request_id())?
+            .filter(|previous| *previous < start)
+    else {
+        return Ok(None);
+    };
+    let missing: bool = connection.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (1,3,5,7) AND sequence>?1 AND sequence<?2 AND sequence<=?3)",
+        params![previous,start,through], |row| row.get(0),
+    ).map_err(|error| storage(error.to_string()))?;
     if missing {
         return Err(storage("native retry terminal evidence unavailable"));
     }
-    let previous:Option<u64>=connection.query_row("SELECT started_sequence FROM request_snapshots INDEXED BY request_trace_retry_idx WHERE observation_step_anchor=?1 AND observation_retry_number=?2 AND started_sequence<?3",params![step,retry-1,start],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let Some(previous) = previous else {
-        return Ok(None);
-    };
     let terminal:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_trace_owner_idx WHERE observation_trace_owner=?1 AND observation_kind='model_request_failed' AND sequence<?2 AND sequence<=?3 ORDER BY sequence DESC LIMIT 1",params![previous,start,through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     terminal.map_or(Ok(None), |sequence| {
         header(connection, sequence, through).map(|value| match value.fact {
@@ -135,12 +147,6 @@ pub fn index_context(
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         }
     }
-    connection
-        .execute_cached(
-            "UPDATE request_snapshots SET observation_context_total=?2 WHERE started_sequence=?1",
-            params![start, snapshot.request_context_ids.len() as u64],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }
 pub fn context(
@@ -158,7 +164,7 @@ pub fn context(
     }
     let total: Option<u64> = connection
         .query_row(
-            "SELECT observation_context_total FROM request_snapshots WHERE started_sequence=?1",
+            "SELECT json_array_length(content,'$.snapshot.request_context_ids') FROM document_revisions WHERE kind='request' AND position=?1",
             [start],
             |row| row.get(0),
         )

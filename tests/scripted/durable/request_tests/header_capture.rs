@@ -39,7 +39,7 @@ pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnaps
 pub(super) fn captured_header_rows(connection: &Connection, sequence: u64) -> Vec<Vec<u8>> {
     let count: u64 = connection
         .query_row(
-            "SELECT input_count FROM request_snapshots WHERE started_sequence=?1",
+            "SELECT coalesce(content->>'$.input_root.count',0) FROM document_revisions WHERE kind='request' AND position=?1",
             [sequence],
             |row| row.get(0),
         )

@@ -177,7 +177,7 @@ fn catalog_binding_and_version_seeks_have_constant_vm_work_as_history_grows() {
             if matches!(
                 context.action,
                 AuthAction::Read {
-                    table_name: "request_trace_definitions" | "request_configurations",
+                    table_name: "request_trace_definitions",
                     ..
                 }
             ) {
@@ -222,7 +222,7 @@ fn shared_catalog_keeps_original_first_ordinal_and_old_cut_after_reopen() {
     );
     connection
         .execute(
-            "UPDATE request_configurations SET configuration_json='corrupt native configuration'",
+            "UPDATE document_revisions SET content=json_quote('corrupt native configuration') WHERE kind='request-configuration'",
             [],
         )
         .unwrap();
@@ -233,18 +233,9 @@ fn shared_catalog_keeps_original_first_ordinal_and_old_cut_after_reopen() {
     store
         .lock()
         .unwrap()
-        .authorizer(Some(|context: rusqlite::hooks::AuthContext<'_>| {
-            if matches!(
-                context.action,
-                rusqlite::hooks::AuthAction::Read {
-                    table_name: "request_configurations",
-                    ..
-                }
-            ) {
-                return rusqlite::hooks::Authorization::Deny;
-            }
-            crate::sqlite::observation::tests::inspection::deny_inspection_original_columns(context)
-        }))
+        .authorizer(Some(
+            crate::sqlite::observation::tests::inspection::deny_inspection_original_columns,
+        ))
         .unwrap();
     assert_eq!(
         store

@@ -1219,7 +1219,7 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json='invalid JSON'",
+            "UPDATE document_revisions SET content=json_set(content,'$.snapshot','invalid JSON') WHERE kind='request'",
             [],
         )
         .unwrap();

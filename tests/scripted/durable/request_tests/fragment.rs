@@ -342,7 +342,7 @@ fn t14_t19_canonical_fragment_hits_cannot_bypass_native_identity_or_current_head
     assert_eq!(store.presentation_frontier().unwrap(), before);
     let second = fragment_snapshot(&store, 3, 0);
     store.lock().unwrap().execute_batch(
-        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON request_snapshots BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed original C') WHERE position=1; END;"
+        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed original C') WHERE position=1; END;"
     ).unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &second, Utc::now()),

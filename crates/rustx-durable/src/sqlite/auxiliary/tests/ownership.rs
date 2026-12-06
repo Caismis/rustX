@@ -366,9 +366,11 @@ fn auxiliary_lifecycle_round_trips_through_real_sqlite_and_reopen() {
     let snapshots: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM request_snapshots", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(snapshots, 0);
 
@@ -684,7 +686,11 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
                 })
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM request_owners", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event_kind='model_request_started'",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
         )
     };
@@ -722,7 +728,11 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
                 })
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM request_owners", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM events WHERE event_kind='model_request_started'",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
         )
     };
@@ -1600,7 +1610,7 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT completed_sequence FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT min(sequence) FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1683,31 +1693,18 @@ fn auxiliary_request_cap_does_not_limit_agent_request_identity() {
     let store = store();
     store.initialize(&[user_message("base", "base")]).unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
+    snapshot.identity.attempt_id = AttemptId::new("x".repeat(600));
+    snapshot.request_id = snapshot.identity.request_id();
+    snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
+    assert!(snapshot.request_id.as_str().len() > AUXILIARY_REQUEST_ID_BYTES_MAX);
     freeze_test_input(&store, &mut snapshot, &[]);
     store
         .commit_model_turn_start(&[], &snapshot, timestamp())
         .unwrap();
-    let oversized = format!("request:{}", "x".repeat(600));
-    assert!(oversized.len() > AUXILIARY_REQUEST_ID_BYTES_MAX);
-    let start_sequence: i64 = store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT start_sequence FROM request_owners WHERE request_id=?1",
-            [snapshot.request_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let updated = store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET request_id=?1
-             WHERE owner_kind='agent' AND start_sequence=?2",
-            params![oversized, start_sequence],
-        )
-        .unwrap();
-    assert_eq!(updated, 1);
+    assert!(matches!(
+        store.load_request_owner(&snapshot.request_id).unwrap(),
+        Some(ModelRequestOwner::Agent { .. })
+    ));
 }
 
 #[test]
@@ -2122,7 +2119,7 @@ mod call_request_lookup {
             "UPDATE auxiliary_audit_facts SET request_id='foreign-request' WHERE sequence=?1",
             "UPDATE auxiliary_audit_facts SET ordinal=1 WHERE sequence=?1",
             "DELETE FROM auxiliary_requests WHERE request_id=?2",
-            "DELETE FROM request_owners WHERE request_id=?2",
+            "UPDATE events SET event_json=json_set(event_json,'$.event.owner.ordinal',1) WHERE sequence=?1",
         ] {
             let (_directory, store) = initialized_store();
             let call_id = AuxiliaryCallId::generate();

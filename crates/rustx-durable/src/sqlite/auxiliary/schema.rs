@@ -7,36 +7,6 @@ pub const AUXILIARY_SCHEMA: &str = concat!(
     crate::sql!("observation_kind"),
     " WHERE observation_trace_fact_required=1;",
     r"
-CREATE TABLE IF NOT EXISTS request_owners (
-    request_id TEXT NOT NULL UNIQUE
-        CHECK(length(CAST(request_id AS BLOB)) >= 1),
-    owner_kind TEXT NOT NULL CHECK(owner_kind IN ('agent','auxiliary')),
-    attempt_id TEXT,
-    turn_id TEXT,
-    retry_number INTEGER,
-    call_id TEXT REFERENCES auxiliary_calls(call_id),
-    auxiliary_ordinal INTEGER,
-    start_sequence INTEGER PRIMARY KEY REFERENCES events(sequence) DEFERRABLE INITIALLY DEFERRED,
-    terminal_sequence INTEGER REFERENCES events(sequence),
-    terminal_kind TEXT CHECK(terminal_kind IN ('completed','failed')),
-    CHECK(owner_kind='agent'
-          OR length(CAST(request_id AS BLOB)) <= 512),
-    CHECK(
-        (owner_kind='agent'
-         AND attempt_id IS NOT NULL AND turn_id IS NOT NULL
-         AND retry_number IS NOT NULL
-         AND retry_number BETWEEN 0 AND 4294967295
-         AND call_id IS NULL AND auxiliary_ordinal IS NULL)
-        OR
-        (owner_kind='auxiliary'
-         AND attempt_id IS NULL AND turn_id IS NULL AND retry_number IS NULL
-         AND call_id IS NOT NULL
-         AND auxiliary_ordinal IS NOT NULL
-         AND auxiliary_ordinal BETWEEN 0 AND 2)
-    ),
-    CHECK((terminal_sequence IS NULL) = (terminal_kind IS NULL))
-);
-
 CREATE UNIQUE INDEX IF NOT EXISTS events_auxiliary_submission_idx
     ON events(json_extract(event_json,'$.event.business_source.identity.correlation'))
     WHERE event_kind='auxiliary_call_started'
@@ -112,15 +82,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_audit_offset_idx
     ON auxiliary_audit_facts(audit_offset);
 CREATE INDEX IF NOT EXISTS auxiliary_audit_call_idx
     ON auxiliary_audit_facts(call_id,sequence);
-CREATE UNIQUE INDEX IF NOT EXISTS request_owners_terminal_idx
-    ON request_owners(terminal_sequence) WHERE terminal_sequence IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_calls_terminal_idx
     ON auxiliary_calls(settled_sequence) WHERE settled_sequence IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_requests_outcome_idx
     ON auxiliary_requests(terminal_sequence) WHERE terminal_sequence IS NOT NULL;
-CREATE INDEX IF NOT EXISTS request_owners_source_idx
-    ON request_owners(owner_kind,call_id,auxiliary_ordinal)
-    WHERE owner_kind='auxiliary';
 CREATE INDEX IF NOT EXISTS events_auxiliary_call_id_kind_idx
     ON events(event_call_id,
               event_kind)

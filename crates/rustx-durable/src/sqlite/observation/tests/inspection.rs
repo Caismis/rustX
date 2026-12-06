@@ -721,12 +721,6 @@ fn assert_context_index_damage(
             [start],
         )
         .unwrap();
-    connection
-        .execute(
-            "UPDATE request_snapshots SET observation_context_total=NULL WHERE started_sequence=?1",
-            [start],
-        )
-        .unwrap();
     let mut candidate = snapshot.clone();
     match damage {
         "missing_row" => {
@@ -760,15 +754,14 @@ fn assert_context_index_damage(
         .is_none(),
         "{damage}"
     );
-    let (rows, total): (u64, Option<u64>) = connection.query_row(
-        "SELECT (SELECT count(*) FROM request_trace_contexts WHERE source_sequence=?1),observation_context_total FROM request_snapshots WHERE started_sequence=?1",
-        [start], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
-    assert_eq!(
-        (rows, total),
-        (0, None),
-        "{damage}: partial context cannot publish"
-    );
+    let rows: u64 = connection
+        .query_row(
+            "SELECT count(*) FROM request_trace_contexts WHERE source_sequence=?1",
+            [start],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "{damage}: partial context cannot publish");
     connection
         .execute_batch("ROLLBACK TO context_damage; RELEASE context_damage")
         .unwrap();

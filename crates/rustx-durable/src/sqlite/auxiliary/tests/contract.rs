@@ -384,103 +384,6 @@ fn audit_fact_call_request_ordinal_and_kind_mutations_are_rejected_independently
 }
 
 #[test]
-fn owner_identity_and_terminal_mutations_are_rejected_independently() {
-    let fixture = completed_fixture();
-    let foreign_call = AuxiliaryCallId::generate();
-    fixture
-        .store
-        .commit_auxiliary_call_start(&make_call_start(foreign_call.clone()), timestamp())
-        .unwrap();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET call_id=?1 WHERE request_id=?2",
-            params![foreign_call.as_str(), fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-    assert_request_start_confirmation_rejects(&fixture);
-
-    let fixture = completed_fixture();
-    let call_settlement_sequence: i64 = fixture
-        .store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT sequence FROM auxiliary_audit_facts
-             WHERE kind='call_settled' AND call_id=?1",
-            [fixture.call.call_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET terminal_sequence=?1 WHERE request_id=?2",
-            params![
-                call_settlement_sequence,
-                fixture.request.request_id.as_str()
-            ],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-    assert_request_start_confirmation_rejects(&fixture);
-
-    let fixture = completed_fixture();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET terminal_kind='failed' WHERE request_id=?1",
-            [fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-    assert_request_start_confirmation_rejects(&fixture);
-
-    let fixture = completed_fixture();
-    let call_start_sequence: i64 = fixture
-        .store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT started_sequence FROM auxiliary_calls WHERE call_id=?1",
-            [fixture.call.call_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET start_sequence=?1 WHERE request_id=?2",
-            params![call_start_sequence, fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-    assert_request_start_confirmation_rejects(&fixture);
-
-    let fixture = completed_fixture();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "DELETE FROM request_owners WHERE request_id=?1",
-            [fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-    assert_request_start_confirmation_rejects(&fixture);
-}
-
-#[test]
 fn request_and_call_index_mutations_are_rejected_independently() {
     let fixture = completed_fixture();
     let request_start_sequence: i64 = fixture
@@ -1056,8 +959,6 @@ fn required_schema_indexes_and_constraints_are_current() {
         "auxiliary_requests_terminal_idx",
         "auxiliary_audit_offset_idx",
         "auxiliary_audit_call_idx",
-        "request_owners_source_idx",
-        "request_owners_terminal_idx",
         "auxiliary_calls_terminal_idx",
         "auxiliary_requests_outcome_idx",
         "events_auxiliary_call_id_kind_idx",
@@ -1133,7 +1034,7 @@ fn auxiliary_request_id_cap_is_owner_scoped() {
             .lock()
             .unwrap()
             .execute(
-                "UPDATE request_owners SET request_id=?1 WHERE request_id=?2",
+                "UPDATE auxiliary_requests SET request_id=?1 WHERE request_id=?2",
                 params![oversized, fixture.request.request_id.as_str()],
             )
             .is_err()

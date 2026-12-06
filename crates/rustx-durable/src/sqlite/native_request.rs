@@ -21,7 +21,7 @@ const EMPTY_CONFIGURATION_BYTES: usize =
 // JSON extraction, and SQLite checks the reconstructed size before Rust owns it.
 // Native metadata also carries a bounded numeric association-root binding.
 pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
-pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67109466 THEN 67108865 WHEN json_valid(snapshot_json) THEN octet_length(snapshot_json)+coalesce((SELECT octet_length(configuration_json) FROM request_configurations WHERE digest=json_extract(snapshot_json,'$.configuration_digest')),0)-?3-octet_length(json_extract(snapshot_json,'$.association_binding'))-23 ELSE octet_length(snapshot_json) END";
+pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67109466 THEN 67108865 WHEN json_valid(snapshot_json) THEN octet_length(snapshot_json)+coalesce((SELECT octet_length(content) FROM document_revisions WHERE kind='request-configuration' AND key=json_extract(snapshot_json,'$.configuration_digest') AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)),0)-?3-octet_length(json_extract(snapshot_json,'$.association_binding'))-23 ELSE octet_length(snapshot_json) END";
 
 #[derive(Serialize)]
 struct ConfigurationRef<'a> {
@@ -227,7 +227,7 @@ impl FreshConfiguration {
         CONFIGURATION_BYTE_PROBES.with(|count| count.set(count.get() + 1));
         connection
             .prepare_cached(
-                "SELECT typeof(configuration_json)='text' AND octet_length(configuration_json)=?2 AND CAST(configuration_json AS BLOB)=?3 FROM request_configurations WHERE digest=?1",
+                "SELECT octet_length(content)=?2 AND CAST(content AS BLOB)=?3 FROM document_revisions WHERE kind='request-configuration' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
             .query_row(rusqlite::params![self.digest, self.json.len(), self.json.as_bytes()], |row| row.get(0))
@@ -301,7 +301,7 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
 /// miss, and returns the small per-request metadata. The enclosing transaction
 /// owns rollback of both rows. No selected history or heavy configuration clone.
 pub fn persist(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     snapshot: &RequestSnapshot,
     association_binding: &super::associations::Binding,
 ) -> Result<(String, FreshConfiguration), ConversationStoreError> {
@@ -334,13 +334,21 @@ pub fn persist(
         Some(true) => {}
         Some(false) => return Err(invalid("frozen request configuration integrity mismatch")),
         None => {
-            connection
-                .prepare_cached(
-                    "INSERT INTO request_configurations(digest,configuration_json) VALUES(?1,?2)",
+            let scope: String = connection
+                .query_row(
+                    "SELECT conversation_id FROM rustx_store WHERE id=1",
+                    [],
+                    |row| row.get(0),
                 )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-                .execute(rusqlite::params![configuration.digest, configuration.json])
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+                .map_err(|error| storage(error.to_string()))?;
+            crate::records::documents::create_document_base(
+                connection,
+                &scope,
+                "request-configuration",
+                &configuration.digest,
+                None,
+                &configuration.json,
+            )?;
         }
     }
     Ok((json, configuration))
@@ -393,7 +401,7 @@ fn read(
         .and_then(|n| n.checked_sub(json.len()))
         .unwrap_or(0);
     let (configuration, length): (Option<String>, usize) = connection.prepare_cached(
-        "SELECT CASE WHEN typeof(configuration_json)='text' AND octet_length(configuration_json)<=?2 THEN configuration_json END,octet_length(configuration_json) FROM request_configurations WHERE digest=?1"
+        "SELECT CASE WHEN octet_length(content)<=?2 THEN content END,octet_length(content) FROM document_revisions WHERE kind='request-configuration' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)"
     ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
         .query_row(rusqlite::params![configuration_digest, configuration_limit], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?

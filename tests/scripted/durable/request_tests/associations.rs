@@ -11,7 +11,7 @@ fn tool_association_metadata_and_rows_stay_bounded_at_8_64_512_turns() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.projected_history().unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER forbid_payload_rewrite BEFORE UPDATE ON request_snapshot_payloads BEGIN SELECT RAISE(ABORT,'immutable request payload updated'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER forbid_payload_rewrite BEFORE UPDATE ON document_revisions WHEN OLD.kind='request' BEGIN SELECT RAISE(ABORT,'immutable request payload updated'); END;").unwrap();
     let mut retained = Vec::new();
     let mut metadata_sizes = Vec::new();
     for turn in 1..=512 {
@@ -50,7 +50,7 @@ fn tool_association_metadata_and_rows_stay_bounded_at_8_64_512_turns() {
         assert!(bytes < 1024, "per-turn association payload {bytes}");
         if matches!(turn, 8 | 64 | 512) {
             let connection = store.lock().unwrap();
-            let (size,count,origins):(usize,usize,usize)=connection.query_row("SELECT octet_length(snapshot_json),(SELECT count(*) FROM tool_association_nodes),(SELECT count(*) FROM tool_association_origin_sets) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",[snapshot.request_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+            let (size,count,origins):(usize,usize,usize)=connection.query_row("SELECT octet_length(content->'$.snapshot'),(SELECT count(*) FROM tool_association_nodes),(SELECT count(*) FROM tool_association_origin_sets) FROM document_revisions WHERE kind='request' AND key=?1",[snapshot.request_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
             assert_eq!(origins, turn as usize);
             assert_eq!(count, turn as usize);
             assert!(size < 2500, "metadata expanded to {size} at {turn}");
@@ -146,7 +146,7 @@ fn tool_association_rollback_trigger_corruption_and_retry_publish_no_stale_seats
         .unwrap();
     let (second, request) = selected_snapshot(&store, 2);
     for target in [
-        "INSERT ON request_snapshots",
+        "INSERT ON document_revisions WHEN NEW.kind='request'",
         "INSERT ON events WHEN json_extract(NEW.event_json,'$.event.type')='model_request_started'",
     ] {
         for action in [
@@ -192,9 +192,11 @@ fn tool_association_rollback_trigger_corruption_and_retry_publish_no_stale_seats
             );
             assert_eq!(
                 connection
-                    .query_row("SELECT count(*) FROM request_snapshot_payloads", [], |r| {
-                        r.get::<_, usize>(0)
-                    })
+                    .query_row(
+                        "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                        [],
+                        |r| { r.get::<_, usize>(0) }
+                    )
                     .unwrap(),
                 1
             );
@@ -312,8 +314,7 @@ fn ignored_association_inserts_cannot_publish_unauthenticated_facts() {
             for table in [
                 "tool_association_origin_sets",
                 "tool_association_nodes",
-                "request_snapshot_payloads",
-                "request_snapshots",
+                "document_revisions",
                 "native_input_nodes",
             ] {
                 assert_eq!(
@@ -489,8 +490,7 @@ fn tool_association_storage_budget_includes_request_bound_flat_array() {
     assert!(error.to_string().contains("byte budget"), "{error}");
     let connection = store.lock().unwrap();
     for table in [
-        "request_snapshots",
-        "request_snapshot_payloads",
+        "document_revisions",
         "tool_association_nodes",
         "tool_association_origin_sets",
     ] {
@@ -535,8 +535,7 @@ fn private_association_byte_limit_rolls_back_the_entire_start() {
     for table in [
         "tool_association_nodes",
         "tool_association_origin_sets",
-        "request_snapshots",
-        "request_snapshot_payloads",
+        "document_revisions",
         "native_input_nodes",
     ] {
         assert_eq!(
@@ -698,7 +697,7 @@ fn large_assistant_origin_set_is_shared_across_reload_retry_continuation_and_arc
         let connection = store.lock().unwrap();
         let json: String = connection
             .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |r| r.get(0),
             )

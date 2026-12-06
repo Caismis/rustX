@@ -404,7 +404,7 @@ impl Reader<'_> {
         let position: Option<u64> = self
             .connection
             .prepare_cached(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=?1",
+                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
             )
             .and_then(|mut statement| statement.query_row([request], |row| row.get(0)))
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

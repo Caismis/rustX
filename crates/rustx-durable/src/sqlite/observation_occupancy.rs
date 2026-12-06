@@ -210,25 +210,20 @@ pub fn read(
                 .optional()
                 .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
         } else {
-            let terminal_kind = if kind == "model_request_completed" {
-                "completed"
-            } else {
-                "failed"
-            };
             let candidate: Option<(u64, Option<Vec<u8>>, bool)> = connection.query_row_cached(
                 "SELECT e.sequence,e.observation_occupancy,
-                    EXISTS(SELECT 1 FROM request_owners o JOIN request_snapshots s
-                        ON s.started_sequence=o.start_sequence
-                        WHERE o.terminal_sequence=e.sequence AND o.owner_kind='agent'
-                          AND o.terminal_kind=?3 AND o.attempt_id=e.attempt_id AND o.turn_id=e.turn_id
-                          AND o.request_id='request:' || octet_length(o.attempt_id) || ':' || o.attempt_id || ':' || octet_length(o.turn_id) || ':' || o.turn_id || ':' || o.retry_number)
+                    EXISTS(SELECT 1 FROM document_revisions d JOIN events started ON started.sequence=d.position
+                        WHERE d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_request_id
+                          AND started.event_kind='model_request_started' AND started.event_owner_kind='agent'
+                          AND started.event_request_id=d.key AND started.attempt_id=e.attempt_id AND started.turn_id=e.turn_id
+                          AND started.event_json->'$.event.owner.identity'=e.event_json->'$.event.owner.identity')
                  FROM events e INDEXED BY events_context_reading_idx
                  WHERE e.event_kind=?1
                    AND (e.event_kind='compaction_completed'
                         OR (COALESCE(json_type(e.event_json,'$.event.usage.input_tokens'),'null')!='null'
                             AND e.event_owner_kind='agent'))=1
                    AND e.sequence<=?2 ORDER BY e.sequence DESC LIMIT 1",
-                params![kind, through, terminal_kind],
+                params![kind, through],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
             candidate.map(|(sequence, bytes, valid)| {

@@ -989,7 +989,15 @@ fn persist_event_isolated(
     let request_available = !request_required
         || optional_display_layout(transaction, || {
             observation_occupancy::event(transaction, &event)?;
-            observation_request::terminal(transaction, &event)
+            if let Some(bytes) = observation_request::prepare_terminal(transaction, &event)? {
+                transaction
+                    .execute_cached(
+                        "UPDATE events SET observation_request_terminal=?2 WHERE sequence=?1",
+                        params![sequence, bytes],
+                    )
+                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+            }
+            Ok(())
         })?
         .is_some();
     let witness_facts = observation_event::index_optional(
@@ -1076,29 +1084,6 @@ fn persist_event_isolated(
             observation_turn::event(transaction, &event, aggregate_facts.as_ref())
         })?
         .is_some();
-    // The **P** marker: a durable provider outcome is recorded against its
-    // exact request, so the publication plane can reject U-without-P with one
-    // keyed lookup instead of a Journal scan.
-    if let RuntimeEvent::ModelRequestCompleted {
-        owner: ModelRequestOwner::Agent { .. },
-        request_id,
-        ..
-    } = &event.event
-    {
-        let updated = transaction
-            .execute_cached(
-                super::request::COMPLETE_REQUEST_SQL,
-                params![sequence, request_id.as_str()],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("record provider outcome: {error}"))
-            })?;
-        if updated != 1 {
-            return Err(ConversationStoreError::TerminalViolation(format!(
-                "request {request_id} already has a durable provider outcome"
-            )));
-        }
-    }
     if statistics_available
         && assistant_available
         && tool_available

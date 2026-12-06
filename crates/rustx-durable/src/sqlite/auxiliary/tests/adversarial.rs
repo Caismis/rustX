@@ -251,7 +251,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::RequestStart,
-            "AFTER INSERT ON request_owners",
+            "AFTER INSERT ON events WHEN NEW.event_kind='model_request_started'",
         ),
         (
             SemanticWrite::RequestStart,
@@ -263,7 +263,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER UPDATE OF terminal_sequence ON request_owners",
+            "AFTER INSERT ON events WHEN NEW.event_kind='model_request_completed'",
         ),
         (
             SemanticWrite::FinalRequest,

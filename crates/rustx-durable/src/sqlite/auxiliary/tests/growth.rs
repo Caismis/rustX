@@ -22,23 +22,20 @@ const FACTS_PER_CALL: u64 = 4;
 const COMMIT_RECEIPTS_PER_CALL: u64 = 3;
 const MEASUREMENT_MODEL: &str = "gpt-5-mini";
 
-const AUXILIARY_TABLES: [&str; 4] = [
+const AUXILIARY_TABLES: [&str; 3] = [
     "auxiliary_calls",
     "auxiliary_requests",
-    "request_owners",
     "auxiliary_audit_facts",
 ];
 
-const MANDATORY_AUXILIARY_INDEXES: [&str; 11] = [
+const MANDATORY_AUXILIARY_INDEXES: [&str; 9] = [
     "auxiliary_requests_open_idx",
     "auxiliary_requests_terminal_idx",
     "auxiliary_audit_offset_idx",
     "auxiliary_audit_call_idx",
-    "request_owners_source_idx",
     "events_auxiliary_call_id_kind_idx",
     "events_auxiliary_fact_type_idx",
     "events_primary_trace_kind_idx",
-    "request_owners_terminal_idx",
     "auxiliary_calls_terminal_idx",
     "auxiliary_requests_outcome_idx",
 ];
@@ -280,12 +277,12 @@ fn fact_kind_counts(store: &SqliteConversationStore, after_sequence: u64) -> [u6
     ]
 }
 
-fn table_rows(store: &SqliteConversationStore) -> [u64; 4] {
+fn table_rows(store: &SqliteConversationStore) -> [u64; 3] {
     let connection = store.lock().unwrap();
     AUXILIARY_TABLES.map(|table| query_u64(&connection, &format!("SELECT count(*) FROM {table}")))
 }
 
-fn mandatory_index_rows(store: &SqliteConversationStore) -> [u64; 11] {
+fn mandatory_index_rows(store: &SqliteConversationStore) -> [u64; 9] {
     let connection = store.lock().unwrap();
     MANDATORY_AUXILIARY_INDEXES.map(|index| {
         let (table, sql): (String, String) = connection
@@ -303,17 +300,15 @@ fn mandatory_index_rows(store: &SqliteConversationStore) -> [u64; 11] {
     })
 }
 
-fn expected_index_rows(calls: u64, facts: u64) -> [u64; 11] {
+fn expected_index_rows(calls: u64, facts: u64) -> [u64; 9] {
     [
         0,         // Every measured request is closed.
         calls,     // auxiliary_requests_terminal_idx
         facts,     // auxiliary_audit_offset_idx
         facts,     // auxiliary_audit_call_idx
-        calls,     // request_owners_source_idx
         calls * 2, // Call start and settlement carry the top-level call ID.
         facts,     // events_auxiliary_fact_type_idx
         0,         // Primary Trace scope excludes every auxiliary request.
-        calls,     // request_owners_terminal_idx
         calls,     // auxiliary_calls_terminal_idx
         calls,     // auxiliary_requests_outcome_idx
     ]
@@ -336,8 +331,8 @@ fn aux_01_representative_storage_growth_of_completed_one_request_calls() {
     let baseline_sequence = store.event_high_watermark().unwrap();
     let baseline_tables = table_rows(&store);
     let baseline_indexes = mandatory_index_rows(&store);
-    assert_eq!(baseline_tables, [0, 0, 0, 0]);
-    assert_eq!(baseline_indexes, [0; 11]);
+    assert_eq!(baseline_tables, [0, 0, 0]);
+    assert_eq!(baseline_indexes, [0; 9]);
 
     for ordinal in 0..MEASURED_CALLS {
         commit_completed_one_request_call(&store, ordinal).unwrap();
@@ -354,15 +349,7 @@ fn aux_01_representative_storage_growth_of_completed_one_request_calls() {
     let expected_events = expected_facts;
     assert_eq!(final_sequence - baseline_sequence, expected_events);
     assert_eq!(added_events, expected_events);
-    assert_eq!(
-        tables,
-        [
-            MEASURED_CALLS,
-            MEASURED_CALLS,
-            MEASURED_CALLS,
-            expected_facts
-        ]
-    );
+    assert_eq!(tables, [MEASURED_CALLS, MEASURED_CALLS, expected_facts]);
     assert_eq!(fact_kinds, [MEASURED_CALLS; 4]);
     assert_eq!(indexes, expected_index_rows(MEASURED_CALLS, expected_facts));
     assert_eq!(
@@ -411,8 +398,8 @@ fn aux_01_representative_storage_growth_of_completed_one_request_calls() {
     );
     println!(
         "AUX_GROWTH_TABLE_ROWS_auxiliary_calls={} AUX_GROWTH_TABLE_ROWS_auxiliary_requests={} \
-         AUX_GROWTH_TABLE_ROWS_request_owners={} AUX_GROWTH_TABLE_ROWS_auxiliary_audit_facts={}",
-        tables[0], tables[1], tables[2], tables[3]
+         AUX_GROWTH_TABLE_ROWS_auxiliary_audit_facts={}",
+        tables[0], tables[1], tables[2]
     );
     for (index, rows) in MANDATORY_AUXILIARY_INDEXES.into_iter().zip(indexes) {
         println!("AUX_GROWTH_INDEX_ROWS_{index}={rows}");

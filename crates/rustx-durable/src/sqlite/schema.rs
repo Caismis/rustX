@@ -14,8 +14,6 @@ mod tests;
 
 use crate::model::snapshot::ModelRequestOwner;
 use crate::sqlite::auxiliary;
-use crate::sqlite::request_owner_shape;
-use rusqlite::OptionalExtension;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::runtime::identity::RequestId;
@@ -151,16 +149,6 @@ pub enum PrimaryRequestFactKind {
     Failed,
 }
 
-impl PrimaryRequestFactKind {
-    fn terminal_kind(self) -> Option<&'static str> {
-        match self {
-            Self::Started => None,
-            Self::Completed => Some("completed"),
-            Self::Failed => Some("failed"),
-        }
-    }
-}
-
 pub fn validate_primary_request_owner_event(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
@@ -197,85 +185,45 @@ pub fn validate_primary_request_owner_fact(
     sequence: u64,
     kind: PrimaryRequestFactKind,
 ) -> Result<(), ConversationStoreError> {
-    type PrimaryOwnerRow = (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        i64,
-        Option<i64>,
-        Option<String>,
-    );
-    if request_id != &identity.request_id() {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Agent request {request_id} does not match its canonical RequestIdentity"
-        )));
-    }
-    let indexed: Option<PrimaryOwnerRow> = connection
-        .query_row(
-            "SELECT owner_kind,attempt_id,turn_id,retry_number,start_sequence,
-                    terminal_sequence,terminal_kind
-             FROM request_owners WHERE request_id=?1",
-            [request_id.as_str()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("primary request owner lookup: {error}"))
-        })?;
-    let Some((
-        owner_kind,
-        attempt_id,
-        turn_id,
-        retry_number,
-        start_sequence,
-        terminal_sequence,
-        terminal_kind,
-    )) = indexed
-    else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Agent request {request_id} fact has no mandatory owner row"
-        )));
+    use super::request::{document, snapshot};
+
+    let valid = if let Some(start) = document::position(connection, request_id)? {
+        let owner = ModelRequestOwner::Agent {
+            identity: identity.clone(),
+        };
+        let start_matches = snapshot::find_request_start_event(connection, request_id)?
+            .is_some_and(|event| {
+                event.sequence == start && event.event.model_request_owner() == Some(&owner)
+            });
+        start_matches
+            && match kind {
+                PrimaryRequestFactKind::Started => start == sequence,
+                PrimaryRequestFactKind::Completed | PrimaryRequestFactKind::Failed => {
+                    start < sequence
+                        && snapshot::find_request_outcome_event(connection, request_id)?
+                            .is_some_and(|event| {
+                                event.sequence == sequence
+                                    && event.event.model_request_owner() == Some(&owner)
+                                    && matches!(
+                                        (kind, event.event),
+                                        (
+                                            PrimaryRequestFactKind::Completed,
+                                            RuntimeEvent::ModelRequestCompleted { .. }
+                                        ) | (
+                                            PrimaryRequestFactKind::Failed,
+                                            RuntimeEvent::ModelRequestFailed { .. }
+                                        )
+                                    )
+                            })
+                }
+            }
+    } else {
+        false
     };
-    if owner_kind != "agent" {
+    if request_id != &identity.request_id() || !valid {
         return Err(ConversationStoreError::InvalidReference(format!(
-            "Agent request {request_id} owner row has a foreign owner kind"
+            "Agent request {request_id} fact disagrees with its frozen request and journal"
         )));
-    }
-    if attempt_id.as_deref() != Some(identity.attempt_id.as_str())
-        || turn_id.as_deref() != Some(identity.turn.as_str())
-        || retry_number != Some(i64::from(identity.retry_number))
-    {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Agent request {request_id} owner identity disagrees with its canonical fact"
-        )));
-    }
-    let sequence = seq_to_i64(sequence)?;
-    match kind {
-        PrimaryRequestFactKind::Started if start_sequence != sequence => {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Agent request {request_id} owner start sequence disagrees with its canonical fact"
-            )));
-        }
-        PrimaryRequestFactKind::Completed | PrimaryRequestFactKind::Failed
-            if terminal_sequence != Some(sequence)
-                || terminal_kind.as_deref() != kind.terminal_kind() =>
-        {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Agent request {request_id} owner terminal sequence or kind disagrees with its canonical fact"
-            )));
-        }
-        _ => {}
     }
     Ok(())
 }
@@ -558,6 +506,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS pending_scheduler_correlation ON pending_inbound(correlation) WHERE correlation GLOB 'scheduler:*';
             CREATE TABLE IF NOT EXISTS message_ledger (
                 observation_trace_summary BLOB CHECK(observation_trace_summary IS NULL OR length(observation_trace_summary)<=16384),
+                observation_accepted_request INTEGER,
                 observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
                 observation_delivery_success INTEGER CHECK(observation_delivery_success IS NULL OR observation_delivery_success IN (0,1)),
                 observation_delivery_total INTEGER CHECK(observation_delivery_total IS NULL OR observation_delivery_total>=0),
@@ -576,6 +525,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 message_id TEXT NOT NULL UNIQUE,
                 message_json TEXT NOT NULL
             );
+            CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_accepted_request_idx ON message_ledger(observation_accepted_request) WHERE observation_accepted_request IS NOT NULL;
             CREATE INDEX IF NOT EXISTS message_ledger_first_human_idx ON message_ledger(position) WHERE ordinary_human=1;
             CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_identity_position_idx ON message_ledger(position,message_id);
             CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_native_transcript_idx ON message_ledger(native_transcript) WHERE native_transcript IS NOT NULL;
@@ -693,10 +643,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 receipt_digest TEXT NOT NULL,
                 receipt_json TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS request_configurations (
-                digest TEXT PRIMARY KEY CHECK(typeof(digest)='text' AND octet_length(digest)=64),
-                configuration_json TEXT NOT NULL CHECK(typeof(configuration_json)='text' AND octet_length(configuration_json)<=67108864)
-            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS tool_association_origin_sets (
                 id INTEGER PRIMARY KEY,
                 digest BLOB NOT NULL UNIQUE CHECK(typeof(digest)='blob' AND length(digest)=32),
@@ -712,29 +658,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 CHECK((count=1 AND parent_id IS NULL AND parent_digest IS NULL AND parent_private_bytes IS NULL) OR
                       (count>1 AND parent_id<id AND parent_private_bytes BETWEEN 1 AND private_bytes-1 AND typeof(parent_digest)='blob' AND length(parent_digest)=32))
             );
-            CREATE TABLE IF NOT EXISTS request_snapshot_payloads (
-                started_sequence INTEGER PRIMARY KEY,snapshot_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS request_snapshots (
-                observation_step_anchor INTEGER, observation_retry_number INTEGER, observation_context_total INTEGER, observation_accepted_ledger INTEGER,
-                observation_summary BLOB CHECK(observation_summary IS NULL OR length(observation_summary)<=16384),
-                retry_ledger_position INTEGER,
-                observation_terminal_sequence INTEGER,
-                observation_terminal_header BLOB CHECK(observation_terminal_header IS NULL OR length(observation_terminal_header)<=16384),
-                observation_source_id TEXT CHECK(observation_source_id IS NULL OR (length(observation_source_id)<=20 AND CAST(observation_source_id AS INTEGER)=started_sequence)),
-                canonical_frontier INTEGER NOT NULL,
-                input_root INTEGER REFERENCES native_input_nodes(id),
-                input_root_digest BLOB,
-                input_count INTEGER NOT NULL CHECK(input_count BETWEEN 0 AND 8192),
-                started_sequence INTEGER PRIMARY KEY,
-                completed_sequence INTEGER,
-                manifest_digest TEXT NOT NULL CHECK(typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64),
-                previous_started_sequence INTEGER,
-                retry_message_id TEXT,
-                CHECK((input_root IS NULL AND input_root_digest IS NULL AND input_count=0) OR
-                    (input_root IS NOT NULL AND typeof(input_root_digest)='blob' AND length(input_root_digest)=32 AND input_count>0))
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS request_trace_retry_idx ON request_snapshots(observation_step_anchor,observation_retry_number) WHERE observation_step_anchor IS NOT NULL;
             CREATE TABLE IF NOT EXISTS request_trace_catalog_versions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tool_count INTEGER NOT NULL CHECK(tool_count>=0),
@@ -844,7 +767,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     observation_request::state_preview::create_schema(connection)?;
     super::observation_trace::create_catalog_schema(connection)?;
     auxiliary::create_schema(connection)?;
-    request_owner_shape::create_schema(connection)?;
     projection::create_auxiliary_lineage_schema(connection)?;
     connection
         .execute_batch(&projection::completion_index_sql())

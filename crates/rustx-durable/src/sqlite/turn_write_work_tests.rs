@@ -124,19 +124,19 @@ fn warmed_turn_write_work_is_fixed() {
     // without adding commits or event index entries for ordinary turns.
     let expected = [
         TurnWork {
-            calls: 575,
-            prepares: 18,
-            steps: 18_765,
+            calls: 563,
+            prepares: 23,
+            steps: 17_758,
             commits: 7,
-            wal_frames: 260,
+            wal_frames: 256,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1310,
-            prepares: 38,
-            steps: 42_123,
+            calls: 1286,
+            prepares: 48,
+            steps: 40_109,
             commits: 13,
-            wal_frames: 547,
+            wal_frames: 544,
             event_index_entries: 112,
         },
     ];

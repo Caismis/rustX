@@ -851,10 +851,7 @@ pub(super) fn deny_trace_original_columns(
             (
                 "events",
                 "event_json" | "attempt_id" | "turn_id" | "event_id"
-            ) | ("request_snapshots", "previous_started_sequence")
-                | ("request_snapshot_payloads", "snapshot_json")
-                | ("request_owners", "request_id")
-                | ("message_ledger", "message_id" | "message_json")
+            ) | ("message_ledger", "message_id" | "message_json")
         ) =>
         {
             Authorization::Deny
@@ -1015,9 +1012,8 @@ fn t10_t14_t19_trace_optional_request_relationship_faults_preserve_original_star
     use crate::durable::observation::{
         TraceFactData, TraceFactKind, TraceFactQuery, TraceFactScope,
     };
-    for column in ["observation_summary", "observation_context_total"] {
+    for column in ["summary", "snapshot.request_context_ids"] {
         let store = store();
-        store.lock().unwrap().execute_batch(&format!("CREATE TRIGGER trace_optional_fault BEFORE UPDATE OF {column} ON request_snapshots BEGIN SELECT RAISE(FAIL,'optional Trace relationship'); END;")).unwrap();
         let (snapshot, start, terminal) = trace_large_request(&store);
         let cut = store.observation_read_cut().unwrap();
         assert_eq!(
@@ -1045,7 +1041,11 @@ fn t10_t14_t19_trace_optional_request_relationship_faults_preserve_original_star
             panic!("original terminal expected")
         };
         assert_eq!(outcome.usage.unwrap().total_tokens, Some(10));
-        let error = if column == "observation_summary" {
+        store.lock().unwrap().execute(
+            &format!("UPDATE document_revisions SET content=json_remove(content,'$.{column}') WHERE kind='request' AND position=?1"),
+            [start],
+        ).unwrap();
+        let error = if column == "summary" {
             store
                 .observation_request_summary_at(start, terminal)
                 .unwrap_err()
@@ -1361,14 +1361,14 @@ fn t10_t14_t19_execution_required_header_fault_preserves_native_terminal_and_fro
     );
 }
 
-pub(super) fn deny_original_request_body(
+pub(super) fn deny_native_input_bodies(
     context: rusqlite::hooks::AuthContext<'_>,
 ) -> rusqlite::hooks::Authorization {
     use rusqlite::hooks::{AuthAction, Authorization};
     match context.action {
         AuthAction::Read {
-            table_name: "request_snapshot_payloads",
-            column_name: "snapshot_json",
+            table_name: "native_input_items",
+            column_name: "item_json",
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }
@@ -1421,7 +1421,7 @@ fn t08_t14_t15_t19_request_acceptance_compares_original_scalar_in_finite_windows
     store
         .lock()
         .unwrap()
-        .authorizer(Some(deny_original_request_body))
+        .authorizer(Some(deny_native_input_bodies))
         .unwrap();
     observation_trace::accepted_compare_work();
     assert!(

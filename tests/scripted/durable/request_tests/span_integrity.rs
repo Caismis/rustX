@@ -135,10 +135,16 @@ pub(super) fn assert_independent_request_start_fact(
         !unavailable,
         "independent native J evidence remains available"
     );
-    assert!(matches!(
-        store.observation_request_summary_at(sequence, sequence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    assert_eq!(
+        store
+            .observation_request_summary_at(sequence, sequence)
+            .unwrap()
+            .unwrap()
+            .request_id
+            .as_ref(),
+        Some(&snapshot.request_id),
+        "the frozen summary remains available without the request span index"
+    );
 }
 
 #[test]

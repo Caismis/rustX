@@ -7,7 +7,7 @@ use crate::durable::observation::{
 };
 use crate::runtime_client::trace::TraceProjection;
 use chrono::TimeZone;
-use rusqlite::params;
+
 use rustx_types::model::auxiliary::{
     AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
     AuxiliaryFingerprint, AuxiliaryFinishReason, AuxiliaryInputEvidence,
@@ -476,25 +476,20 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
     for remove_owner in [false, true] {
         let store = store();
         store.initialize(&[]).unwrap();
-        let (primary, started) = primary_start(&store, 0);
+        let (_, started) = primary_start(&store, 0);
         let call = auxiliary_call(&store, 0);
         let (_, auxiliary_started) = auxiliary_start(&store, &call);
         let cut = store.observation_read_cut().unwrap();
-        let changed = if remove_owner {
-            store
-                .lock()
-                .unwrap()
-                .execute(
-                    "DELETE FROM request_owners WHERE request_id=?1",
-                    [primary.request_id.as_str()],
-                )
-                .unwrap()
+        let mutation = if remove_owner {
+            "UPDATE events SET event_json=json_remove(event_json,'$.event.owner') WHERE sequence=?1"
         } else {
-            store.lock().unwrap().execute(
-                "UPDATE request_owners SET owner_kind='auxiliary',attempt_id=NULL,turn_id=NULL,retry_number=NULL,call_id=?1,auxiliary_ordinal=2 WHERE request_id=?2",
-                params![call.call_id.as_str(), primary.request_id.as_str()],
-            ).unwrap()
+            "UPDATE events SET event_json=json_set(event_json,'$.event.owner.type','auxiliary') WHERE sequence=?1"
         };
+        let changed = store
+            .lock()
+            .unwrap()
+            .execute(mutation, [started.sequence])
+            .unwrap();
         assert_eq!(changed, 1);
         for scope in [TraceFactScope::All, TraceFactScope::Agent] {
             let mut query = requests(scope, true, 1);
@@ -613,8 +608,8 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                     .query_row(
                         "SELECT sequence FROM events INDEXED BY test_unscoped_trace_kind_idx
                      WHERE observation_kind='model_request_started' AND sequence<=?1
-                       AND EXISTS(SELECT 1 FROM request_owners o WHERE o.owner_kind='agent'
-                         AND o.start_sequence=events.sequence)
+                       AND EXISTS(SELECT 1 FROM document_revisions d WHERE d.kind='request'
+                         AND d.position=events.sequence)
                      ORDER BY sequence DESC LIMIT 1",
                         [cut.read.journal],
                         |row| row.get::<_, u64>(0),

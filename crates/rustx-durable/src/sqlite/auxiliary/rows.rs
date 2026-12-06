@@ -1,7 +1,6 @@
 //! Typed auxiliary index rows and their bounded queries.
 
 use super::super::sqlite_error;
-use crate::sqlite::statements::FixedStatements;
 
 use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryCallId, AuxiliaryCallOutcome,
@@ -216,13 +215,7 @@ pub fn request_snapshot_exists(
     transaction: &Transaction<'_>,
     request_id: &RequestId,
 ) -> Result<bool, ConversationStoreError> {
-    transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1))",
-            [request_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| sqlite_error(&error, format!("primary request lookup: {error}")))
+    Ok(request_snapshot_started_sequence(transaction, request_id)?.is_some())
 }
 
 #[derive(Debug)]
@@ -240,127 +233,35 @@ pub fn owner_row_tx(
     owner_row_query(transaction, request_id)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn owner_row_query(
-    transaction: &Connection,
+    connection: &Connection,
     request_id: &RequestId,
 ) -> Result<Option<OwnerRow>, ConversationStoreError> {
-    type OwnerTupleRow = (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        Option<i64>,
-        i64,
-        Option<i64>,
-        Option<String>,
-    );
-    let row: Option<OwnerTupleRow> = transaction
-        .query_row_cached(
-            "SELECT owner_kind,attempt_id,turn_id,retry_number,call_id,
-                    auxiliary_ordinal,start_sequence,terminal_sequence,terminal_kind
-             FROM request_owners WHERE request_id=?1",
-            [request_id.as_str()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, format!("request owner index lookup: {error}")))?;
-    row.map(
-        |(
-            kind,
-            attempt_id,
-            turn_id,
-            retry_number,
-            call_id,
-            ordinal,
-            start_sequence,
-            terminal_sequence,
-            terminal_kind,
-        )| {
-            let owner = match kind.as_str() {
-                "agent" => ModelRequestOwner::Agent {
-                    identity: crate::model::snapshot::RequestIdentity {
-                        attempt_id: rustx_types::runtime::identity::AttemptId::new(
-                            attempt_id.ok_or_else(|| {
-                                ConversationStoreError::InvalidReference(
-                                    "Agent owner index lacks AttemptId".into(),
-                                )
-                            })?,
-                        ),
-                        turn: rustx_types::runtime::identity::TurnId::new(turn_id.ok_or_else(
-                            || {
-                                ConversationStoreError::InvalidReference(
-                                    "Agent owner index lacks TurnId".into(),
-                                )
-                            },
-                        )?),
-                        retry_number: u32::try_from(retry_number.ok_or_else(|| {
-                            ConversationStoreError::InvalidReference(
-                                "Agent owner index lacks retry ordinal".into(),
-                            )
-                        })?)
-                        .map_err(|_| {
-                            ConversationStoreError::InvalidReference(
-                                "Agent owner retry ordinal is out of range".into(),
-                            )
-                        })?,
-                    },
-                },
-                "auxiliary" => ModelRequestOwner::Auxiliary {
-                    call_id: AuxiliaryCallId::parse(call_id.ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(
-                            "auxiliary owner index lacks CallId".into(),
-                        )
-                    })?)
-                    .map_err(ConversationStoreError::InvalidReference)?,
-                    ordinal: u32::try_from(ordinal.ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(
-                            "auxiliary owner index lacks request ordinal".into(),
-                        )
-                    })?)
-                    .map_err(|_| {
-                        ConversationStoreError::InvalidReference(
-                            "auxiliary owner ordinal is out of range".into(),
-                        )
-                    })?,
-                },
-                _ => {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "request owner index has an unknown owner kind".into(),
-                    ));
-                }
-            };
-            let terminal_kind = terminal_kind
-                .map(|value| match value.as_str() {
-                    "completed" => Ok("completed"),
-                    "failed" => Ok("failed"),
-                    _ => Err(ConversationStoreError::InvalidReference(
-                        "request owner index has an unknown terminal kind".into(),
-                    )),
-                })
-                .transpose()?;
-            Ok(OwnerRow {
-                owner,
-                start_sequence: sequence_from_i64(start_sequence)?,
-                terminal_sequence: terminal_sequence.map(sequence_from_i64).transpose()?,
-                terminal_kind,
-            })
-        },
-    )
-    .transpose()
+    use crate::sqlite::request::snapshot::{find_request_outcome_event, find_request_start_event};
+    let Some(start) = find_request_start_event(connection, request_id)? else {
+        return Ok(None);
+    };
+    let RuntimeEvent::ModelRequestStarted { owner, .. } = start.event else {
+        unreachable!("request start probe verifies the event kind");
+    };
+    let terminal = find_request_outcome_event(connection, request_id)?;
+    if terminal.as_ref().is_some_and(|event| {
+        event.sequence <= start.sequence
+            || event.conversation_id != start.conversation_id
+            || event.event.model_request_owner() != Some(&owner)
+    }) {
+        return Err(ConversationStoreError::InvalidReference(format!(
+            "request {request_id} terminal disagrees with its start"
+        )));
+    }
+    Ok(Some(OwnerRow {
+        owner,
+        start_sequence: start.sequence,
+        terminal_sequence: terminal.as_ref().map(|event| event.sequence),
+        terminal_kind: terminal
+            .as_ref()
+            .and_then(|event| terminal_kind(&event.event)),
+    }))
 }
 
 pub fn event_at_connection(
@@ -756,15 +657,5 @@ pub fn request_snapshot_started_sequence(
     transaction: &Transaction<'_>,
     request_id: &RequestId,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    transaction
-        .query_row(
-            "SELECT started_sequence FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-            [request_id.as_str()],
-            |row| row.get::<_, Option<i64>>(0),
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, format!("request snapshot start lookup: {error}")))?
-        .flatten()
-        .map(sequence_from_i64)
-        .transpose()
+    crate::sqlite::request::document::position(transaction, request_id)
 }

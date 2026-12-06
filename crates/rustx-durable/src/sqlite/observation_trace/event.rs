@@ -1067,7 +1067,7 @@ pub fn prepare_event(
     if let E::ModelRequestStarted { request_id, .. } = &event.event {
         let retained: bool = connection
             .query_row_cached(
-                "SELECT EXISTS(SELECT 1 FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1))",
+                "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1))",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1194,12 +1194,6 @@ pub fn prepare_request_core(
                 .then(|| snapshot.provisional_message_id.clone()),
         },
     };
-    let step = step_start(connection, event, pending)?;
-    if pending {
-        connection.execute_cached("UPDATE request_snapshots SET observation_step_anchor=?2,observation_retry_number=?3 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",params![snapshot.request_id.as_str(),step,snapshot.identity.retry_number]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    } else {
-        connection.execute_cached("UPDATE request_snapshots SET observation_step_anchor=?2,observation_retry_number=?3 WHERE started_sequence=?1",params![event.sequence,step,snapshot.identity.retry_number]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    }
     Ok(Prepared {
         bytes: encode_fact(&header)?,
         owner: header.owner_anchor,
@@ -1485,7 +1479,7 @@ fn capture_accepted_relation(
             let equal =
                 accepted_identity_equal(connection, start, event.sequence, message_id.as_str())?;
             if equal {
-                connection.execute_cached("UPDATE request_snapshots SET observation_accepted_ledger=?2 WHERE started_sequence=?1",params![start,position(connection,message_id)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+                connection.execute_cached("UPDATE message_ledger SET observation_accepted_request=?1 WHERE position=?2 AND observation_accepted_request IS NULL",params![start,position(connection,message_id)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             }
         }
     }

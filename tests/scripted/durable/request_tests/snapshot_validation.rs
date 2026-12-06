@@ -148,7 +148,7 @@ fn t14_t19_t20_provider_outcomes_decode_the_same_transaction_snapshot_once() {
     let transaction = connection.transaction().unwrap();
     let bytes: usize = transaction
         .query_row(
-            "SELECT octet_length(snapshot_json) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -184,14 +184,14 @@ fn t14_t19_snapshot_reuse_preserves_original_provider_validation_errors_and_prec
         "foreign attempt",
         "foreign turn",
         "duplicate outcome",
-        "UPDATE request_snapshot_payloads SET started_sequence=started_sequence+1",
+        "UPDATE document_revisions SET position=position+1 WHERE kind='request'",
         "UPDATE events SET event_json=json_set(event_json,'$.sequence',sequence+1)",
         "UPDATE events SET event_json=json_set(event_json,'$.event.type','attempt_started')",
         "INSERT INTO events(sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp) SELECT sequence+100,event_id||'-duplicate',conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp FROM events WHERE sequence=1",
         "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','foreign')",
         "UPDATE events SET event_json=json_set(event_json,'$.turn_id','foreign')",
-        "UPDATE request_snapshots SET canonical_frontier=canonical_frontier+1",
-        "UPDATE request_snapshot_payloads SET snapshot_json=json_set(snapshot_json,'$.effective_system_prompt','tampered')",
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.canonical_frontier',99) WHERE kind='request'",
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.effective_system_prompt','tampered') WHERE kind='request'",
     ] {
         let (store, _, mut event) = snapshot_fixture();
         if corruption == "duplicate outcome" {
@@ -244,7 +244,7 @@ fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT octet_length(snapshot_json) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -427,7 +427,7 @@ fn normalized_request_metadata_budget_rejects_before_returning_any_owned_json() 
     let connection = store.lock().unwrap();
     let stored_bytes: usize = connection
         .query_row(
-            "SELECT octet_length(snapshot_json) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -489,7 +489,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
         let transaction = connection.transaction().unwrap();
         let json: String = transaction
             .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -507,7 +507,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
     for invalid in [
         Value::Text("x".repeat(131_072)),
         Value::Text("x".repeat(63)),
-        Value::Blob(vec![b'x'; 64]),
+        Value::Integer(5),
     ] {
         {
             let mut connection = store.lock().unwrap();
@@ -518,7 +518,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
                 .unwrap();
             connection
                 .execute(
-                    "UPDATE request_snapshots SET manifest_digest=?2 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                    "UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
                     params![snapshot.request_id.as_str(), invalid],
                 )
                 .unwrap();
@@ -546,7 +546,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
         .lock()
         .unwrap()
         .execute(
-            "UPDATE request_snapshots SET manifest_digest=?2 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
             params![snapshot.request_id.as_str(), digest],
         )
         .unwrap();

@@ -100,12 +100,9 @@ pub fn tools_digest(tools: &[rustx_types::tools::types::ModelToolDefinition]) ->
     hash.finalize().into()
 }
 
-pub fn index(
-    connection: &Connection,
-    snapshot: &RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
+pub fn summarize(snapshot: &RequestSnapshot) -> Result<RequestReadSummary, ConversationStoreError> {
     let fits = crate::observation::trace::identity_fits;
-    let summary = RequestReadSummary {
+    Ok(RequestReadSummary {
         request_id: fits(snapshot.request_id.as_str()).then(|| snapshot.request_id.clone()),
         attempt_id: fits(snapshot.identity.attempt_id.as_str())
             .then(|| snapshot.identity.attempt_id.clone()),
@@ -131,16 +128,7 @@ pub fn index(
         } else {
             serialized_bytes(&snapshot.tool_definitions)?
         },
-    };
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&summary, 16_384)
-        .ok_or_else(|| storage("native request reading header exceeds bound"))?;
-    connection
-        .execute_cached(
-            "UPDATE request_snapshots SET observation_summary=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
-            params![bytes, snapshot.request_id.as_str()],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(())
+    })
 }
 
 pub fn read(
@@ -148,14 +136,13 @@ pub fn read(
     request: &rustx_types::runtime::identity::RequestId,
     through: u64,
 ) -> Result<RequestReadSummary, ConversationStoreError> {
-    let bytes: Option<Option<Vec<u8>>> = connection.query_row(
-        "SELECT observation_summary FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1) AND started_sequence<=?2",
-        params![request.as_str(),through], |row| row.get(0),
-    ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let bytes = bytes
-        .flatten()
+    let json: String = connection.query_row_cached(
+        "SELECT content->'$.summary' FROM document_revisions WHERE kind='request' AND key=?1 AND position<=?2
+         AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+        params![request.as_str(), through], |row| row.get(0),
+    ).optional().map_err(|error| storage(error.to_string()))?
         .ok_or_else(|| storage("native request reading header unavailable"))?;
-    serde_json::from_slice(&bytes).map_err(|_| storage("native request reading header is corrupt"))
+    super::decode(&json, "request summary")
 }
 
 pub fn occupancy(
@@ -174,7 +161,8 @@ pub fn occupancy(
     if summary.context_window_tokens == 0 {
         return Ok(None);
     }
-    let sequence: u64 = connection.query_row_cached("SELECT started_sequence FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1) AND started_sequence<=?2",params![request.as_str(),through],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let sequence = super::request::document::position(connection, request)?
+        .ok_or_else(|| storage("native request reading position unavailable"))?;
     let system_tokens = crate::context_resources::bytes_to_tokens(summary.prompt_json_bytes);
     let tool_tokens = crate::context_resources::bytes_to_tokens(summary.tools_json_bytes);
     let deferred = summary.model.is_none();

@@ -275,8 +275,8 @@ pub(super) fn deny_request_span_headers(
     use rusqlite::hooks::{AuthAction, Authorization};
     match context.action {
         AuthAction::Read {
-            table_name: "request_snapshot_payloads",
-            column_name: "snapshot_json",
+            table_name: "native_input_items",
+            column_name: "item_json",
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }
@@ -319,12 +319,12 @@ fn t08_t15_t19_original_span_raw_ranges_preserve_original_bytes_without_material
     assert!(
         connection
             .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads LIMIT 1",
+                "SELECT item_json FROM native_input_items LIMIT 1",
                 [],
                 |row| row.get::<_, String>(0)
             )
             .is_err(),
-        "full native snapshot reads really are forbidden"
+        "materializing native selected input is forbidden"
     );
     observation_request::composed::take_work();
     let original = request_span_raw(&connection, sequence, &[]);

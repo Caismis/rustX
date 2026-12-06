@@ -471,9 +471,9 @@ fn occupancy_lookup_skips_output_only_history_before_the_bounded_limit() {
 #[test]
 fn latest_primary_occupancy_requires_an_exact_mandatory_owner_row() {
     for corruption in [
-        "DELETE FROM request_owners WHERE request_id=?1",
-        "UPDATE request_owners SET request_id='foreign-request' WHERE request_id=?1",
-        "UPDATE request_owners SET terminal_kind='failed' WHERE request_id=?1",
+        "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
+        "UPDATE document_revisions SET key='foreign-request' WHERE kind='request' AND key=?1",
+        "UPDATE document_revisions SET position=position+1000 WHERE kind='request' AND key=?1",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();

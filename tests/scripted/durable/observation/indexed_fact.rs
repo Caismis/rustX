@@ -292,7 +292,7 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json='{}'",
+            "UPDATE document_revisions SET content=json_set(content,'$.snapshot',json('{}')) WHERE kind='request'",
             [],
         )
         .unwrap();
@@ -301,7 +301,7 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; DELETE FROM request_snapshots; PRAGMA foreign_keys=ON",
+            "PRAGMA foreign_keys=OFF; DELETE FROM document_revisions WHERE kind='request'; PRAGMA foreign_keys=ON",
         )
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());

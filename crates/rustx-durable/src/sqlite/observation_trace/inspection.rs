@@ -63,12 +63,10 @@ pub fn capture_definitions(
         ));
     }
     let catalog = super::catalog::binding(connection, start)?;
-    connection
-        .execute_cached(
-            "UPDATE request_snapshots SET observation_accepted_ledger=?2 WHERE started_sequence=?1",
-            params![start, position],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    connection.execute_cached(
+        "UPDATE message_ledger SET observation_accepted_request=?2 WHERE position=?1 AND observation_accepted_request IS NULL",
+        params![position, start],
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     // Native historical_definition uses the first exact ToolId in the frozen Vec.
     // This work belongs to original capture; public reads never compare giant IDs.
     connection.execute_cached(
@@ -121,7 +119,7 @@ pub fn tool_definition(
         .ok_or_else(|| storage("original Tool definition request relationship unavailable"))?;
     super::super::observation_request::validate_start(connection, start, cut.read.journal)?;
     let accepted: bool = connection.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM request_snapshots WHERE started_sequence=?1 AND observation_accepted_ledger=?2)",
+        "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE observation_accepted_request=?1 AND position=?2)",
         params![start,occurrence.ledger_position], |row| row.get(0),
     ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if !accepted {

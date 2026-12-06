@@ -9,6 +9,7 @@ use crate::sqlite::request::snapshot::has_request_journal_fact_tx;
 use crate::sqlite::schema::validate_primary_request_owner_event;
 use rusqlite::OptionalExtension;
 pub mod contribution;
+pub(crate) mod document;
 pub mod snapshot;
 
 use self::contribution::{
@@ -17,9 +18,8 @@ use self::contribution::{
     verify_contribution_start_tx, verify_frozen_contributions_tx,
 };
 use self::snapshot::{
-    load_request_snapshot, read_manifest_digest, read_stored_snapshot_root,
-    reconstruct_snapshot_input, stored_snapshot_digest, validate_accepted_continuation_source,
-    validate_snapshot_identity,
+    load_request_snapshot, read_stored_snapshot_root, reconstruct_snapshot_input,
+    stored_snapshot_digest, validate_accepted_continuation_source, validate_snapshot_identity,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use super::RequestStartFaultOperation;
@@ -34,8 +34,8 @@ pub use super::journal::{
 };
 use super::{
     SqliteConversationStore, content, journal_prefix, manifest, nonnegative, observation_receipt,
-    observation_request, observation_request_summary, observation_trace, optional_display_layout,
-    projection, reading, seq_to_i64, sequence_from_i64, storage,
+    observation_request, observation_trace, optional_display_layout, projection, reading,
+    seq_to_i64, sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
@@ -56,10 +56,7 @@ use rustx_types::runtime::identity::{
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-pub const COMPLETE_REQUEST_SQL: &str = "UPDATE request_snapshots SET completed_sequence=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2) AND completed_sequence IS NULL";
-
-// started_sequence is unique, so no secondary sort key is needed.
-pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT o.request_id,s.started_sequence FROM request_snapshots s LEFT JOIN request_owners o ON o.start_sequence=s.started_sequence WHERE s.started_sequence>?1 ORDER BY s.started_sequence LIMIT ?2";
+pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT key,position FROM document_revisions WHERE kind='request' AND position>?1 ORDER BY position LIMIT ?2";
 
 impl RequestStore for SqliteConversationStore {
     fn load_request_owner(
@@ -108,37 +105,9 @@ impl RequestStore for SqliteConversationStore {
                 crate::sqlite::sqlite_error(&error, format!("request start transaction: {error}"))
             })?;
         let admission_epoch = self.conn.manifest.capture(&transaction)?;
-        let existing: Option<(Option<String>, Option<i64>, String)> = transaction
-            .query_row_cached(
-                "SELECT CASE WHEN octet_length(snapshot_json)<=67109466 THEN snapshot_json END,started_sequence,CASE WHEN typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64 THEN manifest_digest ELSE '' END FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-                [snapshot.request_id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, read_manifest_digest(row, 2)?)),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("request snapshot probe: {error}")))?;
-        if let Some((json, started_sequence, integrity)) = existing {
-            let json = json.ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "frozen request record exceeds byte budget".into(),
-                )
-            })?;
-            if stored_snapshot_digest(
-                &json,
-                read_stored_snapshot_root(&transaction, &snapshot.request_id)?,
-            ) != integrity
-            {
-                return Err(ConversationStoreError::InvalidReference(
-                    "corrupt frozen request manifest".into(),
-                ));
-            }
-            let mut verified = verify_committed_start_tx(
-                &transaction,
-                &self.conversation_id,
-                &json,
-                started_sequence,
-                context,
-                snapshot,
-            )?;
+        if document::position(&transaction, &snapshot.request_id)?.is_some() {
+            let mut verified =
+                verify_committed_start_tx(&transaction, &self.conversation_id, context, snapshot)?;
             transaction.commit().map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("request start retry commit: {error}"))
             })?;
@@ -462,19 +431,11 @@ pub fn request_start_observation_tx(
 pub fn validate_fresh_input_binding(
     connection: &Connection,
     snapshot: &RequestSnapshot,
-    json: &str,
+    content: &str,
     configuration: &native_request::FreshConfiguration,
-    root: Option<manifest::NodeRef>,
 ) -> Result<(), ConversationStoreError> {
-    let matches = connection
-        .query_row_cached(
-            "SELECT snapshot_json FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-            [snapshot.request_id.as_str()],
-            |row| Ok(row.get_ref(0)?.as_str()? == json),
-        )
-        .map_err(|error| storage(error.to_string()))?;
     configuration.authenticate(connection)?;
-    if !matches || read_stored_snapshot_root(connection, &snapshot.request_id)? != root {
+    if !document::matches(connection, &snapshot.request_id, content)? {
         return Err(ConversationStoreError::InvalidReference(
             "fresh request stored Snapshot/root differs from exact admitted values".into(),
         ));
@@ -513,13 +474,6 @@ pub fn index_request_read_layouts(
         })?;
     }
     let _ = optional_display_layout(transaction, || {
-        transaction
-            .execute_cached(
-                "UPDATE request_snapshots SET observation_source_id=?2 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-                params![snapshot.request_id.as_str(), event.sequence.to_string()],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        observation_request_summary::index(transaction, snapshot)?;
         observation_request::index_selection(
             transaction,
             trigger_free,
@@ -547,27 +501,10 @@ pub fn index_request_read_layouts(
 pub fn verify_committed_start_tx(
     transaction: &rusqlite::Transaction<'_>,
     conversation_id: &ConversationId,
-    json: &str,
-    started_sequence: Option<i64>,
     context: &[MessageBlock],
     snapshot: &RequestSnapshot,
 ) -> Result<ModelTurnStartCommit, ConversationStoreError> {
-    let Some(started_sequence) = started_sequence else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {} exists without a durable start sequence",
-            snapshot.request_id
-        )));
-    };
-    let (mut stored, _) = native_request::full(transaction, json, 64 * 1024 * 1024)?;
-    if !stored.input.is_empty() {
-        return Err(ConversationStoreError::InvalidReference(
-            "normalized frozen request metadata contains selected input".into(),
-        ));
-    }
-    stored.input = manifest::load(
-        transaction,
-        read_stored_snapshot_root(transaction, &snapshot.request_id)?,
-    )?;
+    let stored = load_request_snapshot(transaction, conversation_id, &snapshot.request_id)?;
     if stored != *snapshot {
         return Err(ConversationStoreError::InvalidReference(format!(
             "request {} was started with different frozen inputs",
@@ -602,12 +539,6 @@ pub fn verify_committed_start_tx(
     }
     let (_, started) =
         snapshot::verified_started_request_tx(transaction, conversation_id, &snapshot.request_id)?;
-    if seq_to_i64(started.sequence)? != started_sequence {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {} start sequence disagrees with its event",
-            snapshot.request_id
-        )));
-    }
     validate_request_start_metadata(&stored, &started)?;
     validate_primary_request_owner_event(transaction, &started)?;
     let contribution_emissions =
@@ -632,20 +563,21 @@ pub fn reconstruct_request_start_reference(
             "request reference validation requires a ModelRequestStarted fact".into(),
         ));
     };
-    let json: Option<String> = transaction
+    let record: Option<(String, String)> = transaction
         .query_row_cached(
-            "SELECT snapshot_json FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-            [request_id.as_str()],
-            |row| row.get(0),
+            "SELECT content->'$.snapshot',
+                    CASE WHEN json_type(content,'$.manifest_digest')='text'
+                           AND octet_length(content->>'$.manifest_digest')=64
+                         THEN content->>'$.manifest_digest' ELSE '' END
+             FROM document_revisions WHERE scope=?1 AND kind='request' AND key=?2",
+            params![envelope.conversation_id.as_str(), request_id.as_str()],
+            |row| Ok((row.get(0)?, snapshot::read_manifest_digest(row, 1)?)),
         )
         .optional()
         .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("request event reference: {error}"),
-            )
+            crate::sqlite::sqlite_error(&error, format!("request event reference: {error}"))
         })?;
-    let Some(json) = json else {
+    let Some((json, digest)) = record else {
         return Err(ConversationStoreError::InvalidReference(format!(
             "request-start event references missing Request Snapshot {request_id}"
         )));
@@ -655,28 +587,20 @@ pub fn reconstruct_request_start_reference(
             "fresh request stored Snapshot differs from its exact admitted bytes".into(),
         ));
     }
-    let (snapshot, _) = native_request::full(transaction, &json, 64 * 1024 * 1024)?;
-    validate_snapshot_identity(&snapshot)?;
-    if snapshot.request_id != *request_id {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request-start snapshot identity does not match {request_id}"
-        )));
-    }
-    validate_request_start_metadata(&snapshot, envelope)?;
     let root = read_stored_snapshot_root(transaction, request_id)?;
-    let digest: String = transaction
-        .query_row(
-            "SELECT CASE WHEN typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64 THEN manifest_digest ELSE '' END FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-            [request_id.as_str()],
-            |row| read_manifest_digest(row, 0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("request reference integrity: {error}")))?;
-    if stored_snapshot_digest(&json, root) != digest || !snapshot.input.is_empty() {
+    if stored_snapshot_digest(&json, root) != digest {
         return Err(ConversationStoreError::InvalidReference(
             "frozen request manifest integrity mismatch".into(),
         ));
     }
-    let mut snapshot = snapshot;
+    let (mut snapshot, _) = native_request::full(transaction, &json, 64 * 1024 * 1024)?;
+    validate_snapshot_identity(&snapshot)?;
+    validate_request_start_metadata(&snapshot, envelope)?;
+    if !snapshot.input.is_empty() {
+        return Err(ConversationStoreError::InvalidReference(
+            "normalized frozen request metadata contains selected input".into(),
+        ));
+    }
     snapshot.input = manifest::load(transaction, root)?;
     reconstruct_snapshot_input(transaction, &envelope.conversation_id, &snapshot)
 }
@@ -826,29 +750,21 @@ impl SqliteConversationStore {
             reading::attempt_prompt(transaction, &snapshot.identity.attempt_id, through)?;
         let (json, configuration) =
             native_request::persist(transaction, snapshot, &associations.binding)?;
-        let manifest_digest = stored_snapshot_digest(&json, selection.root);
-        // No Journal facts are inserted between this frontier and the start.
-        // Bind the one public alias before validating the frozen input; its
-        // deferred FK must resolve to the exact start at this transaction's commit.
-        let start_sequence = seq_to_i64(through)?
-            .checked_add(1)
-            .ok_or_else(|| storage("event sequence exhausted"))?;
-        let start_sequence = sequence_from_i64(start_sequence)?;
-        auxiliary::insert_owner_tx(
-            transaction,
-            &snapshot.request_id,
-            &ModelRequestOwner::Agent {
-                identity: snapshot.identity.clone(),
-            },
-            start_sequence,
+        // The document and the matching start position commit together.
+        let start_sequence = sequence_from_i64(
+            seq_to_i64(through)?
+                .checked_add(1)
+                .ok_or_else(|| storage("event sequence exhausted"))?,
         )?;
-        transaction
-            .execute_cached(
-                "INSERT INTO request_snapshot_payloads(started_sequence,snapshot_json) VALUES(?1,?2)",
-                params![seq_to_i64(start_sequence)?, json],
-            )
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-        transaction.execute_cached("INSERT INTO request_snapshots(started_sequence,canonical_frontier,manifest_digest,retry_message_id,retry_ledger_position,previous_started_sequence,input_root,input_root_digest,input_count) VALUES(?1,?2,?3,?4,(SELECT position FROM message_ledger WHERE message_id=?4),(SELECT started_sequence FROM request_snapshots ORDER BY started_sequence DESC LIMIT 1),?5,?6,?7)",params![seq_to_i64(start_sequence)?,seq_to_i64(snapshot.canonical_frontier.0)?,manifest_digest,retry_message_id.as_ref().map(MessageId::as_str),selection.root.map(|r|r.id),selection.root.as_ref().map(|r|r.digest.as_slice()),selection.root.map_or(0,|r|r.count)]).map_err(|error|super::sqlite_error(&error,error.to_string()))?;
+        let document = document::freeze(
+            transaction,
+            &self.conversation_id,
+            start_sequence,
+            snapshot,
+            &json,
+            selection.root,
+            retry_message_id.as_ref(),
+        )?;
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterSnapshotInsert) {
             return Err(storage(
@@ -879,7 +795,7 @@ impl SqliteConversationStore {
             ));
         } // Validate the original stored R and its immutable C dependencies once,
         // after insertion (including any native SQLite trigger effects).
-        validate_fresh_input_binding(transaction, snapshot, &json, &configuration, selection.root)?;
+        validate_fresh_input_binding(transaction, snapshot, &document, &configuration)?;
         associations.authenticate(transaction, &self.conn.manifest)?;
         let input = if warm && self.conn.manifest.epoch.load(Ordering::Acquire) == admission_epoch {
             None
@@ -1007,13 +923,7 @@ impl SqliteConversationStore {
         // The binding was validated after its insertion above. Only a custom SQL
         // program run by a later write in this transaction could change it.
         if !(trigger_free && self.conn.event_guard.can_prepare(transaction)?) {
-            validate_fresh_input_binding(
-                transaction,
-                snapshot,
-                &json,
-                &configuration,
-                selection.root,
-            )?;
+            validate_fresh_input_binding(transaction, snapshot, &document, &configuration)?;
         }
         associations.authenticate(transaction, &self.conn.manifest)?;
         if self.conn.manifest.epoch.load(Ordering::Acquire) != validated_epoch {

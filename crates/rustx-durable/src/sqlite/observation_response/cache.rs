@@ -121,10 +121,7 @@ impl Owner {
                     ("result_ledger_position", Domain::Ledger),
                 ],
             ),
-            (
-                "request_snapshots",
-                vec![("started_sequence", Domain::Journal)],
-            ),
+            ("document_revisions", vec![("position", Domain::Journal)]),
         ] {
             // xinfo preserves SQLite's logical column ordinals across virtual columns.
             let mut statement = connection

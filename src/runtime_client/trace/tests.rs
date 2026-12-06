@@ -4712,26 +4712,13 @@ fn predecessor_prompt_bounds_are_independent_and_empty_is_available() {
 }
 
 fn remove_retained_request_authority(connection: &rusqlite::Connection, request: &RequestId) {
-    assert!(
-        connection
-            .execute(
-                "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-                [request.as_str()],
-            )
-            .is_err(),
-        "native foreign keys protect retained indexed request authority"
-    );
-    // This deliberate diagnostic corruption models unavailable authority.
-    // Normal retention cannot leave an orphan byte index behind.
-    connection
-        .pragma_update(None, "foreign_keys", false)
-        .unwrap();
-    connection
+    let deleted = connection
         .execute(
-            "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
             [request.as_str()],
         )
         .unwrap();
+    assert_eq!(deleted, 1);
 }
 
 /// T1-01/02/14: exercise real `SQLite` corruption, not an error synthesized by the
@@ -4754,22 +4741,17 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     let projection = TraceProjection::new(&store).unwrap();
     let current = projection.page(None, 1).unwrap().records.remove(0);
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let (original, summary): (String, Vec<u8>) = connection
+    let original: String = connection
         .query_row(
-            "SELECT snapshot_json,observation_summary FROM request_snapshots JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT content FROM document_revisions WHERE kind='request' AND key=?1",
             [first.request_id.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |row| row.get(0),
         )
         .unwrap();
-    std::str::from_utf8(&summary).unwrap();
-    serde_json::from_slice::<serde_json::Value>(&summary).unwrap();
-    connection
-        .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json='{' WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-            [first.request_id.as_str()],
-        )
-        .unwrap();
-    connection.execute("UPDATE request_snapshots SET observation_summary=CAST('{' AS BLOB) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",[first.request_id.as_str()]).unwrap();
+    connection.execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot','{','$.summary','{') WHERE kind='request' AND key=?1",
+        [first.request_id.as_str()],
+    ).unwrap();
     assert!(
         projection.page(None, 1).is_err(),
         "corrupt consumed finite source evidence is an error"
@@ -4791,14 +4773,8 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     assert_eq!(super::summary::probe::tool_count(), 0);
     connection
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
+            "UPDATE document_revisions SET content=?1 WHERE kind='request' AND key=?2",
             rusqlite::params![original, first.request_id.as_str()],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE request_snapshots SET observation_summary=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
-            rusqlite::params![summary, first.request_id.as_str()],
         )
         .unwrap();
     remove_retained_request_authority(&connection, &first.request_id);

@@ -325,7 +325,7 @@ pub fn header(
     }
     #[cfg(any(test, feature = "test-hooks"))]
     HEADER_QUERIES.with(|count| count.set(count.get() + 1));
-    let row = connection.prepare_cached("SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,(SELECT owner_kind FROM request_owners WHERE start_sequence=e.sequence OR terminal_sequence=e.sequence) FROM events e WHERE sequence=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row(
+    let row = connection.prepare_cached("SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,e.event_owner_kind FROM events e WHERE sequence=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row(
         [sequence],header_row).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     decode_header(
         row.ok_or_else(|| {
@@ -347,9 +347,9 @@ fn headers(
         return Ok(Vec::new());
     }
     let sql = if ascending {
-        "SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,(SELECT owner_kind FROM request_owners WHERE start_sequence=e.sequence OR terminal_sequence=e.sequence),sequence FROM events e WHERE sequence IN(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32) ORDER BY sequence ASC"
+        "SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,e.event_owner_kind,sequence FROM events e WHERE sequence IN(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32) ORDER BY sequence ASC"
     } else {
-        "SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,(SELECT owner_kind FROM request_owners WHERE start_sequence=e.sequence OR terminal_sequence=e.sequence),sequence FROM events e WHERE sequence IN(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32) ORDER BY sequence DESC"
+        "SELECT observation_trace_fact,observation_kind,event_timestamp,observation_trace_owner,e.event_owner_kind,sequence FROM events e WHERE sequence IN(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32) ORDER BY sequence DESC"
     };
     let keys: [Option<u64>; 32] = std::array::from_fn(|index| sequences.get(index).copied());
     #[cfg(any(test, feature = "test-hooks"))]
@@ -527,16 +527,15 @@ pub fn summary(
     through: u64,
 ) -> Result<Option<RequestReadSummary>, ConversationStoreError> {
     super::observation_request::validate_start(connection, start, through)?;
-    let row: Option<Option<Vec<u8>>> = connection
-        .query_row(
-            "SELECT observation_summary FROM request_snapshots WHERE started_sequence=?1",
-            [start],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    row.map(|bytes| decode(&bytes.ok_or_else(|| storage("native request summary unavailable"))?))
-        .transpose()
+    let json: Option<Option<String>> = connection.query_row_cached(
+        "SELECT content->'$.summary' FROM document_revisions WHERE kind='request' AND position=?1",
+        [start], |row| row.get(0),
+    ).optional().map_err(|error| storage(error.to_string()))?;
+    json.map(|json| {
+        let json = json.ok_or_else(|| storage("native request summary unavailable"))?;
+        decode(json.as_bytes())
+    })
+    .transpose()
 }
 pub fn canonical(
     connection: &Connection,

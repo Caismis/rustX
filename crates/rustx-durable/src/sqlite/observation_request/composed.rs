@@ -323,20 +323,23 @@ pub fn index_selection(
     profile.layout_completed();
     Ok(())
 }
-type RootRow = (
-    Option<Vec<u8>>,
-    Option<Vec<u8>>,
-    Option<u64>,
-    Option<Vec<u8>>,
-    u64,
-    u64,
-);
+type RootRow = (Option<Vec<u8>>, Option<Vec<u8>>, String, u64);
 fn load_root(connection: &Connection, id: &str) -> Result<Root, ConversationStoreError> {
     let sequence: u64 = id.parse().map_err(|_| invalid())?;
     if sequence == 0 || sequence.to_string() != id {
         return Err(invalid());
     }
-    let row: RootRow = connection.prepare_cached("SELECT CASE WHEN typeof(r.metadata)='blob' AND length(r.metadata)<=16384 THEN r.metadata END,CASE WHEN typeof(r.checksum)='blob' AND length(r.checksum)=32 THEN r.checksum END,s.input_root,CASE WHEN typeof(s.input_root_digest)='blob' AND length(s.input_root_digest)=32 THEN s.input_root_digest END,s.input_count,f.readable_end FROM request_source_roots r JOIN request_snapshots s ON s.started_sequence=CAST(r.source_id AS INTEGER) AND s.observation_source_id=r.source_id JOIN content_frontiers f ON f.source_kind='trace_request' AND f.source_id=?2 AND f.block_index=0 AND f.representation='j' AND f.revision=1 WHERE r.source_id=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row(params![id,crate::sqlite::content::keys::read(connection,"trace_request",id)?], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let row: RootRow = connection.query_row_cached(
+        "SELECT CASE WHEN typeof(r.metadata)='blob' AND length(r.metadata)<=16384 THEN r.metadata END,
+                CASE WHEN typeof(r.checksum)='blob' AND length(r.checksum)=32 THEN r.checksum END,
+                d.content->'$.input_root', f.readable_end
+         FROM request_source_roots r JOIN document_revisions d ON d.kind='request' AND d.position=?3
+         JOIN content_frontiers f ON f.source_kind='trace_request' AND f.source_id=?2
+           AND f.block_index=0 AND f.representation='j' AND f.revision=1 WHERE r.source_id=?1",
+        params![id,crate::sqlite::content::keys::read(connection,"trace_request",id)?,sequence],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).map_err(|error| storage(error.to_string()))?;
+    let native: Option<manifest::NodeRef> = crate::sqlite::decode(&row.2, "selected input root")?;
     let bytes = row
         .0
         .ok_or_else(|| storage("composed request root unavailable"))?;
@@ -350,7 +353,7 @@ fn load_root(connection: &Connection, id: &str) -> Result<Root, ConversationStor
     let base_length = root.base_length()?;
     if root.sequence != sequence
         || root.length > SAFE
-        || root.length != row.5
+        || root.length != row.3
         || base_length > root.length
         || root.kind != RootKind::Request
             && (root.length != root.scalar.length
@@ -375,9 +378,7 @@ fn load_root(connection: &Connection, id: &str) -> Result<Root, ConversationStor
                 || root.messages_start >= root.messages_end
                 || root.messages_end - root.messages_start != 2)
         || root.messages_end > base_length
-        || root.native.map(|node| node.id) != row.2
-        || root.native.map_or(0, |node| node.count) != row.4
-        || root.native.as_ref().map(|node| node.digest.as_slice()) != row.3.as_deref()
+        || root.native != native
         || root.kind == RootKind::Request && root.native.is_some() != root.source_hash.is_some()
     {
         return Err(storage("original composed request identity differs"));
@@ -393,19 +394,11 @@ pub fn index_scalar<T: serde::Serialize + schemars::JsonSchema>(
 ) -> Result<(), ConversationStoreError> {
     let source = crate::read_layout::SeekableObservationSource::new(value).map_err(storage)?;
     let scalar = fragments::whole(connection, &source)?;
-    let native=connection.query_row("SELECT s.input_root,s.input_root_digest,s.input_count,n.height FROM request_snapshots s LEFT JOIN native_input_nodes n ON n.id=s.input_root WHERE s.started_sequence=CAST(?1 AS INTEGER) AND s.observation_source_id=?1",[sequence.to_string()],|row|{let id:Option<u64>=row.get(0)?;let digest:Option<Vec<u8>>=row.get(1)?;let count:u64=row.get(2)?;let height:Option<u8>=row.get(3)?;Ok((id,digest,count,height))}).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let native = match native {
-        (Some(id), Some(digest), count, Some(height)) => Some(manifest::NodeRef {
-            id,
-            digest: digest
-                .try_into()
-                .map_err(|_| storage("native selected root digest unavailable"))?,
-            count,
-            height,
-        }),
-        (None, None, 0, None) => None,
-        _ => return Err(storage("native selected root unavailable")),
-    };
+    let native: String = connection.query_row_cached(
+        "SELECT content->'$.input_root' FROM document_revisions WHERE kind='request' AND position=?1",
+        [sequence], |row| row.get(0),
+    ).map_err(|error| storage(error.to_string()))?;
+    let native = crate::sqlite::decode(&native, "selected input root")?;
     let root = Root {
         kind: RootKind::Scalar,
         sequence,

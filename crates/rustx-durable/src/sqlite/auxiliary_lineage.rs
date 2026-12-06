@@ -49,14 +49,6 @@ type RequestRow = (
     Option<String>,
 );
 type AuditRow = (i64, i64, String, Option<String>, Option<i64>);
-type OwnerRow = (
-    String,
-    Option<String>,
-    Option<i64>,
-    i64,
-    Option<i64>,
-    Option<String>,
-);
 
 const CREATE_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS inherited_auxiliary_audits (
@@ -437,45 +429,6 @@ fn local_snapshot(
         }
         let request_id = RequestId::new(request_id);
         let request_started = sequence_from_i64(request_started)?;
-        let request_started_sql = seq_to_i64(request_started)?;
-        let owner: Option<OwnerRow> = connection
-            .query_row(
-                "SELECT owner_kind,call_id,auxiliary_ordinal,start_sequence,
-                        terminal_sequence,terminal_kind
-                 FROM request_owners WHERE request_id=?1",
-                [request_id.as_str()],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("auxiliary request owner lookup: {error}"),
-                )
-            })?;
-        if owner.as_ref().is_none_or(
-            |(kind, call, owner_ordinal, start, terminal, terminal_kind)| {
-                kind != "auxiliary"
-                    || call.as_deref() != Some(reference.call_id.as_str())
-                    || *owner_ordinal != Some(i64::from(ordinal))
-                    || *start != request_started_sql
-                    || *terminal != request_terminal
-                    || terminal_kind.as_deref() != request_terminal_kind.as_deref()
-            },
-        ) {
-            return Err(invalid(
-                "auxiliary Summary request lacks its exact owner prerequisite",
-            ));
-        }
         let request_start = event_at(connection, request_started)?;
         let expected_start = event_id("auxiliary-request-started", &request_id);
         match &request_start.event {

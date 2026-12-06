@@ -101,11 +101,21 @@ impl ObservationStore for SqliteConversationStore {
     > {
         self.read_at_cut(cut, |transaction| {
             observation_request::validate_start(transaction, source_sequence, cut.read.journal)?;
-            let position:Option<u64>=transaction.query_row("SELECT observation_accepted_ledger FROM request_snapshots WHERE started_sequence=?1",[source_sequence],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+            let position: Option<u64> = transaction
+                .query_row(
+                    "SELECT position FROM message_ledger WHERE observation_accepted_request=?1",
+                    [source_sequence],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+                .flatten();
             Ok(position
                 .filter(|position| *position <= cut.ledger_through)
                 .map(|position| {
-                    rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+                    rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                        position,
+                    }
                 }))
         })
     }
@@ -270,22 +280,13 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
-        let (previous, alias): (Option<u64>, Option<String>) = connection.query_row(
-            "SELECT s.previous_started_sequence,o.request_id FROM request_snapshots s
-             LEFT JOIN request_owners o ON o.start_sequence=s.previous_started_sequence
-             WHERE s.started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)
-               AND s.started_sequence<=?2",
-            params![request.as_str(),through],
-            |row| Ok((row.get(0)?,row.get(1)?)),
-        ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
-            .ok_or_else(||ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
-        match (previous, alias) {
-            (None, None) => Ok(None),
-            (Some(_), Some(alias)) => Ok(Some(RequestId::new(alias))),
-            _ => Err(ConversationStoreError::InvalidReference(
-                "previous request owner is unavailable".into(),
-            )),
-        }
+        let predecessor: Option<String> = connection.query_row_cached(
+            "SELECT content->>'$.predecessor' FROM document_revisions WHERE kind='request' AND key=?1 AND position<=?2
+             AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            params![request.as_str(), through], |row| row.get(0),
+        ).optional().map_err(|error| storage(error.to_string()))?
+            .ok_or_else(|| ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
+        Ok(predecessor.map(RequestId::new))
     }
     fn request_outcome_header(
         &self,
@@ -321,17 +322,11 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
-        let request:Option<Option<String>>=connection.query_row(
-            "SELECT o.request_id FROM request_snapshots s LEFT JOIN request_owners o ON o.start_sequence=s.started_sequence WHERE s.started_sequence=?1 AND s.started_sequence<=?2",
-            params![sequence,through],|row|row.get(0),
-        ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        request
-            .map(|alias| {
-                alias.map(RequestId::new).ok_or_else(|| {
-                    ConversationStoreError::InvalidReference("request owner is unavailable".into())
-                })
-            })
-            .transpose()
+        let request: Option<String> = connection.query_row_cached(
+            "SELECT key FROM document_revisions WHERE kind='request' AND position=?1 AND position<=?2",
+            params![sequence,through], |row| row.get(0),
+        ).optional().map_err(|error| storage(error.to_string()))?;
+        Ok(request.map(RequestId::new))
     }
     fn request_summary_header(
         &self,
@@ -737,7 +732,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=?1",
+                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -757,7 +752,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=?1",
+                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.position=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -780,7 +775,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT (SELECT position FROM message_ledger WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -798,7 +793,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT CASE WHEN length(CAST(retry_message_id AS BLOB))<=256 THEN retry_message_id ELSE NULL END FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
                 [request_id.as_str()],
                 |row| row.get(0),
             )

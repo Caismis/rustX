@@ -502,9 +502,8 @@ impl SqliteConversationStore {
                     "SELECT started_sequence FROM auxiliary_requests
                      WHERE call_id=?1 AND ordinal=?2
                      UNION ALL
-                     SELECT start_sequence FROM request_owners
-                     INDEXED BY request_owners_source_idx
-                     WHERE owner_kind='auxiliary' AND call_id=?1 AND auxiliary_ordinal=?2
+                     SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='model_request_started'
+                       AND event_owner_kind='auxiliary' AND event_json->>'$.event.owner.ordinal'=?2
                      ORDER BY 1 LIMIT 1",
                     params![call_id.as_str(), ordinal],
                     |row| row.get(0),

@@ -13,7 +13,7 @@ use crate::sqlite::request::contribution::validate_carryover_snapshot;
 use crate::sqlite::statements::FixedStatements;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::sqlite::storage;
-use crate::sqlite::{decode, manifest, seq_to_i64, sequence_from_i64, sqlite_error};
+use crate::sqlite::{decode, manifest, sequence_from_i64, sqlite_error};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_publication::{PublicationStreamRecord, PublicationStreamStart};
@@ -167,10 +167,15 @@ pub fn load_request_snapshot_bounded(
     });
     let size = native_request::MATERIALIZED_BYTES_SQL;
     let sql = format!(
-        "SELECT canonical_frontier,CASE WHEN ({size})<=?2 THEN snapshot_json END,started_sequence,CASE WHEN typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64 THEN manifest_digest ELSE '' END,coalesce(({size})>67108864,1) FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)"
+        "SELECT CASE WHEN ({size})<=?2 THEN snapshot_json END,position,
+                CASE WHEN typeof(digest)='text' AND octet_length(digest)=64 THEN digest ELSE '' END,
+                coalesce(({size})>67108864,1)
+          FROM (SELECT content->'$.snapshot' AS snapshot_json, position,
+                       content->>'$.manifest_digest' AS digest
+                FROM document_revisions WHERE kind='request' AND key=?1
+                  AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1))"
     );
-    let (stored_canonical_frontier, json, started_sequence, digest, native_oversized): (
-        i64,
+    let (json, started_sequence, digest, native_oversized): (
         Option<String>,
         Option<i64>,
         String,
@@ -187,9 +192,8 @@ pub fn load_request_snapshot_bounded(
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
-                    row.get(2)?,
-                    read_manifest_digest(row, 3)?,
-                    row.get(4)?,
+                    read_manifest_digest(row, 2)?,
+                    row.get(3)?,
                 ))
             },
         )
@@ -232,11 +236,6 @@ pub fn load_request_snapshot_bounded(
             )
         })?;
     validate_snapshot_identity(&snapshot)?;
-    if stored_canonical_frontier != seq_to_i64(snapshot.canonical_frontier.0)? {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} Surface column disagrees with its frozen snapshot"
-        )));
-    }
     if snapshot.request_id != *request_id {
         return Err(ConversationStoreError::InvalidReference(format!(
             "request snapshot row {request_id} contains a different RequestId"
@@ -319,7 +318,7 @@ pub fn has_request_journal_fact_tx(
 }
 
 pub fn find_request_start_event(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     request_id: &RequestId,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -402,7 +401,7 @@ pub type RequestSnapshotRow = (StoredRequestMetadata, Option<u64>, Option<u64>);
 
 pub type StartedRequestRow = (StoredRequestMetadata, u64, Option<u64>);
 
-pub type StoredSnapshotRow = (i64, Option<String>, Option<i64>, Option<i64>, String);
+type StoredSnapshotRow = (Option<String>, Option<i64>, Option<i64>, String);
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -437,15 +436,17 @@ pub fn read_request_snapshot_with_validation(
     });
     let row: Option<StoredSnapshotRow> = transaction
         .query_row_cached(
-            "SELECT canonical_frontier,CASE WHEN octet_length(snapshot_json)<=67109466 THEN snapshot_json END,started_sequence,completed_sequence,CASE WHEN typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64 THEN manifest_digest ELSE '' END
-             FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT CASE WHEN octet_length(content)<=67125850 THEN content->'$.snapshot' END, position,
+                    (SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY sequence LIMIT 1),
+                    CASE WHEN octet_length(content->>'$.manifest_digest')=64 THEN content->>'$.manifest_digest' ELSE '' END
+             FROM document_revisions WHERE kind='request' AND key=?1
+               AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
             [request_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, read_manifest_digest(row, 4)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_manifest_digest(row, 3)?)),
         )
         .optional()
         .map_err(|error| sqlite_error(&error, format!("request snapshot transaction lookup: {error}")))?;
-    let Some((stored_canonical_frontier, json, started_sequence, completed_sequence, digest)) = row
-    else {
+    let Some((json, started_sequence, completed_sequence, digest)) = row else {
         return Ok(None);
     };
     let json = json.ok_or_else(|| {
@@ -474,11 +475,6 @@ pub fn read_request_snapshot_with_validation(
     if snapshot.request_id != *request_id {
         return Err(ConversationStoreError::InvalidReference(format!(
             "request snapshot row {request_id} contains a different RequestId"
-        )));
-    }
-    if stored_canonical_frontier != seq_to_i64(snapshot.canonical_frontier.0)? {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} Surface column disagrees with its frozen snapshot"
         )));
     }
     Ok(Some((
@@ -635,7 +631,7 @@ pub fn validate_started_request_row_tx(
 /// and failure are terminal outcomes: a contradictory second outcome is never
 /// accepted, while only a successful outcome establishes P.
 pub fn find_request_outcome_event(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     request_id: &RequestId,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     let mut statement = transaction
@@ -713,40 +709,21 @@ pub fn read_stored_snapshot_root(
     connection: &Connection,
     request: &RequestId,
 ) -> Result<Option<manifest::NodeRef>, ConversationStoreError> {
-    type RootRow = (Option<u64>, Option<Vec<u8>>, u64, Option<u8>, bool);
-    let row: Option<RootRow> = connection.prepare_cached(
-        "SELECT r.input_root,CASE WHEN length(r.input_root_digest)=32 THEN r.input_root_digest END,r.input_count,n.height,r.input_root_digest IS NULL
-         FROM request_snapshots r LEFT JOIN native_input_nodes n ON n.id=r.input_root WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-    ).map_err(|error| sqlite_error(&error, format!("request input root lookup: {error}")))?
-        .query_row([request.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
-        .optional().map_err(|error| sqlite_error(&error, format!("request input root row: {error}")))?;
-    let row = row.ok_or_else(|| ConversationStoreError::RequestNotFound(request.clone()))?;
-    match row {
-        (None, None, 0, None, true) => Ok(None),
-        (Some(id), Some(digest), count, Some(height), false)
-            if id > 0
-                && (1..=manifest::MAX_ITEMS).contains(&count)
-                && (1..=manifest::MAX_HEIGHT).contains(&height) =>
-        {
-            let root = manifest::NodeRef {
-                id,
-                digest: digest.try_into().map_err(|_| {
-                    ConversationStoreError::InvalidReference(
-                        "native request input root digest".into(),
-                    )
-                })?,
-                count,
-                height,
-            };
-            // One root and its direct children establish the finite native
-            // geometry. No selected leaf body is needed for scalar callers.
-            manifest::node(connection, &root)?;
-            Ok(Some(root))
-        }
-        _ => Err(ConversationStoreError::InvalidReference(
-            "native request input root has an invalid closed shape".into(),
-        )),
+    let root: String = connection
+        .query_row_cached(
+            "SELECT content->'$.input_root' FROM document_revisions WHERE kind='request' AND key=?1
+         AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            [request.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, format!("request input root lookup: {error}")))?
+        .ok_or_else(|| ConversationStoreError::RequestNotFound(request.clone()))?;
+    let root: Option<manifest::NodeRef> = decode(&root, "request input root")?;
+    if let Some(root) = &root {
+        manifest::node(connection, root)?;
     }
+    Ok(root)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

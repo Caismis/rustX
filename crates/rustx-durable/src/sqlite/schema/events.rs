@@ -39,6 +39,8 @@ macro_rules! table {
                 event_timestamp TEXT NOT NULL,
                 observation_member_anchor INTEGER,
                 observation_statistics BLOB CHECK(observation_statistics IS NULL OR length(observation_statistics)<=98340),
+
+                observation_request_terminal BLOB CHECK(observation_request_terminal IS NULL OR length(observation_request_terminal)<=16384),
                 observation_occupancy BLOB CHECK(observation_occupancy IS NULL OR length(observation_occupancy)<=16384),
                 observation_statistics_required INTEGER NOT NULL DEFAULT 0 CHECK(observation_statistics_required IN (0,1)),
                 observation_members_required INTEGER NOT NULL DEFAULT 0 CHECK(observation_members_required IN (0,1)),

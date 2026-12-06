@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     content  TEXT    NOT NULL CHECK(json_valid(content)),
     PRIMARY KEY(scope, kind, key, revision)
 ) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
+    ON document_revisions(position) WHERE kind='request';
 CREATE INDEX IF NOT EXISTS documents_schedule_due
     ON document_revisions(scope, json_extract(content, '$.state'), due_at, key)
     WHERE kind='schedule' AND due_at IS NOT NULL;

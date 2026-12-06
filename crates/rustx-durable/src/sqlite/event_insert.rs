@@ -129,6 +129,7 @@ struct Row {
     assistant_ledger: Option<u64>,
     execution: Option<observation_execution::Prepared>,
     occupancy: Option<Vec<u8>>,
+    request_terminal: Option<Vec<u8>>,
     source: Option<observation_event::SourceCapture>,
     trace: Option<observation_trace::Prepared>,
     turn: Option<observation_turn::Prepared>,
@@ -348,16 +349,17 @@ fn prepare(
             | RuntimeEvent::ModelRequestFailed { .. }
             | RuntimeEvent::CompactionCompleted { .. }
     );
-    let occupancy = if request_required {
+    let (occupancy, request_terminal) = if request_required {
         let captured = optional_display_layout(transaction, || {
-            let occupancy = observation_occupancy::prepare(transaction, event)?;
-            observation_request::terminal(transaction, event)?;
-            Ok(occupancy)
+            Ok((
+                observation_occupancy::prepare(transaction, event)?,
+                observation_request::prepare_terminal(transaction, event)?,
+            ))
         })?;
         available &= captured.is_some();
-        captured.flatten()
+        captured.unwrap_or_default()
     } else {
-        None
+        (None, None)
     };
     let transcript = match event.event {
         RuntimeEvent::AttemptCancelled { .. }
@@ -440,6 +442,7 @@ fn prepare(
         assistant_ledger,
         execution,
         occupancy,
+        request_terminal,
         source,
         trace: trace.flatten(),
         turn,
@@ -490,14 +493,14 @@ fn insert(
         observation_trace_total,observation_statistics,observation_members,observation_member_anchor,
         observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,observation_execution,observation_execution_owner,
         observation_occupancy,observation_source,observation_witness,observation_trace_fact,observation_trace_owner,
-        observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)",
+        observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,observation_request_terminal)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),json,event.timestamp.to_rfc3339(),
             trace_anchor,observation_statistics::requires_statistics(event),Some(observation_event::native_kind(&event.event)),observation_members::requires_members(event),observation_turn::required(event),trace_fact_required,observation_execution::required(event),
             aggregate.and_then(|value|value.statistics.trace_total),aggregate.and_then(|value|value.statistics.statistics.as_ref()).map(|value|&value.bytes),aggregate.and_then(|value|value.members.as_ref()).map(|value|&value.bytes),aggregate.and_then(append_facts::Aggregates::member_anchor),
             row.assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),row.execution.as_ref().map(|value|&value.capture.bytes),row.execution.as_ref().map(|value|value.owner),
             row.occupancy,source.and_then(|value|value.inline_source.as_ref()),source.map(|value|&value.witness.bytes),row.trace.as_ref().map(|value|&value.bytes),row.trace.as_ref().and_then(|value|value.owner),
-            row.transcript.map(TranscriptCursor::get),turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.available])
+            row.transcript.map(TranscriptCursor::get),turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.available,row.request_terminal])
         .map_err(|error|crate::sqlite::sqlite_error(&error,format!("insert prepared runtime event: {error}")))?;
     // Immediate foreign keys require the native J row before its model and
     // adoption children. Their values were prepared above without rereading
@@ -528,26 +531,6 @@ fn finish(
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("update event sequence: {error}"))
         })?;
-    if let RuntimeEvent::ModelRequestCompleted {
-        owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
-        request_id,
-        ..
-    } = &event.event
-    {
-        let updated = transaction
-            .execute_cached(
-                super::request::COMPLETE_REQUEST_SQL,
-                params![event.sequence, request_id.as_str()],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("record provider outcome: {error}"))
-            })?;
-        if updated != 1 {
-            return Err(ConversationStoreError::TerminalViolation(format!(
-                "request {request_id} already has a durable provider outcome"
-            )));
-        }
-    }
     let witness = row.source.map(|source| source.witness);
     let execution = row.execution.map(|execution| execution.capture);
     // The pending witness counted Trace through this J: an anchor's own new

@@ -82,7 +82,7 @@ pub use audit::install_after_request_row_read_hook;
 pub use authority::{
     validate_call_event_tx, validate_request_start_event_tx, validate_request_terminal_event_tx,
 };
-pub use index::{index_event_tx, insert_owner_tx, load_request_owner_tx};
+pub use index::{index_event_tx, load_request_owner_tx};
 pub use retry::validate_retry_event_tx;
 pub use schema::create_schema;
 

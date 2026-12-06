@@ -89,7 +89,7 @@ impl SqliteConversationStore {
                 journal: max("events", "sequence")?,
                 messages: max("message_ledger", "position")?,
                 surface: max("surface_ops", "revision")?,
-                requests: max("request_snapshots", "rowid")?,
+                requests: conn.query_row("SELECT coalesce(max(position),0) FROM document_revisions WHERE kind='request'", [], |row| row.get(0)).map_err(error)?,
                 projections: max("projection_activations", "activation")?,
                 projection_head,
             },
@@ -126,8 +126,8 @@ impl SqliteConversationStore {
         if matches!(authority, Authority::Requests) {
             let connection = self.lock().map_err(error)?;
             let selected: Option<(i64, Option<String>)> = connection.query_row(
-                "SELECT s.started_sequence,CASE WHEN octet_length(o.request_id)<=67108864 THEN o.request_id END FROM request_snapshots s LEFT JOIN request_owners o ON o.start_sequence=s.started_sequence
-                 WHERE s.started_sequence>?1 AND s.started_sequence<=?2 ORDER BY s.started_sequence LIMIT 1",
+                "SELECT position,CASE WHEN octet_length(key)<=67108864 THEN key END FROM document_revisions
+                 WHERE kind='request' AND position>?1 AND position<=?2 ORDER BY position LIMIT 1",
                 params![after, through], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(error)?;
             return selected

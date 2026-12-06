@@ -352,7 +352,7 @@ fn started(
     request: &RequestId,
     through: u64,
 ) -> Result<u64, ConversationStoreError> {
-    let sequence:Option<u64>=connection.query_row_cached("SELECT started_sequence FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1) AND started_sequence<=?2",params![request.as_str(),through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let sequence:Option<u64>=connection.query_row_cached("SELECT position FROM document_revisions WHERE kind='request' AND key=?1 AND position<=?2 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",params![request.as_str(),through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     sequence.ok_or_else(|| {
         ConversationStoreError::InvalidReference("request is outside native read cut".into())
     })
@@ -496,13 +496,11 @@ pub fn validate_start(
 ) -> Result<(), ConversationStoreError> {
     let agent: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM request_owners o WHERE o.start_sequence=e.sequence AND o.owner_kind='agent') FROM events e WHERE e.sequence=?1 AND e.sequence<=?2",
+            "SELECT EXISTS(SELECT 1 FROM events WHERE sequence=?1 AND sequence<=?2 AND event_owner_kind='agent' AND event_kind='model_request_started')",
             params![sequence, through],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(|error| sqlite_error(&error, error.to_string()))?
-        .unwrap_or(false);
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
     if agent {
         Ok(())
     } else {
@@ -810,10 +808,10 @@ fn typed_value<T: serde::Serialize + schemars::JsonSchema>(
     .map_err(|error| storage(error.to_string()))
 }
 
-pub fn terminal(
+pub fn prepare_terminal(
     connection: &Connection,
     event: &rustx_types::events::types::RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
+) -> Result<Option<Vec<u8>>, ConversationStoreError> {
     use rustx_types::events::types::RuntimeEvent;
     let (RuntimeEvent::ModelRequestCompleted {
         request_id: request,
@@ -824,20 +822,20 @@ pub fn terminal(
         ..
     }) = &event.event
     else {
-        return Ok(());
+        return Ok(None);
     };
     // A Journal may truthfully retain a request terminal whose immutable
     // input source is unavailable. Display indexing must not reject that
     // execution fact or invent a frozen source to make it readable.
     let retained: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1))",
+            "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1))",
             [request.as_str()],
             |row| row.get(0),
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
     if !retained {
-        return Ok(());
+        return Ok(None);
     }
     let source_sequence = started(connection, request, event.sequence)?;
     let source_key = source_sequence.to_string();
@@ -903,21 +901,24 @@ pub fn terminal(
     };
     let bytes = rustx_types::observation::bounded::bounded_bytes(&header, 16_384)
         .ok_or_else(|| storage("native request outcome header exceeds bound"))?;
-    let changed=connection.execute_cached("UPDATE request_snapshots SET observation_terminal_sequence=?2,observation_terminal_header=?3 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1) AND observation_terminal_sequence IS NULL",params![request.as_str(),event.sequence,bytes]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if changed != 1 {
-        return Err(storage(
-            "native request terminal header owner missing or duplicated",
-        ));
-    }
-    Ok(())
+    Ok(Some(bytes))
 }
+
 pub fn outcome_at(
     connection: &Connection,
     source_sequence: u64,
     through: u64,
 ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
     validate_start(connection, source_sequence, through)?;
-    let row:Option<(Option<u64>,Option<Vec<u8>>)>=connection.query_row("SELECT completed_sequence,observation_terminal_header FROM request_snapshots WHERE started_sequence=?1",[source_sequence],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|sqlite_error(&error, error.to_string()))?;
+    let row: Option<(Option<u64>, Option<Vec<u8>>)> = connection.query_row_cached(
+        "SELECT e.sequence, e.observation_request_terminal
+         FROM document_revisions d LEFT JOIN events e ON e.sequence=(SELECT min(sequence) FROM (
+           SELECT min(sequence) AS sequence FROM events WHERE event_request_id=d.key AND event_kind='model_request_completed'
+           UNION ALL
+           SELECT min(sequence) AS sequence FROM events WHERE event_request_id=d.key AND event_kind='model_request_failed'
+         )) WHERE d.kind='request' AND d.position=?1",
+        [source_sequence], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|error| storage(error.to_string()))?;
     let (terminal, bytes) =
         row.ok_or_else(|| storage("original Request snapshot source absent"))?;
     if terminal.is_none_or(|sequence| sequence > through) {

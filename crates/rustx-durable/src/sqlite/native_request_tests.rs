@@ -26,7 +26,7 @@ fn configuration_count(store: &SqliteConversationStore) -> u64 {
     store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM request_configurations", [], |row| {
+        .query_row("SELECT count(*) FROM document_revisions WHERE kind='request-configuration'", [], |row| {
             row.get(0)
         })
         .unwrap()
@@ -39,7 +39,7 @@ fn stored_configuration_metadata(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -179,7 +179,7 @@ fn native_configuration_reopen_preserves_nondefault_permission_task() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT payload.snapshot_json, configuration.configuration_json FROM request_snapshot_payloads AS payload JOIN request_owners AS owner ON owner.start_sequence=payload.started_sequence LEFT JOIN request_configurations AS configuration ON configuration.digest=json_extract(payload.snapshot_json,'$.configuration_digest') WHERE owner.request_id=?1",
+            "SELECT r.content->'$.snapshot', c.content FROM document_revisions r LEFT JOIN document_revisions c ON c.scope=r.scope AND c.kind='request-configuration' AND c.key=r.content->>'$.snapshot.configuration_digest' WHERE r.kind='request' AND r.key=?1",
             [snapshot.request_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -216,8 +216,8 @@ fn native_configuration_reopen_preserves_nondefault_permission_task() {
 #[test]
 fn shared_native_configuration_corruption_is_rejected_by_scalar_full_and_retry_reads() {
     for corruption in [
-        "UPDATE request_configurations SET configuration_json=json_set(configuration_json,'$.effective_system_prompt','tampered')",
-        "DELETE FROM request_configurations",
+        "UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','tampered') WHERE kind='request-configuration'",
+        "DELETE FROM document_revisions WHERE kind='request-configuration'",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -256,7 +256,7 @@ fn shared_native_configuration_fresh_trigger_mutation_rolls_back_the_configurati
     let store = store();
     store.initialize(&[]).unwrap();
     let snapshot = configuration_snapshot(&store, 1);
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_shared_config AFTER INSERT ON request_snapshots BEGIN UPDATE request_configurations SET configuration_json=json_set(configuration_json,'$.effective_system_prompt','changed after insertion'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_shared_config AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','changed after insertion') WHERE kind='request-configuration'; END;").unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &snapshot, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))
@@ -272,7 +272,7 @@ fn shared_native_configuration_fresh_trigger_mutation_rolls_back_the_configurati
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
     let second = configuration_snapshot(&store, 2);
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_existing_shared_config AFTER INSERT ON request_snapshots BEGIN UPDATE request_configurations SET configuration_json=json_set(configuration_json,'$.effective_system_prompt','changed reused configuration'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_existing_shared_config AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','changed reused configuration') WHERE kind='request-configuration'; END;").unwrap();
     assert!(
         store
             .commit_model_turn_start(&[], &second, Utc::now())
@@ -372,12 +372,12 @@ fn shared_native_configuration_coherently_rehashed_invalid_types_still_fail_nati
             let manifest = stored_snapshot_digest(&metadata, root);
             connection
                 .execute(
-                    "UPDATE request_configurations SET digest=?1,configuration_json=?2",
+                    "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='request-configuration'",
                     params![digest, payload],
                 )
                 .unwrap();
-            connection.execute("UPDATE request_snapshot_payloads SET snapshot_json=?1",[metadata]).unwrap();
-            connection.execute("UPDATE request_snapshots SET manifest_digest=?1",[manifest]).unwrap();
+            connection.execute("UPDATE document_revisions SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request'",[metadata]).unwrap();
+            connection.execute("UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?1) WHERE kind='request'",[manifest]).unwrap();
             let transaction = connection.transaction().unwrap();
             assert!(
                 require_started_request_tx(
@@ -405,7 +405,7 @@ fn replace_configuration_tx(
     payload: &str,
 ) {
     let mut metadata: serde_json::Value = transaction.query_row(
-        "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+        "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
         [snapshot.request_id.as_str()], |row| row.get::<_, String>(0),
     ).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
     let old = metadata["configuration_digest"].as_str().unwrap().to_owned();
@@ -418,11 +418,11 @@ fn replace_configuration_tx(
     let root = read_stored_snapshot_root(transaction, &snapshot.request_id).unwrap();
     let manifest = stored_snapshot_digest(&metadata, root);
     transaction.execute(
-        "UPDATE request_configurations SET digest=?1,configuration_json=?2 WHERE digest=?3",
+        "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='request-configuration' AND key=?3",
         params![digest,payload,old],
     ).unwrap();
-    transaction.execute("UPDATE request_snapshot_payloads SET snapshot_json=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",params![metadata,snapshot.request_id.as_str()]).unwrap();
-    transaction.execute("UPDATE request_snapshots SET manifest_digest=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",params![manifest,snapshot.request_id.as_str()]).unwrap();
+    transaction.execute("UPDATE document_revisions SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request' AND key=?2",params![metadata,snapshot.request_id.as_str()]).unwrap();
+    transaction.execute("UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?1) WHERE kind='request' AND key=?2",params![manifest,snapshot.request_id.as_str()]).unwrap();
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn native_request_transaction_validation_reuses_exact_typed_ownership_and_live_s
     store.commit_model_turn_start(&[], &snapshot, Utc::now()).unwrap();
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    let bytes: usize = transaction.query_row("SELECT octet_length(configuration_json) FROM request_configurations", [], |row| row.get(0)).unwrap();
+    let bytes: usize = transaction.query_row("SELECT octet_length(content) FROM document_revisions WHERE kind='request-configuration'", [], |row| row.get(0)).unwrap();
     native_request::CONFIGURATION_DECODES.with(|work| work.set(0));
     native_request::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
     native_request::CONFIGURATION_BYTE_PROBES.with(|work| work.set(0));
@@ -448,23 +448,19 @@ fn native_request_transaction_validation_reuses_exact_typed_ownership_and_live_s
         assert_eq!(serde_json::to_string(&again.tool_definitions).unwrap(), serde_json::to_string(&snapshot.tool_definitions).unwrap());
         assert_eq!(again.effective_system_prompt, snapshot.effective_system_prompt);
     }
-    transaction.execute("UPDATE request_snapshots SET completed_sequence=123 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)", [snapshot.request_id.as_str()]).unwrap();
-    let (again, _, completed) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
-    assert!(Arc::ptr_eq(&first.0, &again.0));
-    assert_eq!(completed, Some(123));
     assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 1);
     // Payload bytes delivered to Rust, not SQLite page reads: exact SQL byte
-    // comparisons still inspect the current cell on all four reuses.
+    // comparisons still inspect the current cell on all three reuses.
     assert_eq!(native_request::CONFIGURATION_READ_WORK.with(std::cell::Cell::get), (1, bytes));
-    assert_eq!(native_request::CONFIGURATION_BYTE_PROBES.with(std::cell::Cell::get), 4);
+    assert_eq!(native_request::CONFIGURATION_BYTE_PROBES.with(std::cell::Cell::get), 3);
 }
 
 #[test]
 fn native_request_transaction_validation_rechecks_direct_sql_bytes_and_storage_type() {
     for mutation in [
-        "UPDATE request_configurations SET configuration_json=' '||configuration_json",
-        "UPDATE request_configurations SET configuration_json=CAST(configuration_json AS BLOB)",
-        "DELETE FROM request_configurations",
+        "UPDATE document_revisions SET content=' '||content WHERE kind='request-configuration'",
+
+        "DELETE FROM document_revisions WHERE kind='request-configuration'",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -488,7 +484,7 @@ fn native_request_transaction_validation_rejects_coherently_rehashed_invalid_con
         r#"{"effective_system_prompt":false,"system_sections":[],"tool_definitions":[]}"#,
         r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":{},"extra":0}"#,
         r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":[{"id":false,"name":"x","description":"x","input_schema":{}}]}"#,
-        "{malformed native config",
+
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -517,7 +513,7 @@ fn native_request_transaction_validation_refreshes_valid_changed_configuration_a
         let transaction = connection.transaction().unwrap();
         let mut validation = native_request::Validation::new(&transaction);
         let (original, _, _) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
-        let mut payload: serde_json::Value = transaction.query_row("SELECT configuration_json FROM request_configurations", [], |row| row.get::<_, String>(0)).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
+        let mut payload: serde_json::Value = transaction.query_row("SELECT content FROM document_revisions WHERE kind='request-configuration'", [], |row| row.get::<_, String>(0)).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
         payload["effective_system_prompt"] = serde_json::json!("changed valid frozen configuration 水");
         replace_configuration_tx(&transaction, &snapshot, &serde_json::to_string(&payload).unwrap());
         let (changed, _, _) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
@@ -550,6 +546,6 @@ fn native_request_fresh_configuration_checks_exact_bytes_without_payload_materia
     assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 0);
     assert_eq!(native_request::CONFIGURATION_READ_WORK.with(std::cell::Cell::get), (0, 0));
     let (_, configuration) = native_request::persist(&transaction, &snapshot, &super::associations::Binding::default()).unwrap();
-    transaction.execute("UPDATE request_configurations SET configuration_json=' '||configuration_json", []).unwrap();
+    transaction.execute("UPDATE document_revisions SET content=' '||content WHERE kind='request-configuration'", []).unwrap();
     assert!(configuration.authenticate(&transaction).is_err());
 }

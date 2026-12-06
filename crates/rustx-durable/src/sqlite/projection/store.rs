@@ -1,7 +1,5 @@
 //! The `ProjectionStore` implementation over the projection, compaction, and lineage readers.
 
-use crate::sqlite::native_request;
-
 #[cfg(any(test, feature = "test-hooks"))]
 use super::super::CompactionFaultOperation;
 use crate::process_death;
@@ -208,35 +206,16 @@ impl ProjectionStore for SqliteConversationStore {
     ) -> Result<crate::model::snapshot::RequestSnapshot, ConversationStoreError> {
         limits.validate()?;
         self.read_transaction(|transaction| {
-            let sql = format!(
-                "SELECT {} FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1) AND started_sequence<=?2",
-                native_request::MATERIALIZED_BYTES_SQL
-            );
-            let bytes: Option<u64> = transaction
-                .query_row(
-                    &sql,
-                    params![
-                        request.as_str(),
-                        seq_to_i64(cut.journal.0)?,
-                        native_request::NORMALIZATION_OVERHEAD
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| storage(e.to_string()))?;
             if cut.conversation_id != self.conversation_id {
                 return Err(ConversationStoreError::InvalidReference(
                     "foreign frozen request Resource Read Cut".into(),
                 ));
             }
-            let bytes = bytes.ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
+            if crate::sqlite::request::document::position(transaction, request)?
+                .is_none_or(|position| position > cut.journal.0)
+            {
+                return Err(ConversationStoreError::InvalidReference(
                     "request is absent at the Resource Read Cut".into(),
-                )
-            })?;
-            if bytes > limits.record_bytes as u64 || bytes > limits.page_bytes as u64 {
-                return Err(crate::context_resources::bound(
-                    "historical frozen request exceeds materialization bound",
                 ));
             }
             load_request_snapshot_bounded(

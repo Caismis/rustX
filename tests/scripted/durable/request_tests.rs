@@ -1267,7 +1267,11 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     let snapshots: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM request_snapshots", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(snapshots, 0);
     // Correcting only the injected damage proves the snapshot/context fixture
@@ -1300,8 +1304,11 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM request_snapshots", [], |r| r
-                .get::<_, u64>(0))
+            .query_row(
+                "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
             .unwrap(),
         1
     );
@@ -1850,7 +1857,7 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         let connection = request_store.conn.lock().unwrap();
         let json: String = connection
             .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1859,7 +1866,7 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         value["canonical_frontier"] = serde_json::json!(999_u64);
         connection
             .execute(
-                "UPDATE request_snapshot_payloads SET snapshot_json=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
+                "UPDATE document_revisions SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request' AND key=?2",
                 params![value.to_string(), snapshot.request_id.as_str()],
             )
             .unwrap();
@@ -1951,7 +1958,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
-                "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
                 [first.request_id.as_str()],
             )
             .unwrap();
@@ -2185,7 +2192,7 @@ fn oversized_frozen_record_is_rejected_before_body_decode() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json=CAST(zeroblob(67108865) AS TEXT)",
+            "UPDATE document_revisions SET content=json_set(content,'$.snapshot',hex(zeroblob(33554433))) WHERE kind='request'",
             [],
         )
         .unwrap();

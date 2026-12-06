@@ -280,12 +280,12 @@ fn t08_t14_t19_trace_request_lifecycle_is_independent_of_optional_summary_holes(
     assert_eq!(baseline[0].request.as_ref().unwrap().usage, Some(usage));
     let connection = rusqlite::Connection::open(&path).unwrap();
     for (column, request_id) in [
-        ("observation_summary", &second.request_id),
-        ("observation_summary", &first.request_id),
-        ("observation_context_total", &second.request_id),
+        ("summary", &second.request_id),
+        ("summary", &first.request_id),
+        ("snapshot.request_context_ids", &second.request_id),
     ] {
         let sql = format!(
-            "SELECT {column} FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)"
+            "SELECT content->'$.{column}' FROM document_revisions WHERE kind='request' AND key=?1"
         );
         let original: rusqlite::types::Value = connection
             .query_row(&sql, [request_id.as_str()], |row| row.get(0))
@@ -293,7 +293,7 @@ fn t08_t14_t19_trace_request_lifecycle_is_independent_of_optional_summary_holes(
         assert_eq!(
             connection
                 .execute(
-                    &format!("UPDATE request_snapshots SET {column}=NULL WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)"),
+                    &format!("UPDATE document_revisions SET content=json_remove(content,'$.{column}') WHERE kind='request' AND key=?1"),
                     [request_id.as_str()]
                 )
                 .unwrap(),
@@ -307,7 +307,7 @@ fn t08_t14_t19_trace_request_lifecycle_is_independent_of_optional_summary_holes(
         assert_eq!(
             connection
                 .execute(
-                    &format!("UPDATE request_snapshots SET {column}=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)"),
+                    &format!("UPDATE document_revisions SET content=json_set(content,'$.{column}',json(?1)) WHERE kind='request' AND key=?2"),
                     rusqlite::params![original, request_id.as_str()]
                 )
                 .unwrap(),

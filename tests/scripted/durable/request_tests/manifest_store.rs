@@ -202,7 +202,7 @@ fn native_manifest_warm_after_insert_mutation_rejects_and_retry_has_no_rolled_ba
         .unwrap()
         .query_row("SELECT count(*) FROM native_input_nodes", [], |r| r.get(0))
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON request_snapshots BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','corrupt trigger') WHERE position=1; END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','corrupt trigger') WHERE position=1; END;").unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &snapshot, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))

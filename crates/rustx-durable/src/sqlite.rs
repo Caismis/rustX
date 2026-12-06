@@ -1224,10 +1224,6 @@ pub mod recovery_frontier;
 mod recovery_frontier;
 pub mod request;
 #[cfg(any(test, feature = "test-hooks"))]
-pub mod request_owner_shape;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod request_owner_shape;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod schedule;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schedule;
