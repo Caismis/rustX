@@ -235,22 +235,27 @@ pub fn call_audit_at_tx(
             ));
         }
         require_audit_fact(connection, sequence, "call_settled", call_id, None, None)?;
-        if open_request_query(connection, call_id)?.is_some() {
+        if open_request_query(connection, conversation_id, call_id)?.is_some() {
             return Err(ConversationStoreError::InvalidReference(
                 "a settled auxiliary Call cannot retain an open request".into(),
             ));
         }
         if request_evidence.is_none() {
-            super::retry::validate_call_only(connection, call_id, *event_outcome, Some(sequence))?;
+            super::retry::validate_call_only(
+                connection,
+                conversation_id,
+                call_id,
+                *event_outcome,
+                Some(sequence),
+            )?;
         }
         if let Some(evidence) = request_evidence {
             let request =
-                request_row_query(connection, "request_id=?1", [evidence.request_id.as_str()])?
-                    .ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(
-                            "auxiliary Call request evidence names a missing request".into(),
-                        )
-                    })?;
+                request_row_query(connection, &evidence.request_id)?.ok_or_else(|| {
+                    ConversationStoreError::InvalidReference(
+                        "auxiliary Call request evidence names a missing request".into(),
+                    )
+                })?;
             if request.call_id != *call_id {
                 return Err(ConversationStoreError::InvalidReference(
                     "auxiliary Call request evidence names another Call".into(),
@@ -454,7 +459,7 @@ pub fn request_audit_at_tx(
     request_id: &RequestId,
     cut: AuxiliaryAuditCut,
 ) -> Result<Option<AuxiliaryRequestAudit>, ConversationStoreError> {
-    let request = request_row_query(connection, "request_id=?1", [request_id.as_str()])?;
+    let request = request_row_query(connection, request_id)?;
     let Some(request) = request else {
         return Ok(None);
     };
@@ -488,16 +493,12 @@ pub fn request_audit_at_tx(
     };
     validate_request_start_input(&start_input)?;
     if request.ordinal > 0 {
-        let first = request_row_query(
-            connection,
-            "call_id=?1 AND ordinal=0",
-            [request.call_id.as_str()],
-        )?
-        .ok_or_else(|| {
-            ConversationStoreError::InvalidReference(
-                "auxiliary retry lacks its original request identity".into(),
-            )
-        })?;
+        let first = super::rows::first_call_request(connection, conversation_id, &request.call_id)?
+            .ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "auxiliary retry lacks its original request identity".into(),
+                )
+            })?;
         if first.started_sequence >= request.started_sequence
             || first.model != request.model
             || first.invocation != request.invocation

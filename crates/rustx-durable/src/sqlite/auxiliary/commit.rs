@@ -10,10 +10,10 @@ use super::{
     RuntimeEventEnvelope, SqliteConversationStore, Transaction, TransactionBehavior, Utc,
     audit_fact_bytes, call_audit_at_tx, call_row_tx, call_start_matches, call_started_event_id,
     event_at_connection, has_call_journal_fact_tx, insert_audit_fact_tx, journal_prefix,
-    owner_row_tx, params, persist_event_tx, request_audit_at_tx, request_row_query, request_row_tx,
-    request_start_matches, request_started_event_id, require_audit_fact, same_terminal_envelope,
-    seq_to_i64, storage, validate_call_start_input, validate_request_start_input,
-    validate_settlement_pair, validate_terminal_envelope_shape,
+    owner_row_tx, persist_event_tx, request_audit_at_tx, request_row_tx, request_start_matches,
+    request_started_event_id, require_audit_fact, same_terminal_envelope, storage,
+    validate_call_start_input, validate_request_start_input, validate_settlement_pair,
+    validate_terminal_envelope_shape,
 };
 
 pub fn run_auxiliary_write<T>(
@@ -153,6 +153,17 @@ impl SqliteConversationStore {
             if let Some(source) = source {
                 super::title::associate(transaction, &self.conversation_id, start, source)?;
             }
+            super::rows::write_call_task(
+                transaction,
+                &self.conversation_id,
+                &start.call_id,
+                &super::rows::CallTask {
+                    invocation: None,
+                    requests: Vec::new(),
+                    title_source: source.map(|source| source.message_id.clone()),
+                },
+                crate::records::tasks::PENDING,
+            )?;
             let cut = AuxiliaryAuditCut {
                 journal: persisted.event.sequence,
             };
@@ -254,25 +265,18 @@ impl SqliteConversationStore {
                 )));
             }
             if start.ordinal > 0 {
-                let first = request_row_query(
+                let first = super::rows::first_call_request(
                     transaction,
-                    "call_id=?1 AND ordinal=0",
-                    [start.call_id.as_str()],
+                    &self.conversation_id,
+                    &start.call_id,
                 )?
-                .ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(
-                        "auxiliary retry lacks its original request identity".into(),
-                    )
-                })?;
+                .ok_or_else(|| storage("auxiliary retry lacks its original request identity"))?;
                 if first.model != start.model || first.invocation != start.invocation {
                     return Err(ConversationStoreError::InvalidReference(
                         "auxiliary retry changed its frozen model binding".into(),
                     ));
                 }
             }
-            let invocation_json = serde_json::to_string(&start.invocation).map_err(|error| {
-                storage(format!("encode auxiliary invocation identity: {error}"))
-            })?;
             let event = RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
@@ -297,24 +301,20 @@ impl SqliteConversationStore {
                 &self.conversation_id,
                 event,
             )?;
-            transaction
-                .execute(
-                    "INSERT INTO auxiliary_requests(
-                        call_id,ordinal,request_id,model,invocation_json,started_sequence,
-                        terminal_sequence,terminal_kind
-                     ) VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)",
-                    params![
-                        start.call_id.as_str(),
-                        i64::from(start.ordinal),
-                        start.request_id.as_str(),
-                        start.model.as_str(),
-                        invocation_json,
-                        seq_to_i64(persisted.event.sequence)?,
-                    ],
-                )
-                .map_err(|error| {
-                    sqlite_error(&error, format!("index auxiliary request start: {error}"))
-                })?;
+            let mut task =
+                super::rows::read_call_task(transaction, &self.conversation_id, &start.call_id)?
+                    .ok_or_else(|| storage("auxiliary Call has no task"))?;
+            if start.ordinal == 0 {
+                task.invocation = Some(start.invocation.clone());
+            }
+            task.requests.push(start.request_id.clone());
+            super::rows::write_call_task(
+                transaction,
+                &self.conversation_id,
+                &start.call_id,
+                &task,
+                crate::records::tasks::RUNNING,
+            )?;
             insert_audit_fact_tx(
                 transaction,
                 persisted.event.sequence,
@@ -498,7 +498,9 @@ impl SqliteConversationStore {
                     "auxiliary Call {settled_call_id} settled without a start"
                 ))
             })?;
-            if super::open_request_tx(transaction, &settled_call_id)?.is_some() {
+            if super::open_request_query(transaction, &self.conversation_id, &settled_call_id)?
+                .is_some()
+            {
                 return Err(ConversationStoreError::InvalidReference(
                     "Call-only reconciliation requires no open auxiliary request".into(),
                 ));

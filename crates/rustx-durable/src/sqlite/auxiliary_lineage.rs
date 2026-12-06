@@ -39,15 +39,6 @@ struct AuditedSnapshot {
     encoded_bytes: usize,
 }
 
-type RequestRow = (
-    u32,
-    String,
-    String,
-    Option<String>,
-    i64,
-    Option<i64>,
-    Option<String>,
-);
 type AuditRow = (i64, i64, String, Option<String>, Option<i64>);
 
 const CREATE_SQL: &str = r"
@@ -264,21 +255,10 @@ fn local_snapshot(
     let cut = AuxiliaryAuditCut {
         journal: reference.through_journal,
     };
-    let call: Option<(i64, Option<i64>, Option<String>)> = connection
-        .query_row(
-            "SELECT started_sequence,settled_sequence,outcome
-             FROM auxiliary_calls
-             WHERE call_id=?1 AND started_sequence<=?2",
-            params![reference.call_id.as_str(), seq_to_i64(cut.journal)?],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("auxiliary Summary index lookup: {error}"))
-        })?;
-    let (started_sequence, settled_sequence, indexed_outcome) =
-        call.ok_or_else(|| invalid("named Summary generation Call is not local and visible"))?;
-    let started_sequence = sequence_from_i64(started_sequence)?;
+    let call = super::auxiliary::rows::call_row_query(connection, &reference.call_id)?
+        .filter(|call| call.started_sequence <= cut.journal)
+        .ok_or_else(|| invalid("named Summary generation Call is not local and visible"))?;
+    let started_sequence = call.started_sequence;
     let start = event_at(connection, started_sequence)?;
     if start.conversation_id != *conversation_id {
         return Err(invalid(
@@ -304,7 +284,7 @@ fn local_snapshot(
         ));
     }
 
-    let indexed_settlement_sequence = settled_sequence.map(sequence_from_i64).transpose()?;
+    let indexed_settlement_sequence = call.settled_sequence;
     let settled_sequence = indexed_settlement_sequence.filter(|sequence| *sequence <= cut.journal);
     let settlement = settled_sequence
         .map(|sequence| event_at(connection, sequence))
@@ -328,15 +308,6 @@ fn local_snapshot(
             return Err(invalid("auxiliary Summary settlement names another Call"));
         }
         settled_outcome = Some(*outcome);
-        if indexed_outcome.as_deref().and_then(call_outcome) != Some(*outcome) {
-            return Err(invalid(
-                "auxiliary Summary settlement disagrees with its mandatory index",
-            ));
-        }
-    } else if indexed_settlement_sequence.is_none() && indexed_outcome.is_some() {
-        return Err(invalid(
-            "auxiliary Summary has an outcome without a settlement coordinate",
-        ));
     }
     let call_audit = AuxiliaryCallAudit {
         call_id: reference.call_id.clone(),
@@ -352,17 +323,6 @@ fn local_snapshot(
         outcome: settled_outcome,
     };
 
-    let mut statement = connection
-        .prepare(
-            "SELECT ordinal,request_id,model,CASE WHEN length(CAST(invocation_json AS BLOB))<=2048 THEN invocation_json END,started_sequence,terminal_sequence,terminal_kind
-             FROM auxiliary_requests
-             WHERE call_id=?1 AND started_sequence<=?2
-             ORDER BY ordinal
-             LIMIT ?3",
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("auxiliary Summary request query: {error}"))
-        })?;
     let record_limit = remaining_records.min(remaining_bytes);
     if record_limit == 0 {
         return Err(ConversationStoreError::ResourceBoundExceeded(
@@ -371,52 +331,24 @@ fn local_snapshot(
     }
     let request_limit = i64::try_from(record_limit.saturating_add(1))
         .map_err(|_| storage("auxiliary request bound overflow"))?;
-    let request_rows = statement
-        .query_map(
-            params![
-                reference.call_id.as_str(),
-                seq_to_i64(cut.journal)?,
-                request_limit
-            ],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("auxiliary Summary request rows: {error}"))
-        })?
-        .collect::<Result<Vec<RequestRow>, _>>()
-        .map_err(|error| storage(format!("collect auxiliary Summary requests: {error}")))?;
-    if request_rows.len() > record_limit {
-        return Err(ConversationStoreError::ResourceBoundExceeded(
-            "auxiliary Summary request closure exceeds its item bound".into(),
-        ));
-    }
+    let request_ids =
+        super::auxiliary::rows::call_request_ids(connection, conversation_id, &reference.call_id)?;
     let mut requests = BTreeMap::new();
     let mut first_binding = None;
-    for (
-        ordinal,
-        request_id,
-        model,
-        invocation_json,
-        request_started,
-        request_terminal,
-        request_terminal_kind,
-    ) in request_rows
-    {
-        let invocation_json = invocation_json
-            .ok_or_else(|| invalid("auxiliary Summary invocation identity exceeds its bound"))?;
-        let invocation: rustx_types::model::auxiliary::AuxiliaryInvocationIdentity =
-            serde_json::from_str(&invocation_json)
-                .map_err(|_| invalid("invalid auxiliary Summary invocation identity"))?;
+    for request_id in request_ids {
+        let request = super::auxiliary::rows::request_row_query(connection, &request_id)?
+            .ok_or_else(|| invalid("Summary Call request is missing"))?;
+        if request.started_sequence > cut.journal {
+            break;
+        }
+        if requests.len() == record_limit {
+            return Err(ConversationStoreError::ResourceBoundExceeded(
+                "auxiliary Summary request closure exceeds its item bound".into(),
+            ));
+        }
+        let ordinal = request.ordinal;
+        let model = request.model;
+        let invocation = request.invocation;
         invocation.validate().map_err(invalid)?;
         if let Some((first_model, first_invocation)) = &first_binding {
             if first_model != &model || first_invocation != &invocation {
@@ -427,8 +359,7 @@ fn local_snapshot(
         } else {
             first_binding = Some((model.clone(), invocation.clone()));
         }
-        let request_id = RequestId::new(request_id);
-        let request_started = sequence_from_i64(request_started)?;
+        let request_started = request.started_sequence;
         let request_start = event_at(connection, request_started)?;
         let expected_start = event_id("auxiliary-request-started", &request_id);
         match &request_start.event {
@@ -452,18 +383,9 @@ fn local_snapshot(
                 ));
             }
         }
-        let indexed_terminal_sequence = request_terminal.map(sequence_from_i64).transpose()?;
-        if indexed_terminal_sequence.is_some()
-            != request_terminal_kind
-                .as_deref()
-                .is_some_and(|kind| matches!(kind, "completed" | "failed"))
-        {
-            return Err(invalid(
-                "auxiliary Summary terminal index is incomplete or invalid",
-            ));
-        }
-        let terminal_sequence =
-            indexed_terminal_sequence.filter(|sequence| *sequence <= cut.journal);
+        let terminal_sequence = request
+            .terminal_sequence
+            .filter(|sequence| *sequence <= cut.journal);
         let mut local_terminal = None;
         let mut normalized_failure_kind = None;
         let mut generation = None;
@@ -519,16 +441,8 @@ fn local_snapshot(
                 }
             }
         }
-        let retry_sequence: Option<i64> = connection
-            .query_row(
-                "SELECT sequence FROM auxiliary_retries WHERE request_id=?1 AND sequence<=?2",
-                params![request_id.as_str(), seq_to_i64(cut.journal)?],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let retry_evidence = if let Some(sequence) = retry_sequence {
-            let retry = event_at(connection, sequence_from_i64(sequence)?)?;
+        let retry = super::auxiliary::retry::retry_event(connection, &request_id, cut.journal)?;
+        let retry_evidence = if let Some(retry) = retry {
             let RuntimeEvent::AuxiliaryRetryScheduled {
                 call_id,
                 request_id: retry_request,
@@ -615,7 +529,7 @@ fn local_snapshot(
     }
     let retry_count: usize = connection
         .query_row(
-            "SELECT count(*) FROM auxiliary_retries WHERE call_id=?1 AND sequence<=?2",
+            "SELECT count(*) FROM events WHERE event_call_id=?1 AND event_kind='auxiliary_retry_scheduled' AND sequence<=?2",
             params![reference.call_id.as_str(), seq_to_i64(cut.journal)?],
             |row| row.get(0),
         )
@@ -725,15 +639,6 @@ fn local_snapshot(
         value,
         encoded_bytes,
     })
-}
-
-fn call_outcome(value: &str) -> Option<AuxiliaryCallOutcome> {
-    match value {
-        "completed" => Some(AuxiliaryCallOutcome::Completed),
-        "failed" => Some(AuxiliaryCallOutcome::Failed),
-        "cancelled" => Some(AuxiliaryCallOutcome::Cancelled),
-        _ => None,
-    }
 }
 
 fn completeness_name(value: AuxiliaryAuditCompleteness) -> &'static str {

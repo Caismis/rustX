@@ -256,7 +256,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::RequestStart,
-            "AFTER INSERT ON auxiliary_requests",
+            "AFTER UPDATE OF status ON tasks WHEN NEW.kind='auxiliary_call' AND NEW.status='running'",
         ),
         (
             SemanticWrite::RequestStart,
@@ -272,7 +272,7 @@ fn consumed_late_write_faults_roll_back_every_durable_surface_and_allow_exact_re
         ),
         (
             SemanticWrite::FinalRequest,
-            "AFTER UPDATE OF settled_sequence ON auxiliary_calls",
+            "AFTER UPDATE OF status ON tasks WHEN NEW.kind='auxiliary_call' AND NEW.status='terminal'",
         ),
         (
             SemanticWrite::FinalRequest,

@@ -154,7 +154,7 @@ fn retries_commit_atomically_preserve_each_request_evidence_and_confirm_exact_re
             .is_none()
     );
     let before = store.auxiliary_audit_cut().unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER reject_retry_index BEFORE INSERT ON auxiliary_retries BEGIN SELECT RAISE(ABORT,'injected second-fact failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER reject_retry_index BEFORE INSERT ON events WHEN NEW.event_kind='auxiliary_retry_scheduled' BEGIN SELECT RAISE(ABORT,'injected second-fact failure'); END;").unwrap();
     assert!(matches!(
         store.commit_auxiliary_retry_settlement(failed.clone(), scheduled.clone()),
         Err(crate::AuxiliaryWriteFailure::KnownNotCommitted { .. })
@@ -262,23 +262,6 @@ fn retries_commit_atomically_preserve_each_request_evidence_and_confirm_exact_re
         store
             .commit_auxiliary_request_start(&request(&call, 2), Utc::now())
             .is_err()
-    );
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE auxiliary_requests SET invocation_json=?1 WHERE request_id=?2",
-            rusqlite::params![
-                serde_json::to_string(&rebound.invocation).unwrap(),
-                second.request_id.as_str()
-            ],
-        )
-        .unwrap();
-    assert!(
-        store
-            .load_auxiliary_request(&second.request_id, cut)
-            .is_err(),
-        "a mismatched retry identity cannot be presented as original evidence"
     );
 }
 

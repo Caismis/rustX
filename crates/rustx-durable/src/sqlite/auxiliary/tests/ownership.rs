@@ -480,7 +480,7 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
     let request_rows: i64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM auxiliary_requests", [], |row| {
+        .query_row("SELECT count(*) FROM events WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -525,7 +525,7 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM auxiliary_requests", [], |row| {
+            .query_row("SELECT count(*) FROM events WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap(),
@@ -2118,7 +2118,6 @@ mod call_request_lookup {
             "UPDATE auxiliary_audit_facts SET call_id=?3 WHERE sequence=?1",
             "UPDATE auxiliary_audit_facts SET request_id='foreign-request' WHERE sequence=?1",
             "UPDATE auxiliary_audit_facts SET ordinal=1 WHERE sequence=?1",
-            "DELETE FROM auxiliary_requests WHERE request_id=?2",
             "UPDATE events SET event_json=json_set(event_json,'$.event.owner.ordinal',1) WHERE sequence=?1",
         ] {
             let (_directory, store) = initialized_store();

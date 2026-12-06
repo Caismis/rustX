@@ -1529,7 +1529,7 @@ fn actual_rolled_back_auxiliary_transaction_is_typed_known_not_committed() {
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER auxiliary_request_rollback
-             BEFORE INSERT ON auxiliary_requests
+             BEFORE UPDATE OF status ON tasks WHEN NEW.kind='auxiliary_call' AND NEW.status='running'
              BEGIN
                  SELECT RAISE(FAIL, 'auxiliary request index rollback');
              END;",

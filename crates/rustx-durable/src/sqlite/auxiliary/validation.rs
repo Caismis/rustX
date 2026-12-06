@@ -285,14 +285,6 @@ pub fn terminal_kind(event: &RuntimeEvent) -> Option<&'static str> {
     }
 }
 
-pub fn outcome_name(outcome: AuxiliaryCallOutcome) -> &'static str {
-    match outcome {
-        AuxiliaryCallOutcome::Completed => "completed",
-        AuxiliaryCallOutcome::Failed => "failed",
-        AuxiliaryCallOutcome::Cancelled => "cancelled",
-    }
-}
-
 pub fn call_outcome_for_terminal(event: &RuntimeEvent) -> Option<&[AuxiliaryCallOutcome]> {
     match event {
         RuntimeEvent::ModelRequestCompleted { .. } => Some(&[AuxiliaryCallOutcome::Completed]),

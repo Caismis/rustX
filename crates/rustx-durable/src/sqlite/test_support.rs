@@ -678,8 +678,8 @@ impl SqliteConversationStore {
         connection
             .execute_batch(&format!(
                 "CREATE TEMP TRIGGER auxiliary_request_fault
-            AFTER INSERT ON auxiliary_requests
-            WHEN auxiliary_request_fault_once() = 1
+            AFTER UPDATE OF status ON tasks
+            WHEN NEW.kind='auxiliary_call' AND NEW.status='running' AND auxiliary_request_fault_once() = 1
             BEGIN SELECT RAISE({raise}, 'consumed required RequestStart storage fault'); END;"
             ))
             .unwrap();
@@ -709,7 +709,7 @@ impl SqliteConversationStore {
             )
             .unwrap();
         connection.execute_batch("CREATE TEMP TRIGGER auxiliary_request_interrupt
-            AFTER INSERT ON auxiliary_requests BEGIN
+            AFTER UPDATE OF status ON tasks WHEN NEW.kind='auxiliary_call' AND NEW.status='running' BEGIN
                 SELECT auxiliary_request_insert_entered();
                 SELECT (WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n);
             END;").unwrap();

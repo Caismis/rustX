@@ -14,11 +14,10 @@ use crate::model::snapshot::ModelRequestOwner;
 use rustx_types::events::types::ToolObservationOccurrence;
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::model::auxiliary::{
-    AUXILIARY_REQUEST_ID_BYTES_MAX, AuxiliaryAttribution, AuxiliaryAuditCut,
-    AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart, AuxiliaryCommitConfirmation,
-    AuxiliaryCommitDisposition, AuxiliaryFingerprint, AuxiliaryInputEvidence,
-    AuxiliaryObservedProviderTerminal, AuxiliaryRequestEvidence, AuxiliaryRequestStart,
-    AuxiliaryUsageCompleteness,
+    AuxiliaryAttribution, AuxiliaryAuditCut, AuxiliaryBusinessSource, AuxiliaryCallOutcome,
+    AuxiliaryCallStart, AuxiliaryCommitConfirmation, AuxiliaryCommitDisposition,
+    AuxiliaryFingerprint, AuxiliaryInputEvidence, AuxiliaryObservedProviderTerminal,
+    AuxiliaryRequestEvidence, AuxiliaryRequestStart, AuxiliaryUsageCompleteness,
 };
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::model::types::ModelUsage;
@@ -277,16 +276,15 @@ fn assert_current_mandatory_reads_reject(fixture: &CompletedFixture) {
 }
 
 fn request_start_sequence(fixture: &CompletedFixture) -> i64 {
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT started_sequence FROM auxiliary_requests WHERE request_id=?1",
-            [fixture.request.request_id.as_str()],
-            |row| row.get(0),
+    i64::try_from(
+        super::super::rows::event_sequence(
+            &fixture.store.lock().unwrap(),
+            &super::super::request_started_event_id(&fixture.request.request_id),
         )
         .unwrap()
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 fn assert_request_start_confirmation_rejects(fixture: &CompletedFixture) {
@@ -384,84 +382,6 @@ fn audit_fact_call_request_ordinal_and_kind_mutations_are_rejected_independently
 }
 
 #[test]
-fn request_and_call_index_mutations_are_rejected_independently() {
-    let fixture = completed_fixture();
-    let request_start_sequence: i64 = fixture
-        .store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT started_sequence FROM auxiliary_requests WHERE request_id=?1",
-            [fixture.request.request_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE auxiliary_requests SET terminal_sequence=?1 WHERE request_id=?2",
-            params![request_start_sequence, fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-
-    let fixture = completed_fixture();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE auxiliary_requests SET terminal_kind='failed' WHERE request_id=?1",
-            [fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-
-    let fixture = completed_fixture();
-    let foreign_call = AuxiliaryCallId::generate();
-    fixture
-        .store
-        .commit_auxiliary_call_start(&make_call_start(foreign_call.clone()), timestamp())
-        .unwrap();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE auxiliary_requests SET call_id=?1 WHERE request_id=?2",
-            params![foreign_call.as_str(), fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-
-    let fixture = completed_fixture();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "DELETE FROM auxiliary_requests WHERE request_id=?1",
-            [fixture.request.request_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-
-    let fixture = completed_fixture();
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE auxiliary_calls SET outcome='failed' WHERE call_id=?1",
-            [fixture.call.call_id.as_str()],
-        )
-        .unwrap();
-    assert_current_mandatory_reads_reject(&fixture);
-}
-
-#[test]
 fn missing_mandatory_audit_rows_are_errors_not_historical_absence() {
     let fixture = completed_fixture();
     let call_sequence: i64 = fixture
@@ -469,7 +389,7 @@ fn missing_mandatory_audit_rows_are_errors_not_historical_absence() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT started_sequence FROM auxiliary_calls WHERE call_id=?1",
+            "SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='auxiliary_call_started'",
             [fixture.call.call_id.as_str()],
             |row| row.get(0),
         )
@@ -503,7 +423,7 @@ fn missing_mandatory_audit_rows_are_errors_not_historical_absence() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT started_sequence FROM auxiliary_requests WHERE request_id=?1",
+            "SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_started'",
             [fixture.request.request_id.as_str()],
             |row| row.get(0),
         )
@@ -526,7 +446,7 @@ fn missing_mandatory_audit_rows_are_errors_not_historical_absence() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT terminal_sequence FROM auxiliary_requests WHERE request_id=?1",
+            "SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed'",
             [fixture.request.request_id.as_str()],
             |row| row.get(0),
         )
@@ -549,7 +469,7 @@ fn missing_mandatory_audit_rows_are_errors_not_historical_absence() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT settled_sequence FROM auxiliary_calls WHERE call_id=?1",
+            "SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='auxiliary_call_settled'",
             [fixture.call.call_id.as_str()],
             |row| row.get(0),
         )
@@ -576,8 +496,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .unwrap()
         .execute(
             "UPDATE events SET event_id='forged-request-start'
-             WHERE sequence=(SELECT started_sequence FROM auxiliary_requests
-                             WHERE request_id=?1)",
+             WHERE sequence=(SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_started')",
             [fixture.request.request_id.as_str()],
         )
         .unwrap();
@@ -591,8 +510,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .execute(
             "UPDATE events
              SET event_json=json_set(event_json,'$.event.owner.ordinal',1)
-             WHERE sequence=(SELECT terminal_sequence FROM auxiliary_requests
-                             WHERE request_id=?1)",
+             WHERE sequence=(SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_completed')",
             [fixture.request.request_id.as_str()],
         )
         .unwrap();
@@ -607,8 +525,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .execute(
             "UPDATE events
              SET event_json=json_set(event_json,'$.event.request_id',?1)
-             WHERE sequence=(SELECT settled_sequence FROM auxiliary_calls
-                             WHERE call_id=?2)",
+             WHERE sequence=(SELECT sequence FROM events WHERE event_call_id=?2 AND event_kind='auxiliary_call_settled')",
             params![replacement.as_str(), fixture.call.call_id.as_str()],
         )
         .unwrap();
@@ -622,8 +539,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .execute(
             "UPDATE events
              SET event_json=json_remove(event_json,'$.event.request_evidence')
-             WHERE sequence=(SELECT settled_sequence FROM auxiliary_calls
-                             WHERE call_id=?1)",
+             WHERE sequence=(SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='auxiliary_call_settled')",
             [fixture.call.call_id.as_str()],
         )
         .unwrap();
@@ -635,7 +551,7 @@ fn journal_payload_mutations_disagreeing_with_owner_rows_are_rejected() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT started_sequence FROM auxiliary_requests WHERE request_id=?1",
+            "SELECT sequence FROM events WHERE event_request_id=?1 AND event_kind='model_request_started'",
             [fixture.request.request_id.as_str()],
             |row| row.get(0),
         )
@@ -955,12 +871,8 @@ fn required_schema_indexes_and_constraints_are_current() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     let connection = store.lock().unwrap();
     for index in [
-        "auxiliary_requests_open_idx",
-        "auxiliary_requests_terminal_idx",
         "auxiliary_audit_offset_idx",
         "auxiliary_audit_call_idx",
-        "auxiliary_calls_terminal_idx",
-        "auxiliary_requests_outcome_idx",
         "events_auxiliary_call_id_kind_idx",
         "events_auxiliary_fact_type_idx",
     ] {
@@ -986,16 +898,6 @@ fn required_schema_indexes_and_constraints_are_current() {
         )
         .unwrap();
     assert!(index_sql.to_ascii_uppercase().contains("UNIQUE"));
-    let open_sql: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_master
-             WHERE type='index' AND name='auxiliary_requests_open_idx'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(open_sql.to_ascii_uppercase().contains("UNIQUE"));
-    assert!(open_sql.to_ascii_uppercase().contains("WHERE"));
     for predicate in [
         "event_kind IN
          ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled') AND sequence<=10",
@@ -1022,23 +924,6 @@ fn required_schema_indexes_and_constraints_are_current() {
         );
         assert!(!plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"), "{plan}");
     }
-}
-
-#[test]
-fn auxiliary_request_id_cap_is_owner_scoped() {
-    let fixture = completed_fixture();
-    let oversized = "r".repeat(AUXILIARY_REQUEST_ID_BYTES_MAX + 1);
-    assert!(
-        fixture
-            .store
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE auxiliary_requests SET request_id=?1 WHERE request_id=?2",
-                params![oversized, fixture.request.request_id.as_str()],
-            )
-            .is_err()
-    );
 }
 
 #[test]
@@ -1106,12 +991,6 @@ fn rowid_frontier_work_does_not_grow_with_auxiliary_history() {
                 "INSERT INTO events(sequence,event_id,conversation_id,event_timestamp,event_json) VALUES(?1,?2,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}')",
                 params![sequence, format!("aux-event-{sequence}")],
             ).unwrap();
-            transaction
-                .execute(
-                    "INSERT INTO auxiliary_calls(call_id,started_sequence) VALUES(?1,?2)",
-                    params![format!("call-{sequence}"), sequence],
-                )
-                .unwrap();
             transaction.execute(
                 "INSERT INTO auxiliary_audit_facts(sequence,audit_offset,kind,call_id) VALUES(?1,?1,'call_started',?2)",
                 params![sequence, format!("call-{sequence}")],

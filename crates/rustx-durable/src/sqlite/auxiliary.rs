@@ -45,10 +45,10 @@ mod commit;
 mod confirm;
 mod index;
 mod read;
-mod retry;
-mod rows;
+pub(super) mod retry;
+pub(super) mod rows;
 mod schema;
-mod title;
+pub(super) mod title;
 mod validation;
 
 use audit::{
@@ -61,19 +61,17 @@ use authority::validate_call_start_authority_tx;
 use commit::settlement_ids;
 use index::insert_audit_fact_tx;
 use rows::{
-    AuditFactRow, RequestRow, audit_fact_row, call_has_requests_query, call_row_query, call_row_tx,
-    event_at_connection, next_request_ordinal_tx, open_request_query, open_request_tx,
-    owner_row_query, owner_row_tx, request_row_query, request_row_tx, request_snapshot_exists,
-    request_snapshot_started_sequence, require_audit_fact, validate_audit_fact_event,
-    validate_owner_row_tx, validate_request_terminal_for_row,
+    AuditFactRow, RequestRow, audit_fact_row, call_row_query, call_row_tx, event_at_connection,
+    next_request_ordinal_tx, open_request_query, owner_row_query, owner_row_tx, request_row_query,
+    request_row_tx, request_snapshot_exists, request_snapshot_started_sequence, require_audit_fact,
+    validate_audit_fact_event, validate_owner_row_tx, validate_request_terminal_for_row,
 };
 use schema::AUXILIARY_SEQUENCE_ENCODING_DIGITS_MAX;
 use validation::{
     bounded_encoded_len, call_outcome_for_terminal, call_start_matches, call_started_event_id,
-    outcome_name, request_start_matches, request_started_event_id, same_terminal_envelope,
-    terminal_kind, validate_call_start_input, validate_request_evidence,
-    validate_request_start_coordinates, validate_request_start_input, validate_settlement_pair,
-    validate_terminal_envelope_shape,
+    request_start_matches, request_started_event_id, same_terminal_envelope, terminal_kind,
+    validate_call_start_input, validate_request_evidence, validate_request_start_coordinates,
+    validate_request_start_input, validate_settlement_pair, validate_terminal_envelope_shape,
 };
 
 #[cfg(any(test, feature = "test-hooks"))]

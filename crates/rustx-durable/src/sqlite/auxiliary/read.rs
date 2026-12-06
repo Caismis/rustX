@@ -499,10 +499,7 @@ impl SqliteConversationStore {
         {
             let indexed_start: Option<i64> = transaction
                 .query_row(
-                    "SELECT started_sequence FROM auxiliary_requests
-                     WHERE call_id=?1 AND ordinal=?2
-                     UNION ALL
-                     SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='model_request_started'
+                    "SELECT sequence FROM events WHERE event_call_id=?1 AND event_kind='model_request_started'
                        AND event_owner_kind='auxiliary' AND event_json->>'$.event.owner.ordinal'=?2
                      ORDER BY 1 LIMIT 1",
                     params![call_id.as_str(), ordinal],
@@ -550,7 +547,7 @@ impl SqliteConversationStore {
                 if matches!(owner.owner, ModelRequestOwner::Agent { .. }) {
                     return Ok(None);
                 }
-                if request_row_query(&transaction, "request_id=?1", [request_id.as_str()])?
+                if request_row_query(&transaction, request_id)?
                     .is_some_and(|request| request.started_sequence > cut.journal)
                 {
                     return Ok(None);

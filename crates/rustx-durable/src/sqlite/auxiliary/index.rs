@@ -5,9 +5,9 @@ use super::super::sqlite_error;
 use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryAuditCut, AuxiliaryCallId, ConversationId,
     ConversationStoreError, ModelRequestOwner, RequestId, RuntimeEvent, RuntimeEventEnvelope,
-    Transaction, bounded_encoded_len, call_row_tx, journal_prefix, outcome_name, owner_row_tx,
-    params, request_audit_at_tx, request_row_tx, request_snapshot_started_sequence, seq_to_i64,
-    storage, terminal_kind, validate_owner_row_tx,
+    Transaction, bounded_encoded_len, call_row_tx, journal_prefix, owner_row_tx, params,
+    request_audit_at_tx, request_row_tx, request_snapshot_started_sequence, seq_to_i64, storage,
+    validate_owner_row_tx,
 };
 
 pub fn load_request_owner_tx(
@@ -67,143 +67,64 @@ pub fn load_request_owner_tx(
     Ok(None)
 }
 
-#[allow(clippy::too_many_lines)] // One exhaustive dispatch over the auxiliary Journal fact families.
 pub fn index_event_tx(
     transaction: &Transaction<'_>,
     event: &RuntimeEventEnvelope,
 ) -> Result<(), ConversationStoreError> {
-    match &event.event {
-        RuntimeEvent::ModelRequestStarted {
-            owner: ModelRequestOwner::Auxiliary { call_id, .. },
-            ..
-        } => super::title::consume(transaction, call_id)?,
-        RuntimeEvent::ModelRequestCompleted {
-            owner, request_id, ..
-        }
-        | RuntimeEvent::ModelRequestFailed {
-            owner, request_id, ..
-        } => {
-            index_terminal_tx(transaction, event, request_id, owner)?;
-        }
+    let (kind, call_id, request_id, ordinal) = match &event.event {
         RuntimeEvent::AuxiliaryCallStarted { call_id, .. } => {
             bounded_encoded_len(
                 event,
                 AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX,
                 "auxiliary Call start event",
             )?;
-            transaction
-                .execute(
-                    "INSERT INTO auxiliary_calls(
-                        call_id,started_sequence,settled_sequence,outcome
-                     ) VALUES(?1,?2,NULL,NULL)",
-                    params![call_id.as_str(), seq_to_i64(event.sequence)?],
-                )
-                .map_err(|error| {
-                    sqlite_error(&error, format!("index auxiliary Call start: {error}"))
-                })?;
-            insert_audit_fact_tx(
-                transaction,
-                event.sequence,
-                "call_started",
-                call_id,
-                None,
-                None,
-            )?;
+            ("call_started", call_id, None, None)
         }
         RuntimeEvent::AuxiliaryRetryScheduled {
             call_id,
             request_id,
             next_ordinal,
             ..
-        } => {
-            transaction.execute("INSERT INTO auxiliary_retries(request_id,call_id,next_ordinal,sequence) VALUES(?1,?2,?3,?4)",params![request_id.as_str(),call_id.as_str(),next_ordinal,seq_to_i64(event.sequence)?]).map_err(|error| sqlite_error(&error,error.to_string()))?;
-            insert_audit_fact_tx(
-                transaction,
-                event.sequence,
-                "retry_scheduled",
-                call_id,
-                Some(request_id),
-                Some(next_ordinal - 1),
-            )?;
-        }
-        RuntimeEvent::AuxiliaryCallSettled {
-            call_id, outcome, ..
-        } => {
-            let updated = transaction
-                .execute(
-                    "UPDATE auxiliary_calls SET settled_sequence=?1,outcome=?2
-                     WHERE call_id=?3 AND settled_sequence IS NULL",
-                    params![
-                        seq_to_i64(event.sequence)?,
-                        outcome_name(*outcome),
-                        call_id.as_str(),
-                    ],
-                )
-                .map_err(|error| {
-                    sqlite_error(&error, format!("index auxiliary Call settlement: {error}"))
-                })?;
-            if updated != 1 {
-                return Err(ConversationStoreError::TerminalViolation(format!(
-                    "auxiliary Call {call_id} already has a settlement"
-                )));
-            }
-            super::title::release_zero_request(transaction, call_id)?;
-            insert_audit_fact_tx(
-                transaction,
-                event.sequence,
-                "call_settled",
-                call_id,
-                None,
-                None,
-            )?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-pub fn index_terminal_tx(
-    transaction: &Transaction<'_>,
-    event: &RuntimeEventEnvelope,
-    request_id: &RequestId,
-    owner: &ModelRequestOwner,
-) -> Result<(), ConversationStoreError> {
-    let kind = terminal_kind(&event.event).expect("terminal shape checked");
-    if let ModelRequestOwner::Auxiliary { call_id, ordinal } = owner {
-        let request = request_row_tx(transaction, request_id)?.ok_or_else(|| {
-            ConversationStoreError::InvalidReference(format!(
-                "auxiliary request {request_id} terminal has no request index"
-            ))
-        })?;
-        if request.call_id != *call_id || request.ordinal != *ordinal {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "auxiliary request {request_id} terminal disagrees with its request index"
-            )));
-        }
-        let updated = transaction
-            .execute(
-                "UPDATE auxiliary_requests
-                 SET terminal_sequence=?1,terminal_kind=?2
-                 WHERE request_id=?3 AND terminal_sequence IS NULL",
-                params![seq_to_i64(event.sequence)?, kind, request_id.as_str(),],
-            )
-            .map_err(|error| {
-                sqlite_error(&error, format!("index auxiliary request terminal: {error}"))
-            })?;
-        if updated != 1 {
-            return Err(ConversationStoreError::TerminalViolation(format!(
-                "auxiliary request {request_id} already has a terminal"
-            )));
-        }
-        insert_audit_fact_tx(
-            transaction,
-            event.sequence,
-            "request_settled",
+        } => (
+            "retry_scheduled",
             call_id,
             Some(request_id),
-            Some(*ordinal),
-        )?;
-    }
+            Some(next_ordinal - 1),
+        ),
+        RuntimeEvent::AuxiliaryCallSettled { call_id, .. } => {
+            if let Some(task) =
+                super::rows::read_call_task(transaction, &event.conversation_id, call_id)?
+            {
+                super::rows::write_call_task(
+                    transaction,
+                    &event.conversation_id,
+                    call_id,
+                    &task,
+                    crate::records::tasks::TERMINAL,
+                )?;
+            }
+            ("call_settled", call_id, None, None)
+        }
+        RuntimeEvent::ModelRequestCompleted {
+            owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+            request_id,
+            ..
+        }
+        | RuntimeEvent::ModelRequestFailed {
+            owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+            request_id,
+            ..
+        } => ("request_settled", call_id, Some(request_id), Some(*ordinal)),
+        _ => return Ok(()),
+    };
+    insert_audit_fact_tx(
+        transaction,
+        event.sequence,
+        kind,
+        call_id,
+        request_id,
+        ordinal,
+    )?;
     Ok(())
 }
 

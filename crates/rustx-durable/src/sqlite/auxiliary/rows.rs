@@ -1,6 +1,6 @@
 //! Typed auxiliary index rows and their bounded queries.
 
-use super::super::sqlite_error;
+use super::super::{journal::find_event_sequence, sqlite_error};
 
 use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryCallId, AuxiliaryCallOutcome,
@@ -29,25 +29,75 @@ pub fn call_row_query(
     connection: &Connection,
     call_id: &AuxiliaryCallId,
 ) -> Result<Option<CallRow>, ConversationStoreError> {
-    let row: Option<(i64, Option<i64>, Option<String>)> = connection
-        .query_row(
-            "SELECT started_sequence,settled_sequence,outcome
-             FROM auxiliary_calls WHERE call_id=?1",
-            [call_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, format!("auxiliary Call lookup: {error}")))?;
-    row.map(|(started_sequence, settled_sequence, outcome)| {
-        Ok(CallRow {
-            started_sequence: sequence_from_i64(started_sequence)?,
-            settled_sequence: settled_sequence.map(sequence_from_i64).transpose()?,
-            outcome: outcome
-                .map(|value| decode(&format!("\"{value}\""), "auxiliary Call outcome"))
-                .transpose()?,
+    let Some(started_sequence) = event_sequence(connection, &call_started_event_id(call_id))?
+    else {
+        return Ok(None);
+    };
+    let settled_sequence = event_sequence(connection, &call_settled_event_id(call_id))?;
+    let outcome = settled_sequence
+        .map(|sequence| {
+            let settled = event_at_connection(connection, sequence)?;
+            match settled.map(|event| event.event) {
+                Some(RuntimeEvent::AuxiliaryCallSettled {
+                    call_id: owner,
+                    outcome,
+                    ..
+                }) if owner == *call_id => Ok(outcome),
+                _ => Err(storage(
+                    "auxiliary Call settlement disagrees with its event id",
+                )),
+            }
         })
-    })
-    .transpose()
+        .transpose()?;
+    Ok(Some(CallRow {
+        started_sequence,
+        settled_sequence,
+        outcome,
+    }))
+}
+
+pub fn event_sequence(
+    connection: &Connection,
+    event_id: &super::EventId,
+) -> Result<Option<u64>, ConversationStoreError> {
+    find_event_sequence(connection, event_id.as_str())
+}
+
+pub const CALL_TASK: &str = "auxiliary_call";
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct CallTask {
+    pub invocation: Option<rustx_types::model::auxiliary::AuxiliaryInvocationIdentity>,
+    pub requests: Vec<RequestId>,
+    pub title_source: Option<super::MessageId>,
+}
+
+pub fn read_call_task(
+    connection: &Connection,
+    conversation: &ConversationId,
+    call_id: &AuxiliaryCallId,
+) -> Result<Option<CallTask>, ConversationStoreError> {
+    crate::records::tasks::read_task(connection, conversation, CALL_TASK, call_id.as_str())?
+        .map(|row| decode(&row.record, "auxiliary Call task"))
+        .transpose()
+}
+
+pub fn write_call_task(
+    connection: &Connection,
+    conversation: &ConversationId,
+    call_id: &AuxiliaryCallId,
+    task: &CallTask,
+    status: &str,
+) -> Result<(), ConversationStoreError> {
+    crate::records::tasks::put_task(
+        connection,
+        conversation,
+        CALL_TASK,
+        call_id.as_str(),
+        status,
+        None,
+        task,
+    )
 }
 
 #[derive(Debug)]
@@ -66,149 +116,115 @@ pub fn request_row_tx(
     transaction: &Transaction<'_>,
     request_id: &RequestId,
 ) -> Result<Option<RequestRow>, ConversationStoreError> {
-    request_row_query(transaction, "request_id=?1", [request_id.as_str()])
+    request_row_query(transaction, request_id)
 }
 
-pub fn request_row_query<P: rusqlite::Params>(
+pub fn request_row_query(
     connection: &Connection,
-    predicate: &str,
-    parameters: P,
+    request_id: &RequestId,
 ) -> Result<Option<RequestRow>, ConversationStoreError> {
-    type RequestTupleRow = (
-        String,
-        i64,
-        String,
-        String,
-        Option<String>,
-        i64,
-        Option<i64>,
-        Option<String>,
-    );
-    let row: Option<RequestTupleRow> = connection
-        .query_row(
-            &format!(
-                "SELECT call_id,ordinal,request_id,model,CASE WHEN length(CAST(invocation_json AS BLOB))<=2048 THEN invocation_json END,started_sequence,
-                        terminal_sequence,terminal_kind
-                 FROM auxiliary_requests WHERE {predicate}"
-            ),
-            parameters,
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, format!("auxiliary request lookup: {error}")))?;
-    row.map(
-        |(
-            call_id,
-            ordinal,
-            request_id,
-            model,
-            invocation,
-            started_sequence,
-            terminal_sequence,
-            terminal_kind,
-        )| {
-            Ok(RequestRow {
-                call_id: AuxiliaryCallId::parse(call_id)
-                    .map_err(ConversationStoreError::InvalidReference)?,
-                ordinal: u32::try_from(ordinal).map_err(|_| {
-                    ConversationStoreError::InvalidReference(
-                        "auxiliary request ordinal is out of range".into(),
-                    )
-                })?,
-                request_id: RequestId::new(request_id),
-                model,
-                invocation: decode(
-                    &invocation.ok_or_else(|| {
-                        storage("auxiliary invocation identity exceeds its bound")
-                    })?,
-                    "auxiliary invocation identity",
-                )?,
-                started_sequence: sequence_from_i64(started_sequence)?,
-                terminal_sequence: terminal_sequence.map(sequence_from_i64).transpose()?,
-                terminal_kind: terminal_kind
-                    .map(|value| decode(&format!("\"{value}\""), "auxiliary request terminal kind"))
-                    .transpose()?,
-            })
-        },
-    )
-    .transpose()
+    let Some(sequence) = event_sequence(connection, &request_started_event_id(request_id))? else {
+        return Ok(None);
+    };
+    let start = event_at_connection(connection, sequence)?
+        .ok_or_else(|| storage("missing auxiliary request start"))?;
+    let RuntimeEvent::ModelRequestStarted {
+        owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+        request_id: started_request,
+        model,
+    } = start.event
+    else {
+        return Err(storage("auxiliary request id names another event kind"));
+    };
+    if started_request != *request_id {
+        return Err(storage(
+            "auxiliary request start disagrees with its event id",
+        ));
+    }
+    let task = read_call_task(connection, &start.conversation_id, &call_id)?
+        .ok_or_else(|| storage("auxiliary request has no Call task"))?;
+    if task.requests.get(ordinal as usize) != Some(request_id) {
+        return Err(storage(
+            "auxiliary request does not occupy its Call ordinal",
+        ));
+    }
+    let invocation = task
+        .invocation
+        .ok_or_else(|| storage("auxiliary request has no frozen invocation"))?;
+    let (terminal_sequence, terminal_kind) =
+        match crate::sqlite::request::snapshot::find_request_outcome_event(connection, request_id)?
+        {
+            Some(terminal) => {
+                let kind = match &terminal.event {
+                    RuntimeEvent::ModelRequestCompleted { .. } => {
+                        AuxiliaryRequestTerminal::Completed
+                    }
+                    RuntimeEvent::ModelRequestFailed { .. } => AuxiliaryRequestTerminal::Failed,
+                    _ => unreachable!("request outcome probe verifies the kind"),
+                };
+                (Some(terminal.sequence), Some(kind))
+            }
+            None => (None, None),
+        };
+    Ok(Some(RequestRow {
+        call_id,
+        ordinal,
+        request_id: started_request,
+        model,
+        invocation,
+        started_sequence: sequence,
+        terminal_sequence,
+        terminal_kind,
+    }))
 }
 
-pub fn open_request_tx(
-    transaction: &Transaction<'_>,
+pub fn call_request_ids(
+    connection: &Connection,
+    conversation: &ConversationId,
     call_id: &AuxiliaryCallId,
-) -> Result<Option<RequestId>, ConversationStoreError> {
-    open_request_query(transaction, call_id)
+) -> Result<Vec<RequestId>, ConversationStoreError> {
+    let task = read_call_task(connection, conversation, call_id)?
+        .ok_or_else(|| storage("auxiliary Call has no task"))?;
+    if task.requests.len() > 3 {
+        return Err(storage("auxiliary Call exceeds its request limit"));
+    }
+    Ok(task.requests)
+}
+
+pub fn first_call_request(
+    connection: &Connection,
+    conversation: &ConversationId,
+    call_id: &AuxiliaryCallId,
+) -> Result<Option<RequestRow>, ConversationStoreError> {
+    call_request_ids(connection, conversation, call_id)?
+        .first()
+        .map(|id| request_row_query(connection, id))
+        .transpose()
+        .map(Option::flatten)
 }
 
 pub fn open_request_query(
     connection: &Connection,
+    conversation: &ConversationId,
     call_id: &AuxiliaryCallId,
 ) -> Result<Option<RequestId>, ConversationStoreError> {
-    connection
-        .query_row(
-            "SELECT request_id FROM auxiliary_requests
-             WHERE call_id=?1 AND terminal_sequence IS NULL",
-            [call_id.as_str()],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map(|value| value.map(RequestId::new))
-        .map_err(|error| sqlite_error(&error, format!("auxiliary open request lookup: {error}")))
-}
-
-pub fn call_has_requests_query(
-    connection: &Connection,
-    call_id: &AuxiliaryCallId,
-) -> Result<bool, ConversationStoreError> {
-    connection
-        .query_row(
-            "SELECT EXISTS(
-               SELECT 1 FROM auxiliary_requests WHERE call_id=?1
-             )",
-            [call_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            sqlite_error(
-                &error,
-                format!("auxiliary request-presence lookup: {error}"),
-            )
-        })
+    for id in call_request_ids(connection, conversation, call_id)? {
+        let row = request_row_query(connection, &id)?
+            .ok_or_else(|| storage("missing auxiliary Call request"))?;
+        if row.terminal_sequence.is_none() {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 pub fn next_request_ordinal_tx(
     transaction: &Transaction<'_>,
+    conversation: &ConversationId,
     call_id: &AuxiliaryCallId,
 ) -> Result<u32, ConversationStoreError> {
-    let maximum: Option<i64> = transaction
-        .query_row(
-            "SELECT max(ordinal) FROM auxiliary_requests WHERE call_id=?1",
-            [call_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| sqlite_error(&error, format!("auxiliary ordinal lookup: {error}")))?;
-    maximum.map_or(Ok(0), |value| {
-        u32::try_from(value)
-            .ok()
-            .and_then(|value| value.checked_add(1))
-            .ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "auxiliary request ordinals are exhausted".into(),
-                )
-            })
-    })
+    u32::try_from(call_request_ids(transaction, conversation, call_id)?.len())
+        .map_err(|_| storage("auxiliary request ordinals are exhausted"))
 }
 
 pub fn request_snapshot_exists(

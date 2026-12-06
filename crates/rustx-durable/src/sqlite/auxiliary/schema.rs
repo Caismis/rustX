@@ -12,58 +12,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS events_auxiliary_submission_idx
     WHERE event_kind='auxiliary_call_started'
       AND json_extract(event_json,'$.event.business_source.kind')='submission';
 
-CREATE TABLE IF NOT EXISTS auxiliary_calls (
-    call_id TEXT NOT NULL UNIQUE
-        CHECK(length(CAST(call_id AS BLOB)) BETWEEN 1 AND 64),
-    started_sequence INTEGER PRIMARY KEY REFERENCES events(sequence),
-    settled_sequence INTEGER REFERENCES events(sequence),
-    outcome TEXT CHECK(outcome IN ('completed','failed','cancelled')),
-    CHECK((settled_sequence IS NULL) = (outcome IS NULL))
-);
-
-CREATE TABLE IF NOT EXISTS auxiliary_requests (
-    call_id TEXT NOT NULL REFERENCES auxiliary_calls(call_id),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 2),
-    request_id TEXT NOT NULL UNIQUE
-        CHECK(length(CAST(request_id AS BLOB)) BETWEEN 1 AND 512),
-    model TEXT NOT NULL CHECK(length(CAST(model AS BLOB)) BETWEEN 1 AND 512),
-    invocation_json TEXT NOT NULL CHECK(json_valid(invocation_json) AND length(CAST(invocation_json AS BLOB)) <= 2048),
-    started_sequence INTEGER PRIMARY KEY REFERENCES events(sequence),
-    terminal_sequence INTEGER REFERENCES events(sequence),
-    terminal_kind TEXT CHECK(terminal_kind IN ('completed','failed')),
-    UNIQUE(call_id,ordinal),
-    CHECK((terminal_sequence IS NULL) = (terminal_kind IS NULL))
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_requests_open_idx
-    ON auxiliary_requests(call_id) WHERE terminal_sequence IS NULL;
-CREATE INDEX IF NOT EXISTS auxiliary_requests_terminal_idx
-    ON auxiliary_requests(call_id,terminal_sequence);
-
-CREATE TABLE IF NOT EXISTS auxiliary_retries (
-    request_id TEXT NOT NULL UNIQUE REFERENCES auxiliary_requests(request_id),
-    call_id TEXT NOT NULL REFERENCES auxiliary_calls(call_id),
-    next_ordinal INTEGER NOT NULL CHECK(next_ordinal BETWEEN 1 AND 2),
-    sequence INTEGER PRIMARY KEY REFERENCES events(sequence),
-    UNIQUE(call_id,next_ordinal)
-);
-CREATE TABLE IF NOT EXISTS auxiliary_title_calls (
-    call_sequence INTEGER PRIMARY KEY REFERENCES auxiliary_calls(started_sequence),
-    ledger_position INTEGER NOT NULL REFERENCES message_ledger(position)
-);
-CREATE INDEX IF NOT EXISTS auxiliary_title_calls_source_idx ON auxiliary_title_calls(ledger_position,call_sequence);
-CREATE TABLE IF NOT EXISTS auxiliary_title_sources (
-    ledger_position INTEGER PRIMARY KEY REFERENCES message_ledger(position),
-    call_sequence INTEGER UNIQUE REFERENCES auxiliary_calls(started_sequence),
-    consumed INTEGER NOT NULL CHECK(consumed IN (0,1))
-);
 CREATE TABLE IF NOT EXISTS auxiliary_audit_facts (
     sequence INTEGER PRIMARY KEY REFERENCES events(sequence),
     audit_offset INTEGER NOT NULL CHECK(audit_offset >= 1),
     kind TEXT NOT NULL CHECK(kind IN (
         'call_started','request_started','request_settled','call_settled','retry_scheduled'
     )),
-    call_id TEXT NOT NULL REFERENCES auxiliary_calls(call_id),
+    call_id TEXT NOT NULL,
     request_id TEXT
         CHECK(request_id IS NULL OR length(CAST(request_id AS BLOB)) BETWEEN 1 AND 512),
     ordinal INTEGER,
@@ -82,10 +37,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_audit_offset_idx
     ON auxiliary_audit_facts(audit_offset);
 CREATE INDEX IF NOT EXISTS auxiliary_audit_call_idx
     ON auxiliary_audit_facts(call_id,sequence);
-CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_calls_terminal_idx
-    ON auxiliary_calls(settled_sequence) WHERE settled_sequence IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS auxiliary_requests_outcome_idx
-    ON auxiliary_requests(terminal_sequence) WHERE terminal_sequence IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_auxiliary_call_id_kind_idx
     ON events(event_call_id,
               event_kind)

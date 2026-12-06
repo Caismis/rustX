@@ -96,7 +96,7 @@ impl super::SqliteConversationStore {
     /// Journal head and physical event/Call/Request/owner/audit row counts.
     pub fn auxiliary_integrity_counts_for_test(&self) -> (u64, [u64; 5]) {
         self.lock().unwrap().query_row(
-            "SELECT next_event_sequence,(SELECT count(*) FROM events),(SELECT count(*) FROM auxiliary_calls),(SELECT count(*) FROM auxiliary_requests),(SELECT count(*) FROM events WHERE event_kind='model_request_started'),(SELECT count(*) FROM auxiliary_audit_facts) FROM rustx_store WHERE id=1",
+            "SELECT next_event_sequence,(SELECT count(*) FROM events),(SELECT count(*) FROM events WHERE event_kind='auxiliary_call_started'),(SELECT count(*) FROM events WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'),(SELECT count(*) FROM events WHERE event_kind='model_request_started'),(SELECT count(*) FROM auxiliary_audit_facts) FROM rustx_store WHERE id=1",
             [], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?])),
         ).unwrap()
     }

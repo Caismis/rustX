@@ -123,11 +123,13 @@ fn warmed_turn_write_work_is_fixed() {
     // Native Todo lookup and Compaction event indexing change the VM work
     // without adding commits or event index entries for ordinary turns.
     // Adoption membership and Tool associations need no derived SQL writes.
+    // Extracting auxiliary Call ownership from model request events adds
+    // four VM steps per native INSERT and leaves WAL frames unchanged.
     let expected = [
         TurnWork {
             calls: 479,
             prepares: 24,
-            steps: 14_869,
+            steps: 14_893,
             commits: 7,
             wal_frames: 233,
             event_index_entries: 58,
@@ -135,7 +137,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 1090,
             prepares: 50,
-            steps: 32_311,
+            steps: 32_359,
             commits: 13,
             wal_frames: 518,
             event_index_entries: 112,
