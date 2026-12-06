@@ -106,12 +106,12 @@ export function wireCount(value: string | number | null | undefined): number | u
 }
 
 /** The recorded facts one record contributes to the overview. */
-function timingOf(record: TraceRecord) {
+function timingOf(record: TraceRecord, live?: { requestId?: string | null; firstOutput?: string | null }) {
   const generation = record.request?.generation ?? undefined;
   return {
     startedAt: instantMillis(record.timing.started_at),
     durationMs: wireCount(record.timing.duration_ms),
-    ttftMs: wireCount(generation?.ttft_ms),
+    ttftMs: wireCount(generation?.ttft_ms ?? (record.state === 'running' && record.request?.request_id === live?.requestId ? live?.firstOutput : undefined)),
     generationMs: wireCount(generation?.generation_ms),
     timeline: generation?.timeline,
   };
@@ -130,6 +130,7 @@ function timingOf(record: TraceRecord) {
 export function trajectoryTimeline(tx: Translate,
   projection: TrajectoryProjection,
   mode: TrajectoryTimelineMode,
+  live?: { requestId?: string | null; firstOutput?: string | null },
 ): TrajectoryTimelineModel | null {
   const records = projection.sections.flatMap(section => section.kind === 'outside'
     ? [section.record] : section.groups.flatMap(group => group.records));
@@ -162,7 +163,7 @@ export function trajectoryTimeline(tx: Translate,
     for (const item of initial) spans.push(inputSpan(item, spans.length));
     for (const record of records) {
       if (record.kind === 'attempt' || record.kind === 'step' || record.kind === 'assistant') continue;
-      const timing = timingOf(record);
+      const timing = timingOf(record, live);
       for (const item of inputs.filter(item => (item.type === 'SystemPromptCell' ? item.anchor?.id ?? item.owner_record_id : item.owner_record_id) === record.id && !initial.includes(item))) spans.push(inputSpan(item, spans.length));
       spans.push({
         id: record.id, displayKey: displayKey(record.id),
@@ -182,7 +183,7 @@ export function trajectoryTimeline(tx: Translate,
     return { start: 0, end: spans.length, spans, boundaries: boundaries() };
   }
   for (const record of records) {
-    const timing = timingOf(record);
+    const timing = timingOf(record, live);
     if (timing.startedAt === undefined) continue;
     if (record.kind === 'attempt' || record.kind === 'step' || record.kind === 'assistant') continue;
     spans.push({

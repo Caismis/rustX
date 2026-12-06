@@ -163,6 +163,12 @@ impl GenerationTiming {
         self.last = Some(offset);
     }
 
+    /// Returns the first observed output offset from dispatch.
+    #[must_use]
+    pub const fn first_output_ms(&self) -> Option<u64> {
+        self.first
+    }
+
     /// Settles this request's evidence at its provider terminal.
     #[must_use]
     pub fn settle(self, terminal_ms: u64) -> GenerationEvidence {

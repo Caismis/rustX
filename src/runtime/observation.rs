@@ -575,6 +575,7 @@ impl SessionObservationMetadata {
 
 pub(crate) struct ObservationFanout {
     activity: tokio::sync::watch::Sender<()>,
+    pub(crate) trace_live: crate::runtime_client::trace::live_inspection::LiveInspection,
     /// The primary queue owned by the Runtime Client projection.
     primary: Arc<PendingObservations>,
     /// Serializes publication and close so every consumer sees the same
@@ -596,6 +597,7 @@ impl ObservationFanout {
         Self {
             primary,
             activity: tokio::sync::watch::channel(()).0,
+            trace_live: crate::runtime_client::trace::live_inspection::LiveInspection::default(),
             dispatch: Mutex::new(()),
             session_metadata: tokio::sync::watch::channel(SessionObservationMetadata::default()).0,
 
@@ -739,6 +741,7 @@ impl ObservationFanout {
                 activity.1.send_replace(value);
             }
         }
+        self.trace_live.event(event, occurrence);
         let apply = |queue: &PendingObservations| match event {
             RuntimeEvent::ToolExecutionStarted { tool_call_id, .. } => {
                 if let Some(occurrence) = occurrence {

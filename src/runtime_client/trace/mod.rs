@@ -64,6 +64,7 @@ pub use inspection::{
     TraceToolDefinitionSelection,
 };
 mod live;
+pub(crate) mod live_inspection;
 mod locate;
 #[cfg(test)]
 mod provenance_tests;

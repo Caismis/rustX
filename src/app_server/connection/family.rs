@@ -59,6 +59,7 @@ impl Family<'_> {
             | Method::Trace { target, .. }
             | Method::Projections { target, .. }
             | Method::TraceDetail { target, .. }
+            | Method::TraceLive { target, .. }
             | Method::TraceLocateTool { target, .. }
             | Method::TraceLocateWorkflow { target, .. }
             | Method::AgentTraceLocateWorkflow { target, .. }

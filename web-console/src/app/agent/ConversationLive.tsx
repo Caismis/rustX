@@ -212,7 +212,11 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const searchTrace = useCallback((query: string, before: string | null, current: () => boolean) => sessionId
     ? client.searchTrace(sessionId, query, before, current) : Promise.resolve(undefined),
   [client, sessionId, readingOwner.node, readingOwner.conversation, readingOwner.connected, readingOwner.coldReadable]);
-  const currentLedger = mode === 'trajectory' && view?.trace ? <Trajectory key={view.conversation_id} cache={view.trace} searchTrace={searchTrace} onLatest={() => void client.returnToLatestTrace(view.id).then(() => client.loadInitialTrace(view.id))} onSelect={id => client.selectTrace(view.id, id)} onLoadDetail={id => { void client.loadTraceDetail(view.id, id); }} loadEarlier={before => void client.loadEarlierTrace(view.id, before).catch(() => {})}
+  const readTraceLive = useCallback<import('../trajectory/useTraceLive').TraceLiveReader>((request, tool, after, current) => sessionId
+    ? client.readTraceLive(sessionId, request, tool, after, current) : Promise.resolve(undefined),
+  [client, sessionId, view?.target?.attachment_id]);
+  const activeFlight = view?.readingPreview || view?.retrying || view?.history?.window ? undefined : view?.attempt?.in_flight;
+  const currentLedger = mode === 'trajectory' && view?.trace ? <Trajectory key={view.conversation_id} cache={view.trace} searchTrace={searchTrace} flight={activeFlight ?? undefined} readLive={view.readable && !view.readingPreview && !view.retrying ? readTraceLive : undefined} onLatest={() => void client.returnToLatestTrace(view.id).then(() => client.loadInitialTrace(view.id))} onSelect={id => client.selectTrace(view.id, id)} onLoadDetail={id => { void client.loadTraceDetail(view.id, id); }} loadEarlier={before => void client.loadEarlierTrace(view.id, before).catch(() => {})}
         messageHistory={switchVersion && !view.readingPreview && !view.retrying ? { versions, switchVersion, disabled: view.disabled || !view.safe || historicalPending } : undefined}/> : undefined;
   const owner = JSON.stringify([sessionId, mode, readingOwner.endpoint, readingOwner.authority, readingOwner.authorityRevision, client.getSnapshot().generation]);
   type VersionFrame = { conversation: string; body: ReactNode };

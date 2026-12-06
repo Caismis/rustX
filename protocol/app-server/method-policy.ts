@@ -97,6 +97,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   // consumes no pending work, and settles nothing, so a lost response is
   // safely retryable.
   'session/traceDetail': { effect: 'read' },
+  'session/traceLive': { effect: 'read' },
   'session/projections': { effect: 'read' },
   'session/forkProjection': { effect: 'side_effecting' },
   'artifact/read': { effect: 'read' },

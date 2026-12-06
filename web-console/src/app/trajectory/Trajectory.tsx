@@ -3,7 +3,7 @@ import { useTraceContexts } from './useTraceContexts';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/TrajectoryTable.tsx and TrajectoryToolbar.tsx; see PROVENANCE.md. */
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { originalTraceId, traceInspectionHead, type TraceCache } from '../../client/trace';
+import { isComposedTraceId, originalTraceId, traceInspectionHead, type TraceCache } from '../../client/trace';
 import { IconSearchOutline16 } from '../../presentation/primitives/icons';
 import { WorkflowNodeReadInspector, TrajectoryInspector, inspectorTabs } from './TrajectoryInspector';
 import { TrajectoryLedger, type LedgerHandle } from './TrajectoryLedger';
@@ -12,6 +12,8 @@ import { TrajectoryTimeline } from './TrajectoryTimeline';
 import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
 import { searchItems } from './search';
 import { searchRecords, useTraceSearch, type TraceSearch } from './useTraceSearch';
+import type { InFlightAssistantMessage } from '../../../../protocol/app-server/v88';
+import { type TraceLiveReader, withPartialAssistant, useTraceLive } from './useTraceLive';
 import { timelineFocus, timelineProjectionRevision, trajectoryTimeline, type TrajectoryTimeRange } from './timeline';
 import { useTrajectoryDurationMode } from './preferences';
 import { trajectoryCss } from './trajectoryCss';
@@ -43,6 +45,8 @@ export interface TrajectoryProps {
   cache: TraceCache;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   searchTrace?: TraceSearch;
+  flight?: InFlightAssistantMessage;
+  readLive?: TraceLiveReader;
   onLatest?: () => void;
   loadEarlier: (gapBefore?: string) => void;
   onSelect: (id?: string) => void;
@@ -50,7 +54,7 @@ export interface TrajectoryProps {
 }
 
 /** Native owner selection stays in the read cache; display/facet lives locally. */
-export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, onSelect, onLoadDetail, onLatest }: TrajectoryProps) {
+export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, flight, readLive, onSelect, onLoadDetail, onLatest }: TrajectoryProps) {
   const tx = useTranslation();
   const [query, setQuery] = useState('');
   const [mode, setMode] = useTrajectoryDurationMode();
@@ -78,8 +82,9 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, on
   const { result: search, earlier: searchEarlier } = useTraceSearch(searchTrace, remoteQuery, cache.epoch, cache.page.records.at(-1)?.id);
   const records = useMemo(() => {
     const loaded = [...(context.lineageRecords ?? []), ...context.records];
-    return search?.records.length ? searchRecords(loaded, search.records) : loaded;
-  }, [context.lineageRecords, context.records, search?.records]);
+    const matches = search?.records.length ? searchRecords(loaded, search.records) : loaded;
+    return withPartialAssistant(matches, flight);
+  }, [context.lineageRecords, context.records, search?.records, flight]);
   const historyCursor = search ? search.before : cache.lineageCursor === undefined ? cache.page.next_cursor : cache.page.next_cursor ?? cache.lineageCursor;
   const loadingEarlier = search?.loading ?? cache.loading === true;
   const projection = useMemo(() => projectTrajectory(tx, records), [tx, records]);
@@ -98,7 +103,14 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, on
   const rows = useMemo(() => withHistoryGaps(withWorkflowNodes(ledgerRows(tx, projection, visible, collapsedTurns, matches !== null), workflowMap, openedWorkflows, workflowNodes), records, cache.gaps), [tx, projection, visible, collapsedTurns, matches, workflowMap, openedWorkflows, workflowNodes, records, cache.gaps]);
   const selectionItems = useMemo(() => displayUniverse(allItems, [...visible, ...rows.flatMap(row => row.item ? [row.item] : [])]), [allItems, visible, rows]);
   const matchingOwners = useMemo(() => matchedRecordIds(allItems, matches), [allItems, matches]);
-  const timelineModel = useMemo(() => trajectoryTimeline(tx, projection, mode), [tx, projection, mode]);
+  const selectedItem = selection ? preferredItem(selectionItems, selection.owner_record_id, selection) : undefined;
+  const selected = selectedItem?.record ?? (cache.selection?.id === selection?.owner_record_id ? cache.selection : undefined);
+  const selectedDetail = selection ? cache.details[selection.owner_record_id] : undefined;
+  const partial = selected?.id.startsWith('partial:') ? flight : undefined;
+  const requestId = flight?.request_id ?? (selected?.kind === 'request' && selected.state === 'running' ? selected.request?.request_id : undefined);
+  const live = useTraceLive(readLive, requestId ?? null, selected && !isComposedTraceId(selected.id) ? selected.tool?.occurrence ?? null : null);
+  const firstOutput = live?.first_output_ms;
+  const timelineModel = useMemo(() => trajectoryTimeline(tx, projection, mode, { requestId, firstOutput }), [tx, projection, mode, requestId, firstOutput]);
   const executions = useMemo(() => matchingCalls(records), [records]);
   // Loaded-window ordinals, like the Turn labels: identity stays native.
   const requestNumbers = useMemo(() => new Map(records.filter(record => record.kind === 'request').map((record, index) => [record.id, index + 1])), [records]);
@@ -120,9 +132,6 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, on
     const ids = timelineFocus(timelineModel, range);
     setFocus(ids && range ? { epoch: cache.epoch, ids, range, revision } : null);
   };
-  const selectedItem = selection ? preferredItem(selectionItems, selection.owner_record_id, selection) : undefined;
-  const selected = selectedItem?.record ?? (cache.selection?.id === selection?.owner_record_id ? cache.selection : undefined);
-  const selectedDetail = selection ? cache.details[selection.owner_record_id] : undefined;
   const select = useCallback((item?: InspectableDisplayItem, facet?: TrajectoryFacet) => {
     if (item) {
       const tabs = inspectorTabs(item);
@@ -130,7 +139,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, on
       setSelection({ ...selectionOf(item), facet: recent ?? (tabs.includes(item.facet) ? item.facet : tabs[0]!) });
       setPendingFocus(item.display_key);
     } else setSelection(undefined);
-    onSelect(item?.owner_record_id);
+    onSelect(item?.owner_record_id.startsWith('partial:') ? undefined : item?.owner_record_id);
   }, [onSelect]);
   const setFacet = (facet: TrajectoryFacet) => {
     tabHistory.current = [...tabHistory.current.filter(tab => tab !== facet), facet];
@@ -261,7 +270,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, on
         : undefined)
     : undefined;
   const inspector = selected && selection && selectedItem
-    ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={selectedDetail?.error}
+    ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} partial={partial} firstOutput={selected?.request?.request_id === requestId || partial ? firstOutput : undefined} liveToolResult={live?.tool_result} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={selectedDetail?.error}
       facet={selection.facet} onFacet={setFacet} onLoadDetail={onLoadDetail} onClose={close} location={location}
       records={records} executions={executions} requestNumbers={requestNumbers} completeHistory={completeHistoryThrough(records, selected.id, historyCursor, cache.gaps)} onOpen={openRecord}
       onOpenWorkflowCanvas={inspectorOpenCanvas} messageHistory={messageHistory} />

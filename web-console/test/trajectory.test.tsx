@@ -359,6 +359,39 @@ it('T1-06 retries stay one logical Step; failed and running requests need no Ass
   expect(screen.queryByText('Fold Steps')).toBeNull();
 });
 
+it('shows live assistant blocks while the request runs and removes them at settlement', () => {
+  const request = traceRecord(2, { state: 'running' });
+  const cache = cacheOf([request]);
+  const load = vi.fn();
+  const view = render(<Trajectory cache={cache} loadEarlier={noop} onSelect={noop} onLoadDetail={load} flight={{
+    request_id: request.request!.request_id, message_id: 'live-message', blocks: [
+      { type: 'text', block_index: 0, text: 'Streaming assistant text' },
+      { type: 'tool_call', block_index: 1, name: 'streaming_tool', arguments: '{"path":' },
+    ],
+  }} />);
+  const partial = row('RecordRow', `partial:${request.id}`);
+  expect(partial.textContent).toContain('Streaming assistant text');
+  fireEvent.click(partial);
+  expect((screen.getByRole('button', { name: /streaming_tool/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+  view.rerender(<Trajectory cache={cacheOf([{ ...request, state: 'completed' }])} loadEarlier={noop} onSelect={noop} onLoadDetail={load} />);
+  expect(row('RecordRow', `partial:${request.id}`)).toBeNull();
+});
+
+it('offers the raw tool result only while the live watch supplies it', async () => {
+  const tool = traceTool(1);
+  tool.tool!.occurrence = { locator: { type: 'by_ledger_position', position: 1 }, block_index: 0 };
+  const cache = cacheOf([tool]);
+  const readLive = vi.fn().mockResolvedValueOnce({ revision: '1', tool_result: 'live raw result' })
+    .mockImplementation(() => new Promise(() => {}));
+  const view = render(<Trajectory cache={cache} readLive={readLive} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
+  fireEvent.click(row('RecordRow', tool.id));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Raw' }));
+  expect(screen.getByText(/live raw result/)).toBeDefined();
+  view.rerender(<Trajectory cache={cache} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
+  expect(screen.queryByRole('tab', { name: 'Raw' })).toBeNull();
+});
+
 it('T1-06/10 Turn anchors regroup within the same Attempt without acquiring detail ownership', () => {
   const middle = traceRecord(10);
   const turn = trajectoryItems([middle]).find((item): item is TurnStructure => item.type === 'TurnHeader')!;

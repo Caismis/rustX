@@ -1099,7 +1099,7 @@ pub(crate) struct RuntimeInner {
     /// any bounded local observation consumers; set exactly once when a
     /// projection consumer installs itself through
     /// [`RuntimeInner::install_observation_bridge`].
-    pending: std::sync::OnceLock<Arc<ObservationFanout>>,
+    pub(crate) pending: std::sync::OnceLock<Arc<ObservationFanout>>,
     /// Settlement signal: fired once per attempt settlement handoff, so
     /// headless drivers await the authoritative state transfer
     /// deterministically instead of by polling.

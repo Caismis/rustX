@@ -133,6 +133,14 @@ impl AgentExecutionObserver for RuntimeObserver {
         if let Some(inner) = self.inner.upgrade()
             && let Some(fanout) = inner.pending.get()
         {
+            if matches!(
+                event,
+                RuntimeEvent::ModelRequestStarted { .. }
+                    | RuntimeEvent::ModelRequestCompleted { .. }
+                    | RuntimeEvent::ModelRequestFailed { .. }
+            ) {
+                fanout.trace_live.clear_request();
+            }
             fanout.observe_tool_execution(event, tool_occurrence);
             if let Some(receipt) = receipt {
                 Self::publish_native_batch(fanout, receipt, journal_sequence);
@@ -187,6 +195,14 @@ impl AgentExecutionObserver for RuntimeObserver {
             && let Some(fanout) = inner.pending.get()
         {
             fanout.source_failed();
+        }
+    }
+
+    fn observe_first_output(&self, request: &crate::runtime::identity::RequestId, millis: u64) {
+        if let Some(inner) = self.inner.upgrade()
+            && let Some(fanout) = inner.pending.get()
+        {
+            fanout.trace_live.first_output(request, millis);
         }
     }
 

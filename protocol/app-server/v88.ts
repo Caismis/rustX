@@ -363,6 +363,15 @@ export type Request1 =
       };
     }
   | {
+      method: 'session/traceLive';
+      params: {
+        target: AttachmentTarget;
+        request_id?: RequestId | null;
+        tool?: RuntimeClientToolOccurrence | null;
+        after?: string | null;
+      };
+    }
+  | {
       method: 'session/traceDetail';
       params: {
         target: AttachmentTarget;
@@ -1667,17 +1676,19 @@ export type ProjectionActivationId = string;
  */
 export type TraceCursor = string;
 /**
- * Identifies one attempt to execute an agent manifest.
+ * Identifies one actual provider-neutral model request.
+ *
+ * A request identity is distinct from an attempt, turn, retry ordinal,
+ * and Event Journal sequence. Primary requests derive the `request:`
+ * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
+ * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
+ * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
+ * request. Identity alone grants no execution permission.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AttemptId".
+ * via the `definition` "RequestId".
  */
-export type AttemptId = string;
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ScheduledWorkflowStartId".
- */
-export type ScheduledWorkflowStartId = string;
+export type RequestId = string;
 /**
  * A stable index identifying one content block within the ordered content
  * list of the canonical message being assembled.
@@ -1691,6 +1702,18 @@ export type ScheduledWorkflowStartId = string;
  * via the `definition` "ContentBlockIndex".
  */
 export type ContentBlockIndex = number;
+/**
+ * Identifies one attempt to execute an agent manifest.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AttemptId".
+ */
+export type AttemptId = string;
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ScheduledWorkflowStartId".
+ */
+export type ScheduledWorkflowStartId = string;
 /**
  * Provider/model-issued opaque correlation string, scoped to a request/publication.
  * Not a rustX global identity: canonical ownership uses `ToolCallOccurrenceRef`.
@@ -2085,20 +2108,6 @@ export type PublicationStreamId = string;
  * via the `definition` "TurnId".
  */
 export type TurnId = string;
-/**
- * Identifies one actual provider-neutral model request.
- *
- * A request identity is distinct from an attempt, turn, retry ordinal,
- * and Event Journal sequence. Primary requests derive the `request:`
- * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
- * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
- * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
- * request. Identity alone grants no execution permission.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RequestId".
- */
-export type RequestId = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ContentRepresentation".
@@ -3144,6 +3153,10 @@ export type MethodResult =
        */
       refreshed: number;
       type: 'trace';
+    }
+  | {
+      observation: TraceLiveInspection;
+      type: 'trace_live';
     }
   | {
       location?: TraceToolLocation | null;
@@ -10223,6 +10236,14 @@ export interface UploadMetadata {
   size: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientToolOccurrence".
+ */
+export interface RuntimeClientToolOccurrence {
+  locator: CanonicalContentLocator;
+  block_index: ContentBlockIndex;
+}
+/**
  * Runtime-owned identity, independent of model `ToolCall` text.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10260,14 +10281,6 @@ export interface TraceToolLocator {
   occurrence: RuntimeClientToolOccurrence;
   call_id?: ToolCallId | null;
   tool_id?: ToolId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientToolOccurrence".
- */
-export interface RuntimeClientToolOccurrence {
-  locator: CanonicalContentLocator;
-  block_index: ContentBlockIndex;
 }
 /**
  * Inclusive Journal/transcript bounds a read was captured at, plus its semantic mutation epoch.
@@ -13170,6 +13183,15 @@ export interface BoundedNames {
    * The exact number of names in this category.
    */
   total: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TraceLiveInspection".
+ */
+export interface TraceLiveInspection {
+  revision: string;
+  first_output_ms?: string | null;
+  tool_result?: unknown;
 }
 /**
  * A contiguous native history window ending at the selected execution.

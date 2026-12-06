@@ -118,6 +118,8 @@ pub trait AgentExecutionObserver: Sync {
     /// projection uses it to open its in-flight read model.
     fn observe_publication_discarded(&self, _start: &PublicationStreamStart) {}
 
+    fn observe_first_output(&self, _request: &crate::runtime::identity::RequestId, _millis: u64) {}
+
     fn observe_publication_opened(&self, attempt_id: &AttemptId, start: &PublicationStreamStart);
 
     /// Observes one publication frame **after** its durable commit.

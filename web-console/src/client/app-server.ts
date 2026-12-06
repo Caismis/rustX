@@ -757,6 +757,7 @@ export class AppServerClient {
   returnToLatestTrace(id: string) { return this.traces.returnToLatestTrace(id); }
   selectTrace(id: string, record?: string) { this.traces.selectTrace(id, record); }
   searchTrace(id: string, query: string, before: string | null, current: () => boolean) { return this.traces.search(id, query, before, current); }
+  readTraceLive(...args: Parameters<TraceReads['readLive']>) { return this.traces.readLive(...args); }
   loadTraceDetail(id: string, record: string) { return this.traces.loadTraceDetail(id, record); }
   projections(id: string, after?: string) { return this.traces.projections(id, after); }
   private readonly controls = new SessionControls({

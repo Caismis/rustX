@@ -185,6 +185,16 @@ pub(super) async fn dispatch_runtime(
             before,
             limit,
         } => native_result(authority.trace_page(before, limit, records)),
+        Method::TraceLive {
+            request_id,
+            tool,
+            after,
+            ..
+        } => Ok(MethodResult::TraceLive {
+            observation: authority
+                .trace_live(request_id.as_ref(), tool.as_ref(), after)
+                .await,
+        }),
         Method::TraceDetail {
             target: _,
             record_id,

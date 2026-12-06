@@ -402,6 +402,14 @@ pub enum Method {
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
     },
+    /// Wait for new transient inspection data on this runtime instance.
+    #[serde(rename = "session/traceLive")]
+    TraceLive {
+        target: AttachmentTarget,
+        request_id: Option<crate::runtime::identity::RequestId>,
+        tool: Option<crate::observation::tool::RuntimeClientToolOccurrence>,
+        after: Option<u64>,
+    },
     /// Heavy inspection detail for one exact Trace record identity.
     ///
     /// Separated from `session/trace` so a page of summaries stays cheap:
@@ -1351,6 +1359,7 @@ impl Method {
             | Self::Trace { .. }
             | Self::Projections { .. }
             | Self::TraceDetail { .. }
+            | Self::TraceLive { .. }
             | Self::TraceLocateTool { .. }
             | Self::TraceLocateWorkflow { .. }
             | Self::AgentTraceLocateWorkflow { .. }
@@ -1869,6 +1878,9 @@ pub enum MethodResult {
         /// Complete input prefix examined; resubmit any remaining interests.
         #[schemars(range(max = 128))]
         refreshed: usize,
+    },
+    TraceLive {
+        observation: crate::runtime_client::trace::live_inspection::TraceLiveInspection,
     },
     TraceToolLocation {
         location: Option<crate::runtime_client::trace::TraceToolLocation>,

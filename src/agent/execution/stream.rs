@@ -264,7 +264,17 @@ impl AgentExecution<'_> {
                 // Observed before generation-integrity and budget evaluation
                 // so that a generation discarded as degenerate still reports
                 // when the provider actually started producing output.
+                let first = timing.first_output_ms().is_none();
                 timing.observe(event, observed_at_ms);
+                if first
+                    && let (Some(millis), Some(observer), Some(request)) = (
+                        timing.first_output_ms(),
+                        self.observer,
+                        self.last_request_id.as_ref(),
+                    )
+                {
+                    observer.observe_first_output(request, millis);
+                }
             }
             // Generation integrity and generation budget are evaluated here,
             // *before* the item reaches assembly or publication: a delta that

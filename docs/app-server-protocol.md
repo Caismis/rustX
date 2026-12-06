@@ -7,6 +7,13 @@ result is a `session_trace_history` page with an exclusive cursor for older
 matches. Search reads the stored bodies independently of the trajectory pages
 already loaded by the client.
 
+`session/traceLive` follows transient inspection data for an attached runtime.
+Pass a `request_id` for first-output timing or a canonical `tool` occurrence for
+raw result content. Pass the response revision as `after` to wait up to two
+seconds for a change. A revision of zero means the attachment has no live
+runtime. Each runtime retains the latest 32 available successful results up to
+64 KiB each in memory.
+
 Version 86 removes `session/projectionDetail`. Historical compaction is read
 through `session/projections` alone: every page record carries its own bounded
 summary, so the compaction history list and summary expansion no longer need an

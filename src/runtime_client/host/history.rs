@@ -78,6 +78,22 @@ pub(super) fn read_conversation_window(
 }
 
 impl ClientInner {
+    pub(crate) async fn trace_live(
+        &self,
+        request: Option<&crate::runtime::identity::RequestId>,
+        tool: Option<&crate::observation::tool::RuntimeClientToolOccurrence>,
+        after: Option<u64>,
+    ) -> crate::runtime_client::trace::live_inspection::TraceLiveInspection {
+        let Some(fanout) = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.inner.pending.get())
+        else {
+            return crate::runtime_client::trace::live_inspection::TraceLiveInspection::default();
+        };
+        fanout.trace_live.read(request, tool, after).await
+    }
+
     /// Read Trace through its independent presentation owner. No cursor mutation.
     #[allow(clippy::needless_pass_by_value)] // Attachment dispatch owns request parameters.
     pub(crate) fn trace_page(
