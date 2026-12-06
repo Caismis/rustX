@@ -13,7 +13,6 @@ mod measurement;
 mod nodes;
 #[cfg(feature = "issue-387-profile")]
 mod profile;
-mod read;
 mod record;
 mod scalar;
 mod schema;
@@ -37,7 +36,6 @@ pub fn install_workspace(connection: &Connection) -> Result<(), ConversationStor
 pub use fragments::spool::exercise_workspace_spill;
 #[cfg(any(test, feature = "test-hooks"))]
 mod width_tests;
-pub use read::{coordinates, field, page, range};
 pub use schema::create_schema;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use width_tests::{assert_variants, boundary_length};
@@ -387,55 +385,6 @@ fn load_root(connection: &Connection, id: &str) -> Result<Root, ConversationStor
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn index_scalar<T: serde::Serialize + schemars::JsonSchema>(
-    connection: &Connection,
-    sequence: u64,
-    value: &T,
-) -> Result<(), ConversationStoreError> {
-    let source = crate::read_layout::SeekableObservationSource::new(value).map_err(storage)?;
-    let scalar = fragments::whole(connection, &source)?;
-    let native: String = connection.query_row_cached(
-        "SELECT content->'$.input_root' FROM document_revisions WHERE kind='request' AND position=?1",
-        [sequence], |row| row.get(0),
-    ).map_err(|error| storage(error.to_string()))?;
-    let native = crate::sqlite::decode(&native, "selected input root")?;
-    let root = Root {
-        kind: RootKind::Scalar,
-        sequence,
-        native,
-        source_hash: None,
-        length: scalar.length,
-        scalar,
-        prefix: None,
-        children: 0,
-        nodes: 0,
-        messages_start: 0,
-        messages_end: 0,
-    };
-    let bytes = record::encode(&root, 16384)?;
-    let checksum = root_checksum(&bytes);
-    connection
-        .execute(
-            "DELETE FROM request_source_roots WHERE source_id=?1",
-            [sequence.to_string()],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    connection
-        .execute_cached(
-            "INSERT INTO request_source_roots(source_id,metadata,checksum) VALUES(?1,?2,?3)",
-            params![sequence.to_string(), bytes, checksum.as_slice()],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    connection
-        .execute_cached(
-            "INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES('trace_request',?1,0,'j',1,?2)",
-            params![crate::sqlite::content::keys::write(connection,"trace_request",&sequence.to_string())?, root.length],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn assert_single_native_validation(connection: &Connection, sequence: u64) {
     let root = load_root(connection, &sequence.to_string()).unwrap();
     let native = root.native.unwrap();
@@ -463,6 +412,3 @@ pub fn inspect_index_page(bytes: &[u8]) -> serde_json::Value {
 pub fn encode_test_index_page(page: serde_json::Value) -> Vec<u8> {
     index::encode_test_page(page)
 }
-
-#[cfg(test)]
-mod append_cost_tests;

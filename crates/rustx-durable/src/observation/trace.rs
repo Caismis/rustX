@@ -15,7 +15,6 @@ pub use bounds::{
     TRACE_DETAIL_BYTES, TRACE_PAGE_BYTES, TRACE_RECORD_BYTES, TRACE_SUMMARY_CONTEXT,
     TRACE_SUMMARY_CONTEXT_BYTES, TraceJson, TracePreview, TraceText,
 };
-#[cfg(any(test, feature = "test-hooks"))]
 pub use frozen::request_detail as frozen_request_detail;
 pub use frozen::request_outcome as frozen_request_outcome;
 pub use types::{

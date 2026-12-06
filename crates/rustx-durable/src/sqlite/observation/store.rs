@@ -207,8 +207,9 @@ impl ObservationStore for SqliteConversationStore {
         source_sequence: u64,
         through: u64,
     ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::header_at(&connection, source_sequence, through)
+        self.read_transaction(|connection| {
+            observation_request::header_at(connection, source_sequence, through)
+        })
     }
     fn request_field_header_at(
         &self,
@@ -216,8 +217,9 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::field_header_at(&connection, source_sequence, through, path)
+        self.read_transaction(|connection| {
+            observation_request::field_header_at(connection, source_sequence, through, path)
+        })
     }
     fn request_field_page_at(
         &self,
@@ -227,8 +229,9 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::page_at(&connection, source_sequence, through, path, offset, limit)
+        self.read_transaction(|connection| {
+            observation_request::page_at(connection, source_sequence, through, path, offset, limit)
+        })
     }
     fn request_value_read_at(
         &self,
@@ -238,15 +241,16 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::read_at(
-            &connection,
-            source_sequence,
-            through,
-            path,
-            offset,
-            max_bytes,
-        )
+        self.read_transaction(|connection| {
+            observation_request::read_at(
+                connection,
+                source_sequence,
+                through,
+                path,
+                offset,
+                max_bytes,
+            )
+        })
     }
     fn request_outcome_header_at(
         &self,
@@ -313,8 +317,9 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::field_header(&connection, request, through, path)
+        self.read_transaction(|connection| {
+            observation_request::field_header(connection, request, through, path)
+        })
     }
     fn request_identity_at(
         &self,
@@ -333,8 +338,9 @@ impl ObservationStore for SqliteConversationStore {
         request: &RequestId,
         through: u64,
     ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::header(&connection, request, through)
+        self.read_transaction(|connection| {
+            observation_request::header(connection, request, through)
+        })
     }
     fn request_field_page(
         &self,
@@ -344,8 +350,9 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::page(&connection, request, through, path, offset, limit)
+        self.read_transaction(|connection| {
+            observation_request::page(connection, request, through, path, offset, limit)
+        })
     }
     fn request_value_read(
         &self,
@@ -355,8 +362,9 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::read(&connection, request, through, path, offset, max_bytes)
+        self.read_transaction(|connection| {
+            observation_request::read(connection, request, through, path, offset, max_bytes)
+        })
     }
     fn validate_content_source_cut(
         &self,

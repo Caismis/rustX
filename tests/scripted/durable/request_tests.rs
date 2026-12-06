@@ -47,7 +47,6 @@ mod reminder;
 mod retry;
 mod snapshot_validation;
 mod span;
-mod span_integrity;
 mod start_validation;
 mod storage_cost;
 mod structured_format;

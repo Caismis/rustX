@@ -61,19 +61,26 @@ pub(in crate::sqlite) fn definition_at(
     else {
         return Ok(None);
     };
-    let path = ["tools".to_owned(), definition.to_string()];
-    let (start_offset, end_offset, _) = super::super::observation_request::field_coordinates(
-        connection,
-        "request_source_roots",
-        &start.to_string(),
-        &path,
-    )?;
+    let tool = &catalog[definition];
+    let value = crate::observation::trace::TraceToolDefinition {
+        tool_id: tool.id.clone(),
+        name: tool.name.clone(),
+        description: crate::observation::trace::TraceText {
+            text: tool.description.clone(),
+            truncated: false,
+        },
+        input_schema: crate::observation::trace::TraceJson {
+            value: tool.input_schema.as_ref().clone(),
+            truncated: false,
+        },
+    };
+    let source = crate::read_layout::SeekableObservationSource::new(&value).map_err(storage)?;
     Ok(Some(TraceFieldSource::Value {
         field: TraceFieldKind::Definition,
         domain: format!("trace.records.{start}.detail.request.tools"),
         item_offset: definition as u64,
         path: Vec::new(),
-        encoded_bytes: end_offset - start_offset,
+        encoded_bytes: source.byte_length(),
     }))
 }
 

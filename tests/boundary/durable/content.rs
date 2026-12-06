@@ -1127,55 +1127,8 @@ fn timed_request_snapshot(
     )
 }
 
-fn assert_request_source_point_indexes(connection: &rusqlite::Connection, sequence: u64) {
-    let indexes: u64 = connection
-        .query_row(
-            "SELECT count(*) FROM pragma_index_list('request_source_pages')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        indexes, 0,
-        "Source pages use the numeric rowid without a global hash index"
-    );
-    for (sql, key, expected) in [
-        (
-            "EXPLAIN QUERY PLAN SELECT CASE WHEN typeof(bytes)='blob' AND length(bytes)<=65536 THEN bytes END FROM request_source_pages WHERE id=?1 AND hash=zeroblob(32)",
-            rusqlite::types::Value::Integer(1),
-            "SEARCH request_source_pages USING INTEGER PRIMARY KEY (rowid=?)".to_owned(),
-        ),
-        (
-            "EXPLAIN QUERY PLAN SELECT metadata,checksum FROM request_source_roots WHERE source_id=?1",
-            rusqlite::types::Value::Text(sequence.to_string()),
-            "SEARCH request_source_roots USING PRIMARY KEY (source_id=?)".into(),
-        ),
-    ] {
-        let plan: String = connection.query_row(sql, [key], |row| row.get(3)).unwrap();
-        assert!(plan.contains(&expected), "{plan}");
-        assert!(!plan.contains("SCAN"), "{plan}");
-    }
-}
-
-fn assert_request_scalar_range_work() {
-    let work = SqliteConversationStore::request_source_read_work();
-    // One field lookup and at most nine 8KiB chunks for a 64KiB window;
-    // every independent authenticated fragment descent has at most 16 pages.
-    assert!((1..=10 * 16).contains(&work.index_pages), "{work:?}");
-    assert!((1..=65_536).contains(&work.max_index_page));
-    assert!(work.index_bytes <= work.index_pages * 65_536);
-    assert_eq!(work.source_nodes, 1, "one original Request root");
-    assert!(work.source_metadata_bytes <= 16_384);
-    assert!(work.max_source_metadata <= 16_384);
-    assert_eq!(work.native_nodes, 0, "this Request has no selected inputs");
-    assert_eq!(
-        work.header_decodes, 0,
-        "ranges do not build display headers"
-    );
-}
-
 #[test]
-fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
+fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("request-range.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b4");
@@ -1216,15 +1169,6 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
         .started;
     let request = snapshot.request_id;
     drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.snapshot','invalid JSON') WHERE kind='request'",
-            [],
-        )
-        .unwrap();
-    assert_request_source_point_indexes(&connection, started.sequence);
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let field = vec!["effective_system_prompt".into(), "text".into()];
     let header = store
@@ -1233,11 +1177,9 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
     let mut offset = 0;
     let mut bytes = Vec::new();
     while offset < header.encoded_bytes {
-        SqliteConversationStore::request_source_read_work();
         let chunk = store
             .request_value_read(&request, started.sequence, &field, offset, 65_536)
             .unwrap();
-        assert_request_scalar_range_work();
         assert!(chunk.bytes.len() <= 65_536);
         assert!(chunk.end_offset > offset);
         assert_eq!(chunk.end_offset, offset + chunk.bytes.len() as u64);

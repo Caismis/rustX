@@ -872,10 +872,6 @@ impl SqliteConversationStore {
     pub fn content_read_work() -> (usize, usize) {
         content::last_read_work()
     }
-    #[cfg(any(test, feature = "test-hooks"))]
-    pub fn request_source_read_work() -> observation_request::composed::Work {
-        observation_request::composed::take_work()
-    }
     /// Fails the next `count` publication staging commits.
     #[cfg(target_os = "linux")]
     #[cfg(any(test, feature = "test-hooks"))]

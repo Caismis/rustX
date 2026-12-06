@@ -1,6 +1,6 @@
 use super::{
-    Augmentation, Connection, Content, ConversationStoreError, Leaf, Template, add, bounded,
-    fragments, hash, index, manifest, params, storage, weights, width_table::WidthTable,
+    Augmentation, Connection, Content, ConversationStoreError, Leaf, add, bounded, fragments, hash,
+    index, manifest, params, storage, weights, width_table::WidthTable,
 };
 use rusqlite::OptionalExtension as _;
 
@@ -380,6 +380,7 @@ pub fn capture(
         .transpose()
 }
 
+#[cfg(test)]
 pub fn length(
     connection: &Connection,
     native: manifest::NodeRef,
@@ -396,6 +397,7 @@ pub fn length(
 }
 /// The caller already read this node in the same transaction. Child traversals
 /// retain their independent native and stored-byte validation.
+#[cfg(test)]
 pub fn length_from_node(
     connection: &Connection,
     node: &Augmentation,
@@ -426,72 +428,6 @@ pub fn length_from_node(
         ),
         Content::Leaf { .. } => Err(storage("native selected width interval invalid")),
     }
-}
-pub struct Selected {
-    pub template: Template,
-    pub start: u64,
-    pub length: u64,
-}
-pub fn select(
-    connection: &Connection,
-    root: manifest::NodeRef,
-    digest: index::Hash,
-    sequence: u64,
-    wanted: u64,
-) -> Result<Selected, ConversationStoreError> {
-    if wanted >= root.count {
-        return Err(super::invalid());
-    }
-    let (mut native, mut digest, mut rank, mut start) = (root, digest, 0, 0);
-    for _ in 0..manifest::MAX_HEIGHT {
-        let node = load(connection, native, digest)?;
-        match node.content {
-            Content::Leaf { leaf } => {
-                let class = weights::class(sequence, wanted)?;
-                let template = fragments::load_template(
-                    connection,
-                    *leaf
-                        .templates
-                        .get(usize::from(
-                            *leaf
-                                .variants
-                                .get(class)
-                                .ok_or_else(|| storage("Source variant unavailable"))?,
-                        ))
-                        .ok_or_else(|| storage("Source template unavailable"))?,
-                )?;
-                let length = add(
-                    add(template.prefix.length, template.suffix.length)?,
-                    hole(sequence, wanted, template.provenance_bytes)?.len() as u64,
-                )?;
-                return Ok(Selected {
-                    template,
-                    start,
-                    length,
-                });
-            }
-            Content::Branch {
-                left,
-                left_hash,
-                right,
-                right_hash,
-            } => {
-                if wanted < rank + left.count {
-                    native = left;
-                    digest = left_hash;
-                } else {
-                    start = add(
-                        start,
-                        add(length(connection, left, left_hash, rank, sequence)?, 1)?,
-                    )?;
-                    rank += left.count;
-                    native = right;
-                    digest = right_hash;
-                }
-            }
-        }
-    }
-    Err(storage("Source selected traversal exceeds native height"))
 }
 
 pub fn incremental_geometry(

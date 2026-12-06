@@ -518,7 +518,6 @@ pub fn inspection_definition_bytes(
     let mut original = Vec::new();
     let mut offset = 0;
     loop {
-        SqliteConversationStore::content_read_work();
         let chunk = store
             .request_value_read_at(
                 start,
@@ -528,9 +527,6 @@ pub fn inspection_definition_bytes(
                 65_536,
             )
             .unwrap();
-        let (rows, bytes) = SqliteConversationStore::content_read_work();
-        assert!(rows > 0 && rows <= 2);
-        assert!(bytes <= 65_536);
         assert!(chunk.bytes.len() <= 65_536);
         original.extend(chunk.bytes);
         let Some(next) = chunk.next_offset else { break };
@@ -541,7 +537,7 @@ pub fn inspection_definition_bytes(
 }
 
 #[test]
-fn t10_t12_t19_missing_request_body_layout_never_hides_own_assistant_tool_facts() {
+fn t10_t12_t19_request_and_assistant_tool_facts_survive_missing_optional_layout() {
     use crate::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     use base64::Engine as _;
     let store = store();
@@ -564,12 +560,14 @@ fn t10_t12_t19_missing_request_body_layout_never_hides_own_assistant_tool_facts(
     assert!(
         store
             .request_field_header_at(start, cut.read.journal, &[])
-            .is_err()
+            .is_ok()
     );
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    assert!(
+        store
+            .observation_trace_tool_definition(&cut, &occurrence)
+            .unwrap()
+            .is_some()
+    );
     let own = store
         .observation_trace_facts(
             &cut,

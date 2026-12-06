@@ -14,17 +14,8 @@ use spool::FactSpool;
 mod part_capture;
 use part_capture::Capture;
 #[cfg(test)]
-#[path = "child_reference_tests.rs"]
-mod child_reference_tests;
-#[cfg(test)]
 #[path = "fragment_split_tests.rs"]
 mod fragment_split_tests;
-#[cfg(test)]
-#[path = "metadata_tests.rs"]
-mod metadata_tests;
-#[cfg(test)]
-#[path = "reader_tests.rs"]
-mod reader_tests;
 #[cfg(test)]
 #[path = "template_capture_tests.rs"]
 mod template_capture_tests;
@@ -49,15 +40,6 @@ pub fn geometry(
 }
 fn chunk_key(offset: u64) -> String {
     format!("{offset:020}")
-}
-fn child_key(parent: &[String], ordinal: u64) -> Result<String, ConversationStoreError> {
-    Ok(format!(
-        "C{}:{ordinal:020}",
-        super::super::encoded_path(parent)?
-    ))
-}
-fn field_key(path: &[String]) -> Result<String, ConversationStoreError> {
-    Ok(format!("F{}", super::super::field_path(path)?))
 }
 fn source_bytes(
     reader: &ObservationByteReader<'_>,
@@ -234,25 +216,6 @@ fn persist_encoded_fact(
         )?;
     }
     Ok(())
-}
-#[cfg(test)]
-pub fn scalar(
-    connection: &Connection,
-    source: &SeekableObservationSource,
-) -> Result<(Fragment, u64, u64), ConversationStoreError> {
-    let (start, end, _) = geometry(source, &["messages".into()])?;
-    let length = source
-        .read(&[], 0, 1)
-        .map_err(|error| storage(error.to_string()))?
-        .readable_end;
-    let reader = source
-        .byte_reader()
-        .map_err(|error| storage(error.to_string()))?;
-    Ok((
-        persist_part(connection, source, &reader, 0, length)?,
-        start,
-        end,
-    ))
 }
 fn header_parts(
     value: &serde_json::Value,
@@ -518,42 +481,6 @@ pub fn capture(
     captured.hole = Some((provenance_bytes, hole_length));
     Ok(captured)
 }
-pub fn fact(
-    connection: &Connection,
-    fragment: &Fragment,
-    path: &[String],
-) -> Result<Option<Fact>, ConversationStoreError> {
-    index::get(connection, &fragment.fields, &field_key(path)?)?
-        .map(|bytes| super::record::decode(&bytes))
-        .transpose()
-}
-pub fn child(
-    connection: &Connection,
-    fragment: &Fragment,
-    path: &[String],
-    ordinal: u64,
-) -> Result<Option<Vec<String>>, ConversationStoreError> {
-    index::get(connection, &fragment.fields, &child_key(path, ordinal)?)?
-        .map(|bytes| child_path(&bytes, path))
-        .transpose()
-}
-fn child_path(bytes: &[u8], parent: &[String]) -> Result<Vec<String>, ConversationStoreError> {
-    if bytes.len() > 4096 {
-        return Err(storage("fragment child path exceeds bound"));
-    }
-    let path: Vec<String> =
-        serde_json::from_slice(bytes).map_err(|_| storage("fragment child path malformed"))?;
-    if path.len() != parent.len().saturating_add(1)
-        || !path.starts_with(parent)
-        || super::super::field_path(&path)
-            .map_err(|_| storage("fragment child path exceeds bound"))?
-            .as_bytes()
-            != bytes
-    {
-        return Err(storage("fragment child path evidence differs"));
-    }
-    Ok(path)
-}
 pub fn bytes(
     connection: &Connection,
     fragment: &Fragment,
@@ -649,21 +576,6 @@ pub fn load_template_reusing(
         return Err(storage("composed message template exceeds bound"));
     }
     Ok(template)
-}
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn whole(
-    connection: &Connection,
-    source: &SeekableObservationSource,
-) -> Result<Fragment, ConversationStoreError> {
-    let length = source
-        .read(&[], 0, 1)
-        .map_err(|error| storage(error.to_string()))?
-        .readable_end;
-    let reader = source
-        .byte_reader()
-        .map_err(|error| storage(error.to_string()))?;
-    persist_part(connection, source, &reader, 0, length)
 }
 
 fn store_templates(

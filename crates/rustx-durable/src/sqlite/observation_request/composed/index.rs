@@ -299,6 +299,7 @@ impl<'a> Builder<'a> {
         Ok(None)
     }
 }
+#[cfg(test)]
 pub fn get(
     connection: &Connection,
     root: &Reference,

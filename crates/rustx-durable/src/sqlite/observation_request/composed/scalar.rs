@@ -257,32 +257,3 @@ pub fn capture(
         nodes,
     })
 }
-/// The prefix serializer owns exactly these six ordered fields. Nested aliases
-/// keep their original paths; this routing never interprets user-controlled keys.
-pub fn prefix_path(path: &[String]) -> bool {
-    path.first().is_some_and(|name| {
-        matches!(
-            name.as_str(),
-            "contributions"
-                | "request_id"
-                | "attempt_id"
-                | "step_id"
-                | "retry_number"
-                | "assistant_message_id"
-        )
-    })
-}
-
-#[cfg(test)]
-pub(super) fn corrupted_record(bytes: &[u8], field: &str) -> Vec<u8> {
-    let mut metadata: Stable = super::record::decode(bytes).unwrap();
-    match field {
-        "identity" => metadata.identity = [0; 32],
-        "children" => metadata.children = 25,
-        "start" => metadata.start = 1,
-        "messages_end" => metadata.messages_end = 1,
-        "messages_start" => metadata.messages_start = 0,
-        _ => unreachable!(),
-    }
-    super::record::encode(&metadata, 16384).unwrap()
-}

@@ -22,7 +22,6 @@ pub struct RequestInspection<'a, M> {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Capture {
-    #[cfg(any(test, feature = "test-hooks"))]
     Complete,
     Prefix,
     Stable,
@@ -241,7 +240,6 @@ impl serde::Serialize for Contributions<'_> {
         sequence.end()
     }
 }
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn request_detail<M>(snapshot: &RequestSnapshot, messages: M) -> RequestInspection<'_, M> {
     RequestInspection {
         snapshot,

@@ -883,6 +883,60 @@ impl SeekableObservationSource {
         }
         Ok(index)
     }
+    pub(crate) fn inspection_field(
+        &self,
+        path: &[String],
+    ) -> Result<(u64, u64, Value, Option<u64>), ObservationReadError> {
+        let key = path.last().is_some_and(|part| part == "$key");
+        let selected = if key { &path[..path.len() - 1] } else { path };
+        let id = self.node(selected)?;
+        let reader = self.field_reader()?;
+        let node = reader.connection.node(id)?;
+        if key {
+            let (start, end) = node.key_span.ok_or(ObservationReadError::InvalidRequest(
+                "selected source has no object key",
+            ))?;
+            return Ok((end - start, 0, Value::String(String::new()), None));
+        }
+        let preview = Self::preview_node(&reader.connection, &reader.bytes, id, &node, &mut 32)?;
+        let key_bytes = node
+            .key_span
+            .filter(|_| selected.last().is_some_and(|part| part.starts_with('@')))
+            .map(|(start, end)| end - start);
+        Ok((node.end - node.start, node.children, preview, key_bytes))
+    }
+
+    pub(crate) fn inspection_children(
+        &self,
+        path: &[String],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(u64, Vec<String>), ObservationReadError> {
+        let id = self.node(path)?;
+        let index = self.layout.index_reader()?;
+        let parent = index.node(id)?;
+        if offset > parent.children {
+            return Err(ObservationReadError::InvalidRequest(
+                "field offset exceeds frontier",
+            ));
+        }
+        let children = index.children(id, offset, limit)?;
+        let paths = children
+            .into_iter()
+            .map(|(child, ordinal)| {
+                if !parent.object {
+                    return Ok(ordinal.to_string());
+                }
+                let node = index.node(child)?;
+                Ok(node
+                    .key
+                    .filter(|key| node.key_complete && !key.starts_with('@') && key != "$key")
+                    .unwrap_or_else(|| format!("@{ordinal}")))
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        Ok((parent.children, paths))
+    }
+
     /// Return a complete value only when both its bytes and member count fit.
     pub fn value(&self, path: &[String]) -> Result<Option<Value>, ObservationReadError> {
         let node = self.layout.node(self.node(path)?)?;

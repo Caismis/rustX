@@ -1,6 +1,4 @@
-//! Original RequestStart-owned allowlisted structural inspection layout.
-//! Request inspection composes authenticated fragments over the native selected
-//! tree. Other finite state domains retain their original segmented layouts.
+//! Structural inspection of frozen requests and segmented state sources.
 use super::{Connection, ConversationStoreError, OptionalExtension, params, sqlite_error, storage};
 use crate::observation::{
     HEADER_PAGE_MAX, ObservationValueChunk, RequestObservationField, RequestObservationHeader,
@@ -10,8 +8,10 @@ use crate::sqlite::statements::FixedStatements;
 use rustx_types::runtime::identity::RequestId;
 use std::io::Write;
 pub mod composed;
+mod frozen_read;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use composed::exercise_workspace_spill;
+use frozen_read::RequestRead;
 mod input;
 pub mod provenance;
 pub mod state_preview;
@@ -198,14 +198,6 @@ fn input_view(
     Ok((view, header))
 }
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn index_test_request_fields<T: serde::Serialize + schemars::JsonSchema>(
-    connection: &Connection,
-    sequence: u64,
-    value: &T,
-) -> Result<(), ConversationStoreError> {
-    composed::index_scalar(connection, sequence, value)
-}
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn legacy_request_source_bytes(
     connection: &Connection,
     sequence: u64,
@@ -294,9 +286,7 @@ pub fn legacy_field_headers_oracle(
         .map_err(storage)?;
     Ok(fields)
 }
-#[cfg(any(test, feature = "test-hooks"))]
 type CaptureHeader<'a> = dyn Fn(u64, &[u8]) -> Result<(), ConversationStoreError> + 'a;
-#[cfg(any(test, feature = "test-hooks"))]
 struct FrozenMessages<'a> {
     connection: &'a Connection,
     scope: &'a rustx_types::runtime::identity::ConversationId,
@@ -305,7 +295,6 @@ struct FrozenMessages<'a> {
     sequence: u64,
     capture_header: &'a CaptureHeader<'a>,
 }
-#[cfg(any(test, feature = "test-hooks"))]
 impl serde::Serialize for FrozenMessages<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{Error as _, SerializeSeq as _};
@@ -374,10 +363,6 @@ pub fn field_coordinates(
     id: &str,
     path: &[String],
 ) -> Result<(u64, u64, u64), ConversationStoreError> {
-    if table == "request_source_roots" {
-        field_path(path)?;
-        return composed::coordinates(connection, id, path);
-    }
     let coordinates: (u64, u64, u64) = connection
         .query_row(
             &format!("SELECT start,end,children FROM {table} WHERE source_id=?1 AND path_json=?2"),
@@ -470,9 +455,6 @@ fn field_with_key(
     path: &[String],
 ) -> Result<FieldWithKey, ConversationStoreError> {
     field_path(path)?;
-    if table == "request_source_roots" {
-        return composed::field(connection, id, path);
-    }
     let (field,key)=connection.prepare_cached(&format!("SELECT {},CASE WHEN typeof(key_header)='blob' AND length(key_header)<=4096 THEN key_header END FROM {table} WHERE source_id=?1 AND path_json=?2",header_columns(table)?)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         .query_row(params![id,field_path(path)?],|row|Ok((StoredField::row(row,0)?,row.get::<_,Option<Vec<u8>>>(6)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         .ok_or_else(||ConversationStoreError::InvalidReference("request field is unavailable".into()))?;
@@ -514,35 +496,7 @@ pub fn header_at(
     sequence: u64,
     through: u64,
 ) -> Result<RequestObservationHeader, ConversationStoreError> {
-    validate_start(connection, sequence, through)?;
-    let key = sequence.to_string();
-    let (start, end, children_total, bytes) =
-        field_from(connection, "request_source_roots", &key, &[])?;
-    let summary = super::observation_trace::summary(connection, sequence, through)?;
-    let count = field_coordinates(
-        connection,
-        "request_source_roots",
-        &key,
-        &["messages".into()],
-    )?
-    .2;
-    Ok(RequestObservationHeader {
-        request_id: summary.and_then(|summary| summary.request_id),
-        started_sequence: sequence,
-        value: serde_json::from_slice(&bytes)
-            .map_err(|_| storage("native request field header corrupt"))?,
-        content: Vec::new(),
-        collections: vec![crate::observation::cut::CollectionFrontier {
-            revision: sequence,
-            domain: "messages".into(),
-            total: count,
-            loaded: 0,
-            next_offset: (count > 0).then_some(0),
-        }],
-        encoded_bytes: end - start,
-        children_total,
-        deferred: end - start > bytes.len() as u64,
-    })
+    RequestRead::load(connection, sequence, through)?.header()
 }
 pub fn header(
     connection: &Connection,
@@ -559,15 +513,7 @@ pub fn page_at(
     offset: u64,
     limit: usize,
 ) -> Result<RequestObservationPage, ConversationStoreError> {
-    validate_start(connection, sequence, through)?;
-    page_from(
-        connection,
-        "request_source_roots",
-        &sequence.to_string(),
-        path,
-        offset,
-        limit,
-    )
+    RequestRead::load(connection, sequence, through)?.page(path, offset, limit)
 }
 pub fn page(
     connection: &Connection,
@@ -610,10 +556,6 @@ pub fn page_from(
     if limit == 0 || limit > HEADER_PAGE_MAX {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    if table == "request_source_roots" {
-        field_path(path)?;
-        return composed::page(connection, id, path, offset, limit);
-    }
     let (_, _, total) = field_coordinates(connection, table, id, path)?;
     if offset > total {
         return Err(ConversationStoreError::InvalidContentRange);
@@ -630,12 +572,9 @@ pub fn page_from(
                 serde_json::from_str(&path).map_err(|error| storage(error.to_string()))?;
             let (start, end, children_total, bytes) =
                 field.materialize(connection, id, &path, &source)?;
-            let content = metadata_list(table, &path, &bytes, "content")?;
-            let collections = metadata_list(table, &path, &bytes, "collections")?;
             let value: serde_json::Value =
                 serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-            let deferred = end - start > bytes.len() as u64
-                || message_descriptor_deferred(table, &path, &value);
+            let deferred = end - start > bytes.len() as u64;
             Ok(RequestObservationField {
                 path,
                 value,
@@ -644,8 +583,8 @@ pub fn page_from(
                         serde_json::from_slice(&key).map_err(|error| storage(error.to_string()))
                     })
                     .transpose()?,
-                content,
-                collections,
+                content: Vec::new(),
+                collections: Vec::new(),
                 encoded_bytes: end - start,
                 children_total,
                 deferred,
@@ -679,16 +618,7 @@ pub fn read_at(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    validate_start(connection, sequence, through)?;
-    read_from(
-        connection,
-        "trace_request",
-        "request_source_roots",
-        &sequence.to_string(),
-        path,
-        offset,
-        max_bytes,
-    )
+    RequestRead::load(connection, sequence, through)?.read(path, offset, max_bytes)
 }
 pub fn read(
     connection: &Connection,
@@ -716,10 +646,6 @@ pub fn read_from(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    if table == "request_source_roots" {
-        field_path(path)?;
-        return composed::range(connection, id, path, offset, max_bytes);
-    }
     let (start, end, _) = field_coordinates(connection, table, id, path)?;
     let readable_end = end - start;
     if max_bytes == 0 || max_bytes > 65_536 || offset > readable_end {
@@ -759,29 +685,7 @@ pub fn field_header_at(
     through: u64,
     path: &[String],
 ) -> Result<RequestObservationField, ConversationStoreError> {
-    validate_start(connection, sequence, through)?;
-    let key = sequence.to_string();
-    let (start, end, children_total, bytes, name) =
-        field_with_key(connection, "request_source_roots", &key, path)?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| storage("native request field corrupt"))?;
-    let deferred = end - start > bytes.len() as u64
-        || message_descriptor_deferred("request_source_roots", path, &value);
-    Ok(RequestObservationField {
-        path: path.to_vec(),
-        key: name
-            .map(|name| {
-                serde_json::from_slice(&name)
-                    .map_err(|_| storage("native request field name corrupt"))
-            })
-            .transpose()?,
-        value,
-        content: metadata_list("request_source_roots", path, &bytes, "content")?,
-        collections: metadata_list("request_source_roots", path, &bytes, "collections")?,
-        encoded_bytes: end - start,
-        children_total,
-        deferred,
-    })
+    RequestRead::load(connection, sequence, through)?.field(path)
 }
 pub fn field_header(
     connection: &Connection,
@@ -992,43 +896,6 @@ pub fn outcome_read(
         offset,
         max_bytes,
     )
-}
-// Only a native request-message producer owns this descriptor flag. An
-// identically named property inside arbitrary original JSON stays opaque.
-fn message_descriptor_deferred(table: &str, path: &[String], value: &serde_json::Value) -> bool {
-    table == "request_source_roots"
-        && path.len() == 2
-        && path[0] == "messages"
-        && path[1].parse::<u64>().is_ok()
-        && value.get("deferred").and_then(serde_json::Value::as_bool) == Some(true)
-}
-
-fn metadata_list<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
-    table: &str,
-    path: &[String],
-    bytes: &[u8],
-    name: &str,
-) -> Result<Vec<T>, ConversationStoreError> {
-    // Only message_value appends these typed fields. Original Journal, state
-    // and arbitrary request JSON retain their own property-name semantics.
-    if table != "request_source_roots"
-        || path.len() != 2
-        || path[0] != "messages"
-        || path[1].parse::<u64>().is_err()
-    {
-        return Ok(Vec::new());
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|error| storage(error.to_string()))?;
-    value
-        .get(name)
-        .cloned()
-        .map(|value| {
-            crate::observation::bounded::decode_domain_value(value)
-                .map_err(|error| storage(error.to_string()))
-        })
-        .transpose()
-        .map(Option::unwrap_or_default)
 }
 fn bounded_message_descriptor(
     message: &crate::observation::trace::TraceRequestMessage,

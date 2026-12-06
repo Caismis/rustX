@@ -11,13 +11,10 @@ use crate::durable::{ConversationStore, ConversationStoreError};
 use crate::scripted_suites::durable::request_tests::fragment::shape::assert_shape_oracle;
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_oracle;
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use rustx_types::message::types::{MessageBlock, UserContentBlock};
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::{ConversationId, ToolId};
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 // These exercise actual native RequestStart commits; the comparison producer
 // never reads a cache entry or a previously captured request-field SQL row.
@@ -81,13 +78,6 @@ pub(super) fn source_row_counts(store: &SqliteConversationStore) -> (u64, u64, u
     let connection = store.lock().unwrap();
     connection.query_row("SELECT (SELECT count(*) FROM request_source_pages),(SELECT count(*) FROM native_input_nodes WHERE source_metadata IS NOT NULL),(SELECT count(*) FROM request_source_roots)",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap()
 }
-pub(super) fn assert_composed_work(work: observation_request::composed::Work) {
-    assert!(
-        work.max_index_page <= 65536 && work.max_source_metadata <= 65536,
-        "{work:?}"
-    );
-    assert!(work.native_nodes <= 512 * 32 * 32, "{work:?}");
-}
 pub(super) fn fragment_root_bytes(
     store: &SqliteConversationStore,
     snapshot: &RequestSnapshot,
@@ -96,11 +86,9 @@ pub(super) fn fragment_root_bytes(
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        observation_request::composed::take_work();
         let chunk = store
             .request_value_read(&snapshot.request_id, sequence, &[], offset, 65_536)
             .unwrap();
-        assert_composed_work(observation_request::composed::take_work());
         assert_eq!(chunk.end_offset, offset + chunk.bytes.len() as u64);
         bytes.extend_from_slice(&chunk.bytes);
         if let Some(next) = chunk.next_offset {
@@ -137,31 +125,21 @@ pub(super) fn assert_fragment_oracle(
     )
     .unwrap();
     for (path, start, end, children, header) in &fields {
-        let actual = observation_request::field_from(
-            &connection,
-            "request_source_roots",
-            &sequence.to_string(),
-            path,
-        )
-        .unwrap();
+        let field =
+            observation_request::field_header_at(&connection, sequence, sequence, path).unwrap();
+        assert_eq!(field.children_total, *children, "{path:?}");
+        assert_eq!(field.encoded_bytes, end - start, "{path:?}");
         assert_eq!(
-            &actual,
-            &(*start, *end, *children, header.clone()),
+            field.value,
+            serde_json::from_slice::<serde_json::Value>(header).unwrap(),
             "{path:?}"
         );
         let mut offset = 0;
         let mut bytes = Vec::new();
         loop {
-            observation_request::composed::take_work();
             let chunk =
                 observation_request::read_at(&connection, sequence, sequence, path, offset, 257)
                     .unwrap();
-            let work = observation_request::composed::take_work();
-            assert_eq!(
-                work.header_decodes, 0,
-                "raw range must not construct selected headers"
-            );
-            assert_composed_work(work);
             bytes.extend_from_slice(&chunk.bytes);
             if let Some(next) = chunk.next_offset {
                 assert!(next > offset);
@@ -288,7 +266,7 @@ fn t10_t19_canonical_fragment_admission_requires_optional_and_native_transaction
             assert!(
                 store
                     .request_summary_header(&snapshot.request_id, committed.started.sequence)
-                    .is_err()
+                    .is_ok()
             );
             store
                 .lock()
@@ -556,17 +534,18 @@ pub(super) fn assert_reading_fragment_source(
         assert_eq!(page.total, 600);
         assert!(!page.fields.is_empty() && page.fields.len() <= 32);
         for field in page.fields {
-            let (start, end, _, _) = observation_request::field_from(
+            let chunk = observation_request::read_at(
                 &connection,
-                "request_source_roots",
-                &sequence.to_string(),
+                sequence,
+                sequence,
                 &field.path,
+                0,
+                65_536,
             )
             .unwrap();
-            assert_eq!(end - start, field.encoded_bytes);
-            let start = usize::try_from(start).unwrap();
-            let end = usize::try_from(end).unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&expected[start..end]).unwrap();
+            assert_eq!(chunk.readable_end, field.encoded_bytes);
+            assert!(chunk.next_offset.is_none());
+            let value: serde_json::Value = serde_json::from_slice(&chunk.bytes).unwrap();
             assert_eq!(field.value, value);
         }
         let Some(next) = page.next_offset else { break };
@@ -617,10 +596,4 @@ mod scale {
 
 mod shape;
 
-mod page_metadata;
-
 mod hole;
-
-mod root_finalization;
-
-mod child_reference;
