@@ -621,13 +621,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 receipt_digest TEXT NOT NULL,
                 receipt_json TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS publication_frames (
-                stream_id TEXT NOT NULL,
-                sequence INTEGER NOT NULL,
-                frame_json TEXT NOT NULL,
-                observation_indexed INTEGER NOT NULL CHECK(observation_indexed IN (0,1)),
-                PRIMARY KEY(stream_id, sequence)
-            );
             CREATE TABLE IF NOT EXISTS publication_proposals (
                 stream_id TEXT NOT NULL,
                 call_id TEXT NOT NULL,
@@ -677,10 +670,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE INDEX IF NOT EXISTS message_ledger_opening_idx ON message_ledger(position) WHERE ordinary_user=1;
             CREATE INDEX IF NOT EXISTS message_ledger_human_activity_idx ON message_ledger(position) WHERE human_activity_at IS NOT NULL;
 
-            CREATE INDEX IF NOT EXISTS publication_frames_unindexed_idx ON publication_frames(stream_id,sequence) WHERE observation_indexed=0;
-            CREATE INDEX IF NOT EXISTS publication_streams_owner_idx ON publication_streams(attempt_id,turn_id,stream_id);
-            CREATE INDEX IF NOT EXISTS publication_streams_open_idx ON publication_streams(stream_id) WHERE settlement IS NULL;
-            CREATE INDEX IF NOT EXISTS publication_streams_message_settlement_idx ON publication_streams(message_id,settlement);"),
+            "),
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema: {error}")))?;
     content::create_binary_schema(connection)?;
@@ -689,6 +679,13 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("create generic records: {error}"))
         })?;
+    connection
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS live_document_owner_idx ON document_revisions(scope, json_extract(content,'$.start.attempt_id'), json_extract(content,'$.start.turn_id'), key) WHERE kind='live' AND revision=1;
+             CREATE INDEX IF NOT EXISTS live_document_message_idx ON document_revisions(scope, json_extract(content,'$.start.message_id'), json_extract(content,'$.settlement'), key) WHERE kind='live' AND revision=1;
+             CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND revision=1 AND json_extract(content, '$.settlement') IS NULL;",
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     observation_request::state_preview::create_schema(connection)?;
     auxiliary::create_schema(connection)?;
     connection

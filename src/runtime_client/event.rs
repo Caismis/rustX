@@ -286,6 +286,8 @@ pub enum RuntimeClientEvent {
 
     /// Assembly of a canonical Assistant message began.
     AssistantMessageStarted {
+        /// The request generation that opened this message.
+        request_id: crate::runtime::identity::RequestId,
         /// The attempt streaming the message.
         attempt_id: AttemptId,
         /// The provisional message identity.

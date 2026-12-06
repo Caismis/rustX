@@ -431,8 +431,8 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "INTEGER PRIMARY KEY",
         ),
         (
-            "SELECT sequence FROM publication_frames WHERE stream_id='stream' AND sequence>7 ORDER BY sequence LIMIT 32",
-            "stream_id=? AND sequence>?",
+            "SELECT revision FROM document_revisions WHERE scope='c' AND kind='live' AND key='stream' AND revision>7 ORDER BY revision LIMIT 32",
+            "scope=? AND kind=? AND key=? AND revision>?",
         ),
         (
             "SELECT header_json FROM transcript_entries WHERE position=7",

@@ -109,7 +109,7 @@ it.each([false,true])('frozen child continuation keeps C0 when the independent l
  server.handlers.set('conversation/checkpointPage',request=>{
   if(request.method!=='conversation/checkpointPage')throw Error('page');
   expect(request.params).toMatchObject({agent_id:'worker',cut:{conversation_id:history.read.conversation_id,activation_id:'worker-activation',revision:'0',through:history.read.journal,source_cut:history,domain_revisions:{},collection_cuts:{}},offset:32});
-  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,live_publication:null,...request.params.cut},cursor:'0',domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Original C0 historical suffix'},content:[],deferred:false}]}};
+  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,...request.params.cut},cursor:'0',domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Original C0 historical suffix'},content:[],deferred:false}]}};
  });
  const ui=render(<JournalSourceProvider historical source={{client:server.client,target:server.target('A'),agentId:'worker',cut:()=>live,owned:()=>true}} messages={[message]} transcript={page} history={page}><AgentTranscript snapshot={{...base,messages:[message],transcript:page}} history={{epoch:1,page}}/></JournalSourceProvider>);
  await ui.findByText('Original C0 historical suffix');
@@ -129,7 +129,7 @@ it.each([1,33])('a frozen child window with %i old blocks keeps live-tail contin
  server.handlers.set('conversation/checkpointPage',request=>{
   if(request.method!=='conversation/checkpointPage')throw Error('page');const past=request.params.domain.includes(old.id);
   const cut=past?{conversation_id:native.read.conversation_id,activation_id:'worker-activation',revision:'0',through:native.read.journal,source_cut:native,domain_revisions:{},collection_cuts:{}}:liveCut;
-  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,live_publication:null,...cut},cursor:cut.revision,domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:past?'Original historical ending':'Independent live ending'},content:[],deferred:false}]}};
+  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,...cut},cursor:cut.revision,domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:past?'Original historical ending':'Independent live ending'},content:[],deferred:false}]}};
  });
  const ui=render(<JournalSourceProvider historical source={{client:server.client,target:server.target('A'),agentId:'worker',cut:()=>liveCut,owned:()=>true}} messages={[recent]} transcript={{entries:[{cursor:'1001',item:{type:'message',message:recent}}]}} history={page}><AgentTranscript snapshot={{...base,messages:[recent],message_descriptors:[descriptor],transcript:{entries:[{cursor:'1001',item:{type:'message',message:recent}}]}}} history={{epoch:1,page,window:{cut:native.read,page,newer_cursor:'17'}}}/></JournalSourceProvider>);
  await ui.findByText('Independent live ending');

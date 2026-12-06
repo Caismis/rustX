@@ -560,7 +560,6 @@ fn durable_host(
 fn historical_cut(cut: &crate::observation::cut::CheckpointReadCut) -> bool {
     cut.revision == 0
         && cut.canonical_foreground.is_none()
-        && cut.live_publication.is_none()
         && cut.domain_revisions.is_empty()
         && cut.collection_cuts.is_empty()
 }

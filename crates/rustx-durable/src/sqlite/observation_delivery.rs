@@ -36,7 +36,6 @@ pub fn index(
                 ),
                 1,
                 file,
-                false,
             )?;
         }
     }

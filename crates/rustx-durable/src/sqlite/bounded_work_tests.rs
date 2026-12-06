@@ -538,8 +538,8 @@ fn bounded_work_publication_queries_prune_reused_wire_ids_by_owner() {
             });
         store.initialize(&[assistant]).unwrap();
         let mut connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) SELECT 'stream-'||x,'old-'||x,'1','request-'||x,'old-message-'||x,1,'canonical' FROM n", [size]).unwrap();
-        connection.execute_batch("INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) VALUES('chosen','chosen','1','chosen-request','chosen-message',1,'canonical'); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) SELECT stream_id,'reused',0,'tool','tool','completed',0,'canonical' FROM publication_streams;").unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO document_revisions(scope,kind,key,revision,form,content) SELECT (SELECT conversation_id FROM rustx_store WHERE id=1),'live','stream-'||x,1,'base',json_object('start',json_object('stream_id','stream-'||x,'attempt_id','old-'||x,'turn_id','1','request_id','request-'||x,'message_id','old-message-'||x),'settlement','canonical') FROM n", [size]).unwrap();
+        connection.execute_batch("INSERT INTO document_revisions(scope,kind,key,revision,form,content) VALUES((SELECT conversation_id FROM rustx_store WHERE id=1),'live','chosen',1,'base',json_object('start',json_object('stream_id','chosen','attempt_id','chosen','turn_id','1','request_id','chosen-request','message_id','chosen-message'),'settlement','canonical')); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) SELECT key,'reused',0,'tool','tool','completed',0,'canonical' FROM document_revisions WHERE kind='live';").unwrap();
         let attempt = AttemptId::new("chosen");
         let turn = TurnId::new("1");
         let call = ToolCallId::new("reused");
@@ -626,7 +626,7 @@ fn bounded_work_publication_queries_prune_reused_wire_ids_by_owner() {
             .contains("unaccepted")
         );
         transaction.rollback().unwrap();
-        connection.execute_batch("INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) VALUES('duplicate','chosen','1','duplicate-request','chosen-message',1,'canonical'); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('duplicate','reused',0,'tool','tool','completed',0,'canonical');").unwrap();
+        connection.execute_batch("INSERT INTO document_revisions(scope,kind,key,revision,form,content) VALUES((SELECT conversation_id FROM rustx_store WHERE id=1),'live','duplicate',1,'base',json_object('start',json_object('stream_id','duplicate','attempt_id','chosen','turn_id','1','request_id','duplicate-request','message_id','chosen-message'),'settlement','canonical')); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('duplicate','reused',0,'tool','tool','completed',0,'canonical');").unwrap();
         let transaction = connection.transaction().unwrap();
         assert!(
             canonical_generation_owner(&transaction, &call, &attempt, &turn)
@@ -935,10 +935,10 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
     let store = store();
     store.initialize(&[user_message("seed", "seed")]).unwrap();
     let mut connection = store.lock().unwrap();
-    connection.execute_batch("INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) VALUES('chosen','chosen','1','request','message',1,'canonical'); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('chosen','call',0,'tool','tool','completed',0,'canonical');").unwrap();
+    connection.execute_batch("INSERT INTO document_revisions(scope,kind,key,revision,form,content) VALUES((SELECT conversation_id FROM rustx_store WHERE id=1),'live','chosen',1,'base',json_object('start',json_object('stream_id','chosen','attempt_id','chosen','turn_id','1','request_id','request','message_id','message'),'settlement','canonical')); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('chosen','call',0,'tool','tool','completed',0,'canonical');").unwrap();
     for target in [
         "SELECT EXISTS(SELECT 1 FROM publication_proposals",
-        "SELECT p.stream_id,s.attempt_id",
+        "SELECT p.stream_id,json_extract(s.content,'$.start.attempt_id')",
         canonical::HUMAN_ACTIVITY_SQL,
     ] {
         let transaction = connection.transaction().unwrap();

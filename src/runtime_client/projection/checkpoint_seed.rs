@@ -128,6 +128,7 @@ impl CheckpointSeed {
                     Some(&prepared),
                 );
                 attempt_view::InFlightView {
+                    request_id: &flight.request_id,
                     message_id: &flight.message_id,
                     blocks,
                     fit,

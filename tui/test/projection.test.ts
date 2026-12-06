@@ -1415,7 +1415,7 @@ it('T14 T19 canonical Tool result commitment is separate from execution-terminal
   const occurrence={locator:{type:'by_message_id' as const,message_id:'m1'},block_index:0};
   const started=fold(initial(),[
     {type:'attempt_started',attempt_id:'a1',execution_settings:null,model:attemptModel('alpha/model-a')},
-    {type:'assistant_message_started',attempt_id:'a1',message_id:'m1'},
+    {type:'assistant_message_started',attempt_id:'a1',message_id:'m1',request_id:'r1'},
     {type:'tool_call_started',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool'}},
     {type:'tool_call_assembled',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool',arguments:{arguments:{}}},arguments_json:'{"arguments":{}}'},
     {type:'tool_execution_started',attempt_id:'a1',tool_call_id:'call',tool_id:'tool',occurrence},

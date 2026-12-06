@@ -184,7 +184,6 @@ impl<'a> TraceProjection<'a> {
             through: native.read.journal,
             source_cut: Some(native),
             canonical_foreground: None,
-            live_publication: None,
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         })

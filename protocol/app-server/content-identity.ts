@@ -54,11 +54,10 @@ export function observationReadCutKey(cut: ObservationReadCut): string {
 
 /** Closed read evidence normalizes optional native selectors and map ordering. */
 export function checkpointReadCutKey(cut: CheckpointReadCut): string {
-  const foreground = cut.canonical_foreground, publication = cut.live_publication;
+  const foreground = cut.canonical_foreground;
   return JSON.stringify([cut.conversation_id, cut.activation_id ?? null, cut.revision, cut.through,
     cut.source_cut ? observationReadCutKey(cut.source_cut) : null,
     foreground ? [canonicalLocatorKey(foreground.locator), foreground.total] : null,
-    publication ? [sourceIdentity(publication.source), publication.revision, publication.block_total, publication.tool_total] : null,
     Object.keys(cut.domain_revisions).sort().map(key => [key, cut.domain_revisions[key]]),
     Object.keys(cut.collection_cuts).sort().map(key => {
       const collection = cut.collection_cuts[key]!;

@@ -261,20 +261,11 @@ fn prepare(
             publication.message,
             publication.final_frames,
         )?;
-        transaction
-            .execute_cached(
-                "UPDATE publication_streams SET settlement=?1 WHERE stream_id=?2",
-                params![
-                    PublicationSettlement::Canonical.as_str(),
-                    publication.stream.as_str()
-                ],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("settle canonical publication: {error}"),
-                )
-            })?;
+        super::publication::document::settle(
+            transaction,
+            publication.stream,
+            PublicationSettlement::Canonical,
+        )?;
     }
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, event)?;
     let aggregate_required = observation_statistics::is_trace_anchor(&event.event)

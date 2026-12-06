@@ -1476,7 +1476,6 @@ pub fn occupancy_origin_cut(
     let source = store.observation_read_cut().unwrap();
     crate::observation::cut::CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         conversation_id: store.conversation_id().clone(),
         activation_id: None,
         revision: source.read.journal,

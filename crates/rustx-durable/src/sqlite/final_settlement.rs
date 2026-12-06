@@ -14,7 +14,7 @@ use crate::sqlite::canonical::set_canonical_range;
 use crate::sqlite::inbox::{load_pending_until, queued};
 use crate::sqlite::journal::persist_event_tx_deferred;
 use crate::sqlite::journal::persist_event_tx_with_requests;
-use crate::sqlite::publication::clear_publication_staging;
+use crate::sqlite::publication::document;
 use crate::sqlite::publication::persist_publication_progress_tx;
 use crate::sqlite::publication::prepare_publication_frames_tx;
 use crate::sqlite::publication::proposal::validate_canonical_tool_proposals;
@@ -120,16 +120,7 @@ impl SqliteConversationStore {
             .last()
             .map(|frame| frame.sequence)
             .ok_or_else(|| storage("terminal frames are empty"))?;
-        // Retained frames or canonical acceptance share this marker's transaction.
-        transaction
-            .execute_cached(
-                "UPDATE publication_streams SET terminal_sequence=?1 WHERE stream_id=?2",
-                params![seq_to_i64(terminal_sequence)?, stream_id.as_str()],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("commit publication terminal: {error}"))
-            })?;
-        Ok(())
+        document::terminal(transaction, stream_id, terminal_sequence)
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One native canonical transition and its transaction-owned final suffixes.
@@ -227,10 +218,6 @@ impl SqliteConversationStore {
         // Final raw bytes and T are now fixed. Reuse only this transaction's
         // successful pre-trim capture, retaining full repair after any failure.
         super::publication::rebind_canonical_display(transaction, message, publication_header)?;
-        // The canonical transition clears the lifecycle staging of the stream:
-        // the Ledger is now the long-term authority and no transient frame
-        // survives it.
-        clear_publication_staging(transaction, stream_id)?;
         // Proposal ownership remains as one bounded `(stream_id, call_id)`
         // fact after C. Recovery ToolResult repair and later Tool Plane
         // transitions must still resolve the exact accepted proposal rather
@@ -250,20 +237,7 @@ impl SqliteConversationStore {
                 )
             })?;
         if !persisted.facts.canonical_publication_prepared {
-            transaction
-                .execute_cached(
-                    "UPDATE publication_streams SET settlement=?1 WHERE stream_id=?2",
-                    params![
-                        PublicationSettlement::Canonical.as_str(),
-                        stream_id.as_str()
-                    ],
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("settle canonical publication: {error}"),
-                    )
-                })?;
+            document::settle(transaction, stream_id, PublicationSettlement::Canonical)?;
         }
         let mut receipt = canonical_observation_receipt(
             transaction,

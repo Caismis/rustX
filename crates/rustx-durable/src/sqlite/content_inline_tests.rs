@@ -360,7 +360,6 @@ fn immutable_inline_first_json_and_native_keep_exact_bytes() {
         ("canonical", "json", 0, Rep::CanonicalJsonV1),
         1,
         &json,
-        false,
     )
     .unwrap();
     assert_eq!(stored_rows(&connection, "json"), (1, 0));
@@ -444,32 +443,8 @@ fn immutable_inline_corruption_and_rollback_do_not_change_other_sources() {
 
 #[test]
 #[cfg(test)]
-fn inline_layout_keeps_live_revisions_and_independent_raw_evidence() {
+fn inline_layout_keeps_raw_evidence_without_a_descriptor() {
     let connection = connection();
-    let live = ("live", "stream", 0, Rep::Utf8Text);
-    put(&connection, live, 1, b"first", true).unwrap();
-    put(&connection, live, 2, b" suffix", true).unwrap();
-    assert_eq!(stored_rows(&connection, "stream"), (2, 1));
-    assert_eq!(range_bytes(&connection, live, 0, 5).unwrap(), b"first");
-    assert_eq!(
-        range_bytes(&connection, live, 0, 12).unwrap(),
-        b"first suffix"
-    );
-    let revisions: Vec<(u64,u64)> = connection.prepare("SELECT revision,readable_end FROM content_frontiers WHERE source_id=(SELECT -id FROM content_source_ids WHERE alias='stream') ORDER BY revision").unwrap().query_map([], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
-    assert_eq!(revisions, [(1, 5), (2, 12)]);
-    transfer(
-        &connection,
-        &PublicationStreamId::new("stream"),
-        "live",
-        "audit",
-        "audit",
-    )
-    .unwrap();
-    assert_eq!(stored_rows(&connection, "audit"), (1, 0));
-    assert_eq!(
-        range_bytes(&connection, ("audit", "audit", 0, Rep::Utf8Text), 0, 12).unwrap(),
-        b"first suffix"
-    );
     let raw = ("canonical", "raw", 0, Rep::RawJsonUtf8);
     put(&connection, raw, 1, br#"{ "n": 1.00 }"#, false).unwrap();
     assert_eq!(stored_rows(&connection, "raw"), (1, 1));
@@ -481,99 +456,6 @@ fn inline_layout_keeps_live_revisions_and_independent_raw_evidence() {
         (0, 1),
         "raw bytes remain independent evidence of a missing descriptor"
     );
-}
-
-#[test]
-#[cfg(test)]
-fn audit_transfer_preserves_large_text_raw_and_completed_json_across_chunk_boundaries() {
-    let connection = connection();
-    let stream = PublicationStreamId::new("transfer-boundaries");
-    let text_parts = [
-        "水🙂".repeat(9_000),
-        "tailλ".repeat(14_000),
-        "end🙂".repeat(1_000),
-    ];
-    let text = text_parts.concat().into_bytes();
-    let text_key = ("live", stream.as_str(), 0, Rep::Utf8Text);
-    for (index, part) in text_parts.iter().enumerate() {
-        put(
-            &connection,
-            text_key,
-            index as u64 + 1,
-            part.as_bytes(),
-            true,
-        )
-        .unwrap();
-    }
-    assert_eq!(
-        range_bytes_at(&connection, text_key, 1, 0, text_parts[0].len() as u64).unwrap(),
-        text_parts[0].as_bytes(),
-        "later suffixes do not alter the retained prefix"
-    );
-
-    let raw_parts = [
-        " { \"body\" : \"".to_owned(),
-        "arg水".repeat(25_000),
-        "\", \"n\": 1e+003 } \n".to_owned(),
-    ];
-    let raw = raw_parts.concat().into_bytes();
-    let raw_key = ("live", stream.as_str(), 1, Rep::RawJsonUtf8);
-    for (index, part) in raw_parts.iter().enumerate() {
-        put(
-            &connection,
-            raw_key,
-            index as u64 + 1,
-            part.as_bytes(),
-            true,
-        )
-        .unwrap();
-    }
-    let arguments: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    let mut canonical = Vec::new();
-    crate::read_layout::canonical::to_writer(&mut canonical, &arguments).unwrap();
-    super::super::content_encoding::put_json(
-        &connection,
-        ("live", stream.as_str(), 1, Rep::CanonicalJsonV1),
-        4,
-        &arguments,
-        false,
-    )
-    .unwrap();
-    assert_ne!(
-        raw, canonical,
-        "lexical original and completed JSON stay distinct"
-    );
-    assert!(text.len() > 131_072 && raw.len() > 131_072 && canonical.len() > 131_072);
-    let source_rows = stored_rows(&connection, stream.as_str());
-    assert_eq!(source_rows.0, 7);
-    let overflow_rows = text.len().div_ceil(STREAM_SEGMENT_BYTES) - 1
-        + raw.len().div_ceil(STREAM_SEGMENT_BYTES)
-        + canonical.len().div_ceil(SEGMENT_BYTES)
-        - 1;
-
-    connection
-        .execute_batch("SAVEPOINT audit_transfer")
-        .unwrap();
-    transfer(&connection, &stream, "live", "audit", "rolled-back-audit").unwrap();
-    assert_eq!(
-        stored_rows(&connection, "rolled-back-audit"),
-        (3, overflow_rows as u64)
-    );
-    connection
-        .execute_batch("ROLLBACK TO audit_transfer; RELEASE audit_transfer")
-        .unwrap();
-    assert_eq!(stored_rows(&connection, "rolled-back-audit"), (0, 0));
-    assert_eq!(stored_rows(&connection, stream.as_str()), source_rows);
-
-    transfer(&connection, &stream, "live", "audit", "retained-audit").unwrap();
-    clear_live(&connection, &stream).unwrap();
-    assert_eq!(stored_rows(&connection, stream.as_str()), (0, 0));
-    assert_eq!(
-        stored_rows(&connection, "retained-audit"),
-        (3, overflow_rows as u64)
-    );
-    assert_inline_audit_layout(&connection);
-    assert_transferred_windows(&connection, &text, &raw, &canonical);
 }
 
 thread_local! {
@@ -592,34 +474,6 @@ pub fn record_tail_copy(bytes: usize) {
 pub fn record_segment_insert() {
     let (updates, inserts, copied) = APPEND_WORK.get();
     APPEND_WORK.set((updates, inserts + 1, copied));
-}
-
-#[test]
-#[cfg(test)]
-fn streaming_segment_layout_balances_wal_work_and_bounded_reads() {
-    for suffix in [1_024, 8_192, 65_536] {
-        let layouts = [4_096, 8_192, 16_384, 65_536].map(|width| stream_layout_work(width, suffix));
-        let [small, chosen, medium, baseline] = &layouts;
-        eprintln!(
-            "SQLite {} suffix={suffix} 4/8/16/64 KiB: {layouts:?}",
-            rusqlite::version()
-        );
-        assert_eq!(STREAM_SEGMENT_BYTES, 8_192);
-        assert!(chosen.read_rows <= 9 && medium.read_rows <= 5 && baseline.read_rows <= 2);
-        assert!(chosen.read_rows <= small.read_rows);
-        match suffix {
-            1_024 => {
-                assert_eq!(chosen.statements, baseline.statements);
-                assert!(chosen.frames < baseline.frames && chosen.rebuilt < baseline.rebuilt);
-            }
-            8_192 => {
-                assert_eq!(chosen.statements, baseline.statements);
-                assert!(chosen.statements < small.statements && chosen.frames < baseline.frames);
-                assert_eq!(chosen.rebuilt, 0);
-            }
-            _ => assert_eq!(chosen.rebuilt, 0),
-        }
-    }
 }
 
 #[test]
@@ -658,172 +512,6 @@ fn stored_rows(connection: &Connection, id: &str) -> (u64, u64) {
         "SELECT (SELECT count(*) FROM content_frontiers WHERE source_id=?1),(SELECT count(*) FROM content_segments WHERE source_id=?1)",
         [keys::read(connection,"canonical",id).unwrap()], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap()
-}
-
-#[cfg(test)]
-fn assert_inline_audit_layout(connection: &Connection) {
-    let first_chunks: Vec<String> = connection
-        .prepare("SELECT representation FROM content_segments WHERE source_kind='audit' AND source_id=(SELECT -id FROM content_source_ids WHERE alias='retained-audit') AND segment=0 ORDER BY representation")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(first_chunks, ["r"]);
-    let inline: Vec<(String, bool)> = connection
-        .prepare("SELECT representation,bytes IS NOT NULL FROM content_frontiers WHERE source_kind='audit' AND source_id=(SELECT -id FROM content_source_ids WHERE alias='retained-audit') ORDER BY representation")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(
-        inline,
-        [("j".into(), true), ("r".into(), false), ("t".into(), true),]
-    );
-}
-
-#[cfg(test)]
-fn assert_transferred_windows(connection: &Connection, text: &[u8], raw: &[u8], canonical: &[u8]) {
-    for (block, representation, expected) in [
-        (0, Rep::Utf8Text, text),
-        (1, Rep::RawJsonUtf8, raw),
-        (1, Rep::CanonicalJsonV1, canonical),
-    ] {
-        for start in [
-            0,
-            1,
-            65_530,
-            65_535,
-            65_536,
-            65_537,
-            131_065,
-            expected.len() - 1,
-            expected.len(),
-        ] {
-            let end = (start + SEGMENT_BYTES).min(expected.len());
-            assert_eq!(
-                range_bytes(
-                    connection,
-                    ("audit", "retained-audit", block, representation),
-                    start as u64,
-                    end as u64,
-                )
-                .unwrap(),
-                expected[start..end],
-            );
-            let (rows, bytes) = last_read_work();
-            assert!(
-                rows <= SEGMENT_BYTES / segment_bytes("audit", representation) + 1
-                    && bytes == end - start
-                    && bytes <= SEGMENT_BYTES
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct LayoutWork {
-    frames: u64,
-    statements: usize,
-    rebuilt: usize,
-    read_rows: usize,
-}
-
-#[cfg(test)]
-fn stream_layout_work(width: usize, suffix_size: usize) -> LayoutWork {
-    const OUTPUT: usize = 256 * 1024;
-    let directory = tempfile::tempdir().unwrap();
-    let mut connection = Connection::open(directory.path().join("stream.sqlite")).unwrap();
-    crate::sqlite::schema::configure_connection(&mut connection, false).unwrap();
-    connection
-        .execute_batch("PRAGMA wal_autocheckpoint=0")
-        .unwrap();
-    crate::sqlite::schema::create_schema(&mut connection).unwrap();
-    connection
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-        .unwrap();
-    let key = ("live", "layout-probe-stream", 0, Rep::Utf8Text);
-    let output: Vec<_> = (0..OUTPUT)
-        .map(|offset| u8::try_from(offset % 251).unwrap())
-        .collect();
-    APPEND_WORK.set((0, 0, 0));
-    for (index, suffix) in output.chunks_exact(suffix_size).enumerate() {
-        let transaction = connection.transaction().unwrap();
-        put_segmented(&transaction, key, index as u64 + 1, suffix, true, width).unwrap();
-        transaction.commit().unwrap();
-    }
-    let (updates, inserts, rebuilt) = APPEND_WORK.replace((0, 0, 0));
-    let wal_bytes = std::fs::metadata(directory.path().join("stream.sqlite-wal"))
-        .unwrap()
-        .len();
-    let page_size: u64 = connection
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(page_size, 512);
-    assert_eq!((wal_bytes - 32) % (page_size + 24), 0);
-    let revisions = OUTPUT / suffix_size;
-    assert_eq!(
-        stored_rows(&connection, key.1),
-        (revisions as u64, OUTPUT.div_ceil(width) as u64)
-    );
-    // Read old cuts after all appends. Include the worst-aligned maximum
-    // window and the last bytes of each prefix without replaying old frames.
-    let mut read_rows = 0;
-    for revision in 1..=revisions {
-        let frontier: usize = connection
-            .query_row(
-                "SELECT readable_end FROM content_frontiers WHERE source_kind='live' AND source_id=?1 AND block_index=0 AND representation='t' AND revision=?2",
-                params![keys::read(&connection,key.0,key.1).unwrap(), revision],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(frontier, revision * suffix_size);
-        let offset = frontier.saturating_sub(SEGMENT_BYTES);
-        assert_eq!(
-            range_bytes_segmented(
-                &connection,
-                key,
-                revision as u64,
-                offset as u64,
-                frontier as u64,
-                width as u64
-            )
-            .unwrap(),
-            output[offset..frontier]
-        );
-        let (rows, bytes) = last_read_work();
-        assert!(rows <= SEGMENT_BYTES / width + 1);
-        assert_eq!(bytes, frontier - offset);
-        read_rows = read_rows.max(rows);
-    }
-    assert_eq!(
-        range_bytes_segmented(
-            &connection,
-            key,
-            revisions as u64,
-            1,
-            SEGMENT + 1,
-            width as u64,
-        )
-        .unwrap(),
-        output[1..=SEGMENT_BYTES]
-    );
-    let (unaligned_rows, bytes) = last_read_work();
-    assert_eq!(unaligned_rows, SEGMENT_BYTES / width + 1);
-    assert_eq!(bytes, SEGMENT_BYTES);
-    read_rows = read_rows.max(unaligned_rows);
-    let integrity: String = connection
-        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(integrity, "ok");
-    LayoutWork {
-        frames: (wal_bytes - 32) / (page_size + 24),
-        statements: updates + inserts + 2 * revisions,
-        rebuilt,
-        read_rows,
-    }
 }
 
 #[cfg(test)]

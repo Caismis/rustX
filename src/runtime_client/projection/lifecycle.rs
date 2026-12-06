@@ -146,6 +146,7 @@ impl RuntimeClientProjection {
             .into(),
             replay: VecDeque::new(),
             replay_cut_cursors: HashMap::new(),
+            live_page_revisions: HashMap::new(),
             initial_read_cut: None,
             replay_sizes: VecDeque::new(),
             replay_bytes: 0,

@@ -59,7 +59,7 @@ export function deltaEvent(base: RuntimeClientCheckpoint, event: RuntimeClientEv
     base_cursor: base.cursor, read_cut: {
       conversation_id:event.metadata.read_cut.conversation_id, activation_id:event.metadata.read_cut.activation_id,
       revision:event.metadata.read_cut.revision, through:event.metadata.read_cut.through,
-      source_cut:{value:event.metadata.read_cut.source_cut}, live_publication:{value:event.metadata.read_cut.live_publication},
+      source_cut:{value:event.metadata.read_cut.source_cut},
       canonical_foreground:{value:event.metadata.read_cut.canonical_foreground},
       domain_revisions:{removed:Object.keys(base.read_cut.domain_revisions).filter(key=>!(key in event.metadata.read_cut.domain_revisions)),values:event.metadata.read_cut.domain_revisions},
       collection_cuts:{removed:Object.keys(base.read_cut.collection_cuts).filter(key=>!(key in event.metadata.read_cut.collection_cuts)),values:event.metadata.read_cut.collection_cuts},

@@ -1497,6 +1497,9 @@ for source authorities, ordering, read cuts, repair, bounds and unavailable fact
 Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v87
 and Runtime Client v92 in their independent version domains.
 Earlier versions are rejected; there are no aliases or dual-version paths.
+Live Assistant messages carry their provider `request_id` when opened by a model
+request. Live block and foreground pages use the checkpoint revision to resolve
+that request's retained output prefix on the server.
 
 `session/trace` accepts optional `records: TraceCursor[]` (maximum 128) and returns
 `page.updates` for a complete bounded prefix of those interests without a Session snapshot.

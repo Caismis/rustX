@@ -108,7 +108,6 @@ fn preceding_request(segments: &[Segment]) -> Result<Option<Arc<LineageRequest>>
 fn history_cut(native: &ObservationReadCut) -> CheckpointReadCut {
     CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         collection_cuts: MetadataFragment::default(),
         conversation_id: native.read.conversation_id.clone(),
         activation_id: None,

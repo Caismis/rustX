@@ -566,7 +566,6 @@ pub(crate) fn history_store_cut(
     let source = store.observation_read_cut()?;
     Ok(CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         conversation_id: store.conversation_id().clone(),
         activation_id: None,

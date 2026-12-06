@@ -1,9 +1,7 @@
 //! Transaction-owned byte indexes. A 64 KiB range touches at most nine 8 KiB
 //! stream rows or two 64 KiB immutable rows. Binary artifacts authenticate
 //! at most two complete 64 KiB file chunks.
-use super::content_metadata::{
-    AssistantMetadata, AuditMetadata, MessageMetadata, PublicationMetadata,
-};
+use super::content_metadata::{AssistantMetadata, AuditMetadata, MessageMetadata};
 use super::{
     AssistantContentBlock, Connection, ConversationId, ConversationStoreError, MessageBlock,
     OptionalExtension, PublicationAudit, PublicationFrame, PublicationPayload, PublicationStreamId,
@@ -287,10 +285,16 @@ fn validate_source(
             }
             // Prove the full frozen owner tuple in SQL. A range read must not
             // materialize an arbitrarily large stored identity or source body.
-            let settlement:Option<i64>=connection.query_row("SELECT CASE WHEN settlement IS NULL THEN 0 WHEN settlement='canonical' THEN 1 WHEN settlement='incomplete' THEN 2 WHEN settlement='unaccepted' THEN 3 ELSE -1 END FROM publication_streams WHERE stream_id=?1 AND message_id=?2 AND attempt_id=?3 AND turn_id=?4 AND request_id=?5",params![stream_id.as_str(),message_id.as_str(),attempt_id.as_str(),turn_id.as_str(),publication_request_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            let Some(settlement) = settlement else {
+            let record =
+                super::publication::document::read(connection, stream_id)?.ok_or_else(invalid)?;
+            if &record.start.message_id != message_id
+                || &record.start.attempt_id != attempt_id
+                || &record.start.turn_id != turn_id
+                || &record.start.request_id != publication_request_id
+            {
                 return Err(invalid());
-            };
+            }
+            let settlement = record.settlement;
             if matches!(source, Source::DurableTranscriptAudit { .. }) {
                 let retained: bool = connection
                     .query_row(
@@ -304,8 +308,18 @@ fn validate_source(
                 }
             }
             match source {
-                Source::LivePublicationPrefix { .. } if settlement != 0 => return Err(invalid()),
-                Source::DurableTranscriptAudit { .. } if !matches!(settlement, 2 | 3) => {
+                Source::LivePublicationPrefix { .. } if settlement.is_some() => {
+                    return Err(invalid());
+                }
+                Source::DurableTranscriptAudit { .. }
+                    if !matches!(
+                        settlement,
+                        Some(
+                            rustx_publication::PublicationSettlement::Incomplete
+                                | rustx_publication::PublicationSettlement::Unaccepted
+                        )
+                    ) =>
+                {
                     return Err(invalid());
                 }
                 _ => {}
@@ -495,16 +509,7 @@ fn read_bytes_at_position(
         .checked_add(u64::from(max_bytes))
         .ok_or_else(invalid)?
         .min(reference.readable_end);
-    let bytes = if kind == "live_block_metadata" {
-        metadata_range(
-            connection,
-            id.as_ref(),
-            block,
-            reference.content_revision,
-            offset,
-            end,
-        )?
-    } else if reference.representation == Rep::BinaryBytes {
+    let bytes = if reference.representation == Rep::BinaryBytes {
         if kind != "canonical" {
             return Err(invalid());
         }
@@ -891,7 +896,6 @@ fn index_metadata(
         ),
         1,
         metadata,
-        false,
     )
     .map(|_| ())
 }
@@ -940,7 +944,6 @@ fn index_user_blocks(
                     ("canonical", id, index, Rep::CanonicalJsonV1),
                     1,
                     other,
-                    false,
                 )?;
             }
         }
@@ -994,7 +997,6 @@ fn index_assistant_blocks(
                     ("canonical", id, index, Rep::CanonicalJsonV1),
                     1,
                     &call.arguments,
-                    false,
                 )?;
             }
             AssistantContentBlock::Image(_) => {
@@ -1003,7 +1005,6 @@ fn index_assistant_blocks(
                     ("canonical", id, index, Rep::CanonicalJsonV1),
                     1,
                     block,
-                    false,
                 )?;
             }
         }
@@ -1056,7 +1057,6 @@ fn index_tool_blocks(
                     ("canonical", id, index, Rep::CanonicalJsonV1),
                     1,
                     value,
-                    false,
                 )?;
             }
             other => {
@@ -1065,7 +1065,6 @@ fn index_tool_blocks(
                     ("canonical", id, index, Rep::CanonicalJsonV1),
                     1,
                     other,
-                    false,
                 )?;
             }
         }
@@ -1092,7 +1091,6 @@ pub fn index_message(
         ("cm", id, 0, Rep::CanonicalJsonV1),
         1,
         &MessageMetadata(message),
-        false,
     )?;
     match message {
         MessageBlock::User(user) => index_user_blocks(connection, user)?,
@@ -1100,477 +1098,6 @@ pub fn index_message(
         MessageBlock::Tool(tool) => index_tool_blocks(connection, tool)?,
     }
     super::observation_delivery::index(connection, position, message)?;
-    Ok(())
-}
-fn index_publication_metadata(
-    connection: &Connection,
-    frame: &PublicationFrame,
-    block: u32,
-    id: &rustx_types::runtime::identity::ToolCallId,
-    tool: &rustx_types::runtime::identity::ToolId,
-    name: &str,
-) -> Result<(), ConversationStoreError> {
-    let revision = frame
-        .sequence
-        .checked_add(1)
-        .filter(|revision| *revision <= CONTENT_SAFE_INTEGER_MAX)
-        .ok_or_else(invalid)?;
-    super::content_encoding::put_json(
-        connection,
-        (
-            "live_block_metadata",
-            frame.stream_id.as_str(),
-            block,
-            Rep::CanonicalJsonV1,
-        ),
-        revision,
-        &PublicationMetadata {
-            id,
-            tool_id: tool,
-            name,
-        }
-        .tagged(),
-        true,
-    )
-    .map(|_| ())
-}
-
-fn metadata_range(
-    connection: &Connection,
-    id: &str,
-    block: u32,
-    revision: u64,
-    offset: u64,
-    end: u64,
-) -> Result<Vec<u8>, ConversationStoreError> {
-    if end == offset {
-        return Ok(Vec::new());
-    }
-    let mut statement=connection.prepare("SELECT segment,bytes FROM publication_metadata_segments WHERE stream_id=?1 AND block_index=?2 AND revision=?3 AND segment>=?4 AND segment<=?5 ORDER BY segment").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![id, block, revision, offset / SEGMENT, (end - 1) / SEGMENT],
-            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut bytes = Vec::new();
-    for row in rows {
-        let (segment, data) = row.map_err(|error| storage(error.to_string()))?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        LAST_READ_WORK.with(|work| {
-            let (rows, bytes) = work.get();
-            work.set((rows + 1, bytes + data.len()));
-        });
-        let start = segment.checked_mul(SEGMENT).ok_or_else(invalid)?;
-        let from = usize::try_from(offset.saturating_sub(start)).map_err(|_| invalid())?;
-        let to = usize::try_from((end - start).min(data.len() as u64)).map_err(|_| invalid())?;
-        bytes.extend_from_slice(data.get(from..to).ok_or_else(invalid)?);
-    }
-    if bytes.len() as u64 != end - offset {
-        return Err(invalid());
-    }
-    Ok(bytes)
-}
-
-pub fn frame_receipt(
-    connection: &Connection,
-    conversation: &ConversationId,
-    start: &rustx_publication::PublicationStreamStart,
-    frame: &PublicationFrame,
-) -> Result<rustx_publication::PublicationFrameReceipt, ConversationStoreError> {
-    use rustx_types::observation::content::PublicationContentComponent;
-    let(block_total,tool_total):(u64,u64)=connection.query_row("SELECT total,tool_total FROM publication_observation_counts WHERE stream_id=?1 AND revision=?2",params![frame.stream_id.as_str(),frame.sequence.checked_add(1).ok_or_else(invalid)?],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let (block, representation, suffix_bytes, metadata) = match &frame.payload {
-        PublicationPayload::TextSuffix {
-            block_index,
-            suffix,
-        }
-        | PublicationPayload::ReasoningSuffix {
-            block_index,
-            suffix,
-        }
-        | PublicationPayload::RefusalSuffix {
-            block_index,
-            suffix,
-        } => (
-            *block_index,
-            Rep::Utf8Text,
-            Some(suffix.len() as u64),
-            false,
-        ),
-        PublicationPayload::ProposedToolCallArgumentsSuffix {
-            block_index,
-            suffix,
-            ..
-        } => (
-            *block_index,
-            Rep::RawJsonUtf8,
-            Some(suffix.len() as u64),
-            false,
-        ),
-        PublicationPayload::ProposedToolCallStarted { block_index, .. } => {
-            (*block_index, Rep::RawJsonUtf8, None, true)
-        }
-        PublicationPayload::ProposedToolCallCompleted { block_index, .. } => {
-            (*block_index, Rep::CanonicalJsonV1, None, true)
-        }
-        PublicationPayload::TerminalOnly => {
-            return Ok(rustx_publication::PublicationFrameReceipt {
-                unavailable: false,
-                stream_id: frame.stream_id.clone(),
-                sequence: frame.sequence,
-                content: Vec::new(),
-                suffix_bytes: None,
-                block_ordinal: None,
-                block_total,
-                tool_total,
-                tool_ordinal: None,
-            });
-        }
-    };
-    let revision = frame.sequence.checked_add(1).ok_or_else(invalid)?;
-    let source = |component| Source::LivePublicationPrefix {
-        component,
-        stream_id: frame.stream_id.clone(),
-        message_id: frame.message_id.clone(),
-        attempt_id: start.attempt_id.clone(),
-        turn_id: start.turn_id.clone(),
-        publication_request_id: start.request_id.clone(),
-        block_index: block,
-    };
-    let mut refs = Vec::with_capacity(2);
-    if let Some(reference) = descriptor_at(
-        connection,
-        conversation,
-        &source(PublicationContentComponent::Payload),
-        representation,
-        revision,
-    )? {
-        refs.push(reference);
-    }
-    if metadata {
-        refs.push(
-            descriptor_at(
-                connection,
-                conversation,
-                &source(PublicationContentComponent::BlockMetadata),
-                Rep::CanonicalJsonV1,
-                revision,
-            )?
-            .ok_or_else(invalid)?,
-        );
-    }
-    let(block_ordinal,tool_ordinal):(Option<u64>,Option<u64>)=connection.query_row("SELECT creation_ordinal,tool_ordinal FROM publication_observation_blocks WHERE stream_id=?1 AND block_index=?2",params![frame.stream_id.as_str(),block.get()],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(rustx_publication::PublicationFrameReceipt {
-        unavailable: false,
-        stream_id: frame.stream_id.clone(),
-        sequence: frame.sequence,
-        content: refs,
-        suffix_bytes,
-        block_ordinal,
-        block_total,
-        tool_ordinal,
-        tool_total,
-    })
-}
-
-fn index_live_block(
-    connection: &Connection,
-    frame: &PublicationFrame,
-) -> Result<(), ConversationStoreError> {
-    let revision = frame
-        .sequence
-        .checked_add(1)
-        .filter(|revision| *revision <= CONTENT_SAFE_INTEGER_MAX)
-        .ok_or_else(invalid)?;
-    let block = match &frame.payload {
-        PublicationPayload::TextSuffix { block_index, .. } => Some((block_index, "text")),
-        PublicationPayload::ReasoningSuffix { block_index, .. } => Some((block_index, "reasoning")),
-        PublicationPayload::RefusalSuffix { block_index, .. } => Some((block_index, "refusal")),
-        PublicationPayload::ProposedToolCallStarted { block_index, .. }
-        | PublicationPayload::ProposedToolCallArgumentsSuffix { block_index, .. }
-        | PublicationPayload::ProposedToolCallCompleted { block_index, .. } => {
-            Some((block_index, "tool_call"))
-        }
-        PublicationPayload::TerminalOnly => None,
-    };
-    let(prior,prior_tools):(u64,u64)=connection.query_row("SELECT COALESCE((SELECT total FROM publication_observation_counts WHERE stream_id=?1 ORDER BY revision DESC LIMIT 1),0),COALESCE((SELECT tool_total FROM publication_observation_counts WHERE stream_id=?1 ORDER BY revision DESC LIMIT 1),0)",[frame.stream_id.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let tool = block.is_some_and(|(_, kind)| kind == "tool_call");
-    let added = if let Some((block, kind)) = block {
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO publication_observation_blocks VALUES(?1,?2,?3,?4,?5,?6)",
-                params![
-                    frame.stream_id.as_str(),
-                    block.get(),
-                    revision,
-                    prior,
-                    tool.then_some(prior_tools),
-                    kind
-                ],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))? as u64
-    } else {
-        0
-    };
-    connection
-        .execute(
-            "INSERT INTO publication_observation_counts VALUES(?1,?2,?3,?4)",
-            params![
-                frame.stream_id.as_str(),
-                revision,
-                prior.checked_add(added).ok_or_else(invalid)?,
-                prior_tools
-                    .checked_add(if tool { added } else { 0 })
-                    .ok_or_else(invalid)?
-            ],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(())
-}
-
-pub fn live_block_header_page(
-    connection: &Connection,
-    conversation: &ConversationId,
-    source: &Source,
-    through: u64,
-    offset: u64,
-    limit: usize,
-) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError> {
-    live_headers(
-        connection,
-        conversation,
-        source,
-        through,
-        offset,
-        limit,
-        false,
-    )
-}
-pub fn live_tool_header_page(
-    connection: &Connection,
-    conversation: &ConversationId,
-    source: &Source,
-    through: u64,
-    offset: u64,
-    limit: usize,
-) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError> {
-    live_headers(
-        connection,
-        conversation,
-        source,
-        through,
-        offset,
-        limit,
-        true,
-    )
-}
-fn live_headers(
-    connection: &Connection,
-    conversation: &ConversationId,
-    source: &Source,
-    through: u64,
-    offset: u64,
-    limit: usize,
-    tools: bool,
-) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError> {
-    use rustx_types::observation::content::{
-        LiveBlockHeader, LiveBlockHeaderPage, PublicationContentComponent,
-    };
-    if limit == 0
-        || limit > 32
-        || offset > u64::from(u32::MAX)
-        || through > CONTENT_SAFE_INTEGER_MAX
-    {
-        return Err(invalid());
-    }
-    let Source::LivePublicationPrefix { stream_id, .. } = source else {
-        return Err(invalid());
-    };
-    validate_source(connection, source)?;
-    let scalar = if tools {
-        "SELECT tool_total FROM publication_observation_counts WHERE stream_id=?1 AND revision<=?2 ORDER BY revision DESC LIMIT 1"
-    } else {
-        "SELECT total FROM publication_observation_counts WHERE stream_id=?1 AND revision<=?2 ORDER BY revision DESC LIMIT 1"
-    };
-    let total: u64 = connection
-        .query_row(scalar, params![stream_id.as_str(), through], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .unwrap_or(0);
-    let sql = if tools {
-        "SELECT block_index,kind,tool_ordinal FROM publication_observation_blocks WHERE stream_id=?1 AND tool_ordinal>=?2 AND tool_ordinal<?3 ORDER BY tool_ordinal LIMIT ?4"
-    } else {
-        "SELECT block_index,kind,creation_ordinal FROM publication_observation_blocks WHERE stream_id=?1 AND creation_ordinal>=?2 AND creation_ordinal<?3 ORDER BY creation_ordinal LIMIT ?4"
-    };
-    let mut statement = connection
-        .prepare(sql)
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![stream_id.as_str(), offset, total, limit + 1],
-            |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, u64>(2)?,
-                ))
-            },
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| storage(error.to_string()))?;
-    let next_offset = rows.get(limit).map(|(_, _, position)| *position);
-    let mut headers = Vec::new();
-    for (index, kind, position) in rows.into_iter().take(limit) {
-        let mut content = Vec::new();
-        let mut assembled = false;
-        for (component, rep) in live_representations() {
-            let mut block_source = source.clone();
-            let Source::LivePublicationPrefix {
-                component: actual_component,
-                block_index,
-                ..
-            } = &mut block_source
-            else {
-                unreachable!();
-            };
-            *actual_component = component;
-            *block_index = rustx_types::message::types::ContentBlockIndex::new(index);
-            let (source_kind, id, block) = block_source.key();
-            let revision:Option<u64>=connection.query_row("SELECT revision FROM content_frontiers WHERE source_kind=?1 AND source_id=?2 AND block_index=?3 AND representation=?4 AND revision<=?5 ORDER BY revision DESC LIMIT 1",params![source_kind,keys::read(connection,source_kind,&id)?,block,rep.key(),through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            if let Some(revision) = revision {
-                if component == PublicationContentComponent::Payload && rep == Rep::CanonicalJsonV1
-                {
-                    assembled = true;
-                }
-                if let Some(reference) =
-                    descriptor_at(connection, conversation, &block_source, rep, revision)?
-                {
-                    content.push(reference);
-                }
-            }
-        }
-        if content.len() > 3 {
-            return Err(invalid());
-        }
-        headers.push(LiveBlockHeader {
-            position,
-            block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-            kind,
-            assembled,
-            content,
-        });
-    }
-    Ok(LiveBlockHeaderPage {
-        total,
-        headers,
-        next_offset,
-    })
-}
-
-pub fn index_frame(
-    connection: &Connection,
-    frame: &PublicationFrame,
-) -> Result<(), ConversationStoreError> {
-    index_live_block(connection, frame)?;
-    let (block, rep, bytes) = match &frame.payload {
-        PublicationPayload::TextSuffix {
-            block_index,
-            suffix,
-        }
-        | PublicationPayload::ReasoningSuffix {
-            block_index,
-            suffix,
-        }
-        | PublicationPayload::RefusalSuffix {
-            block_index,
-            suffix,
-        } => (*block_index, Rep::Utf8Text, suffix.as_bytes()),
-        PublicationPayload::ProposedToolCallArgumentsSuffix {
-            block_index,
-            suffix,
-            ..
-        } => (*block_index, Rep::RawJsonUtf8, suffix.as_bytes()),
-        PublicationPayload::ProposedToolCallStarted { block_index, call } => {
-            index_publication_metadata(
-                connection,
-                frame,
-                block_index.get(),
-                &call.id,
-                &call.tool_id,
-                &call.name,
-            )?;
-            (*block_index, Rep::RawJsonUtf8, &[][..])
-        }
-        PublicationPayload::ProposedToolCallCompleted { block_index, call } => {
-            index_publication_metadata(
-                connection,
-                frame,
-                block_index.get(),
-                &call.id,
-                &call.tool_id,
-                &call.name,
-            )?;
-            return super::content_encoding::put_json(
-                connection,
-                (
-                    "live",
-                    frame.stream_id.as_str(),
-                    block_index.get(),
-                    Rep::CanonicalJsonV1,
-                ),
-                frame.sequence.checked_add(1).ok_or_else(invalid)?,
-                &call.arguments,
-                false,
-            )
-            .map(|_| ());
-        }
-        PublicationPayload::TerminalOnly => return Ok(()),
-    };
-    put(
-        connection,
-        ("live", frame.stream_id.as_str(), block.get(), rep),
-        frame.sequence.checked_add(1).ok_or_else(invalid)?,
-        bytes,
-        true,
-    )
-}
-fn transfer(
-    connection: &Connection,
-    stream: &PublicationStreamId,
-    source_kind: &str,
-    kind: &str,
-    id: &str,
-) -> Result<(), ConversationStoreError> {
-    connection.execute("INSERT INTO content_segments SELECT ?2,?3,block_index,representation,segment,bytes FROM content_segments WHERE source_kind=?4 AND source_id=?1 AND (representation='r' OR segment>0)",params![keys::read(connection,source_kind,stream.as_str())?,kind,keys::write(connection,kind,id)?,source_kind]).map_err(|e|storage(e.to_string()))?;
-    connection.execute("INSERT INTO content_frontiers SELECT ?2,?3,f.block_index,f.representation,1,MAX(f.readable_end),CASE WHEN f.representation='r' THEN NULL ELSE COALESCE((SELECT s.bytes FROM content_segments s WHERE s.source_kind=?4 AND s.source_id=?1 AND s.block_index=f.block_index AND s.representation=f.representation AND s.segment=0),x'') END FROM content_frontiers f WHERE f.source_kind=?4 AND f.source_id=?1 GROUP BY f.block_index,f.representation",params![keys::read(connection,source_kind,stream.as_str())?,kind,keys::write(connection,kind,id)?,source_kind]).map_err(|e|storage(e.to_string()))?;
-    Ok(())
-}
-fn clear_live(
-    connection: &Connection,
-    stream: &PublicationStreamId,
-) -> Result<(), ConversationStoreError> {
-    for sql in [
-        "DELETE FROM publication_metadata_segments WHERE stream_id=?1",
-        "DELETE FROM publication_observation_blocks WHERE stream_id=?1",
-        "DELETE FROM publication_observation_counts WHERE stream_id=?1",
-    ] {
-        connection
-            .execute_cached(sql, [stream.as_str()])
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
-    let source_id = keys::read(connection, "live", stream.as_str())?;
-    for sql in [
-        "DELETE FROM content_segments WHERE source_kind IN ('live','live_block_metadata') AND source_id=?1",
-        "DELETE FROM content_frontiers WHERE source_kind IN ('live','live_block_metadata') AND source_id=?1",
-    ] {
-        connection
-            .execute_cached(sql, [source_id])
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
     Ok(())
 }
 pub fn settle_canonical(
@@ -1582,53 +1109,10 @@ pub fn settle_canonical(
     // Retain original Tool JSON independently from the canonical structural
     // Value representation. Never manufacture RawJsonUtf8 by reserializing.
     let key = canonical_key(connection, message.id().as_str())?;
-    let failed: bool = connection
-        .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM publication_frames INDEXED BY publication_frames_unindexed_idx WHERE stream_id=?1 AND observation_indexed=0)",
-            [stream.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap_or(true);
-    if failed {
-        // The durable original P frames remain authority even if a display
-        // layout failed. Preserve their exact raw JSON at canonical C before
-        // releasing those frames; never copy a missing/partial live index.
-        let mut statement = connection
-            .prepare(
-                "SELECT frame_json FROM publication_frames WHERE stream_id=?1 ORDER BY sequence",
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let mut rows = statement
-            .query([stream.as_str()])
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        {
-            let json: String = row.get(0).map_err(|error| storage(error.to_string()))?;
-            let frame: PublicationFrame =
-                serde_json::from_str(&json).map_err(|error| storage(error.to_string()))?;
-            if let PublicationPayload::ProposedToolCallArgumentsSuffix {
-                block_index,
-                suffix,
-                ..
-            } = frame.payload
-            {
-                append_canonical_raw(
-                    connection,
-                    key.as_str(),
-                    block_index.get(),
-                    suffix.as_bytes(),
-                )?;
-            }
-        }
-    } else {
-        connection.execute_cached("INSERT INTO content_segments SELECT 'canonical',?2,block_index,representation,segment,bytes FROM content_segments WHERE source_kind='live' AND source_id=?1 AND representation='r'",params![keys::read(connection,"live",stream.as_str())?,keys::write(connection,"canonical",key.as_str())?]).map_err(|e|storage(e.to_string()))?;
-        connection.execute_cached("INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) SELECT 'canonical',?2,block_index,representation,1,MAX(readable_end) FROM content_frontiers WHERE source_kind='live' AND source_id=?1 AND representation='r' AND readable_end>0 GROUP BY block_index,representation",params![keys::read(connection,"live",stream.as_str())?,keys::write(connection,"canonical",key.as_str())?]).map_err(|e|storage(e.to_string()))?;
-    }
+    let staged = super::publication::document::frames(connection, stream)?;
     // These final suffixes were validated with the terminal marker but never
     // exposed as a live prefix. Preserve their original bytes directly in C.
-    for frame in final_frames {
+    for frame in staged.iter().chain(final_frames) {
         if let PublicationPayload::ProposedToolCallArgumentsSuffix {
             block_index,
             suffix,
@@ -1644,48 +1128,48 @@ pub fn settle_canonical(
             )?;
         }
     }
-    clear_live(connection, stream)
+    Ok(())
 }
 pub fn settle_audit(
     connection: &Connection,
     audit: &PublicationAudit,
+    frames: &[PublicationFrame],
 ) -> Result<(), ConversationStoreError> {
-    let failed: bool = connection
-        .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM publication_frames INDEXED BY publication_frames_unindexed_idx WHERE stream_id=?1 AND observation_indexed=0)",
-            [audit.stream_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap_or(true);
-    if failed {
-        for block in &audit.content {
-            let (index, representation, bytes) = match block {
-                rustx_publication::PublicationAuditBlock::Text { block_index, text }
-                | rustx_publication::PublicationAuditBlock::Reasoning { block_index, text }
-                | rustx_publication::PublicationAuditBlock::Refusal { block_index, text } => {
-                    (block_index.get(), Rep::Utf8Text, text.as_bytes())
-                }
-                rustx_publication::PublicationAuditBlock::ProposedToolCall {
-                    block_index,
-                    arguments,
-                    ..
-                } => (block_index.get(), Rep::RawJsonUtf8, arguments.as_bytes()),
-            };
-            put(
+    for frame in frames {
+        if let PublicationPayload::ProposedToolCallCompleted { block_index, call } = &frame.payload
+        {
+            super::content_encoding::put_json(
                 connection,
-                ("audit", audit.stream_id.as_str(), index, representation),
+                (
+                    "audit",
+                    audit.stream_id.as_str(),
+                    block_index.get(),
+                    Rep::CanonicalJsonV1,
+                ),
                 1,
-                bytes,
-                false,
+                &call.arguments,
             )?;
         }
-    } else {
-        transfer(
+    }
+    for block in &audit.content {
+        let (index, representation, bytes) = match block {
+            rustx_publication::PublicationAuditBlock::Text { block_index, text }
+            | rustx_publication::PublicationAuditBlock::Reasoning { block_index, text }
+            | rustx_publication::PublicationAuditBlock::Refusal { block_index, text } => {
+                (block_index.get(), Rep::Utf8Text, text.as_bytes())
+            }
+            rustx_publication::PublicationAuditBlock::ProposedToolCall {
+                block_index,
+                arguments,
+                ..
+            } => (block_index.get(), Rep::RawJsonUtf8, arguments.as_bytes()),
+        };
+        put(
             connection,
-            &audit.stream_id,
-            "live",
-            "audit",
-            audit.stream_id.as_str(),
+            ("audit", audit.stream_id.as_str(), index, representation),
+            1,
+            bytes,
+            false,
         )?;
     }
     for block in &audit.content {
@@ -1715,11 +1199,10 @@ pub fn settle_audit(
                     complete,
                 }
                 .tagged(),
-                false,
             )?;
         }
     }
-    clear_live(connection, &audit.stream_id)
+    Ok(())
 }
 
 pub fn canonical_raw_arguments(
@@ -1797,7 +1280,6 @@ pub fn index_model_name(
         ),
         1,
         &model,
-        false,
     )
 }
 pub fn model_name_range(
@@ -1996,20 +1478,4 @@ pub fn validate_source_cut(
         return Err(invalid());
     }
     Ok(())
-}
-
-fn live_representations() -> [(
-    rustx_types::observation::content::PublicationContentComponent,
-    Rep,
-); 4] {
-    use rustx_types::observation::content::PublicationContentComponent;
-    [
-        (PublicationContentComponent::Payload, Rep::Utf8Text),
-        (PublicationContentComponent::Payload, Rep::RawJsonUtf8),
-        (PublicationContentComponent::Payload, Rep::CanonicalJsonV1),
-        (
-            PublicationContentComponent::BlockMetadata,
-            Rep::CanonicalJsonV1,
-        ),
-    ]
 }

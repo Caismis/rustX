@@ -528,26 +528,6 @@ impl RuntimeClientProjection {
         self.live_tool_ordinal = receipt.tool_ordinal;
     }
 
-    pub(super) fn current_live_cut(
-        &self,
-    ) -> Option<crate::observation::cut::LivePublicationReadCut> {
-        let start = self.publication_start.as_ref()?;
-        Some(crate::observation::cut::LivePublicationReadCut {
-            source: crate::observation::content::ContentSource::LivePublicationPrefix {
-                component: crate::observation::content::PublicationContentComponent::Payload,
-                stream_id: start.stream_id.clone(),
-                message_id: start.message_id.clone(),
-                attempt_id: start.attempt_id.clone(),
-                turn_id: start.turn_id.clone(),
-                publication_request_id: start.request_id.clone(),
-                block_index: ContentBlockIndex::new(0),
-            },
-            revision: self.live_revision,
-            block_total: self.live_block_total,
-            tool_total: self.live_tool_total,
-        })
-    }
-
     pub(crate) fn prepare_publication_content(
         &mut self,
         evidence: Vec<super::super::checkpoint::PreparedPublicationContent>,
@@ -1027,6 +1007,10 @@ impl RuntimeClientProjection {
         compact_replay_storage(&mut event);
         if let Some(cut) = Self::retained_event_cut(&event) {
             self.replay_cut_cursors.insert(cut.revision, self.cursor);
+            if let Some(start) = &self.publication_start {
+                self.live_page_revisions
+                    .insert(cut.revision, (start.stream_id.clone(), self.live_revision));
+            }
         }
         self.replay_sizes.push_back(bytes);
         self.replay_bytes += bytes;
@@ -1039,6 +1023,7 @@ impl RuntimeClientProjection {
                 && self.replay_cut_cursors.get(&cut.revision) == Some(&cursor)
             {
                 self.replay_cut_cursors.remove(&cut.revision);
+                self.live_page_revisions.remove(&cut.revision);
             }
             self.replay_bytes -= self.replay_sizes.pop_front().expect("retained event size");
             if self.earliest_serviceable().get() > 0 {

@@ -2976,7 +2976,7 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
         // The publication-frame insert is the deterministic failure boundary;
         // rollback must remove both the byte tail and its frontier evidence.
         let raw_db = rusqlite::Connection::open(&durable.path).unwrap();
-        raw_db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON publication_frames BEGIN SELECT RAISE(ABORT,'staging failure'); END;").unwrap();
+        raw_db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' BEGIN SELECT RAISE(ABORT,'staging failure'); END;").unwrap();
         assert!(
             store
                 .stage_publication_frames(&start, &[text(1, &start, "hidden")])
@@ -3827,15 +3827,6 @@ fn t15_t19_t20_live_native_pages_seek_sparse_block_and_tool_ordinals_at_fixed_p_
         publication_request_id: start.request_id.clone(),
         block_index: ContentBlockIndex::new(216),
     };
-    // Stage farther ahead than the observed cut, then corrupt full Frame JSON:
-    // header/range selection must never deserialize those complete bodies.
-    rusqlite::Connection::open(&durable.path)
-        .unwrap()
-        .execute(
-            "UPDATE publication_frames SET frame_json='invalid JSON'",
-            [],
-        )
-        .unwrap();
     let first = store.live_block_header_page(&source, 33, 0, 32).unwrap();
     assert_eq!(first.total, 33);
     assert_eq!(first.headers.len(), 32);
@@ -3948,7 +3939,7 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
 /// The trigger rejects only derived display bytes. Native P/U/C remain the
 /// original publication authority, including exact retained raw Tool JSON.
 #[test]
-fn t10_t19_display_layout_failure_preserves_native_publication_and_original_raw_json() {
+fn t10_t19_live_document_avoids_derived_display_writes_and_preserves_original_raw_json() {
     use rustx::observation::content::{
         CanonicalContentComponent, CanonicalContentLocator, ContentRepresentation, ContentSource,
     };
@@ -3962,12 +3953,7 @@ fn t10_t19_display_layout_failure_preserves_native_publication_and_original_raw_
     let first = store
         .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call)])
         .unwrap();
-    assert!(first[0].unavailable);
-    // Remove the failure before the next suffix. The missing earlier layout
-    // must still fence later display appends instead of creating a false base.
-    connection
-        .execute_batch("DROP TRIGGER reject_display_frontier")
-        .unwrap();
+    assert!(!first[0].unavailable);
     let raw = " { \n } ";
     let rest = store
         .stage_publication_frames(
@@ -3985,15 +3971,10 @@ fn t10_t19_display_layout_failure_preserves_native_publication_and_original_raw_
             ],
         )
         .unwrap();
-    assert!(rest.iter().all(|receipt| receipt.unavailable));
-    let (frames, unavailable): (u64, u64) = connection
-        .query_row(
-            "SELECT COUNT(*),SUM(observation_indexed=0) FROM publication_frames WHERE stream_id=?1",
-            [start.stream_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    assert!(rest.iter().all(|receipt| !receipt.unavailable));
+    connection
+        .execute_batch("DROP TRIGGER reject_display_frontier")
         .unwrap();
-    assert_eq!((frames, unavailable), (3, 3));
     commit_provider_outcome(&store, "layout-failure", &request);
     store
         .commit_publication_terminal(
@@ -4405,10 +4386,10 @@ fn t08_t14_t15_t19_audit_blocks_advance_past_giant_proposal_metadata_and_exact_r
     );
 }
 
-fn publication_row_counts(durable: &Durable) -> [u64; 8] {
+fn publication_row_counts(durable: &Durable) -> [u64; 5] {
     rusqlite::Connection::open(&durable.path).unwrap().query_row(
-        "SELECT (SELECT COUNT(*) FROM publication_streams),(SELECT COUNT(*) FROM publication_frames),(SELECT COUNT(*) FROM publication_proposals),(SELECT COUNT(*) FROM publication_audits),(SELECT COUNT(*) FROM transcript_entries WHERE native_reference_kind='publication_audit'),(SELECT COUNT(*) FROM content_segments WHERE source_kind IN ('live','live_block_metadata')),(SELECT COUNT(*) FROM content_frontiers WHERE source_kind IN ('live','live_block_metadata')),(SELECT COUNT(*) FROM publication_metadata_segments)",
-        [], |row| Ok([row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?]),
+        "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'),(SELECT COUNT(*) FROM publication_proposals),(SELECT COUNT(*) FROM publication_audits),(SELECT COUNT(*) FROM transcript_entries WHERE native_reference_kind='publication_audit')",
+        [], |row| Ok([row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?]),
     ).unwrap()
 }
 
@@ -4419,24 +4400,24 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
     store.initialize(&[]).unwrap();
     let (_, start) = prepared_test_stream(&store, "first-frame");
     let raw = rusqlite::Connection::open(&durable.path).unwrap();
-    assert_eq!(publication_row_counts(&durable), [0; 8]);
+    assert_eq!(publication_row_counts(&durable), [0; 5]);
 
     // Admission already happened inside this transaction, and frame zero has
     // written its bytes before frame one's native insertion aborts.
-    raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON publication_frames WHEN NEW.sequence=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
+    raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' AND json_extract(NEW.content,'$[1].sequence')=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
     let frames = [text(0, &start, "prefix"), text(1, &start, "suffix")];
     assert!(store.stage_publication_frames(&start, &frames).is_err());
-    assert_eq!(publication_row_counts(&durable), [0; 8]);
+    assert_eq!(publication_row_counts(&durable), [0; 5]);
     raw.execute_batch("DROP TRIGGER reject_second_frame")
         .unwrap();
 
     // The admission row itself is authenticated after SQLite trigger effects.
-    raw.execute_batch("CREATE TRIGGER alter_first_generation AFTER INSERT ON publication_streams BEGIN UPDATE publication_streams SET message_id='foreign-message' WHERE stream_id=NEW.stream_id; END").unwrap();
+    raw.execute_batch("CREATE TRIGGER alter_first_generation AFTER INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='base' BEGIN UPDATE document_revisions SET content=json_set(content,'$.start.message_id','foreign-message') WHERE scope=NEW.scope AND kind=NEW.kind AND key=NEW.key AND revision=NEW.revision; END").unwrap();
     assert!(matches!(
         store.stage_publication_frames(&start, &frames),
         Err(ConversationStoreError::PublicationViolation(_))
     ));
-    assert_eq!(publication_row_counts(&durable), [0; 8]);
+    assert_eq!(publication_row_counts(&durable), [0; 5]);
     raw.execute_batch("DROP TRIGGER alter_first_generation")
         .unwrap();
     drop(raw);
@@ -4449,7 +4430,7 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
     );
     let receipts = reopened.stage_publication_frames(&start, &frames).unwrap();
     assert_eq!(receipts.len(), 2);
-    assert_eq!(publication_row_counts(&durable)[..2], [1, 2]);
+    assert_eq!(publication_row_counts(&durable)[..2], [1, 1]);
     drop(reopened);
     let report = recover_reopened(&durable);
     assert_eq!(report.publication_classes().len(), 1);
@@ -4503,7 +4484,7 @@ fn every_first_publication_write_rejects_foreign_generation_without_admission() 
             store.terminalize_publication_audit(&candidate, fixed_time()),
             Err(ConversationStoreError::PublicationViolation(_))
         ));
-        assert_eq!(publication_row_counts(&durable), [0; 8]);
+        assert_eq!(publication_row_counts(&durable), [0; 5]);
         assert_eq!(event_count(&store), before_events);
         assert_eq!(store.load_head().unwrap(), before_head);
     }
@@ -4516,7 +4497,7 @@ fn every_first_publication_write_rejects_foreign_generation_without_admission() 
     ] {
         assert!(store.stage_publication_frames(&start, &frames).is_err());
         assert!(store.commit_publication_terminal(&start, &frames).is_err());
-        assert_eq!(publication_row_counts(&durable), [0; 8]);
+        assert_eq!(publication_row_counts(&durable), [0; 5]);
     }
     store
         .commit_publication_terminal(&start, &[text(0, &start, "accepted tail")])
@@ -4539,7 +4520,7 @@ fn first_audit_failure_rolls_back_admission_and_explicit_retry_settles_once() {
             )
             .is_err()
     );
-    assert_eq!(publication_row_counts(&durable), [0; 8]);
+    assert_eq!(publication_row_counts(&durable), [0; 5]);
     let raw = rusqlite::Connection::open(&durable.path).unwrap();
     raw.execute_batch("CREATE TRIGGER reject_first_audit BEFORE INSERT ON publication_audits BEGIN SELECT RAISE(ABORT,'native audit failed'); END").unwrap();
     assert!(
@@ -4547,7 +4528,7 @@ fn first_audit_failure_rolls_back_admission_and_explicit_retry_settles_once() {
             .terminalize_publication_audit(&start, fixed_time())
             .is_err()
     );
-    assert_eq!(publication_row_counts(&durable), [0; 8]);
+    assert_eq!(publication_row_counts(&durable), [0; 5]);
     raw.execute_batch("DROP TRIGGER reject_first_audit")
         .unwrap();
     drop(raw);
@@ -4588,7 +4569,7 @@ fn an_unpublished_request_does_not_recover_as_an_empty_stream_audit() {
             if provider_completed {
                 commit_provider_outcome(&store, "no-output", &request);
             }
-            assert_eq!(publication_row_counts(&durable), [0; 8]);
+            assert_eq!(publication_row_counts(&durable), [0; 5]);
             start
         };
         for _ in 0..2 {
@@ -4616,7 +4597,7 @@ fn an_unpublished_request_does_not_recover_as_an_empty_stream_audit() {
                 reopened.load_canonical().unwrap(),
                 [] as [rustx::message::MessageBlock; 0]
             );
-            assert_eq!(publication_row_counts(&durable), [0; 8]);
+            assert_eq!(publication_row_counts(&durable), [0; 5]);
         }
     }
 }

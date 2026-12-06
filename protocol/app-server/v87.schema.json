@@ -15189,16 +15189,6 @@
             }
           ]
         },
-        "live_publication": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LivePublicationReadCut"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "conversation_id": {
           "$ref": "#/$defs/ConversationId"
         },
@@ -15271,39 +15261,6 @@
       "required": [
         "locator",
         "total"
-      ]
-    },
-    "LivePublicationReadCut": {
-      "type": "object",
-      "properties": {
-        "source": {
-          "$ref": "#/$defs/ContentSource"
-        },
-        "revision": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "block_total": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "tool_total": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "source",
-        "revision",
-        "block_total",
-        "tool_total"
       ]
     },
     "ObservationReadCut": {
@@ -20251,6 +20208,17 @@
       "description": "The accumulated in-flight output of one streaming Assistant message.\n\nA checkpoint carries bounded previews and exact publication frontiers.\nClients recover deferred bytes from those native references, independently\nof advancing their Applied Cursor through complete display transitions.",
       "type": "object",
       "properties": {
+        "request_id": {
+          "description": "Exact request generation while output streams.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "message_id": {
           "description": "The provisional message identity.",
           "$ref": "#/$defs/MessageId"
@@ -24366,6 +24334,10 @@
           "description": "Assembly of a canonical Assistant message began.",
           "type": "object",
           "properties": {
+            "request_id": {
+              "description": "The request generation that opened this message.",
+              "$ref": "#/$defs/RequestId"
+            },
             "attempt_id": {
               "description": "The attempt streaming the message.",
               "$ref": "#/$defs/AttemptId"
@@ -24382,6 +24354,7 @@
           "additionalProperties": false,
           "required": [
             "type",
+            "request_id",
             "attempt_id",
             "message_id"
           ]
@@ -25490,20 +25463,10 @@
             }
           ]
         },
-        "live_publication": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Changed5"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "canonical_foreground": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed6"
+              "$ref": "#/$defs/Changed5"
             },
             {
               "type": "null"
@@ -25738,22 +25701,6 @@
         "value": {
           "anyOf": [
             {
-              "$ref": "#/$defs/LivePublicationReadCut"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "Changed6": {
-      "type": "object",
-      "properties": {
-        "value": {
-          "anyOf": [
-            {
               "$ref": "#/$defs/CanonicalForegroundReadCut"
             },
             {
@@ -25865,7 +25812,7 @@
         "path": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed7"
+              "$ref": "#/$defs/Changed6"
             },
             {
               "type": "null"
@@ -25875,7 +25822,7 @@
         "deferred": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed8"
+              "$ref": "#/$defs/Changed7"
             },
             {
               "type": "null"
@@ -25895,7 +25842,7 @@
       },
       "additionalProperties": false
     },
-    "Changed7": {
+    "Changed6": {
       "type": "object",
       "properties": {
         "value": {
@@ -25910,7 +25857,7 @@
         "value"
       ]
     },
-    "Changed8": {
+    "Changed7": {
       "type": "object",
       "properties": {
         "value": {
@@ -26049,7 +25996,7 @@
         "next_offset": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed9"
+              "$ref": "#/$defs/Changed8"
             },
             {
               "type": "null"
@@ -26059,7 +26006,7 @@
       },
       "additionalProperties": false
     },
-    "Changed9": {
+    "Changed8": {
       "type": "object",
       "properties": {
         "value": {
@@ -26207,7 +26154,7 @@
         "turn_process": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed10"
+              "$ref": "#/$defs/Changed9"
             },
             {
               "type": "null"
@@ -26217,7 +26164,7 @@
         "response_pending": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed8"
+              "$ref": "#/$defs/Changed7"
             },
             {
               "type": "null"
@@ -26227,7 +26174,7 @@
         "completed_response": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed11"
+              "$ref": "#/$defs/Changed10"
             },
             {
               "type": "null"
@@ -26237,7 +26184,7 @@
         "cursor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed12"
+              "$ref": "#/$defs/Changed11"
             },
             {
               "type": "null"
@@ -26247,7 +26194,7 @@
         "item": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed13"
+              "$ref": "#/$defs/Changed12"
             },
             {
               "type": "null"
@@ -26267,7 +26214,7 @@
       },
       "additionalProperties": false
     },
-    "Changed10": {
+    "Changed9": {
       "type": "object",
       "properties": {
         "value": {
@@ -26283,7 +26230,7 @@
       },
       "additionalProperties": false
     },
-    "Changed11": {
+    "Changed10": {
       "type": "object",
       "properties": {
         "value": {
@@ -26299,7 +26246,7 @@
       },
       "additionalProperties": false
     },
-    "Changed12": {
+    "Changed11": {
       "type": "object",
       "properties": {
         "value": {
@@ -26311,7 +26258,7 @@
         "value"
       ]
     },
-    "Changed13": {
+    "Changed12": {
       "type": "object",
       "properties": {
         "value": {
@@ -26379,7 +26326,7 @@
         "occurrence": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed14"
+              "$ref": "#/$defs/Changed13"
             },
             {
               "type": "null"
@@ -26389,7 +26336,7 @@
         "message_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed15"
+              "$ref": "#/$defs/Changed14"
             },
             {
               "type": "null"
@@ -26399,7 +26346,7 @@
         "block_index": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed16"
+              "$ref": "#/$defs/Changed15"
             },
             {
               "type": "null"
@@ -26409,7 +26356,7 @@
         "call_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed17"
+              "$ref": "#/$defs/Changed16"
             },
             {
               "type": "null"
@@ -26419,7 +26366,7 @@
         "metadata_ref": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed18"
+              "$ref": "#/$defs/Changed17"
             },
             {
               "type": "null"
@@ -26429,7 +26376,7 @@
         "assembly_complete": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed8"
+              "$ref": "#/$defs/Changed7"
             },
             {
               "type": "null"
@@ -26439,7 +26386,7 @@
         "result_source": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed19"
+              "$ref": "#/$defs/Changed18"
             },
             {
               "type": "null"
@@ -26449,7 +26396,7 @@
         "result_metadata_ref": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed18"
+              "$ref": "#/$defs/Changed17"
             },
             {
               "type": "null"
@@ -26459,7 +26406,7 @@
         "committed_result": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed20"
+              "$ref": "#/$defs/Changed19"
             },
             {
               "type": "null"
@@ -26469,7 +26416,7 @@
         "committed_result_deferred": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed8"
+              "$ref": "#/$defs/Changed7"
             },
             {
               "type": "null"
@@ -26479,7 +26426,7 @@
         "tool_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed21"
+              "$ref": "#/$defs/Changed20"
             },
             {
               "type": "null"
@@ -26489,7 +26436,7 @@
         "name": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed22"
+              "$ref": "#/$defs/Changed21"
             },
             {
               "type": "null"
@@ -26499,7 +26446,7 @@
         "state": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed23"
+              "$ref": "#/$defs/Changed22"
             },
             {
               "type": "null"
@@ -26509,7 +26456,7 @@
       },
       "additionalProperties": false
     },
-    "Changed14": {
+    "Changed13": {
       "type": "object",
       "properties": {
         "value": {
@@ -26521,7 +26468,7 @@
         "value"
       ]
     },
-    "Changed15": {
+    "Changed14": {
       "type": "object",
       "properties": {
         "value": {
@@ -26537,7 +26484,7 @@
       },
       "additionalProperties": false
     },
-    "Changed16": {
+    "Changed15": {
       "type": "object",
       "properties": {
         "value": {
@@ -26549,7 +26496,7 @@
         "value"
       ]
     },
-    "Changed17": {
+    "Changed16": {
       "type": "object",
       "properties": {
         "value": {
@@ -26565,7 +26512,7 @@
       },
       "additionalProperties": false
     },
-    "Changed18": {
+    "Changed17": {
       "type": "object",
       "properties": {
         "value": {
@@ -26581,7 +26528,7 @@
       },
       "additionalProperties": false
     },
-    "Changed19": {
+    "Changed18": {
       "type": "object",
       "properties": {
         "value": {
@@ -26597,7 +26544,7 @@
       },
       "additionalProperties": false
     },
-    "Changed20": {
+    "Changed19": {
       "type": "object",
       "properties": {
         "value": {
@@ -26613,7 +26560,7 @@
       },
       "additionalProperties": false
     },
-    "Changed21": {
+    "Changed20": {
       "type": "object",
       "properties": {
         "value": {
@@ -26629,7 +26576,7 @@
       },
       "additionalProperties": false
     },
-    "Changed22": {
+    "Changed21": {
       "type": "object",
       "properties": {
         "value": {
@@ -26641,7 +26588,7 @@
         "value"
       ]
     },
-    "Changed23": {
+    "Changed22": {
       "type": "object",
       "properties": {
         "value": {
@@ -26709,7 +26656,7 @@
         "deliveries": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed24"
+              "$ref": "#/$defs/Changed23"
             },
             {
               "type": "null"
@@ -26719,7 +26666,7 @@
         "identity": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed15"
+              "$ref": "#/$defs/Changed14"
             },
             {
               "type": "null"
@@ -26729,7 +26676,7 @@
         "locator": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed25"
+              "$ref": "#/$defs/Changed24"
             },
             {
               "type": "null"
@@ -26739,7 +26686,7 @@
         "role": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed22"
+              "$ref": "#/$defs/Changed21"
             },
             {
               "type": "null"
@@ -26749,7 +26696,7 @@
         "kind": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed22"
+              "$ref": "#/$defs/Changed21"
             },
             {
               "type": "null"
@@ -26779,7 +26726,7 @@
         "turn_process": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed10"
+              "$ref": "#/$defs/Changed9"
             },
             {
               "type": "null"
@@ -26789,7 +26736,7 @@
         "completed_response": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed11"
+              "$ref": "#/$defs/Changed10"
             },
             {
               "type": "null"
@@ -26829,7 +26776,7 @@
       },
       "additionalProperties": false
     },
-    "Changed24": {
+    "Changed23": {
       "type": "object",
       "properties": {
         "value": {
@@ -26845,7 +26792,7 @@
       },
       "additionalProperties": false
     },
-    "Changed25": {
+    "Changed24": {
       "type": "object",
       "properties": {
         "value": {
@@ -26897,7 +26844,7 @@
         "settings_evidence": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed26"
+              "$ref": "#/$defs/Changed25"
             },
             {
               "type": "null"
@@ -26907,7 +26854,7 @@
         "effective_plugins": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed27"
+              "$ref": "#/$defs/Changed26"
             },
             {
               "type": "null"
@@ -26917,7 +26864,7 @@
         "workflows": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed28"
+              "$ref": "#/$defs/Changed27"
             },
             {
               "type": "null"
@@ -26927,7 +26874,7 @@
         "conversation_id": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed29"
+              "$ref": "#/$defs/Changed28"
             },
             {
               "type": "null"
@@ -26937,7 +26884,7 @@
         "shutting_down": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed8"
+              "$ref": "#/$defs/Changed7"
             },
             {
               "type": "null"
@@ -26947,7 +26894,7 @@
         "effective_approval_mode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed30"
+              "$ref": "#/$defs/Changed29"
             },
             {
               "type": "null"
@@ -26957,7 +26904,7 @@
         "durability_failure": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed31"
+              "$ref": "#/$defs/Changed30"
             },
             {
               "type": "null"
@@ -26967,7 +26914,7 @@
         "trace": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed32"
+              "$ref": "#/$defs/Changed31"
             },
             {
               "type": "null"
@@ -26977,7 +26924,7 @@
         "attempt": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed33"
+              "$ref": "#/$defs/Changed32"
             },
             {
               "type": "null"
@@ -26987,7 +26934,7 @@
         "inbound": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed34"
+              "$ref": "#/$defs/Changed33"
             },
             {
               "type": "null"
@@ -26997,7 +26944,7 @@
         "context": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed35"
+              "$ref": "#/$defs/Changed34"
             },
             {
               "type": "null"
@@ -27007,7 +26954,7 @@
         "capabilities": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed36"
+              "$ref": "#/$defs/Changed35"
             },
             {
               "type": "null"
@@ -27017,7 +26964,7 @@
         "resources": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed37"
+              "$ref": "#/$defs/Changed36"
             },
             {
               "type": "null"
@@ -27027,7 +26974,7 @@
         "model": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed38"
+              "$ref": "#/$defs/Changed37"
             },
             {
               "type": "null"
@@ -27037,7 +26984,7 @@
         "model_status": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed39"
+              "$ref": "#/$defs/Changed38"
             },
             {
               "type": "null"
@@ -27047,7 +26994,7 @@
         "todos": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed40"
+              "$ref": "#/$defs/Changed39"
             },
             {
               "type": "null"
@@ -27057,7 +27004,7 @@
         "goal": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Changed41"
+              "$ref": "#/$defs/Changed40"
             },
             {
               "type": "null"
@@ -27157,7 +27104,7 @@
       },
       "additionalProperties": false
     },
-    "Changed26": {
+    "Changed25": {
       "type": "object",
       "properties": {
         "value": {
@@ -27169,7 +27116,7 @@
         "value"
       ]
     },
-    "Changed27": {
+    "Changed26": {
       "type": "object",
       "properties": {
         "value": {
@@ -27185,7 +27132,7 @@
       },
       "additionalProperties": false
     },
-    "Changed28": {
+    "Changed27": {
       "type": "object",
       "properties": {
         "value": {
@@ -27197,7 +27144,7 @@
         "value"
       ]
     },
-    "Changed29": {
+    "Changed28": {
       "type": "object",
       "properties": {
         "value": {
@@ -27209,7 +27156,7 @@
         "value"
       ]
     },
-    "Changed30": {
+    "Changed29": {
       "type": "object",
       "properties": {
         "value": {
@@ -27221,7 +27168,7 @@
         "value"
       ]
     },
-    "Changed31": {
+    "Changed30": {
       "type": "object",
       "properties": {
         "value": {
@@ -27237,7 +27184,7 @@
       },
       "additionalProperties": false
     },
-    "Changed32": {
+    "Changed31": {
       "type": "object",
       "properties": {
         "value": {
@@ -27249,7 +27196,7 @@
         "value"
       ]
     },
-    "Changed33": {
+    "Changed32": {
       "type": "object",
       "properties": {
         "value": {
@@ -27265,7 +27212,7 @@
       },
       "additionalProperties": false
     },
-    "Changed34": {
+    "Changed33": {
       "type": "object",
       "properties": {
         "value": {
@@ -27277,7 +27224,7 @@
         "value"
       ]
     },
-    "Changed35": {
+    "Changed34": {
       "type": "object",
       "properties": {
         "value": {
@@ -27289,7 +27236,7 @@
         "value"
       ]
     },
-    "Changed36": {
+    "Changed35": {
       "type": "object",
       "properties": {
         "value": {
@@ -27301,7 +27248,7 @@
         "value"
       ]
     },
-    "Changed37": {
+    "Changed36": {
       "type": "object",
       "properties": {
         "value": {
@@ -27313,7 +27260,7 @@
         "value"
       ]
     },
-    "Changed38": {
+    "Changed37": {
       "type": "object",
       "properties": {
         "value": {
@@ -27329,7 +27276,7 @@
       },
       "additionalProperties": false
     },
-    "Changed39": {
+    "Changed38": {
       "type": "object",
       "properties": {
         "value": {
@@ -27345,7 +27292,7 @@
       },
       "additionalProperties": false
     },
-    "Changed40": {
+    "Changed39": {
       "type": "object",
       "properties": {
         "value": {
@@ -27361,7 +27308,7 @@
       },
       "additionalProperties": false
     },
-    "Changed41": {
+    "Changed40": {
       "type": "object",
       "properties": {
         "value": {
@@ -36330,7 +36277,7 @@
               "const": "fs/changed"
             },
             "params": {
-              "$ref": "#/$defs/Changed42"
+              "$ref": "#/$defs/Changed41"
             }
           },
           "required": [
@@ -36741,7 +36688,7 @@
         "stderr"
       ]
     },
-    "Changed42": {
+    "Changed41": {
       "type": "object",
       "properties": {
         "watchId": {

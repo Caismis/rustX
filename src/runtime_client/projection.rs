@@ -455,6 +455,7 @@ pub(crate) struct RuntimeClientProjection {
     replay: VecDeque<(RuntimeClientCursor, Arc<RuntimeClientEvent>)>,
     /// Scalar cut-to-cursor lookup, bounded by the same replay retention.
     replay_cut_cursors: HashMap<u64, RuntimeClientCursor>,
+    live_page_revisions: HashMap<u64, (crate::runtime::identity::PublicationStreamId, u64)>,
     /// Genuine constructor cut, retained only while replay after cursor zero is serviceable.
     initial_read_cut: Option<crate::observation::cut::CheckpointReadCut>,
     replay_sizes: VecDeque<usize>,
@@ -543,6 +544,7 @@ pub(crate) struct CheckpointSeed {
         ),
         crate::observation::content::ContentRef,
     >,
+    live_revision: u64,
     live_block_total: u64,
     live_tool_total: u64,
     canonical_foreground: Option<crate::observation::cut::CanonicalForegroundReadCut>,

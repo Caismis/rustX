@@ -1993,6 +1993,23 @@ export type PluginRelease =
       kind: 'unversioned';
     };
 /**
+ * The identity of one exact historical Conversation Surface state.
+ *
+ * A revision is a monotonic counter in its own identity domain. The empty
+ * Surface of a new conversation is [`SurfaceRevision::INITIAL`] (`0`), and
+ * every accepted [`SurfaceOp`] advances it by exactly one, so revision `n`
+ * is precisely "the Surface after the first `n` accepted operations".
+ *
+ * A revision is deliberately **not** a `MessageId`, an `AttemptId`, a
+ * `RuntimeClientCursor`, an `InboundSequence`, an Event Journal sequence,
+ * or a `CapabilityRevision`: none of those identify a Surface state, and
+ * none of them may be substituted for one.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SurfaceRevision".
+ */
+export type SurfaceRevision = string;
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ContentSource".
  */
@@ -2082,23 +2099,6 @@ export type TurnId = string;
  * via the `definition` "RequestId".
  */
 export type RequestId = string;
-/**
- * The identity of one exact historical Conversation Surface state.
- *
- * A revision is a monotonic counter in its own identity domain. The empty
- * Surface of a new conversation is [`SurfaceRevision::INITIAL`] (`0`), and
- * every accepted [`SurfaceOp`] advances it by exactly one, so revision `n`
- * is precisely "the Surface after the first `n` accepted operations".
- *
- * A revision is deliberately **not** a `MessageId`, an `AttemptId`, a
- * `RuntimeClientCursor`, an `InboundSequence`, an Event Journal sequence,
- * or a `CapabilityRevision`: none of those identify a Surface state, and
- * none of them may be substituted for one.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SurfaceRevision".
- */
-export type SurfaceRevision = string;
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ContentRepresentation".
@@ -6212,6 +6212,17 @@ export type RuntimeClientEvent =
     }
   | {
       /**
+       * Identifies one actual provider-neutral model request.
+       *
+       * A request identity is distinct from an attempt, turn, retry ordinal,
+       * and Event Journal sequence. Primary requests derive the `request:`
+       * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
+       * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
+       * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
+       * request. Identity alone grants no execution permission.
+       */
+      request_id: string;
+      /**
        * Identifies one attempt to execute an agent manifest.
        */
       attempt_id: string;
@@ -7569,7 +7580,7 @@ export type Notification1 =
     }
   | {
       method: 'fs/changed';
-      params: Changed42;
+      params: Changed41;
     }
   | {
       method: 'thread/status/changed';
@@ -10807,7 +10818,6 @@ export interface McpDraftTarget {
  */
 export interface CheckpointReadCut {
   canonical_foreground?: CanonicalForegroundReadCut | null;
-  live_publication?: LivePublicationReadCut | null;
   conversation_id: ConversationId;
   activation_id?: SubagentId | null;
   revision: string;
@@ -10830,16 +10840,6 @@ export interface CheckpointReadCut {
 export interface CanonicalForegroundReadCut {
   locator: CanonicalContentLocator;
   total: number;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "LivePublicationReadCut".
- */
-export interface LivePublicationReadCut {
-  source: ContentSource;
-  revision: number;
-  block_total: number;
-  tool_total: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -15989,6 +15989,10 @@ export interface RuntimeClientAttempt {
  */
 export interface InFlightAssistantMessage {
   /**
+   * Exact request generation while output streams.
+   */
+  request_id?: RequestId | null;
+  /**
    * Identifies a committed canonical message block.
    */
   message_id: string;
@@ -18325,6 +18329,17 @@ export interface RuntimeClientProtocolEvent {
       }
     | {
         /**
+         * Identifies one actual provider-neutral model request.
+         *
+         * A request identity is distinct from an attempt, turn, retry ordinal,
+         * and Event Journal sequence. Primary requests derive the `request:`
+         * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
+         * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
+         * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
+         * request. Identity alone grants no execution permission.
+         */
+        request_id: string;
+        /**
          * Identifies one attempt to execute an agent manifest.
          */
         attempt_id: string;
@@ -18678,8 +18693,7 @@ export interface ReadCutDelta {
   through?: string | null;
   source_cut?: Changed | null;
   source_cut_patch?: ObservationCutDelta | null;
-  live_publication?: Changed5 | null;
-  canonical_foreground?: Changed6 | null;
+  canonical_foreground?: Changed5 | null;
   domain_revisions?: MapDelta | null;
   collection_cuts?: MapDelta2 | null;
 }
@@ -18741,13 +18755,6 @@ export interface ReadEvidenceDelta {
  * via the `definition` "Changed5".
  */
 export interface Changed5 {
-  value?: LivePublicationReadCut | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed6".
- */
-export interface Changed6 {
   value?: CanonicalForegroundReadCut | null;
 }
 /**
@@ -18792,22 +18799,22 @@ export interface ListItemDelta {
  * via the `definition` "BindingDelta".
  */
 export interface BindingDelta {
-  path?: Changed7 | null;
-  deferred?: Changed8 | null;
+  path?: Changed6 | null;
+  deferred?: Changed7 | null;
   content_ref?: RefDelta | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed6".
+ */
+export interface Changed6 {
+  value: string[];
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed7".
  */
 export interface Changed7 {
-  value: string[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed8".
- */
-export interface Changed8 {
   value: boolean;
 }
 /**
@@ -18850,13 +18857,13 @@ export interface FrontierDelta {
   revision?: Changed2 | null;
   total?: Changed2 | null;
   loaded?: Changed2 | null;
-  next_offset?: Changed9 | null;
+  next_offset?: Changed8 | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed9".
+ * via the `definition` "Changed8".
  */
-export interface Changed9 {
+export interface Changed8 {
   value?: string | null;
 }
 /**
@@ -18943,39 +18950,39 @@ export interface ListItemDelta4 {
  * via the `definition` "EntryDelta".
  */
 export interface EntryDelta {
-  turn_process?: Changed10 | null;
-  response_pending?: Changed8 | null;
-  completed_response?: Changed11 | null;
-  cursor?: Changed12 | null;
-  item?: Changed13 | null;
+  turn_process?: Changed9 | null;
+  response_pending?: Changed7 | null;
+  completed_response?: Changed10 | null;
+  cursor?: Changed11 | null;
+  item?: Changed12 | null;
   tool_calls?: ListDelta5 | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed9".
+ */
+export interface Changed9 {
+  value?: TurnProcessView | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed10".
  */
 export interface Changed10 {
-  value?: TurnProcessView | null;
+  value?: CompletedResponseView | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed11".
  */
 export interface Changed11 {
-  value?: CompletedResponseView | null;
+  value: RuntimeClientTranscriptCursor;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed12".
  */
 export interface Changed12 {
-  value: RuntimeClientTranscriptCursor;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed13".
- */
-export interface Changed13 {
   value: RuntimeClientTranscriptItem;
 }
 /**
@@ -19000,88 +19007,88 @@ export interface ListItemDelta5 {
  * via the `definition` "ToolDelta".
  */
 export interface ToolDelta {
-  occurrence?: Changed14 | null;
-  message_id?: Changed15 | null;
-  block_index?: Changed16 | null;
-  call_id?: Changed17 | null;
-  metadata_ref?: Changed18 | null;
-  assembly_complete?: Changed8 | null;
-  result_source?: Changed19 | null;
-  result_metadata_ref?: Changed18 | null;
-  committed_result?: Changed20 | null;
-  committed_result_deferred?: Changed8 | null;
-  tool_id?: Changed21 | null;
-  name?: Changed22 | null;
-  state?: Changed23 | null;
+  occurrence?: Changed13 | null;
+  message_id?: Changed14 | null;
+  block_index?: Changed15 | null;
+  call_id?: Changed16 | null;
+  metadata_ref?: Changed17 | null;
+  assembly_complete?: Changed7 | null;
+  result_source?: Changed18 | null;
+  result_metadata_ref?: Changed17 | null;
+  committed_result?: Changed19 | null;
+  committed_result_deferred?: Changed7 | null;
+  tool_id?: Changed20 | null;
+  name?: Changed21 | null;
+  state?: Changed22 | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed13".
+ */
+export interface Changed13 {
+  value: RuntimeClientToolOccurrence;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed14".
  */
 export interface Changed14 {
-  value: RuntimeClientToolOccurrence;
+  value?: MessageId | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed15".
  */
 export interface Changed15 {
-  value?: MessageId | null;
+  value: ContentBlockIndex;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed16".
  */
 export interface Changed16 {
-  value: ContentBlockIndex;
+  value?: ToolCallId | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed17".
  */
 export interface Changed17 {
-  value?: ToolCallId | null;
+  value?: ContentRef | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed18".
  */
 export interface Changed18 {
-  value?: ContentRef | null;
+  value?: JournalFieldRef | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed19".
  */
 export interface Changed19 {
-  value?: JournalFieldRef | null;
+  value?: ToolExecutionResult | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed20".
  */
 export interface Changed20 {
-  value?: ToolExecutionResult | null;
+  value?: ToolId | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed21".
  */
 export interface Changed21 {
-  value?: ToolId | null;
+  value: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed22".
  */
 export interface Changed22 {
-  value: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed23".
- */
-export interface Changed23 {
   value: ForegroundToolState;
 }
 /**
@@ -19106,31 +19113,31 @@ export interface ListItemDelta6 {
  * via the `definition` "DescriptorDelta".
  */
 export interface DescriptorDelta {
-  deliveries?: Changed24 | null;
-  identity?: Changed15 | null;
-  locator?: Changed25 | null;
-  role?: Changed22 | null;
-  kind?: Changed22 | null;
+  deliveries?: Changed23 | null;
+  identity?: Changed14 | null;
+  locator?: Changed24 | null;
+  role?: Changed21 | null;
+  kind?: Changed21 | null;
   block_count?: Changed2 | null;
   tool_call_count?: Changed2 | null;
-  turn_process?: Changed10 | null;
-  completed_response?: Changed11 | null;
+  turn_process?: Changed9 | null;
+  completed_response?: Changed10 | null;
   tool_calls?: ListDelta5 | null;
   content?: ListDelta | null;
   collections?: ListDelta2 | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed24".
+ * via the `definition` "Changed23".
  */
-export interface Changed24 {
+export interface Changed23 {
   value?: RuntimeClientDeliveryHead | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed25".
+ * via the `definition` "Changed24".
  */
-export interface Changed25 {
+export interface Changed24 {
   value: CanonicalContentLocator;
 }
 /**
@@ -19149,23 +19156,23 @@ export interface CheckpointDelta {
  * via the `definition` "SnapshotDelta".
  */
 export interface SnapshotDelta {
-  settings_evidence?: Changed26 | null;
-  effective_plugins?: Changed27 | null;
-  workflows?: Changed28 | null;
-  conversation_id?: Changed29 | null;
-  shutting_down?: Changed8 | null;
-  effective_approval_mode?: Changed30 | null;
-  durability_failure?: Changed31 | null;
-  trace?: Changed32 | null;
-  attempt?: Changed33 | null;
-  inbound?: Changed34 | null;
-  context?: Changed35 | null;
-  capabilities?: Changed36 | null;
-  resources?: Changed37 | null;
-  model?: Changed38 | null;
-  model_status?: Changed39 | null;
-  todos?: Changed40 | null;
-  goal?: Changed41 | null;
+  settings_evidence?: Changed25 | null;
+  effective_plugins?: Changed26 | null;
+  workflows?: Changed27 | null;
+  conversation_id?: Changed28 | null;
+  shutting_down?: Changed7 | null;
+  effective_approval_mode?: Changed29 | null;
+  durability_failure?: Changed30 | null;
+  trace?: Changed31 | null;
+  attempt?: Changed32 | null;
+  inbound?: Changed33 | null;
+  context?: Changed34 | null;
+  capabilities?: Changed35 | null;
+  resources?: Changed36 | null;
+  model?: Changed37 | null;
+  model_status?: Changed38 | null;
+  todos?: Changed39 | null;
+  goal?: Changed40 | null;
   messages?: ListDelta7 | null;
   message_descriptors?: ListDelta6 | null;
   publication_settlements?: ListDelta8 | null;
@@ -19178,23 +19185,23 @@ export interface SnapshotDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed25".
+ */
+export interface Changed25 {
+  value: SettingsEvidence;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed26".
  */
 export interface Changed26 {
-  value: SettingsEvidence;
+  value?: EffectivePlugins | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed27".
  */
 export interface Changed27 {
-  value?: EffectivePlugins | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed28".
- */
-export interface Changed28 {
   value: WorkflowSnapshot1;
 }
 /**
@@ -19208,44 +19215,44 @@ export interface WorkflowSnapshot1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed28".
+ */
+export interface Changed28 {
+  value: ConversationId;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed29".
  */
 export interface Changed29 {
-  value: ConversationId;
+  value: ExecutionPermissionMode;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed30".
  */
 export interface Changed30 {
-  value: ExecutionPermissionMode;
+  value?: RuntimeDurabilityFailure | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed31".
  */
 export interface Changed31 {
-  value?: RuntimeDurabilityFailure | null;
+  value: TracePage;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed32".
  */
 export interface Changed32 {
-  value: TracePage;
+  value?: RuntimeClientAttempt | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed33".
  */
 export interface Changed33 {
-  value?: RuntimeClientAttempt | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed34".
- */
-export interface Changed34 {
   value: InboundDiagnostics1;
 }
 /**
@@ -19271,9 +19278,9 @@ export interface InboundDiagnostics1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed35".
+ * via the `definition` "Changed34".
  */
-export interface Changed35 {
+export interface Changed34 {
   value: RuntimeClientContextView1;
 }
 /**
@@ -19326,9 +19333,9 @@ export interface RuntimeClientContextView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed36".
+ * via the `definition` "Changed35".
  */
-export interface Changed36 {
+export interface Changed35 {
   value: CapabilityView1;
 }
 /**
@@ -19380,9 +19387,9 @@ export interface CapabilityView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed37".
+ * via the `definition` "Changed36".
  */
-export interface Changed37 {
+export interface Changed36 {
   value: RuntimeClientResourcesView1;
 }
 /**
@@ -19425,30 +19432,30 @@ export interface RuntimeClientResourcesView1 {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Changed37".
+ */
+export interface Changed37 {
+  value?: SessionModelView | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed38".
  */
 export interface Changed38 {
-  value?: SessionModelView | null;
+  value?: RuntimeClientModelStatus | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed39".
  */
 export interface Changed39 {
-  value?: RuntimeClientModelStatus | null;
+  value?: TodoSnapshot | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "Changed40".
  */
 export interface Changed40 {
-  value?: TodoSnapshot | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed41".
- */
-export interface Changed41 {
   value?: RuntimeClientGoalView | null;
 }
 /**
@@ -22448,9 +22455,9 @@ export interface OutputDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed42".
+ * via the `definition` "Changed41".
  */
-export interface Changed42 {
+export interface Changed41 {
   watchId: string;
   changedPaths: string[];
   resyncRequired: boolean;

@@ -93,7 +93,7 @@ it('every Session event variant has an explicit transition or documented domain 
   apply({result_deferred:false,type:'tool_result_committed',attempt_id,occurrence:{locator:{type:'by_ledger_position',position:9},block_index:0},result:{status:{type:'success'},content:[{type:'text',text:'canonical body'}],duration_ms:"0",exit_code:null},result_metadata_ref:null});
   expect(state.attempt?.foreground?.at(-1)?.committed_result?.content?.[0]).toEqual({type:'text',text:'canonical body'});
   expect(state.attempt?.foreground?.at(-1)?.state.type).toBe('running');
-  apply({type:'assistant_message_started',attempt_id,message_id:'expired-live'});
+  apply({type:'assistant_message_started',attempt_id,message_id:'expired-live',request_id:'r1'});
   apply({type:'block_content_advanced',position:32,attempt_id,message_id:'expired-live',block_index:0,kind:'text',base_length:'0',end_length:'0',content_revision:'1',content_ref:{conversation_id:state.conversation_id,source:{type:'live_publication_prefix',component:'payload',stream_id:'expired-stream',message_id:'expired-live',attempt_id,turn_id:'t',publication_request_id:'r',block_index:0},representation:'utf8_text',content_revision:1,readable_end:0}});
   const descriptor={locator:{type:'by_ledger_position' as const,position:10},role:'assistant',kind:'message',block_count:'1',tool_call_count:'0',tool_calls:[],content:[],collections:[]};
   apply({type:'message_descriptor_committed',descriptor,head:[descriptor]});expect(state.message_descriptors).toEqual([descriptor]);

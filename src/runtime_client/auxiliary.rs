@@ -293,7 +293,6 @@ mod tests {
     ) -> CheckpointReadCut {
         CheckpointReadCut {
             canonical_foreground: None,
-            live_publication: None,
             conversation_id: source.read.conversation_id.clone(),
             activation_id: None,
             revision: 1,

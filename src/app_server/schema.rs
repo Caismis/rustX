@@ -652,7 +652,6 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 cursor: crate::runtime_client::types::RuntimeClientCursor::new(EXACT),
                 read_cut: crate::observation::cut::CheckpointReadCut {
                     canonical_foreground: None,
-                    live_publication: None,
                     collection_cuts: crate::observation::metadata::MetadataFragment::default(),
                     conversation_id: target.conversation_id.clone(),
                     activation_id: None,
@@ -1363,7 +1362,6 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     ));
     let snapshot_cut = crate::observation::cut::CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         domain_revisions: crate::observation::metadata::MetadataFragment::default(),
         conversation_id: attachment_target.conversation_id.clone(),

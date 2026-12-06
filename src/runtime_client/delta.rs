@@ -139,8 +139,6 @@ pub struct ReadCutDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_cut_patch: Option<ObservationCutDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live_publication: Option<Changed<Option<crate::observation::cut::LivePublicationReadCut>>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_foreground:
         Option<Changed<Option<crate::observation::cut::CanonicalForegroundReadCut>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,9 +166,6 @@ impl ReadCutDelta {
             source_cut_patch: (base.source_cut != next.source_cut)
                 .then(|| patch_source.map(|(a, b)| ObservationCutDelta::between(a, b)))
                 .flatten(),
-            live_publication: (base.live_publication != next.live_publication).then(|| Changed {
-                value: next.live_publication.clone(),
-            }),
             canonical_foreground: (base.canonical_foreground != next.canonical_foreground).then(
                 || Changed {
                     value: next.canonical_foreground.clone(),
@@ -199,9 +194,6 @@ impl ReadCutDelta {
                 return None;
             }
             next.source_cut = Some(value.apply_to(base.source_cut.as_ref()?)?);
-        }
-        if let Some(value) = &self.live_publication {
-            next.live_publication.clone_from(&value.value);
         }
         if let Some(value) = &self.canonical_foreground {
             next.canonical_foreground.clone_from(&value.value);
@@ -770,7 +762,6 @@ mod tests {
             revision: 1,
             through: 1,
             source_cut: Some(source),
-            live_publication: None,
             canonical_foreground: None,
             domain_revisions: super::MetadataFragment::default(),
             collection_cuts: super::MetadataFragment::default(),

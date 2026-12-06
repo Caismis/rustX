@@ -409,41 +409,44 @@ pub fn record_tool_proposal_dependency(
     // Keep the global absence/mismatched-generation distinction, but never
     // materialize proposals belonging to unrelated historical generations.
     let any_proposal: bool = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM publication_proposals p INDEXED BY publication_proposals_call_idx CROSS JOIN publication_streams s ON s.stream_id=p.stream_id WHERE p.call_id=?1)",
+        "SELECT EXISTS(SELECT 1 FROM publication_proposals p INDEXED BY publication_proposals_call_idx CROSS JOIN document_revisions s ON s.key=p.stream_id WHERE s.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND s.kind='live' AND s.revision=1 AND p.call_id=?1)",
         [call_id.as_str()], |row| row.get(0),
     ).map_err(|error| sqlite_error(&error, format!("tool proposal presence: {error}")))?;
     let mut values = vec![Value::Text(call_id.to_string())];
-    let streams = "publication_streams s INDEXED BY publication_streams_owner_idx CROSS JOIN publication_proposals p ON p.stream_id=s.stream_id";
-    let messages = "publication_streams s INDEXED BY publication_streams_message_settlement_idx CROSS JOIN publication_proposals p ON p.stream_id=s.stream_id";
+    let streams = "document_revisions s INDEXED BY live_document_owner_idx CROSS JOIN publication_proposals p ON p.stream_id=s.key";
+    let messages = "document_revisions s INDEXED BY live_document_message_idx CROSS JOIN publication_proposals p ON p.stream_id=s.key";
     let (from, predicate) = if let Some(owner) = canonical_owner {
         values.push(Value::Text(owner.to_string()));
-        (messages, "s.message_id=?2")
+        (messages, "json_extract(s.content,'$.start.message_id')=?2")
     } else if let Some(attempt) = attempt_id {
         values.push(Value::Text(attempt.to_string()));
         if let Some(turn) = turn_id {
             values.push(Value::Text(turn.to_string()));
-            (streams, "s.attempt_id=?2 AND s.turn_id=?3")
+            (
+                streams,
+                "json_extract(s.content,'$.start.attempt_id')=?2 AND json_extract(s.content,'$.start.turn_id')=?3",
+            )
         } else {
-            (streams, "s.attempt_id=?2")
+            (streams, "json_extract(s.content,'$.start.attempt_id')=?2")
         }
     } else if let Some(active) = &detached_active_messages {
         values.push(Value::Text(
             serde_json::to_string(active).map_err(|error| storage(error.to_string()))?,
         ));
         (
-            "json_each(?2) a CROSS JOIN publication_streams s INDEXED BY publication_streams_message_settlement_idx ON s.message_id=a.value CROSS JOIN publication_proposals p ON p.stream_id=s.stream_id",
+            "json_each(?2) a CROSS JOIN document_revisions s INDEXED BY live_document_message_idx ON json_extract(s.content,'$.start.message_id')=a.value CROSS JOIN publication_proposals p ON p.stream_id=s.key",
             "1",
         )
     } else {
         // A turn without an attempt is not a generation identity. Retain its
         // ambiguity checks; ordinary native callers always supply both.
         (
-            "publication_proposals p INDEXED BY publication_proposals_call_idx CROSS JOIN publication_streams s ON s.stream_id=p.stream_id",
+            "publication_proposals p INDEXED BY publication_proposals_call_idx CROSS JOIN document_revisions s ON s.key=p.stream_id",
             "1",
         )
     };
     let sql = format!(
-        "SELECT p.stream_id,s.attempt_id,s.turn_id,s.message_id,p.tool_id,p.settlement,p.state FROM {from} WHERE p.call_id=?1 AND {predicate}"
+        "SELECT p.stream_id,json_extract(s.content,'$.start.attempt_id'),json_extract(s.content,'$.start.turn_id'),json_extract(s.content,'$.start.message_id'),p.tool_id,p.settlement,p.state FROM {from} WHERE s.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND s.kind='live' AND s.revision=1 AND p.call_id=?1 AND {predicate}"
     );
     let mut statement = transaction
         .prepare_cached(&sql)
@@ -694,10 +697,10 @@ pub fn canonical_generation_owner(
 ) -> Result<Option<MessageId>, ConversationStoreError> {
     let mut statement = transaction
         .prepare(
-            "SELECT s.message_id
-             FROM publication_streams s INDEXED BY publication_streams_owner_idx
-             CROSS JOIN publication_proposals p ON p.stream_id=s.stream_id
-             WHERE s.attempt_id=?3 AND s.turn_id=?4
+            "SELECT json_extract(s.content,'$.start.message_id')
+             FROM document_revisions s INDEXED BY live_document_owner_idx
+             CROSS JOIN publication_proposals p ON p.stream_id=s.key
+             WHERE s.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND s.kind='live' AND s.revision=1 AND json_extract(s.content,'$.start.attempt_id')=?3 AND json_extract(s.content,'$.start.turn_id')=?4
                AND p.call_id=?1 AND p.settlement=?2 LIMIT 2",
         )
         .map_err(|error| {

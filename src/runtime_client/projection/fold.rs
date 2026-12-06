@@ -399,6 +399,7 @@ impl RuntimeClientProjection {
                 self.publication_start = Some(start.clone());
                 self.canonical_foreground = None;
                 self.native_tool_occurrences.clear();
+                self.live_page_revisions.clear();
                 self.live_revision = 0;
                 self.live_block_total = 0;
                 self.live_tool_total = 0;
@@ -417,11 +418,13 @@ impl RuntimeClientProjection {
                     .as_mut()
                     .expect("attempt view exists")
                     .in_flight = Some(InFlightAssistantMessage {
+                    request_id: Some(start.request_id.clone()),
                     message_id: start.message_id.clone(),
                     blocks: Vec::new(),
                 })
                 .into();
                 vec![RuntimeClientEvent::AssistantMessageStarted {
+                    request_id: start.request_id,
                     attempt_id,
                     message_id: start.message_id,
                 }]

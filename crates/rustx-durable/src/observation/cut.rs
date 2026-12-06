@@ -7,17 +7,6 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct LivePublicationReadCut {
-    pub source: crate::observation::content::ContentSource,
-    #[schemars(range(max = 9_007_199_254_740_991_u64))]
-    pub revision: u64,
-    #[schemars(range(max = 9_007_199_254_740_991_u64))]
-    pub block_total: u64,
-    #[schemars(range(max = 9_007_199_254_740_991_u64))]
-    pub tool_total: u64,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct CanonicalForegroundReadCut {
     pub locator: crate::observation::content::CanonicalContentLocator,
     #[schemars(range(max = 9_007_199_254_740_991_u64))]
@@ -28,7 +17,6 @@ pub struct CanonicalForegroundReadCut {
 #[serde(deny_unknown_fields)]
 pub struct CheckpointReadCut {
     pub canonical_foreground: Option<CanonicalForegroundReadCut>,
-    pub live_publication: Option<LivePublicationReadCut>,
     pub conversation_id: rustx_types::runtime::identity::ConversationId,
     pub activation_id: Option<rustx_types::runtime::identity::SubagentId>,
     pub revision: u64,

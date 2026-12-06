@@ -134,7 +134,7 @@ it('T05 T15 native tool ordinal heads remain finite despite sparse provider bloc
  const {replaceFromSnapshot,reduce}=await import('../src/presentation/projection.ts');
  const {attemptView}=await import('./support/fixtures.ts');
  let state=replaceFromSnapshot(snapshot({attempt:attemptView({attempt_id:'a1'})}),'0');
- state=reduce(state,{cursor:'1',event:{type:'assistant_message_started',attempt_id:'a1',message_id:'m1'}});
+ state=reduce(state,{cursor:'1',event:{type:'assistant_message_started',attempt_id:'a1',message_id:'m1',request_id:'r1'}});
  for(let position=0;position<45;position++){
   const block_index=1000-position*7;
   state=reduce(state,{cursor:String(position+2),event:{type:'tool_call_started',position,foreground_position:position,attempt_id:'a1',message_id:'m1',block_index,call:{id:`call-${position}`,tool_id:`tool-${position}`,name:'native Tool'}}});

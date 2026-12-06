@@ -46,10 +46,10 @@ it('T14 detached progress cannot claim a foreground occurrence with the same Too
 
 it('T14 a new native publication retires the prior turn foreground without changing execution settlement', () => {
   const state = {...snapshot(),attempt:{attempt_id:'attempt',turn:2,phase:{type:'running' as const},foreground:[tool]}};
-  const next = fold(state,{type:'assistant_message_started',attempt_id:'attempt',message_id:'next-publication'});
+  const next = fold(state,{type:'assistant_message_started',attempt_id:'attempt',message_id:'next-publication',request_id:'next-request'});
   expect(next.attempt!.foreground).toEqual([]);
   expect(next.attempt!.phase).toBe(state.attempt.phase);
-  expect(next.attempt!.in_flight).toEqual({message_id:'next-publication',blocks:[]});
+  expect(next.attempt!.in_flight).toEqual({message_id:'next-publication',request_id:'next-request',blocks:[]});
   expect(fold(next,committed).attempt!.foreground).toEqual([]);
 });
 
@@ -90,8 +90,7 @@ it('T14/T19 an audit with another stream cannot retire a live prefix through a s
 });
 
 it.each(['assistant_publication_settled','assistant_publication_deferred_settled'] as const)('T14/T19 %s cannot retire a retry at H=0 through its reused Message', type => {
-  const initial=checkpoint({...snapshot(),attempt:{attempt_id:'attempt',turn:2,phase:{type:'running'},in_flight:{message_id:auditIdentity.message_id,blocks:[]},foreground:[]}});
-  initial.read_cut.live_publication={source:{type:'live_publication_prefix',component:'payload',stream_id:auditIdentity.stream_id,message_id:auditIdentity.message_id,attempt_id:auditIdentity.attempt_id,turn_id:auditIdentity.turn_id,publication_request_id:auditIdentity.request_id,block_index:0},revision:0,block_total:0,tool_total:0};
+  const initial=checkpoint({...snapshot(),attempt:{attempt_id:'attempt',turn:2,phase:{type:'running'},in_flight:{message_id:auditIdentity.message_id,request_id:auditIdentity.request_id,blocks:[]},foreground:[]}});
   initial.content=[];
   const state=checkpointSnapshot(initial);
   const settlement={...auditIdentity,stream_id:'retired-stream',turn_id:'retired-turn',request_id:'retired-request',kind:'unaccepted' as const,settled_at:'2026-10-13T00:00:00Z',block_count:'0'};
@@ -103,7 +102,7 @@ it.each(['assistant_publication_settled','assistant_publication_deferred_settled
   const next=fold(state,event);
   expect(next.publication_settlements).toBe(settlement_head);
   expect(next.attempt).toBe(state.attempt);
-  expect(observationCheckpoint(next,'1')!.read_cut.live_publication).toBe(initial.read_cut.live_publication);
+  expect(observationCheckpoint(next,'1')!.snapshot.attempt?.in_flight?.request_id).toBe(auditIdentity.request_id);
   expect(contentBindings(next)).toEqual([]);
   const current={...settlement,...auditIdentity};
   const accepted=fold(next,{type:'assistant_publication_settled',attempt_id:'attempt',audit:{...current,content:[]},transcript_cursor:'2',settlement_head});

@@ -90,12 +90,14 @@ impl PartialEq<Option<RuntimeClientAttempt>> for CowDomain<Option<SharedAttempt>
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct SharedInFlight {
+    pub request_id: Option<crate::runtime::identity::RequestId>,
     pub message_id: crate::runtime::identity::MessageId,
     pub blocks: SharedBlocks,
 }
 impl From<InFlightAssistantMessage> for SharedInFlight {
     fn from(value: InFlightAssistantMessage) -> Self {
         Self {
+            request_id: value.request_id,
             message_id: value.message_id,
             blocks: SharedBlocks(value.blocks.into_iter().map(Into::into).collect()),
         }
@@ -104,6 +106,7 @@ impl From<InFlightAssistantMessage> for SharedInFlight {
 impl SharedInFlight {
     pub(super) fn owned(&self) -> InFlightAssistantMessage {
         InFlightAssistantMessage {
+            request_id: self.request_id.clone(),
             message_id: self.message_id.clone(),
             blocks: self.blocks.iter().cloned().collect(),
         }

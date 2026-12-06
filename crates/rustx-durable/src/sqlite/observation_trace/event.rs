@@ -1059,7 +1059,7 @@ pub fn prepare_event(
         // Presentation refresh is separate from this J row's own identity,
         // location and lifecycle proof. Reads still prefer retained raw spans.
         let staged: bool = connection.query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM publication_streams INDEXED BY publication_streams_message_settlement_idx WHERE message_id=?1 AND settlement IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM document_revisions INDEXED BY live_document_message_idx WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='live' AND revision=1 AND json_extract(content,'$.start.message_id')=?1 AND json_extract(content,'$.settlement') IS NULL)",
             [message_id.as_str()], |row| row.get(0),
         ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         canonical_fields_ready = Some(

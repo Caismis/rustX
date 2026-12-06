@@ -595,7 +595,6 @@ impl AppServerConnection {
         // ownership, data frontiers and bounds are revalidated at this head.
         let store_cut = crate::observation::cut::CheckpointReadCut {
             canonical_foreground: None,
-            live_publication: None,
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
             conversation_id: source_cut.read.conversation_id.clone(),
             activation_id: None,
@@ -719,7 +718,6 @@ fn history_checkpoint_cut(
 ) -> crate::observation::cut::CheckpointReadCut {
     crate::observation::cut::CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         conversation_id: cut.read.conversation_id.clone(),
         activation_id: None,
         revision: 0,

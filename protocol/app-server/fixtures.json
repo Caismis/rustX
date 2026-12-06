@@ -1093,7 +1093,6 @@
         "cursor": "9007199254740993",
         "read_cut": {
           "canonical_foreground": null,
-          "live_publication": null,
           "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
           "activation_id": null,
           "revision": "9007199254740993",
@@ -4494,7 +4493,6 @@
       "agent_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4551,7 +4549,6 @@
       "agent_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4593,7 +4590,6 @@
       "node_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4621,7 +4617,6 @@
       "node_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4656,7 +4651,6 @@
       "agent_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4697,7 +4691,6 @@
       "node_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",

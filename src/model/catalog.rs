@@ -1553,7 +1553,6 @@ mod tests {
         ));
         let cut = crate::observation::cut::CheckpointReadCut {
             canonical_foreground: None,
-            live_publication: None,
             conversation_id: crate::runtime::identity::ConversationId::new(
                 "conv_01900000-0000-7000-8000-000000000011",
             ),

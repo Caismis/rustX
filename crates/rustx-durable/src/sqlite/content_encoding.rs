@@ -11,9 +11,8 @@ pub fn put_json<T: Serialize + ?Sized>(
     key: (&str, &str, u32, ContentRepresentation),
     revision: u64,
     value: &T,
-    publication_metadata: bool,
 ) -> Result<u64, ConversationStoreError> {
-    let mut writer = SegmentWriter::new(connection, key, revision, publication_metadata)?;
+    let mut writer = SegmentWriter::new(connection, key, revision)?;
     crate::read_layout::canonical::to_writer(&mut writer, value)
         .map_err(|error| storage(error.to_string()))?;
     writer.finish()
@@ -25,7 +24,7 @@ pub fn put_native<T: Serialize + schemars::JsonSchema>(
     revision: u64,
     value: &T,
 ) -> Result<u64, ConversationStoreError> {
-    let mut writer = SegmentWriter::new(connection, key, revision, false)?;
+    let mut writer = SegmentWriter::new(connection, key, revision)?;
     rustx_types::observation::structural_json::to_writer(&mut writer, value)
         .map_err(|error| storage(error.to_string()))?;
     writer.finish()
@@ -48,7 +47,6 @@ struct SegmentWriter<'a> {
     key: (&'a str, &'a str, u32, ContentRepresentation),
     revision: u64,
     source_id: i64,
-    publication_metadata: bool,
     buffer: Vec<u8>,
     first: Option<Vec<u8>>,
     written: u64,
@@ -59,14 +57,12 @@ impl<'a> SegmentWriter<'a> {
         connection: &'a Connection,
         key: (&'a str, &'a str, u32, ContentRepresentation),
         revision: u64,
-        publication_metadata: bool,
     ) -> Result<Self, ConversationStoreError> {
         Ok(Self {
             connection,
             key,
             revision,
             source_id: super::content::keys::write(connection, key.0, key.1)?,
-            publication_metadata,
             buffer: Vec::new(),
             first: None,
             written: 0,
@@ -123,19 +119,8 @@ impl std::io::Write for SegmentWriter<'_> {
             self.segment = 1;
             return Ok(());
         }
-        if self.publication_metadata {
-            self.connection.execute(
-                "INSERT INTO publication_metadata_segments VALUES(?1,?2,?3,?4,?5)",
-                params![
-                    self.key.1,
-                    self.key.2,
-                    self.revision,
-                    self.segment,
-                    &self.buffer
-                ],
-            )
-        } else {
-            self.connection.execute_cached(
+        self.connection
+            .execute_cached(
                 "INSERT INTO content_segments VALUES(?1,?2,?3,?4,?5,?6)",
                 params![
                     self.key.0,
@@ -146,8 +131,7 @@ impl std::io::Write for SegmentWriter<'_> {
                     &self.buffer
                 ],
             )
-        }
-        .map_err(std::io::Error::other)?;
+            .map_err(std::io::Error::other)?;
         self.buffer.clear();
         self.segment += 1;
         Ok(())
@@ -166,7 +150,6 @@ mod tests {
             &connection,
             ("canonical", "small", 0, ContentRepresentation::Utf8Text),
             1,
-            false,
         )
         .unwrap();
         small.write_all(b"one").unwrap();
@@ -188,7 +171,6 @@ mod tests {
                 ContentRepresentation::Utf8Text,
             ),
             1,
-            false,
         )
         .unwrap();
         writer.write_all(&vec![b'a'; 65_536]).unwrap();

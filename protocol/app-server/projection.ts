@@ -218,7 +218,6 @@ function applyReadCutDelta(base: ProjectionMetadata['read_cut'], edit: Extract<E
     if (edit.source_cut != null || base.source_cut == null) throw new Error('Invalid native source cut delta base.');
     next.source_cut = applyObservationCut(base.source_cut, edit.source_cut_patch) as NonNullable<typeof base.source_cut>;
   }
-  if (edit.live_publication != null) next.live_publication = edit.live_publication.value;
   if (edit.canonical_foreground != null) next.canonical_foreground = edit.canonical_foreground.value;
   if (edit.domain_revisions != null) next.domain_revisions = applyMapDelta(base.domain_revisions, edit.domain_revisions);
   if (edit.collection_cuts != null) next.collection_cuts = applyMapDelta(base.collection_cuts, edit.collection_cuts);
@@ -370,7 +369,7 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'attempt_turn_updated': return withAttempt({ turn: event.turn });
     case 'attempt_usage_updated': return withAttempt({ last_usage: event.usage });
     case 'assistant_message_started':
-      return state.messages.some(message => message.id === event.message_id) ? state : withAttempt({ in_flight: { message_id: event.message_id, blocks: [] }, foreground: [] });
+      return state.messages.some(message => message.id === event.message_id) ? state : withAttempt({ in_flight: { message_id: event.message_id, request_id: event.request_id, blocks: [] }, foreground: [] });
     case 'tool_call_started': {
       if (!attempt?.in_flight || attempt.in_flight.message_id !== event.message_id) return state;
       const next = withBlocks(blocks => place(blocks, { type: 'tool_call', block_index: event.block_index, call_id: event.call.id??null, tool_id: event.call.tool_id??null, name: event.call.name, metadata_ref:event.call.metadata_ref, arguments: '' } as InFlightBlock, Number(event.position), block => String(block.block_index)));
@@ -409,13 +408,7 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
       const next = {...state,publication_settlements:event.settlement_head};
       if (!attempt?.in_flight || attempt.attempt_id !== event.attempt_id
         || audit.attempt_id !== attempt.attempt_id || audit.message_id !== attempt.in_flight.message_id) return next;
-      // Opened already establishes the publication identity at H=0, before
-      // any payload binding exists. Retries may reuse the provisional Message.
-      const opened = cuts.get(state)?.read_cut.live_publication?.source;
-      if (opened?.type === 'live_publication_prefix' && opened.attempt_id === attempt.attempt_id
-        && opened.message_id === attempt.in_flight.message_id
-        && (opened.stream_id !== audit.stream_id || opened.turn_id !== audit.turn_id
-          || opened.publication_request_id !== audit.request_id)) return next;
+      if (attempt.in_flight.request_id != null && attempt.in_flight.request_id !== audit.request_id) return next;
       const live = contentBindings(state).filter(binding => binding.content_ref.source.type === 'live_publication_prefix'
         && binding.content_ref.source.message_id === attempt.in_flight!.message_id);
       if (live.some(binding => {

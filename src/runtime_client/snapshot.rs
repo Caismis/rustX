@@ -372,6 +372,8 @@ pub enum RuntimeClientAttemptPhase {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct InFlightAssistantMessage {
+    /// Exact request generation while output streams.
+    pub request_id: Option<crate::runtime::identity::RequestId>,
     /// The provisional message identity.
     pub message_id: MessageId,
     /// The ordered content blocks assembled so far.

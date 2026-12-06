@@ -92,6 +92,7 @@ impl RuntimeClientProjection {
             content_metadata: self.content_metadata.clone(),
             publication_start: self.publication_start.clone(),
             live_frontiers: self.live_frontiers.clone(),
+            live_revision: self.live_revision,
             live_block_total: self.live_block_total,
             live_tool_total: self.live_tool_total,
             canonical_foreground: self.canonical_foreground.clone(),
@@ -116,7 +117,6 @@ impl RuntimeClientProjection {
     pub(super) fn working_read_cut(&self) -> crate::observation::cut::CheckpointReadCut {
         crate::observation::cut::CheckpointReadCut {
             canonical_foreground: self.canonical_foreground.clone(),
-            live_publication: self.current_live_cut(),
             conversation_id: self.snapshot.conversation_id.clone(),
             activation_id: self.activation_id.clone(),
             revision: self.cursor.get(),
@@ -769,19 +769,39 @@ impl RuntimeClientProjection {
             .checkpoint_page(cut, domain, offset, limit)
     }
 
+    pub(crate) fn live_page_source(
+        &self,
+        cut: &crate::observation::cut::CheckpointReadCut,
+    ) -> Option<(crate::observation::content::ContentSource, u64)> {
+        let seed = self.checkpoint_seed();
+        let start = seed.publication_start.as_ref()?;
+        let revision = if seed.read_cut == *cut {
+            seed.live_revision
+        } else {
+            let (stream, revision) = self.live_page_revisions.get(&cut.revision)?;
+            if *stream != start.stream_id {
+                return None;
+            }
+            *revision
+        };
+        let source = crate::observation::content::ContentSource::LivePublicationPrefix {
+            component: crate::observation::content::PublicationContentComponent::Payload,
+            stream_id: start.stream_id.clone(),
+            message_id: start.message_id.clone(),
+            attempt_id: start.attempt_id.clone(),
+            turn_id: start.turn_id.clone(),
+            publication_request_id: start.request_id.clone(),
+            block_index: super::ContentBlockIndex::new(0),
+        };
+        Some((source, revision))
+    }
+
     pub(crate) fn validate_live_content_ref(
         &self,
         reference: &crate::observation::content::ContentRef,
     ) -> Result<(), RuntimeClientError> {
         use crate::observation::content::ContentSource;
-        let ContentSource::LivePublicationPrefix { .. } = &reference.source else {
-            return Ok(());
-        };
-        let Some(scope) = self.checkpoint_read_cut().live_publication else {
-            return Err(RuntimeClientError::ContentSourceUnavailable);
-        };
         let ContentSource::LivePublicationPrefix {
-            component,
             stream_id,
             message_id,
             attempt_id,
@@ -790,27 +810,20 @@ impl RuntimeClientProjection {
             ..
         } = &reference.source
         else {
-            unreachable!()
+            return Ok(());
         };
-        let ContentSource::LivePublicationPrefix {
-            stream_id: expected_stream,
-            message_id: expected_message,
-            attempt_id: expected_attempt,
-            turn_id: expected_turn,
-            publication_request_id: expected_request,
-            ..
-        } = &scope.source
-        else {
-            unreachable!()
-        };
-        let _ = component;
+        let seed = self.checkpoint_seed();
+        let start = seed
+            .publication_start
+            .as_ref()
+            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
         if reference.conversation_id != self.snapshot.conversation_id
-            || stream_id != expected_stream
-            || message_id != expected_message
-            || attempt_id != expected_attempt
-            || turn_id != expected_turn
-            || publication_request_id != expected_request
-            || reference.content_revision > scope.revision
+            || *stream_id != start.stream_id
+            || *message_id != start.message_id
+            || *attempt_id != start.attempt_id
+            || *turn_id != start.turn_id
+            || *publication_request_id != start.request_id
+            || reference.content_revision > seed.live_revision
         {
             return Err(RuntimeClientError::ContentSourceUnavailable);
         }

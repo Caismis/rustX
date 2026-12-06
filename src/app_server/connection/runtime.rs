@@ -881,7 +881,6 @@ mod tests {
             cursor: crate::runtime_client::types::RuntimeClientCursor::new(0),
             read_cut: crate::observation::cut::CheckpointReadCut {
                 canonical_foreground: None,
-                live_publication: None,
                 collection_cuts: crate::observation::metadata::MetadataFragment::default(),
                 conversation_id: crate::runtime::identity::ConversationId::new(
                     "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",

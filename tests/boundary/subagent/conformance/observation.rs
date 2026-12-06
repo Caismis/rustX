@@ -1693,7 +1693,6 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
         through: source.read.journal,
         source_cut: Some(source.clone()),
         canonical_foreground: None,
-        live_publication: None,
         domain_revisions: crate::observation::metadata::MetadataFragment::default(),
         collection_cuts: crate::observation::metadata::MetadataFragment::default(),
     };

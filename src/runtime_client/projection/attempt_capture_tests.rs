@@ -288,6 +288,7 @@ fn live_attempt_keeps_32_descriptors_and_reuses_binding_owners_across_unchanged_
         })
         .collect();
     projection.snapshot.attempt.as_mut().unwrap().in_flight = Some(InFlightAssistantMessage {
+        request_id: None,
         message_id: start.message_id.clone(),
         blocks,
     }).into();

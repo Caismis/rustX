@@ -1496,14 +1496,15 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError>
     {
-        self.read_publication_content(source, |conn| {
-            content::live_block_header_page(
-                conn,
+        self.read_live_content(source, |content, start| {
+            content.headers(
                 &self.conversation_id,
+                start,
                 source,
                 through_revision,
                 offset,
                 limit,
+                false,
             )
         })
     }
@@ -1515,14 +1516,15 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError>
     {
-        self.read_publication_content(source, |conn| {
-            content::live_tool_header_page(
-                conn,
+        self.read_live_content(source, |content, start| {
+            content.headers(
                 &self.conversation_id,
+                start,
                 source,
                 through_revision,
                 offset,
                 limit,
+                true,
             )
         })
     }
@@ -1532,7 +1534,21 @@ impl ObservationStore for SqliteConversationStore {
         representation: rustx_types::observation::content::ContentRepresentation,
         revision: u64,
     ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
-        self.read_publication_content(source, |conn| {
+        if matches!(
+            source,
+            rustx_types::observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return self.read_live_content(source, |content, start| {
+                content.descriptor(
+                    &self.conversation_id,
+                    start,
+                    source,
+                    representation,
+                    Some(revision),
+                )
+            });
+        }
+        self.read_transaction(|conn| {
             content::descriptor_at(
                 conn,
                 &self.conversation_id,
@@ -1547,7 +1563,15 @@ impl ObservationStore for SqliteConversationStore {
         source: &rustx_types::observation::content::ContentSource,
         representation: rustx_types::observation::content::ContentRepresentation,
     ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
-        self.read_publication_content(source, |conn| {
+        if matches!(
+            source,
+            rustx_types::observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return self.read_live_content(source, |content, start| {
+                content.descriptor(&self.conversation_id, start, source, representation, None)
+            });
+        }
+        self.read_transaction(|conn| {
             content::descriptor(conn, &self.conversation_id, source, representation)
         })
     }
@@ -1557,7 +1581,15 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError> {
-        self.read_publication_content(&reference.source, |conn| {
+        if matches!(
+            reference.source,
+            rustx_types::observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return self.read_live_content(&reference.source, |content, start| {
+                content.read(&self.conversation_id, start, reference, offset, max_bytes)
+            });
+        }
+        self.read_transaction(|conn| {
             content::read(conn, &self.conversation_id, reference, offset, max_bytes)
         })
     }

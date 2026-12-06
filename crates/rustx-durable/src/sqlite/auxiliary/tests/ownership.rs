@@ -1657,9 +1657,11 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
         let connection = store.lock().unwrap();
         (
             connection
-                .query_row("SELECT count(*) FROM publication_streams", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT count(*) FROM documents WHERE kind='live'",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
                 .query_row("SELECT count(*) FROM publication_audits", [], |row| {

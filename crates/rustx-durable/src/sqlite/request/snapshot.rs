@@ -531,10 +531,7 @@ pub fn ensure_publication_stream_tx(
     let (snapshot, _, _) =
         require_started_request_with_validation(requests, conversation_id, &start.request_id)?;
     validate_publication_generation(&snapshot, start)?;
-    transaction.execute_cached(
-        "INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,terminal_sequence,settlement) VALUES(?1,?2,?3,?4,?5,0,NULL,NULL)",
-        params![start.stream_id.as_str(), start.attempt_id.as_str(), start.turn_id.as_str(), start.request_id.as_str(), start.message_id.as_str()],
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,format!("admit publication stream: {error}")))?;
+    crate::sqlite::publication::document::create(transaction, conversation_id, start)?;
     let inserted = require_publication_stream(transaction, &start.stream_id)?;
     if inserted.start != *start
         || inserted.terminal_sequence.is_some()

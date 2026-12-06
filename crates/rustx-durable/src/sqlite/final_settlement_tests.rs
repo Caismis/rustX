@@ -227,7 +227,7 @@ fn committed_prefix_retirement_failure_poisons_the_store() {
         )
         .unwrap();
     connection
-        .execute_batch("DROP TABLE publication_streams")
+        .execute_batch("DROP TABLE document_revisions")
         .unwrap();
     drop(connection);
 
@@ -268,15 +268,7 @@ fn live_publication_reads_do_not_wait_for_the_writer_lease() {
     writer_acquired.recv().unwrap();
     let (read_complete, read_result) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
-        let result = store.read_publication_content(&source, |connection| {
-            connection
-                .query_row(
-                    "SELECT count(*) FROM content_frontiers WHERE source_kind='live'",
-                    [],
-                    |row| row.get::<_, u64>(0),
-                )
-                .map_err(|error| storage(error.to_string()))
-        });
+        let result = store.live_block_header_page(&source, 1, 0, 1).map(|page| page.total);
         read_complete.send(result).unwrap();
     });
     let result = read_result.recv_timeout(std::time::Duration::from_millis(250));
@@ -310,7 +302,7 @@ fn staging_an_already_held_frame_commits_it_only_once() {
     assert_eq!(
         connection
             .query_row(
-                "SELECT count(*) FROM publication_frames WHERE stream_id=?1",
+                "SELECT count(*) FROM document_revisions WHERE kind='live' AND form='append' AND key=?1",
                 [fixture.start.stream_id.as_str()],
                 |row| row.get::<_, u64>(0),
             )
@@ -321,7 +313,7 @@ fn staging_an_already_held_frame_commits_it_only_once() {
 
 fn forbid_final_staging(fixture: &FinalFixture) {
     fixture.store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER reject_final_staging BEFORE INSERT ON publication_frames BEGIN SELECT RAISE(FAIL,'final staging must not be retained'); END;",
+        "CREATE TRIGGER reject_final_staging BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' BEGIN SELECT RAISE(FAIL,'final staging must not be retained'); END;",
     ).unwrap();
 }
 
@@ -394,12 +386,6 @@ fn final_model_text_reopens_without_transient_frame_or_live_content_writes() {
             fixture.frames[0].payload = PublicationPayload::TerminalOnly;
         }
         forbid_final_staging(&fixture);
-        fixture.store.lock().unwrap().execute_batch(
-        "CREATE TABLE final_live_writes(kind TEXT NOT NULL);
-         CREATE TRIGGER count_final_live_segments AFTER INSERT ON content_segments WHEN NEW.source_kind='live' BEGIN INSERT INTO final_live_writes VALUES('segment'); END;
-         CREATE TRIGGER count_final_live_frontiers AFTER INSERT ON content_frontiers WHEN NEW.source_kind='live' BEGIN INSERT INTO final_live_writes VALUES('frontier'); END;
-         CREATE TRIGGER count_final_live_blocks AFTER INSERT ON publication_observation_blocks BEGIN INSERT INTO final_live_writes VALUES('block'); END;",
-    ).unwrap();
         fixture.settle(None).unwrap();
         let expected = fixture.message.clone();
         let stream_id = fixture.start.stream_id.clone();
@@ -409,20 +395,15 @@ fn final_model_text_reopens_without_transient_frame_or_live_content_writes() {
         let connection = reopened.lock().unwrap();
         assert_eq!(
             connection
-                .query_row("SELECT COUNT(*) FROM final_live_writes", [], |row| row
-                    .get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM publication_frames", [], |row| row
+                .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
                     .get::<_, u64>(0))
                 .unwrap(),
             0
         );
         let terminal = u64::from(terminal_only);
-        assert_eq!(connection.query_row("SELECT next_frame_sequence,terminal_sequence,settlement FROM publication_streams WHERE stream_id=?1", [stream_id.as_str()], |row| Ok((row.get::<_, u64>(0)?,row.get::<_, u64>(1)?,row.get::<_, String>(2)?))).unwrap(), (terminal+1,terminal,"canonical".into()));
+        let record = super::publication::document::read(&connection, &stream_id).unwrap().unwrap();
+        assert_eq!(record.terminal_sequence, Some(terminal));
+        assert_eq!(record.settlement, Some(PublicationSettlement::Canonical));
     }
 }
 
@@ -470,8 +451,8 @@ fn final_tool_frames(fixture: &mut FinalFixture) -> Vec<PublicationFrame> {
 }
 
 #[test]
-fn final_model_tool_raw_suffixes_reopen_with_live_or_unindexed_prefix() {
-    for (prefix, failed_layout) in [(false, false), (true, false), (true, true)] {
+fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
+    for prefix in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("final-tool.sqlite");
         let conversation = ConversationId::generate();
@@ -479,18 +460,12 @@ fn final_model_tool_raw_suffixes_reopen_with_live_or_unindexed_prefix() {
             SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
         );
         let frames = final_tool_frames(&mut fixture);
-        if failed_layout {
-            fixture.store.lock().unwrap().execute_batch("CREATE TRIGGER fail_live_layout BEFORE INSERT ON content_frontiers WHEN NEW.source_kind='live' BEGIN SELECT RAISE(FAIL,'missing optional live layout'); END;").unwrap();
-        }
         if prefix {
             let receipts = fixture
                 .store
                 .stage_publication_frames(&fixture.start, &frames[..3])
                 .unwrap();
-            assert_eq!(
-                receipts.iter().any(|receipt| receipt.unavailable),
-                failed_layout
-            );
+            assert!(receipts.iter().all(|receipt| !receipt.unavailable));
             fixture.frames = frames[3..].to_vec();
         } else {
             fixture.frames = frames;
@@ -507,12 +482,16 @@ fn final_model_tool_raw_suffixes_reopen_with_live_or_unindexed_prefix() {
             let connection = fixture.store.lock().unwrap();
             assert_eq!(
                 connection
-                    .query_row("SELECT COUNT(*) FROM publication_frames", [], |row| row
+                    .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
                         .get::<_, u64>(0))
                     .unwrap(),
-                if prefix { 3 } else { 0 }
+                u64::from(prefix)
             );
-            assert_eq!(connection.query_row("SELECT next_frame_sequence,terminal_sequence,settlement FROM publication_streams",[],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?,row.get::<_,Option<String>>(2)?))).optional().unwrap(),prefix.then_some((3,None,None)));
+            let record = super::publication::document::read(&connection, &fixture.start.stream_id).unwrap();
+            assert_eq!(record.is_some(), prefix);
+            if let Some(record) = record {
+                assert_eq!((record.terminal_sequence, record.settlement), (None, None));
+            }
             if prefix {
                 assert_eq!(
                     connection
@@ -551,7 +530,7 @@ fn final_model_tool_raw_suffixes_reopen_with_live_or_unindexed_prefix() {
         assert_eq!(raw[0].bytes, "{ \"z\": 2, \"a\": \"水\" }".as_bytes());
         assert_eq!(
             connection
-                .query_row("SELECT COUNT(*) FROM publication_frames", [], |row| row
+                .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
                     .get::<_, u64>(0))
                 .unwrap(),
             0
@@ -590,17 +569,7 @@ fn final_model_frames_keep_sequence_identity_and_proposal_validation_atomic() {
         assert_eq!(fixture.store.presentation_frontier().unwrap(), frontier);
         assert_eq!(fixture.store.load_canonical().unwrap(), [] as [rustx_types::message::types::MessageBlock; 0]);
         let connection = fixture.store.lock().unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT next_frame_sequence,terminal_sequence FROM publication_streams",
-                    [],
-                    |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<u64>>(1)?))
-                )
-                .optional()
-                .unwrap(),
-            None
-        );
+        assert!(super::publication::document::read(&connection, &fixture.start.stream_id).unwrap().is_none());
         assert_eq!(
             connection
                 .query_row("SELECT COUNT(*) FROM publication_proposals", [], |row| row
@@ -645,16 +614,7 @@ fn final_model_tool_owner_mismatch_rolls_back_final_progress() {
         assert_eq!(fixture.store.presentation_frontier().unwrap(), frontier);
         assert_eq!(fixture.store.load_canonical().unwrap(), [] as [rustx_types::message::types::MessageBlock; 0]);
         let connection = fixture.store.lock().unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT next_frame_sequence,terminal_sequence,settlement FROM publication_streams",
-                    [],
-                    |row| Ok((row.get::<_, u64>(0)?, row.get::<_, Option<u64>>(1)?, row.get::<_, Option<String>>(2)?))
-                )
-                .optional().unwrap(),
-            None
-        );
+        assert!(super::publication::document::read(&connection, &fixture.start.stream_id).unwrap().is_none());
         assert_eq!(
             connection
                 .query_row("SELECT COUNT(*) FROM publication_proposals", [], |row| row
@@ -740,7 +700,7 @@ fn final_model_faults_roll_back_provider_frames_canonical_and_terminal_together(
         let connection = fixture.store.lock().unwrap();
         assert_eq!(
             connection
-                .query_row("SELECT count(*) FROM publication_frames", [], |row| row
+                .query_row("SELECT count(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
                     .get::<_, u64>(0))
                 .unwrap(),
             0
@@ -1239,7 +1199,7 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
             assert_eq!(current, original_cells);
             assert_eq!(
                 connection
-                    .query_row("SELECT COUNT(*) FROM publication_streams", [], |row| row
+                    .query_row("SELECT COUNT(*) FROM documents WHERE kind='live'", [], |row| row
                         .get::<_, u64>(0))
                     .unwrap(),
                 0
@@ -1329,7 +1289,7 @@ fn prepared_final_raw_constraint_failure_preserves_native_error_priority_and_rol
     assert!(fixture.store.settle_model_turn(candidate).is_err());
     assert_eq!(fixture.store.presentation_frontier().unwrap(), before);
     let connection = fixture.store.lock().unwrap();
-    let leaked: (u64,u64,u64) = connection.query_row("SELECT (SELECT count(*) FROM publication_streams),(SELECT count(*) FROM content_segments WHERE source_kind='canonical'),(SELECT count(*) FROM events WHERE sequence>3)", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    let leaked: (u64,u64,u64) = connection.query_row("SELECT (SELECT count(*) FROM documents WHERE kind='live'),(SELECT count(*) FROM content_segments WHERE source_kind='canonical'),(SELECT count(*) FROM events WHERE sequence>3)", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
     assert_eq!(leaked, (0, 0, 0));
     connection
         .execute_batch("ALTER TABLE content_frontiers DROP COLUMN reject_raw;")
