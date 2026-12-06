@@ -1,5 +1,5 @@
 //! Request snapshot and model-turn start regressions: snapshot validation.
-use crate::durable::sqlite::native_request;
+use crate::durable::sqlite::request::configuration;
 
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::journal::reference::*;
@@ -131,7 +131,7 @@ pub(super) fn take_snapshot_work() -> (usize, usize) {
 }
 
 fn take_configuration_decodes() -> usize {
-    native_request::CONFIGURATION_DECODES.with(|count| count.replace(0))
+    configuration::CONFIGURATION_DECODES.with(|count| count.replace(0))
 }
 
 fn assert_snapshot_and_configuration_work(metadata_bytes: usize) {
@@ -324,19 +324,6 @@ pub(super) fn selected_snapshot_fixture() -> (SqliteConversationStore, RequestSn
     (store, snapshot)
 }
 
-pub(super) fn deny_selected_input_bodies(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name: "native_input_items",
-            column_name: "item_json",
-        } => Authorization::Deny,
-        _ => Authorization::Allow,
-    }
-}
-
 #[test]
 fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies() {
     let (store, snapshot) = selected_snapshot_fixture();
@@ -346,22 +333,12 @@ fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies(
     assert!(encoded.len() < serde_json::to_vec(&snapshot).unwrap().len());
     {
         let mut connection = store.lock().unwrap();
-        connection
-            .authorizer(Some(deny_selected_input_bodies))
-            .unwrap();
         let transaction = connection.transaction().unwrap();
         let (metadata, _, _) =
             require_started_request_tx(&transaction, store.conversation_id(), &snapshot.request_id)
                 .unwrap();
         assert!(metadata.input.is_empty());
         assert_eq!(metadata.identity, snapshot.identity);
-        assert_eq!(
-            read_stored_snapshot_root(&transaction, &snapshot.request_id)
-                .unwrap()
-                .unwrap()
-                .count,
-            8
-        );
     }
     store
         .stage_publication_frames(
@@ -376,12 +353,6 @@ fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies(
                 },
             }],
         )
-        .unwrap();
-    assert!(store.load_request_snapshot(&snapshot.request_id).is_err());
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
         .unwrap();
     assert_eq!(
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
@@ -487,18 +458,15 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
     let (digest, started) = {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let json: String = transaction
+        let digest: String = transaction
             .query_row(
-                "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
+                "SELECT content->>'$.manifest_digest' FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
             .unwrap();
         (
-            stored_snapshot_digest(
-                &json,
-                read_stored_snapshot_root(&transaction, &snapshot.request_id).unwrap(),
-            ),
+            digest,
             find_request_start_event(&transaction, &snapshot.request_id)
                 .unwrap()
                 .unwrap(),

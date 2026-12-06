@@ -239,7 +239,7 @@ pub struct ConnectionOwner {
     poisoned: AtomicBool,
     lease_generation: AtomicU64,
     active_interrupt: Mutex<Option<(u64, rusqlite::InterruptHandle)>>,
-    pub manifest: Arc<manifest::Owner>,
+    pub history_cache: Arc<history_cache::Owner>,
     append_validation: Arc<append_validation::Owner>,
     response: Arc<observation_response::Owner>,
     pub event_guard: event_insert::Guard,
@@ -1423,10 +1423,7 @@ fn optional_display_layout<T>(
 pub mod append_validation;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod append_validation;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod manifest;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod manifest;
+mod history_cache;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod projection;
 #[cfg(not(any(test, feature = "test-hooks")))]
@@ -1509,10 +1506,6 @@ pub(crate) mod auxiliary_lineage;
 
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod associations;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod native_request;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod native_request;
 
 #[cfg(test)]
 mod optional_layout_tests;

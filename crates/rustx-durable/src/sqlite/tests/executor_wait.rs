@@ -84,7 +84,7 @@ fn a_connection_wait_does_not_park_its_tokio_worker() {
     let owner = Arc::new(ConnectionOwner {
         held_publication: Mutex::default(),
         hook_clock: crate::sqlite::hooks::HookClock::default(),
-        manifest: manifest::Owner::uninstalled(),
+        history_cache: history_cache::Owner::uninstalled(),
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),
         event_guard: event_insert::Guard::uninstalled(),

@@ -5,8 +5,7 @@ use super::{
     Arc, ConversationStoreError, InboundSequence, MessageBlock, PublicationFrame,
     PublicationSettlement, PublicationStreamId, PublicationStreamStart, RuntimeEventEnvelope,
     SqliteConversationStore, Transaction, TranscriptCommitReceipt, append_validation, content,
-    native_request, observation_receipt, optional_display_layout, params, reading, seq_to_i64,
-    storage,
+    observation_receipt, optional_display_layout, params, reading, seq_to_i64, storage,
 };
 use crate::sqlite::canonical::canonical_observation_batch;
 use crate::sqlite::canonical::canonical_observation_receipt;
@@ -24,6 +23,7 @@ use crate::sqlite::publication::require_publication_stream;
 use crate::sqlite::publication::stage_frames_tx;
 use crate::sqlite::publication::validate_canonical_publication_event;
 use crate::sqlite::publication::validate_publication_generation;
+use crate::sqlite::request::configuration;
 use crate::sqlite::request::snapshot::ensure_publication_stream_tx;
 use crate::sqlite::request::snapshot::require_started_request_with_validation;
 use crate::sqlite::statements::FixedStatements;
@@ -35,7 +35,7 @@ impl SqliteConversationStore {
         start: &PublicationStreamStart,
         frames: &[PublicationFrame],
     ) -> Result<Vec<rustx_publication::PublicationFrameReceipt>, ConversationStoreError> {
-        let mut requests = native_request::Validation::new(transaction);
+        let mut requests = configuration::Validation::new(transaction);
         ensure_publication_stream_tx(&mut requests, &self.conversation_id, start)?;
         self.validate_publication_terminal_tx(&mut requests, &start.stream_id, frames)?;
         let (stream, receipts) = stage_frames_tx(transaction, frames, &self.conversation_id)?;
@@ -49,7 +49,7 @@ impl SqliteConversationStore {
     /// are copied directly to canonical authority by `canonical_publication_tx`.
     fn final_publication_terminal_tx(
         &self,
-        requests: &mut native_request::Validation<'_, '_>,
+        requests: &mut configuration::Validation<'_, '_>,
         stream_id: &PublicationStreamId,
         frames: &[PublicationFrame],
     ) -> Result<(), ConversationStoreError> {
@@ -62,7 +62,7 @@ impl SqliteConversationStore {
 
     fn validate_publication_terminal_tx(
         &self,
-        requests: &mut native_request::Validation<'_, '_>,
+        requests: &mut configuration::Validation<'_, '_>,
         stream_id: &PublicationStreamId,
         frames: &[PublicationFrame],
     ) -> Result<(), ConversationStoreError> {
@@ -135,7 +135,7 @@ impl SqliteConversationStore {
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One native canonical transition and its transaction-owned final suffixes.
     pub fn canonical_publication_tx(
         &self,
-        requests: &mut native_request::Validation<'_, '_>,
+        requests: &mut configuration::Validation<'_, '_>,
         validation: &mut append_validation::Batch<'_>,
         stream_id: &PublicationStreamId,
         message: &MessageBlock,
@@ -433,7 +433,7 @@ impl SqliteConversationStore {
             super::TransactionBehavior::Immediate,
         )
         .map_err(|error| super::sqlite_error(&error, "model settlement transaction"))?;
-        let mut requests = native_request::Validation::new(&transaction);
+        let mut requests = configuration::Validation::new(&transaction);
         let stream =
             ensure_publication_stream_tx(&mut requests, &self.conversation_id, settlement.start)?;
         if stream.terminal_sequence.is_some() || stream.settlement.is_some() {
@@ -614,7 +614,7 @@ impl SqliteConversationStore {
                     }
                     let terminal = persist_event_tx_with_requests(
                         &self.conn.event_guard,
-                        &mut native_request::Validation::new(&transaction),
+                        &mut configuration::Validation::new(&transaction),
                         &self.conversation_id,
                         boundary.attempt_completed,
                         false,

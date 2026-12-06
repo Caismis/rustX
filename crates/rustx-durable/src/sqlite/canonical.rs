@@ -274,7 +274,7 @@ impl CanonicalStore for SqliteConversationStore {
     }
 
     fn canonical_bodies(&self) -> Arc<rustx_conversation::bodies::CanonicalBodies> {
-        Arc::clone(&self.conn.manifest.bodies)
+        Arc::clone(&self.conn.history_cache.bodies)
     }
 
     fn first_human_source(

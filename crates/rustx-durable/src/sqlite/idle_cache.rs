@@ -149,7 +149,7 @@ mod tests {
         let (_root, store) = populated();
         let before = inventory(&store);
         assert!(before.1 > 100_000);
-        let manifest = Arc::clone(&store.conn.manifest);
+        let history_cache = Arc::clone(&store.conn.history_cache);
         let now = age(&store.conn, PAGE_IDLE + Duration::from_secs(1));
         assert!(store.conn.reclaim_idle_cache(now).unwrap());
         assert_eq!(
@@ -177,7 +177,7 @@ mod tests {
         eprintln!(
             "SQLite (page bytes, statement bytes, schema bytes): before={before:?}, page idle cache={cache_after}, statement idle={after:?}"
         );
-        assert!(Arc::ptr_eq(&manifest, &store.conn.manifest));
+        assert!(Arc::ptr_eq(&history_cache, &store.conn.history_cache));
         assert_eq!(
             store
                 .conn

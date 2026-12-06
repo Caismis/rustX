@@ -4,10 +4,10 @@ use crate::sqlite::journal::persist_event_tx;
 use crate::sqlite::observation::tests::inspection::{
     inspection_assistant, inspection_request, inspection_result,
 };
+use crate::sqlite::request::configuration;
 use crate::sqlite::request::snapshot::{
     REQUEST_SNAPSHOT_READ_WORK, encode_snapshot, load_request_snapshot_bounded,
-    read_stored_snapshot_root, require_started_request_tx, require_started_request_with_validation,
-    stored_snapshot_digest,
+    require_started_request_tx, require_started_request_with_validation, stored_snapshot_digest,
 };
 use crate::sqlite::test_support::{assert_projection_receipt_head, observation_projection_input};
 use crate::sqlite::test_support::{
@@ -66,9 +66,20 @@ mod final_settlement_tests {
     include!("final_settlement_tests.rs");
 }
 
-mod native_request_tests {
+mod request_configuration_tests {
     use super::*;
-    include!("native_request_tests.rs");
+    include!("request/configuration_tests.rs");
+}
+
+fn stored_input_digest(
+    connection: &Connection,
+    request: &rustx_types::runtime::identity::RequestId,
+) -> String {
+    connection.query_row(
+        "SELECT content->>'$.input_digest' FROM document_revisions WHERE kind='request' AND key=?1",
+        [request.as_str()],
+        |row| row.get(0),
+    ).unwrap()
 }
 
 include!("observation_statistics_history_tests.rs");

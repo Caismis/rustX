@@ -144,7 +144,11 @@ impl ProjectionStore for SqliteConversationStore {
             {
                 return Err(storage("fault injected: post-commit hot projection read"));
             }
-            projection::selected_history(transaction, &self.conversation_id, &self.conn.manifest)
+            projection::selected_history(
+                transaction,
+                &self.conversation_id,
+                &self.conn.history_cache,
+            )
         })
     }
     fn auxiliary_history(
@@ -157,7 +161,11 @@ impl ProjectionStore for SqliteConversationStore {
         ConversationStoreError,
     > {
         self.read_transaction(|transaction| {
-            projection::auxiliary_history(transaction, &self.conversation_id, &self.conn.manifest)
+            projection::auxiliary_history(
+                transaction,
+                &self.conversation_id,
+                &self.conn.history_cache,
+            )
         })
     }
 

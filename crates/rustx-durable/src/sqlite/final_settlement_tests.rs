@@ -1154,22 +1154,22 @@ fn final_model_settlement_reads_and_decodes_one_configuration_with_or_without_li
                 |row| row.get(0),
             )
             .unwrap();
-        native_request::CONFIGURATION_DECODES.with(|work| work.set(0));
-        native_request::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
-        native_request::CONFIGURATION_BYTE_PROBES.with(|work| work.set(0));
+        configuration::CONFIGURATION_DECODES.with(|work| work.set(0));
+        configuration::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
+        configuration::CONFIGURATION_BYTE_PROBES.with(|work| work.set(0));
         fixture.settle(None).unwrap();
         assert_eq!(
-            native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get),
+            configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get),
             1
         );
         assert_eq!(
-            native_request::CONFIGURATION_READ_WORK.with(std::cell::Cell::get),
+            configuration::CONFIGURATION_READ_WORK.with(std::cell::Cell::get),
             (1, bytes)
         );
         // Fresh first-write admission adds a validation, but all subsequent
         // native boundaries compare the live SQLite bytes instead of decoding.
         assert_eq!(
-            native_request::CONFIGURATION_BYTE_PROBES.with(std::cell::Cell::get),
+            configuration::CONFIGURATION_BYTE_PROBES.with(std::cell::Cell::get),
             if live_prefix { 3 } else { 4 }
         );
         assert_eq!(
@@ -1207,8 +1207,8 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
             let mut changed: serde_json::Value = serde_json::from_str(&metadata).unwrap();
             changed["prompt_digest"] = serde_json::json!(digest);
             let changed = serde_json::to_string(&changed).unwrap();
-            let root = read_stored_snapshot_root(&connection, &fixture.start.request_id).unwrap();
-            let changed_manifest = stored_snapshot_digest(&changed, root);
+            let input_digest = stored_input_digest(&connection, &fixture.start.request_id);
+            let changed_manifest = stored_snapshot_digest(&changed, &input_digest);
             connection.execute_batch(
                 "CREATE TABLE invalid_configuration_trigger(digest TEXT,payload TEXT,metadata TEXT,manifest TEXT);
                  CREATE TRIGGER invalidate_final_configuration AFTER INSERT ON events WHEN json_extract(NEW.event_json,'$.event.type')='model_request_completed' BEGIN

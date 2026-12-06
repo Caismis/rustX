@@ -1,8 +1,5 @@
-//! Native request configuration sharing. The request manifest binds the exact
-//! configuration bytes by digest; a transaction's first scalar validation uses
-//! the same typed decoder as full historical reconstruction. Later validations
-//! reuse that owner only after comparing the current stored bytes exactly.
-use super::{
+//! The prompt and tool catalog are frozen as content-addressed documents.
+use crate::sqlite::{
     Arc, Connection, ConversationStoreError, RequestSnapshot, Sha256, Transaction, storage,
 };
 use rusqlite::OptionalExtension;
@@ -12,7 +9,7 @@ use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use sha2::Digest;
 
 const ASSOCIATION_FIELD_BYTES: usize = b"\"association_binding\":,".len();
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const REFERENCE_BYTES: usize = b"\"prompt_digest\":\"\",\"catalog_digest\":\"\",".len() + 128;
 const EMPTY_CONFIGURATION_BYTES: usize =
     br#"{"effective_system_prompt":"","system_sections":[],"tool_definitions":[]}"#.len()
@@ -39,7 +36,7 @@ struct Prompt {
 struct Metadata {
     prompt_digest: String,
     catalog_digest: String,
-    association_binding: super::associations::Binding,
+    association_binding: crate::sqlite::associations::Binding,
     #[serde(flatten)]
     snapshot: RequestSnapshot,
 }
@@ -48,7 +45,7 @@ struct MetadataRef<'a> {
     snapshot: &'a RequestSnapshot,
     prompt_digest: &'a str,
     catalog_digest: &'a str,
-    association_binding: &'a super::associations::Binding,
+    association_binding: &'a crate::sqlite::associations::Binding,
 }
 impl Serialize for MetadataRef<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -167,7 +164,10 @@ impl std::io::Write for BoundedBytes {
         Ok(())
     }
 }
-fn encode(value: &impl Serialize, limit: usize) -> Result<String, ConversationStoreError> {
+pub(super) fn encode(
+    value: &impl Serialize,
+    limit: usize,
+) -> Result<String, ConversationStoreError> {
     let mut output = BoundedBytes {
         bytes: Vec::new(),
         limit,
@@ -188,7 +188,7 @@ fn invalid(detail: &str) -> ConversationStoreError {
 fn materialized_bytes(
     metadata: usize,
     configuration: usize,
-    binding: &super::associations::Binding,
+    binding: &crate::sqlite::associations::Binding,
 ) -> Result<usize, ConversationStoreError> {
     let binding_bytes = serde_json::to_vec(binding)
         .map_err(|e| storage(e.to_string()))?
@@ -322,11 +322,11 @@ pub fn catalog_at(
         [start], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     let catalog = FrozenDocument::read(connection, CATALOG, key, MAX_BYTES)?;
-    super::decode(&catalog.json, "frozen tool catalog")
+    crate::sqlite::decode(&catalog.json, "frozen tool catalog")
 }
 
 /// Only the exact transaction borrowed here may reuse this decoded request.
-/// Metadata/root/sequence checks remain with each caller; the shared payload
+/// Metadata integrity and sequence checks remain with each caller; the shared payload
 /// must still equal the previously typed-decoded bytes on every reuse. No
 /// result or authority survives COMMIT, rollback, or a different transaction.
 pub struct Validation<'transaction, 'connection> {
@@ -336,7 +336,7 @@ pub struct Validation<'transaction, 'connection> {
 struct ValidatedRequest {
     metadata: String,
     configuration: FreshConfiguration,
-    association_binding: super::associations::Binding,
+    association_binding: crate::sqlite::associations::Binding,
     snapshot: Arc<RequestSnapshot>,
 }
 impl<'transaction, 'connection> Validation<'transaction, 'connection> {
@@ -358,7 +358,10 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
             && request.metadata == json
             && request.configuration.matches(self.transaction)?
         {
-            super::associations::validate_binding(self.transaction, &request.association_binding)?;
+            crate::sqlite::associations::validate_binding(
+                self.transaction,
+                &request.association_binding,
+            )?;
             return Ok(Arc::clone(&request.snapshot));
         }
         // A changed cell gets the original bounded, digest-authenticated typed
@@ -381,11 +384,12 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
 
 /// Serializes borrowed data, stores a new configuration only on an exact-byte
 /// miss, and returns the small per-request metadata. The enclosing transaction
-/// owns rollback of both rows. No selected history or heavy configuration clone.
+/// owns rollback of both rows.
 pub fn persist(
     connection: &Transaction<'_>,
     snapshot: &RequestSnapshot,
-    association_binding: &super::associations::Binding,
+    association_binding: &crate::sqlite::associations::Binding,
+    input_bytes: usize,
 ) -> Result<(String, FreshConfiguration), ConversationStoreError> {
     let configuration = FreshConfiguration::capture(snapshot)?;
     let json = encode(
@@ -397,10 +401,10 @@ pub fn persist(
         },
         MAX_BYTES + REFERENCE_BYTES + 512,
     )?;
-    let bytes = materialized_bytes(json.len(), configuration.bytes(), association_binding)?;
-    if bytes > MAX_BYTES {
-        return Err(invalid("frozen request exceeds storage byte budget"));
-    }
+    let bytes = materialized_bytes(json.len(), configuration.bytes(), association_binding)?
+        .checked_add(input_bytes.saturating_sub(2))
+        .filter(|&bytes| bytes <= MAX_BYTES)
+        .ok_or_else(|| invalid("frozen request exceeds storage byte budget"))?;
     let association_limit = MAX_BYTES - bytes + 2;
     if snapshot
         .tool_associations
@@ -436,7 +440,7 @@ fn read(
     (
         RequestSnapshot,
         FreshConfiguration,
-        super::associations::Binding,
+        crate::sqlite::associations::Binding,
         usize,
     ),
     ConversationStoreError,
@@ -446,7 +450,7 @@ fn read(
         catalog_digest,
         association_binding,
         snapshot,
-    } = super::decode(json, "native request metadata")?;
+    } = crate::sqlite::decode(json, "native request metadata")?;
     if [prompt_digest.as_str(), catalog_digest.as_str()]
         .into_iter()
         .any(|digest| digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -460,7 +464,7 @@ fn read(
             "normalized frozen request configuration has an invalid shape",
         ));
     }
-    super::associations::validate_binding(connection, &association_binding)?;
+    crate::sqlite::associations::validate_binding(connection, &association_binding)?;
     let configuration_limit = max_bytes
         .min(MAX_BYTES)
         .checked_add(NORMALIZATION_OVERHEAD)
@@ -507,7 +511,7 @@ pub fn full(
     // A raw ID can be larger than its normalized wire label. Native fact
     // decoding has its own hard bound; the public logical budget below charges
     // the exact request-bound array, preserving the original byte geometry.
-    let history = super::associations::load(connection, &association_binding, MAX_BYTES)?;
+    let history = crate::sqlite::associations::load(connection, &association_binding, MAX_BYTES)?;
     let coordinates = association_binding.coordinates(&snapshot);
     snapshot.tool_associations = crate::model::occurrence::FrozenToolAssociations::from_history(
         history,
@@ -535,10 +539,11 @@ fn decode_configuration(
 ) -> Result<(), ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     CONFIGURATION_DECODES.with(|count| count.set(count.get() + 1));
-    let prompt: Prompt = super::decode(&configuration.prompt.json, "frozen system prompt")?;
+    let prompt: Prompt = crate::sqlite::decode(&configuration.prompt.json, "frozen system prompt")?;
     snapshot.effective_system_prompt = prompt.effective_system_prompt;
     snapshot.system_sections = prompt.system_sections;
-    snapshot.tool_definitions = super::decode(&configuration.catalog.json, "frozen tool catalog")?;
+    snapshot.tool_definitions =
+        crate::sqlite::decode(&configuration.catalog.json, "frozen tool catalog")?;
     Ok(())
 }
 

@@ -914,7 +914,7 @@ pub(super) fn trace_large_request(store: &SqliteConversationStore) -> (RequestSn
     (snapshot, start, terminal)
 }
 #[test]
-fn t08_t14_t15_t19_trace_headers_and_scalar_ranges_never_read_growing_original_bodies() {
+fn t08_t14_t15_t19_trace_headers_are_bounded_and_scalar_ranges_read_frozen_values() {
     use crate::durable::observation::{
         TraceFactData, TraceFactKind, TraceFactQuery, TraceFactScope,
     };
@@ -977,6 +977,11 @@ fn t08_t14_t15_t19_trace_headers_and_scalar_ranges_never_read_growing_original_b
     let (rows, bytes) = SqliteConversationStore::trace_read_work();
     assert!(rows <= 4);
     assert!(bytes <= 4 * 16_384);
+    store
+        .lock()
+        .unwrap()
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .unwrap();
     let client_cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
     let chunk = crate::runtime_client::trace_observation::field_read(
         &store,
@@ -996,11 +1001,6 @@ fn t08_t14_t15_t19_trace_headers_and_scalar_ranges_never_read_growing_original_b
         encoded[..3]
     );
     assert!(chunk.next_offset.is_some());
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     assert_eq!(
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
         snapshot
@@ -1361,18 +1361,6 @@ fn t10_t14_t19_execution_required_header_fault_preserves_native_terminal_and_fro
     );
 }
 
-pub(super) fn deny_native_input_bodies(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name: "native_input_items",
-            column_name: "item_json",
-        } => Authorization::Deny,
-        _ => Authorization::Allow,
-    }
-}
 pub(super) fn trace_acceptance_request(store: &SqliteConversationStore) -> (RequestSnapshot, u64) {
     store
         .initialize(&[user_message("accepted-source-input", "original")])
@@ -1418,11 +1406,6 @@ fn t08_t14_t15_t19_request_acceptance_uses_frozen_provisional_identity() {
     let (snapshot, start) = trace_acceptance_request(&store);
     let attempt = snapshot.identity.attempt_id.clone();
     let before = store.observation_read_cut().unwrap();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_native_input_bodies))
-        .unwrap();
     let canonical = assistant_message(
         snapshot.provisional_message_id.as_str(),
         "Accepted original response",
@@ -1456,11 +1439,6 @@ fn t08_t14_t15_t19_request_acceptance_uses_frozen_provisional_identity() {
             .unwrap()
             .is_none()
     );
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     assert_eq!(
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
         snapshot

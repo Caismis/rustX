@@ -69,7 +69,7 @@ fn shared_native_configuration_reuses_exact_bytes_and_preserves_scalar_validatio
     for snapshot in [&first, &second] {
         let json = stored_configuration_metadata(&store, snapshot);
         assert!(json.len() * 10 < encode_snapshot(snapshot).unwrap().len());
-        native_request::CONFIGURATION_DECODES.with(|count| count.set(0));
+        configuration::CONFIGURATION_DECODES.with(|count| count.set(0));
         {
             let mut connection = store.lock().unwrap();
             let transaction = connection.transaction().unwrap();
@@ -88,7 +88,7 @@ fn shared_native_configuration_reuses_exact_bytes_and_preserves_scalar_validatio
             assert!(metadata.input.is_empty());
         }
         assert_eq!(
-            native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get),
+            configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get),
             1
         );
         assert_eq!(
@@ -96,7 +96,7 @@ fn shared_native_configuration_reuses_exact_bytes_and_preserves_scalar_validatio
             *snapshot
         );
         assert_eq!(
-            native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get),
+            configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get),
             2
         );
         assert_eq!(
@@ -301,7 +301,7 @@ fn shared_native_configuration_materialization_charges_full_payload_before_alloc
     let metadata_bytes = encode_snapshot(&snapshot).unwrap().len();
     let normalized = stored_configuration_metadata(&store, &snapshot);
     let connection = store.lock().unwrap();
-    let (_, charged) = native_request::full(&connection, &normalized, metadata_bytes).unwrap();
+    let (_, charged) = configuration::full(&connection, &normalized, metadata_bytes).unwrap();
     assert_eq!(charged, metadata_bytes);
     REQUEST_SNAPSHOT_READ_WORK.with(|work| work.set((0, 0)));
     assert!(
@@ -366,8 +366,8 @@ fn shared_native_configuration_coherently_rehashed_invalid_types_still_fail_nati
         let metadata = serde_json::to_string(&metadata).unwrap();
         {
             let mut connection = store.lock().unwrap();
-            let root = read_stored_snapshot_root(&connection, &snapshot.request_id).unwrap();
-            let manifest = stored_snapshot_digest(&metadata, root);
+            let input_digest = stored_input_digest(&connection, &snapshot.request_id);
+            let manifest = stored_snapshot_digest(&metadata, &input_digest);
             connection
                 .execute(
                     "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='system-prompt'",
@@ -413,8 +413,8 @@ fn replace_configuration_tx(
     let digest = format!("{:x}", hash.finalize());
     metadata["prompt_digest"] = serde_json::json!(digest);
     let metadata = serde_json::to_string(&metadata).unwrap();
-    let root = read_stored_snapshot_root(transaction, &snapshot.request_id).unwrap();
-    let manifest = stored_snapshot_digest(&metadata, root);
+    let input_digest = stored_input_digest(transaction, &snapshot.request_id);
+    let manifest = stored_snapshot_digest(&metadata, &input_digest);
     transaction.execute(
         "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='system-prompt' AND key=?3",
         params![digest,payload,old],
@@ -432,10 +432,10 @@ fn native_request_transaction_validation_reuses_exact_typed_ownership_and_live_s
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
     let bytes: usize = transaction.query_row("SELECT sum(octet_length(content)) FROM document_revisions WHERE kind IN ('system-prompt','tool-catalog')", [], |row| row.get(0)).unwrap();
-    native_request::CONFIGURATION_DECODES.with(|work| work.set(0));
-    native_request::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
-    native_request::CONFIGURATION_BYTE_PROBES.with(|work| work.set(0));
-    let mut validation = native_request::Validation::new(&transaction);
+    configuration::CONFIGURATION_DECODES.with(|work| work.set(0));
+    configuration::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
+    configuration::CONFIGURATION_BYTE_PROBES.with(|work| work.set(0));
+    let mut validation = configuration::Validation::new(&transaction);
     let (first, started, completed) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
     assert!(completed.is_none());
     for _ in 0..3 {
@@ -446,11 +446,11 @@ fn native_request_transaction_validation_reuses_exact_typed_ownership_and_live_s
         assert_eq!(serde_json::to_string(&again.tool_definitions).unwrap(), serde_json::to_string(&snapshot.tool_definitions).unwrap());
         assert_eq!(again.effective_system_prompt, snapshot.effective_system_prompt);
     }
-    assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 1);
+    assert_eq!(configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get), 1);
     // Payload bytes delivered to Rust, not SQLite page reads: exact SQL byte
     // comparisons still inspect the current cell on all three reuses.
-    assert_eq!(native_request::CONFIGURATION_READ_WORK.with(std::cell::Cell::get), (1, bytes));
-    assert_eq!(native_request::CONFIGURATION_BYTE_PROBES.with(std::cell::Cell::get), 3);
+    assert_eq!(configuration::CONFIGURATION_READ_WORK.with(std::cell::Cell::get), (1, bytes));
+    assert_eq!(configuration::CONFIGURATION_BYTE_PROBES.with(std::cell::Cell::get), 3);
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn native_request_transaction_validation_rechecks_direct_sql_bytes_and_storage_t
         store.commit_model_turn_start(&[], &snapshot, Utc::now()).unwrap();
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let mut validation = native_request::Validation::new(&transaction);
+        let mut validation = configuration::Validation::new(&transaction);
         require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
         // Deliberate storage corruption must reach the native reader even
         // though ordinary writes cannot violate the TEXT storage constraint.
@@ -490,7 +490,7 @@ fn native_request_transaction_validation_rejects_coherently_rehashed_invalid_con
         store.commit_model_turn_start(&[], &snapshot, Utc::now()).unwrap();
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let mut validation = native_request::Validation::new(&transaction);
+        let mut validation = configuration::Validation::new(&transaction);
         let (original, _, _) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
         replace_configuration_tx(&transaction, &snapshot, payload);
         assert!(require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).is_err(), "{payload}");
@@ -505,11 +505,11 @@ fn native_request_transaction_validation_refreshes_valid_changed_configuration_a
     store.initialize(&[]).unwrap();
     let snapshot = configuration_snapshot(&store, 1);
     store.commit_model_turn_start(&[], &snapshot, Utc::now()).unwrap();
-    native_request::CONFIGURATION_DECODES.with(|work| work.set(0));
+    configuration::CONFIGURATION_DECODES.with(|work| work.set(0));
     {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let mut validation = native_request::Validation::new(&transaction);
+        let mut validation = configuration::Validation::new(&transaction);
         let (original, _, _) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
         let mut payload: serde_json::Value = transaction.query_row("SELECT content FROM document_revisions WHERE kind='system-prompt'", [], |row| row.get::<_, String>(0)).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
         payload["effective_system_prompt"] = serde_json::json!("changed valid frozen configuration 水");
@@ -518,32 +518,12 @@ fn native_request_transaction_validation_refreshes_valid_changed_configuration_a
         assert!(!Arc::ptr_eq(&original.0, &changed.0));
         assert_eq!(changed.effective_system_prompt, "changed valid frozen configuration 水");
         assert_eq!(original.effective_system_prompt, snapshot.effective_system_prompt);
-        assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 2);
+        assert_eq!(configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get), 2);
         // Rollback must not lend that changed configuration to the next scope.
     }
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    let (original, _, _) = require_started_request_with_validation(&mut native_request::Validation::new(&transaction), store.conversation_id(), &snapshot.request_id).unwrap();
+    let (original, _, _) = require_started_request_with_validation(&mut configuration::Validation::new(&transaction), store.conversation_id(), &snapshot.request_id).unwrap();
     assert_eq!(original.effective_system_prompt, snapshot.effective_system_prompt);
-    assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 3);
-}
-
-#[test]
-fn native_request_fresh_configuration_checks_exact_bytes_without_payload_materialization() {
-    let store = store();
-    store.initialize(&[]).unwrap();
-    let snapshot = configuration_snapshot(&store, 1);
-    let mut connection = store.lock().unwrap();
-    let transaction = connection.transaction().unwrap();
-    native_request::CONFIGURATION_DECODES.with(|work| work.set(0));
-    native_request::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
-    for _ in 0..2 {
-        let (_, configuration) = native_request::persist(&transaction, &snapshot, &super::associations::Binding::default()).unwrap();
-        configuration.authenticate(&transaction).unwrap();
-    }
-    assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 0);
-    assert_eq!(native_request::CONFIGURATION_READ_WORK.with(std::cell::Cell::get), (0, 0));
-    let (_, configuration) = native_request::persist(&transaction, &snapshot, &super::associations::Binding::default()).unwrap();
-    transaction.execute("UPDATE document_revisions SET content=' '||content WHERE kind='system-prompt'", []).unwrap();
-    assert!(configuration.authenticate(&transaction).is_err());
+    assert_eq!(configuration::CONFIGURATION_DECODES.with(std::cell::Cell::get), 3);
 }

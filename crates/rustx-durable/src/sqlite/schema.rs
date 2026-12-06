@@ -22,8 +22,8 @@ pub mod store_root;
 
 use super::{
     ConnectionOwner, SqliteConversationStore, append_validation, content,
-    count_conversation_store_open, manifest, observation_request, projection, seq_to_i64, storage,
-    writer_busy_policy,
+    count_conversation_store_open, history_cache, observation_request, projection, seq_to_i64,
+    storage, writer_busy_policy,
 };
 use crate::ConversationStoreError;
 use rusqlite::{Connection, TransactionBehavior};
@@ -729,7 +729,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema: {error}")))?;
     content::create_binary_schema(connection)?;
-    manifest::create_schema(connection)?;
     connection
         .execute_batch(crate::records::sql::SCHEMA)
         .map_err(|error| {
@@ -1023,7 +1022,7 @@ impl SqliteConversationStore {
             }))
             .map_err(|error| storage(format!("install canonical rollback observer: {error}")))?;
         let response = observation_response::Owner::new(&connection)?;
-        let manifest = manifest::Owner::install(
+        let history_cache = history_cache::Owner::install(
             &connection,
             Arc::clone(&append_validation),
             Arc::clone(&response),
@@ -1037,7 +1036,7 @@ impl SqliteConversationStore {
                 held_publication: Mutex::default(),
                 hook_clock: crate::sqlite::hooks::HookClock::default(),
                 available: Mutex::new(ConnectionSlot::new(connection)),
-                manifest,
+                history_cache,
                 append_validation,
                 response,
                 event_guard,

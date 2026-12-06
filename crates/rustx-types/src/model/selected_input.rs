@@ -118,14 +118,6 @@ fn record_node_work(kind: usize) {
     });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoredInputNode {
-    pub owner: u64,
-    pub epoch: u64,
-    pub id: u64,
-    pub digest: [u8; 32],
-}
-
 #[derive(Debug)]
 pub struct InputNode {
     pub kind: InputNodeKind,
@@ -138,7 +130,6 @@ pub struct InputNode {
     metrics: OnceLock<InputMetrics>,
     pub digest: OnceLock<[u8; 32]>,
     pub budget: OnceLock<Result<(usize, usize), ()>>,
-    pub stored: Mutex<Option<StoredInputNode>>,
 }
 #[derive(Debug, Clone)]
 pub enum InputNodeKind {
@@ -166,7 +157,6 @@ impl Clone for InputNode {
             metrics: OnceLock::new(),
             digest: OnceLock::new(),
             budget: OnceLock::new(),
-            stored: Mutex::new(None),
         }
     }
 }
@@ -386,7 +376,6 @@ impl InputNode {
             metrics: OnceLock::new(),
             digest: OnceLock::new(),
             budget: OnceLock::new(),
-            stored: Mutex::new(None),
         })
     }
     fn leaf(value: FrozenModelInput, actual: Option<Arc<ModelInputMessage>>) -> Arc<Self> {
@@ -406,7 +395,6 @@ impl InputNode {
             metrics: OnceLock::new(),
             digest: OnceLock::new(),
             budget: OnceLock::new(),
-            stored: Mutex::new(None),
         })
     }
     fn branch(left: Arc<Self>, right: Arc<Self>) -> Arc<Self> {
@@ -424,7 +412,6 @@ impl InputNode {
             actual: None,
             digest: OnceLock::new(),
             budget: OnceLock::new(),
-            stored: Mutex::new(None),
         })
     }
     /// Reverse of Okasaki's skew-binary cons: at most one carry, hence at
@@ -571,7 +558,6 @@ impl InputNode {
         node.budget.take();
         node.metrics.take();
         node.actual = None;
-        *node.stored.get_mut().expect("native input node") = None;
         match &mut node.kind {
             InputNodeKind::Leaf(value) => {
                 value.as_deref_mut().expect("native frozen input evidence")
@@ -1359,7 +1345,6 @@ fn actual_mut(node: &mut Arc<InputNode>, index: usize) -> &mut ModelInputMessage
     node.metrics.take();
     node.digest.take();
     node.budget.take();
-    *node.stored.get_mut().expect("native input node") = None;
     match &mut node.kind {
         InputNodeKind::Leaf(evidence) => {
             *evidence = None;
@@ -1477,7 +1462,6 @@ impl<'a> Iterator for ModelManifestIterMut<'a> {
             node.metrics.take();
             node.digest.take();
             node.budget.take();
-            *node.stored.get_mut().expect("native input node") = None;
             node.frozen_count = 0;
             match &mut node.kind {
                 InputNodeKind::Leaf(evidence) => {

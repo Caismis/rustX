@@ -113,7 +113,7 @@ mod scale {
     use super::*;
 
     #[test]
-    fn native_manifest_warm_store_appends_are_delta_and_depth_bounded_at_100_300_1000() {
+    fn frozen_requests_preserve_ordered_input_at_100_300_1000() {
         let store = store();
         store.initialize(&[]).unwrap();
         store.projected_history().unwrap();
@@ -139,11 +139,6 @@ mod scale {
                 "delta hash work: {hashes:?}"
             );
             take_request_input_reconstructions();
-            let before: u64 = store
-                .lock()
-                .unwrap()
-                .query_row("SELECT count(*) FROM native_input_nodes", [], |r| r.get(0))
-                .unwrap();
             let committed = store
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap();
@@ -152,19 +147,6 @@ mod scale {
                 (0, 0),
                 "warm request must not reconstruct its unchanged prefix"
             );
-            let connection = store.lock().unwrap();
-            let after: u64 = connection
-                .query_row("SELECT count(*) FROM native_input_nodes", [], |r| r.get(0))
-                .unwrap();
-            let root = read_stored_snapshot_root(&connection, &snapshot.request_id)
-                .unwrap()
-                .unwrap();
-            assert!(
-                after - before <= 2 * u64::from(root.height) + 2,
-                "delta SQL nodes {} at {index}",
-                after - before
-            );
-            drop(connection);
             if matches!(index, 100 | 300 | 1000) {
                 assert_selected_store_output(
                     &store,
@@ -178,7 +160,7 @@ mod scale {
     }
 }
 #[test]
-fn native_manifest_warm_after_insert_mutation_rejects_and_retry_has_no_rolled_back_seats() {
+fn request_start_rejects_canonical_trigger_mutation_and_retries_atomically() {
     let store = store();
     let original = user_message("selected-trigger-base", "original immutable body");
     store.initialize(std::slice::from_ref(&original)).unwrap();
@@ -193,7 +175,11 @@ fn native_manifest_warm_after_insert_mutation_rejects_and_retry_has_no_rolled_ba
     let rows: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM native_input_nodes", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_selected_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','corrupt trigger') WHERE position=1; END;").unwrap();
     assert!(matches!(
@@ -206,8 +192,11 @@ fn native_manifest_warm_after_insert_mutation_rejects_and_retry_has_no_rolled_ba
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM native_input_nodes", [], |r| r
-                .get::<_, u64>(0))
+            .query_row(
+                "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
             .unwrap(),
         rows
     );

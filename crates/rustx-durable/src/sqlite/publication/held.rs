@@ -1,8 +1,8 @@
 //! The open generation's readable content index and its uncommitted prefix.
 use super::{
     Connection, ConversationId, ConversationStoreError, FixedStatements, PublicationFrame,
-    PublicationStreamStart, SqliteConversationStore, Transaction, content,
-    ensure_publication_stream_tx, native_request, params, stage_frames_tx, storage,
+    PublicationStreamStart, SqliteConversationStore, Transaction, configuration, content,
+    ensure_publication_stream_tx, params, stage_frames_tx, storage,
 };
 use rustx_types::observation::content::ContentSource;
 use std::sync::Mutex;
@@ -88,7 +88,7 @@ impl HeldPublication {
             return Ok(());
         }
         let stream = ensure_publication_stream_tx(
-            &mut native_request::Validation::new(tx),
+            &mut configuration::Validation::new(tx),
             conversation,
             &self.start,
         )?;

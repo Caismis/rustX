@@ -12,11 +12,11 @@ use crate::sqlite::*;
 
 #[test]
 fn presentation_cancellation_interrupts_running_sql_and_restores_writer_policy() {
-    let manifest = manifest::Owner::uninstalled();
+    let history_cache = history_cache::Owner::uninstalled();
     let owner = Arc::new(ConnectionOwner {
         held_publication: Mutex::default(),
         hook_clock: crate::sqlite::hooks::HookClock::default(),
-        manifest,
+        history_cache,
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),
         event_guard: event_insert::Guard::uninstalled(),
@@ -64,11 +64,11 @@ fn presentation_cancellation_interrupts_running_sql_and_restores_writer_policy()
 
 #[test]
 fn presentation_cancellation_ends_connection_wait_without_releasing_writer() {
-    let manifest = manifest::Owner::uninstalled();
+    let history_cache = history_cache::Owner::uninstalled();
     let owner = Arc::new(ConnectionOwner {
         held_publication: Mutex::default(),
         hook_clock: crate::sqlite::hooks::HookClock::default(),
-        manifest,
+        history_cache,
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),
         event_guard: event_insert::Guard::uninstalled(),

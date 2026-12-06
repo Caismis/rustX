@@ -1176,7 +1176,7 @@ pub fn commit(
 pub fn selected_history(
     connection: &Connection,
     scope: &ConversationId,
-    owner: &super::manifest::Owner,
+    owner: &super::history_cache::Owner,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     let cut = super::compaction_resources::cut(connection, scope)?;
     selected_history_cut(connection, scope, owner, &cut)
@@ -1188,7 +1188,7 @@ pub fn selected_history(
 pub fn auxiliary_history(
     connection: &Connection,
     scope: &ConversationId,
-    owner: &super::manifest::Owner,
+    owner: &super::history_cache::Owner,
 ) -> Result<
     (
         crate::projection::HistoricalModelInput,
@@ -1216,7 +1216,7 @@ pub fn auxiliary_history(
 fn selected_history_cut(
     connection: &Connection,
     scope: &ConversationId,
-    owner: &super::manifest::Owner,
+    owner: &super::history_cache::Owner,
     cut: &rustx_types::context::resources::ResourceReadCut,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     let epoch = owner.capture(connection)?;
@@ -1863,7 +1863,7 @@ pub fn validate_warm_selection(
     connection: &Connection,
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
-    owner: &super::manifest::Owner,
+    owner: &super::history_cache::Owner,
     epoch: u64,
 ) -> Result<bool, ConversationStoreError> {
     use rustx_types::model::projected::FrozenModelInput;

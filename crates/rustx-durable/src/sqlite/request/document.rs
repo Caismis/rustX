@@ -1,21 +1,25 @@
 //! Frozen request bindings written with their request-start fact.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rustx_types::model::selected_input::SelectedInputManifest;
 use rustx_types::runtime::identity::{ConversationId, MessageId, RequestId};
 use serde::Serialize;
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use super::snapshot::stored_snapshot_digest;
 use crate::model::snapshot::RequestSnapshot;
 use crate::records::documents::create_document_base;
-use crate::sqlite::{ConversationStoreError, manifest, observation_request_summary, storage};
+use crate::sqlite::statements::FixedStatements;
+use crate::sqlite::{ConversationStoreError, observation_request_summary, storage};
 
 pub(crate) const REQUEST: &str = "request";
 
 #[derive(Serialize)]
 struct RequestDocument<'a> {
     snapshot: &'a RawValue,
-    input_root: Option<manifest::NodeRef>,
+    input: &'a RawValue,
+    input_digest: String,
     manifest_digest: String,
     predecessor: Option<String>,
     retry_message_id: Option<&'a MessageId>,
@@ -28,7 +32,7 @@ pub(crate) fn freeze(
     start: u64,
     snapshot: &RequestSnapshot,
     json: &str,
-    input_root: Option<manifest::NodeRef>,
+    input: &str,
     retry_message_id: Option<&MessageId>,
 ) -> Result<String, ConversationStoreError> {
     let predecessor = transaction
@@ -39,10 +43,12 @@ pub(crate) fn freeze(
         )
         .optional()
         .map_err(|error| storage(error.to_string()))?;
+    let input_digest = input_digest(input);
     let document = RequestDocument {
         snapshot: serde_json::from_str(json).map_err(|error| storage(error.to_string()))?,
-        input_root,
-        manifest_digest: stored_snapshot_digest(json, input_root),
+        input: serde_json::from_str(input).map_err(|error| storage(error.to_string()))?,
+        manifest_digest: stored_snapshot_digest(json, &input_digest),
+        input_digest,
         predecessor,
         retry_message_id,
         summary: observation_request_summary::summarize(snapshot)?,
@@ -57,6 +63,60 @@ pub(crate) fn freeze(
         &content,
     )?;
     Ok(content)
+}
+
+const MAX_INPUT_ITEMS: usize = 8192;
+
+pub(super) fn encode_input(snapshot: &RequestSnapshot) -> Result<String, ConversationStoreError> {
+    if snapshot.input.len() > MAX_INPUT_ITEMS
+        || snapshot
+            .input
+            .root
+            .as_ref()
+            .is_some_and(|root| root.frozen_count != root.count)
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "selected input lacks bounded frozen evidence".into(),
+        ));
+    }
+    super::configuration::encode(&snapshot.input, super::configuration::MAX_BYTES)
+}
+
+fn input_digest(json: &str) -> String {
+    format!("{:x}", Sha256::digest(json.as_bytes()))
+}
+
+pub(super) fn load_input(
+    connection: &Connection,
+    request: &RequestId,
+    digest: &str,
+    max_bytes: usize,
+) -> Result<SelectedInputManifest, ConversationStoreError> {
+    let json: Option<String> = connection
+        .query_row_cached(
+            "SELECT CASE WHEN octet_length(content->'$.input')<=?2
+                               AND json_type(content,'$.input')='array'
+                               AND json_array_length(content,'$.input')<=?3
+                         THEN content->'$.input' END
+             FROM document_revisions WHERE kind='request' AND key=?1
+               AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            params![request.as_str(), max_bytes, MAX_INPUT_ITEMS],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| storage(error.to_string()))?
+        .flatten();
+    let json = json.ok_or_else(|| {
+        crate::context_resources::bound(
+            "historical frozen request input exceeds materialization bound",
+        )
+    })?;
+    if input_digest(&json) != digest {
+        return Err(ConversationStoreError::InvalidReference(
+            "frozen request input integrity mismatch".into(),
+        ));
+    }
+    crate::sqlite::decode(&json, "frozen request selected input")
 }
 
 pub(crate) fn position(

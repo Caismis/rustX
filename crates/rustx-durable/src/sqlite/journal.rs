@@ -1,7 +1,8 @@
 //! The Event Journal domain: validated execution-fact persistence.
 
 use self::reference::validate_event_reference_with_requests;
-use super::{append_facts, attempt_start, event_insert, native_request};
+use super::request::configuration;
+use super::{append_facts, attempt_start, event_insert};
 use crate::sqlite::statements::FixedStatements;
 #[cfg(test)]
 mod identity_review_tests;
@@ -724,7 +725,7 @@ pub struct ValidatedRequestStart<'a, 'connection> {
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One atomic event with fixed request/publication and preceding-member evidence.
 pub fn persist_event_tx_with_requests(
     guard: &event_insert::Guard,
-    requests: &mut native_request::Validation<'_, '_>,
+    requests: &mut configuration::Validation<'_, '_>,
     conversation_id: &ConversationId,
     mut event: RuntimeEventEnvelope,
     prepare_observation: bool,
@@ -1141,7 +1142,7 @@ pub fn persist_event_tx_internal(
 ) -> Result<PersistedEvent, ConversationStoreError> {
     persist_event_tx_with_requests(
         guard,
-        &mut native_request::Validation::new(transaction),
+        &mut configuration::Validation::new(transaction),
         conversation_id,
         event,
         prepare_observation,

@@ -1,7 +1,7 @@
 //! The durable publication plane: streams, staged frames, terminals, and audits.
 
 use self::proposal::PublicationProposalOwner;
-use super::native_request;
+use super::request::configuration;
 use super::request::snapshot::{
     ensure_publication_stream_tx, require_started_request_with_validation,
 };
@@ -187,7 +187,7 @@ impl PublicationStore for SqliteConversationStore {
             return Err(storage("fault injected: publication staging commit"));
         }
         ensure_publication_stream_tx(
-            &mut native_request::Validation::new(&transaction),
+            &mut configuration::Validation::new(&transaction),
             &self.conversation_id,
             start,
         )?;
@@ -252,7 +252,7 @@ impl PublicationStore for SqliteConversationStore {
                 )
             })?;
         let (mut persisted, receipt) = self.canonical_publication_tx(
-            &mut native_request::Validation::new(&transaction),
+            &mut configuration::Validation::new(&transaction),
             &mut validation,
             stream_id,
             message,
@@ -294,7 +294,7 @@ impl PublicationStore for SqliteConversationStore {
             return Err(storage("fault injected: publication audit commit"));
         }
         let stream_id = &start.stream_id;
-        let mut requests = native_request::Validation::new(&transaction);
+        let mut requests = configuration::Validation::new(&transaction);
         let stream = ensure_publication_stream_tx(&mut requests, &self.conversation_id, start)?;
         let (snapshot, _, completed_sequence) = require_started_request_with_validation(
             &mut requests,

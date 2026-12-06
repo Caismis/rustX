@@ -315,7 +315,6 @@ fn ignored_association_inserts_cannot_publish_unauthenticated_facts() {
                 "tool_association_origin_sets",
                 "tool_association_nodes",
                 "document_revisions",
-                "native_input_nodes",
             ] {
                 assert_eq!(
                     connection
@@ -536,7 +535,6 @@ fn private_association_byte_limit_rolls_back_the_entire_start() {
         "tool_association_nodes",
         "tool_association_origin_sets",
         "document_revisions",
-        "native_input_nodes",
     ] {
         assert_eq!(
             connection

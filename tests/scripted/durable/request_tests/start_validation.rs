@@ -1,5 +1,5 @@
 //! Request snapshot and model-turn start regressions: start validation.
-use crate::durable::sqlite::native_request;
+use crate::durable::sqlite::request::configuration;
 
 use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::model::snapshot::RequestSnapshot;
@@ -62,7 +62,7 @@ fn t14_t19_t20_fresh_request_start_reconstructs_original_input_once_and_replays_
         )
         .unwrap();
     assert_eq!(
-        native_request::full(&store.lock().unwrap(), &stored, 64 * 1024 * 1024)
+        configuration::full(&store.lock().unwrap(), &stored, 64 * 1024 * 1024)
             .unwrap()
             .0,
         {

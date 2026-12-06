@@ -4052,7 +4052,7 @@ fn selected_history_at_capacity_rejects_the_next_canonical_message() {
             .contains("historical Tail materialization exceeds bound"),
         "unexpected failure: {error}"
     );
-    *store.conn.manifest.history.lock().unwrap() = None;
+    *store.conn.history_cache.history.lock().unwrap() = None;
     let error = store.projected_history().unwrap_err();
     assert!(
         error

@@ -7,10 +7,10 @@ use super::{
 use crate::model::snapshot::ModelRequestOwner;
 use crate::sqlite::auxiliary;
 use crate::sqlite::canonical::ledger::{ledger_message_exists, load_head, load_message_tx};
-use crate::sqlite::native_request;
 use crate::sqlite::publication::proposal::{
     canonical_generation_owner, record_tool_proposal_dependency,
 };
+use crate::sqlite::request::configuration;
 use crate::sqlite::request::contribution::{
     read_logical_step_progress_tx, validate_contribution_emission_shape,
 };
@@ -463,7 +463,7 @@ pub fn validate_agent_admission_reference(
 
 #[allow(clippy::too_many_lines)] // Closed validation of every durable event family.
 pub fn validate_event_reference_with_requests(
-    requests: &mut native_request::Validation<'_, '_>,
+    requests: &mut configuration::Validation<'_, '_>,
     envelope: &RuntimeEventEnvelope,
 ) -> Result<(), ConversationStoreError> {
     let transaction = requests.transaction();
@@ -1221,7 +1221,7 @@ pub fn validate_event_reference(
     envelope: &RuntimeEventEnvelope,
 ) -> Result<(), ConversationStoreError> {
     validate_event_reference_with_requests(
-        &mut native_request::Validation::new(transaction),
+        &mut configuration::Validation::new(transaction),
         envelope,
     )
 }

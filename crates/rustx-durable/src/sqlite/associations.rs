@@ -1,7 +1,7 @@
 //! Immutable numeric Tool-association chain; request coordinates live in a
 //! small binding. Seats become reusable only after the enclosing COMMIT.
 use super::statements::FixedStatements;
-use super::{Connection, ConversationStoreError, manifest, storage};
+use super::{Connection, ConversationStoreError, history_cache, storage};
 use crate::model::occurrence::{
     AssociationCoordinates, AssociationNode, AssociationRoot, FrozenToolAssociations,
     HistoricalToolAssociation, StoredAssociation, ToolAssociationHistory,
@@ -102,7 +102,7 @@ pub fn persist(
     connection: &Connection,
     values: &FrozenToolAssociations,
     request: &rustx_types::runtime::identity::RequestId,
-    owner: &manifest::Owner,
+    owner: &history_cache::Owner,
 ) -> Result<Selection, ConversationStoreError> {
     let (history, coordinates) = history_and_coordinates(values, request)?;
     let epoch = owner.epoch.load(Ordering::Acquire);
@@ -209,7 +209,7 @@ impl Selection {
     pub fn authenticate(
         &self,
         connection: &Connection,
-        owner: &manifest::Owner,
+        owner: &history_cache::Owner,
     ) -> Result<(), ConversationStoreError> {
         if owner.epoch.load(Ordering::Acquire) != self.epoch {
             let stored = load(connection, &self.binding, MAX_PRIVATE_BYTES)?;
@@ -219,7 +219,7 @@ impl Selection {
         }
         Ok(())
     }
-    pub fn commit(self, owner: &manifest::Owner) {
+    pub fn commit(self, owner: &history_cache::Owner) {
         if self.epoch != owner.epoch.load(Ordering::Acquire) {
             return;
         }

@@ -53,7 +53,7 @@ pub(in crate::sqlite) fn definition_at(
     start: u64,
     tool_id: &str,
 ) -> Result<Option<TraceFieldSource>, ConversationStoreError> {
-    let catalog = crate::sqlite::native_request::catalog_at(connection, start)
+    let catalog = crate::sqlite::request::configuration::catalog_at(connection, start)
         .map_err(|error| storage(error.to_string()))?;
     let Some(definition) = catalog
         .iter()
