@@ -531,11 +531,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             CREATE UNIQUE INDEX IF NOT EXISTS message_ledger_native_transcript_idx ON message_ledger(native_transcript) WHERE native_transcript IS NOT NULL;
             CREATE TABLE IF NOT EXISTS canonical_tool_calls (
                 observation_trace_proposal BLOB CHECK(observation_trace_proposal IS NULL OR length(observation_trace_proposal)<=16384),
-                observation_tool_identity_digest BLOB CHECK(observation_tool_identity_digest IS NULL OR length(observation_tool_identity_digest)=32),
-                observation_definition_ready INTEGER NOT NULL DEFAULT 0 CHECK(observation_definition_ready IN (0,1)),
-                observation_definition_start INTEGER REFERENCES events(sequence),
-                observation_definition_commit INTEGER REFERENCES events(sequence),
-                observation_definition_ordinal INTEGER CHECK(observation_definition_ordinal IS NULL OR observation_definition_ordinal>=0),
                 observation_ledger INTEGER NOT NULL,observation_tool_ordinal INTEGER NOT NULL,observation_call_id TEXT,observation_tool_id TEXT,observation_name TEXT NOT NULL, result_ledger_position INTEGER,
                 block_index INTEGER NOT NULL CHECK(block_index >= 0),
                 assistant_message_id TEXT NOT NULL REFERENCES message_ledger(message_id),
@@ -658,29 +653,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 CHECK((count=1 AND parent_id IS NULL AND parent_digest IS NULL AND parent_private_bytes IS NULL) OR
                       (count>1 AND parent_id<id AND parent_private_bytes BETWEEN 1 AND private_bytes-1 AND typeof(parent_digest)='blob' AND length(parent_digest)=32))
             );
-            CREATE TABLE IF NOT EXISTS request_trace_catalog_versions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                tool_count INTEGER NOT NULL CHECK(tool_count>=0),
-                complete INTEGER NOT NULL CHECK(complete IN (0,1)),
-                configuration_digest TEXT NOT NULL UNIQUE CHECK(typeof(configuration_digest)='text' AND octet_length(configuration_digest)=64)
-            );
-            CREATE TABLE IF NOT EXISTS request_trace_catalogs (
-                source_sequence INTEGER PRIMARY KEY REFERENCES events(sequence),
-                catalog_id INTEGER NOT NULL,
-                tool_count INTEGER NOT NULL CHECK(tool_count>=0),
-                catalog_witness BLOB NOT NULL CHECK(length(catalog_witness)=32),
-                provisional_message_id TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS request_trace_catalog_identity_idx ON request_trace_catalogs(provisional_message_id,source_sequence);
-            CREATE TABLE IF NOT EXISTS request_trace_definitions (
-                catalog_id INTEGER NOT NULL REFERENCES request_trace_catalog_versions(id) ON DELETE CASCADE,
-                ordinal INTEGER NOT NULL CHECK(ordinal>=0),
-                tool_identity_digest BLOB NOT NULL CHECK(length(tool_identity_digest)=32),
-                tool_id TEXT NOT NULL,
-                PRIMARY KEY(catalog_id,ordinal)
-            ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS request_trace_definition_digest_idx ON request_trace_definitions(catalog_id,tool_identity_digest,ordinal);
-            CREATE INDEX IF NOT EXISTS request_trace_definition_identity_idx ON request_trace_definitions(catalog_id,tool_id,ordinal);
             CREATE TABLE IF NOT EXISTS trace_adoption_members (
                 source_sequence INTEGER NOT NULL REFERENCES events(sequence) ON DELETE CASCADE,
                 ordinal INTEGER NOT NULL CHECK(ordinal>=0),
@@ -765,7 +737,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         })?;
     observation_request::composed::create_schema(connection)?;
     observation_request::state_preview::create_schema(connection)?;
-    super::observation_trace::create_catalog_schema(connection)?;
     auxiliary::create_schema(connection)?;
     projection::create_auxiliary_lineage_schema(connection)?;
     connection

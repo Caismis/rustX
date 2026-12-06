@@ -67,7 +67,8 @@ const TAB_LABEL = {
 
 /** The Harness tab set for one selected item. */
 export function inspectorTabs(item: InspectableDisplayItem): TrajectoryFacet[] {
-  if (item.type === 'WorkflowNode') return ['overview', 'input', 'output', 'timing'];
+  if (item.type === 'WorkflowNode') return item.workflowNode.definition
+    ? ['overview', 'input', 'output', 'schema', 'timing'] : ['overview', 'input', 'output', 'timing'];
   if (item.type === 'SystemPromptCell') return item.record.request?.system_prompt.state === 'changed' || item.record.request?.tool_catalog === 'changed' ? ['diff', 'system-prompt', 'tools'] : ['system-prompt', 'tools'];
   if (item.type === 'RequestBoundary') return ['overview', 'options', 'usage', 'timing'];
   if (item.type === 'ContextRow') return ['overview', 'rendered', 'raw', 'source'];
@@ -837,6 +838,9 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     if (workflowNode) {
       if (active === 'input') return nodeBody('input');
       if (active === 'output') return nodeBody('output');
+      if (active === 'schema') return !nodeContent?.values
+        ? <DetailPending error={nodeContent?.error}/>
+        : <Schema definition={nodeContent.values.definition as TraceToolDefinition}/>;
       if (active === 'timing') return <RecordTiming record={{ ...record, timing: workflowNode.timing }}/>;
       return <><dl className={trajectoryCss.overview}>
         {workflowNode.kind && <div><dt>{tx('trajectory:workflow.node-kind')}</dt><dd>{tx(`common:workflow.kind.${workflowNode.kind}`)}</dd></div>}

@@ -21014,6 +21014,10 @@ export interface WorkflowTraceNode {
   timing: TraceTiming;
   input?: TraceFieldSource | null;
   output?: TraceFieldSource | null;
+  /**
+   * Schema in the originating request’s frozen catalog for this Tool node.
+   */
+  definition?: TraceFieldSource | null;
   input_preview?: string | null;
   output_preview?: string | null;
   input_omitted: boolean;

@@ -4768,6 +4768,14 @@
         },
         "input": null,
         "output": null,
+        "definition": {
+          "type": "value",
+          "field": "definition",
+          "domain": "trace.records.1.detail.request.tools",
+          "item_offset": 0,
+          "path": [],
+          "encoded_bytes": "128"
+        },
         "input_preview": null,
         "output_preview": null,
         "input_omitted": false,

@@ -105,13 +105,12 @@ fn schema_versions(connection: &Connection) -> Result<(i64, i64), ConversationSt
 
 /// Triggers can observe or change intermediate native/derived rows. Preserve
 /// those SQL programs' ordering, including TEMP triggers and dynamic DDL.
-/// Catalog invalidation triggers only run on catalog mutations.
 fn no_custom_triggers(connection: &Connection) -> Result<bool, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     GUARD_SCANS.with(|count| count.set(count.get() + 1));
     connection.query_row_cached(
-        "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND (sql IS NULL OR sql NOT IN(?1,?2,?3,?4))) AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')",
-        observation_trace::CATALOG_INVALIDATIONS, |row| row.get(0),
+        "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger') AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE type='trigger')",
+        [], |row| row.get(0),
     ).map_err(|error|super::sqlite_error(&error,error.to_string()))
 }
 

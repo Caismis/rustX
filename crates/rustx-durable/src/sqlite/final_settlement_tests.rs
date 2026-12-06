@@ -1149,7 +1149,7 @@ fn final_model_settlement_reads_and_decodes_one_configuration_with_or_without_li
             .lock()
             .unwrap()
             .query_row(
-                "SELECT octet_length(content) FROM document_revisions WHERE kind='request-configuration'",
+                "SELECT sum(octet_length(content)) FROM document_revisions WHERE kind IN ('system-prompt','tool-catalog')",
                 [],
                 |row| row.get(0),
             )
@@ -1190,29 +1190,29 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
         let frontier = fixture.store.presentation_frontier().unwrap();
         let original_cells: (String, String, String, String) = {
             let connection = fixture.store.lock().unwrap();
-            let (configuration_digest, configuration, metadata, manifest): (String, String, String, String) = connection.query_row(
-                "SELECT c.key,c.content,r.content->'$.snapshot',r.content->>'$.manifest_digest' FROM document_revisions r JOIN document_revisions c ON c.scope=r.scope AND c.kind='request-configuration' AND c.key=r.content->>'$.snapshot.configuration_digest' WHERE r.kind='request' AND r.key=?1",
+            let (prompt_digest, configuration, metadata, manifest): (String, String, String, String) = connection.query_row(
+                "SELECT c.key,c.content,r.content->'$.snapshot',r.content->>'$.manifest_digest' FROM document_revisions r JOIN document_revisions c ON c.scope=r.scope AND c.kind='system-prompt' AND c.key=r.content->>'$.snapshot.prompt_digest' WHERE r.kind='request' AND r.key=?1",
                 [fixture.start.request_id.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
             ).unwrap();
             let invalid =
-                r#"{"effective_system_prompt":false,"system_sections":[],"tool_definitions":[]}"#;
+                r#"{"effective_system_prompt":false,"system_sections":[]}"#;
             let mut hash = Sha256::new();
             hash.update(b"rustx-native-request-configuration-v1\0");
             hash.update(invalid.as_bytes());
             let digest = if coherent {
                 format!("{:x}", hash.finalize())
             } else {
-                configuration_digest.clone()
+                prompt_digest.clone()
             };
             let mut changed: serde_json::Value = serde_json::from_str(&metadata).unwrap();
-            changed["configuration_digest"] = serde_json::json!(digest);
+            changed["prompt_digest"] = serde_json::json!(digest);
             let changed = serde_json::to_string(&changed).unwrap();
             let root = read_stored_snapshot_root(&connection, &fixture.start.request_id).unwrap();
             let changed_manifest = stored_snapshot_digest(&changed, root);
             connection.execute_batch(
                 "CREATE TABLE invalid_configuration_trigger(digest TEXT,payload TEXT,metadata TEXT,manifest TEXT);
                  CREATE TRIGGER invalidate_final_configuration AFTER INSERT ON events WHEN json_extract(NEW.event_json,'$.event.type')='model_request_completed' BEGIN
-                   UPDATE document_revisions SET key=(SELECT digest FROM invalid_configuration_trigger),content=(SELECT payload FROM invalid_configuration_trigger) WHERE kind='request-configuration';
+                   UPDATE document_revisions SET key=(SELECT digest FROM invalid_configuration_trigger),content=(SELECT payload FROM invalid_configuration_trigger) WHERE kind='system-prompt';
                    UPDATE document_revisions SET content=json_set(content,'$.snapshot',json((SELECT metadata FROM invalid_configuration_trigger))) WHERE kind='request';
                    UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',(SELECT manifest FROM invalid_configuration_trigger)) WHERE kind='request';
                  END;",
@@ -1223,7 +1223,7 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
                     params![digest, invalid, changed, changed_manifest],
                 )
                 .unwrap();
-            (configuration_digest, configuration, metadata, manifest)
+            (prompt_digest, configuration, metadata, manifest)
         };
         assert!(fixture.settle(None).is_err(), "coherent={coherent}");
         assert_eq!(
@@ -1238,7 +1238,7 @@ fn final_model_settlement_configuration_trigger_rejects_even_coherent_corruption
         {
             let connection = fixture.store.lock().unwrap();
             let current: (String, String, String, String) = connection.query_row(
-                "SELECT c.key,c.content,r.content->'$.snapshot',r.content->>'$.manifest_digest' FROM document_revisions r JOIN document_revisions c ON c.scope=r.scope AND c.kind='request-configuration' AND c.key=r.content->>'$.snapshot.configuration_digest' WHERE r.kind='request' AND r.key=?1",
+                "SELECT c.key,c.content,r.content->'$.snapshot',r.content->>'$.manifest_digest' FROM document_revisions r JOIN document_revisions c ON c.scope=r.scope AND c.kind='system-prompt' AND c.key=r.content->>'$.snapshot.prompt_digest' WHERE r.kind='request' AND r.key=?1",
                 [fixture.start.request_id.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
             ).unwrap();
             assert_eq!(current, original_cells);

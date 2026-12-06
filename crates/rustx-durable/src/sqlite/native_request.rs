@@ -13,32 +13,32 @@ use sha2::Digest;
 
 const ASSOCIATION_FIELD_BYTES: usize = b"\"association_binding\":,".len();
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-const REFERENCE_BYTES: usize = b"\"configuration_digest\":\"\",".len() + 64;
+const REFERENCE_BYTES: usize = b"\"prompt_digest\":\"\",\"catalog_digest\":\"\",".len() + 128;
 const EMPTY_CONFIGURATION_BYTES: usize =
-    br#"{"effective_system_prompt":"","system_sections":[],"tool_definitions":[]}"#.len();
+    br#"{"effective_system_prompt":"","system_sections":[],"tool_definitions":[]}"#.len()
+        - br#""tool_definitions":,"#.len();
 
-// ?3 supplies NORMALIZATION_OVERHEAD. Oversized/invalid metadata never enters
-// JSON extraction, and SQLite checks the reconstructed size before Rust owns it.
-// Native metadata also carries a bounded numeric association-root binding.
+const PROMPT: &str = "system-prompt";
+const CATALOG: &str = "tool-catalog";
+// ?3 supplies the normalization overhead. Size checks precede allocation.
 pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
-pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67109466 THEN 67108865 WHEN json_valid(snapshot_json) THEN octet_length(snapshot_json)+coalesce((SELECT octet_length(content) FROM document_revisions WHERE kind='request-configuration' AND key=json_extract(snapshot_json,'$.configuration_digest') AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)),0)-?3-octet_length(json_extract(snapshot_json,'$.association_binding'))-23 ELSE octet_length(snapshot_json) END";
+pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67109560 THEN 67108865 WHEN json_valid(snapshot_json) THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3-octet_length(json_extract(snapshot_json,'$.association_binding'))-23 ELSE octet_length(snapshot_json) END";
 
 #[derive(Serialize)]
-struct ConfigurationRef<'a> {
+struct PromptRef<'a> {
     effective_system_prompt: &'a str,
     system_sections: &'a [AcceptedSystemSection],
-    tool_definitions: &'a [ModelToolDefinition],
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Configuration {
+struct Prompt {
     effective_system_prompt: String,
     system_sections: Vec<AcceptedSystemSection>,
-    tool_definitions: Vec<ModelToolDefinition>,
 }
 #[derive(Deserialize)]
 struct Metadata {
-    configuration_digest: String,
+    prompt_digest: String,
+    catalog_digest: String,
     association_binding: super::associations::Binding,
     #[serde(flatten)]
     snapshot: RequestSnapshot,
@@ -46,7 +46,8 @@ struct Metadata {
 
 struct MetadataRef<'a> {
     snapshot: &'a RequestSnapshot,
-    configuration_digest: &'a str,
+    prompt_digest: &'a str,
+    catalog_digest: &'a str,
     association_binding: &'a super::associations::Binding,
 }
 impl Serialize for MetadataRef<'_> {
@@ -86,13 +87,14 @@ impl Serialize for MetadataRef<'_> {
             permission_mode: _,
             permission_task_message: _,
         } = s;
-        let fields = 29
+        let fields = 30
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
             + usize::from(s.unresolved_output_carryover.is_some())
             + usize::from(s.unresolved_output_carryover_anchor.is_some());
         let mut state = serializer.serialize_struct("NativeRequestMetadata", fields)?;
-        state.serialize_field("configuration_digest", self.configuration_digest)?;
+        state.serialize_field("prompt_digest", self.prompt_digest)?;
+        state.serialize_field("catalog_digest", self.catalog_digest)?;
         macro_rules! field {
             ($field:ident) => {
                 state.serialize_field(stringify!($field), &s.$field)?
@@ -203,50 +205,129 @@ fn materialized_bytes(
 /// Exact serialized bytes produced from admitted typed values or a successful
 /// typed read. This is never accepted by digest alone: each use compares the
 /// actual SQLite cell, in the caller's snapshot, as a binary byte string.
-pub struct FreshConfiguration {
+struct FrozenDocument {
     digest: String,
     json: String,
 }
-impl FreshConfiguration {
-    pub fn capture(snapshot: &RequestSnapshot) -> Result<Self, ConversationStoreError> {
-        let json = encode(
-            &ConfigurationRef {
-                effective_system_prompt: &snapshot.effective_system_prompt,
-                system_sections: &snapshot.system_sections,
-                tool_definitions: &snapshot.tool_definitions,
-            },
-            MAX_BYTES,
-        )?;
+
+impl FrozenDocument {
+    fn capture(payload: &impl Serialize) -> Result<Self, ConversationStoreError> {
+        let json = encode(payload, MAX_BYTES)?;
         Ok(Self {
             digest: digest(&json),
             json,
         })
     }
 
-    #[must_use]
-    pub fn identity(&self) -> &str {
-        &self.digest
+    fn matches(
+        &self,
+        connection: &Connection,
+        kind: &str,
+    ) -> Result<Option<bool>, ConversationStoreError> {
+        connection.prepare_cached(
+            "SELECT CAST(content AS BLOB)=?3 FROM document_revisions WHERE kind=?1 AND key=?2 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+        ).and_then(|mut statement| statement.query_row(rusqlite::params![kind, self.digest, self.json.as_bytes()], |row| row.get(0)))
+        .optional().map_err(|error| storage(error.to_string()))
     }
 
-    fn matches(&self, connection: &Connection) -> Result<Option<bool>, ConversationStoreError> {
+    fn persist(
+        &self,
+        transaction: &Transaction<'_>,
+        scope: &str,
+        kind: &str,
+    ) -> Result<(), ConversationStoreError> {
+        match self.matches(transaction, kind)? {
+            Some(true) => Ok(()),
+            Some(false) => Err(invalid("frozen request configuration integrity mismatch")),
+            None => crate::records::documents::create_document_base(
+                transaction,
+                scope,
+                kind,
+                &self.digest,
+                None,
+                &self.json,
+            )
+            .map(|_| ()),
+        }
+    }
+
+    fn read(
+        connection: &Connection,
+        kind: &str,
+        key: String,
+        limit: usize,
+    ) -> Result<Self, ConversationStoreError> {
+        let json: Option<String> = connection.prepare_cached(
+            "SELECT CASE WHEN octet_length(content)<=?3 THEN content END FROM document_revisions WHERE kind=?1 AND key=?2 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+        ).and_then(|mut statement| statement.query_row(rusqlite::params![kind, key, limit], |row| row.get(0)))
+        .optional().map_err(|error| storage(error.to_string()))?
+        .ok_or_else(|| invalid("frozen request configuration is unavailable"))?;
+        let json = json.ok_or_else(|| {
+            if limit >= MAX_BYTES {
+                invalid("frozen request record exceeds the byte budget")
+            } else {
+                crate::context_resources::bound(
+                    "historical frozen request exceeds materialization bound",
+                )
+            }
+        })?;
+        if digest(&json) != key {
+            return Err(invalid("frozen request configuration integrity mismatch"));
+        }
+        Ok(Self { digest: key, json })
+    }
+}
+
+pub struct FreshConfiguration {
+    prompt: FrozenDocument,
+    catalog: FrozenDocument,
+}
+
+impl FreshConfiguration {
+    pub fn capture(snapshot: &RequestSnapshot) -> Result<Self, ConversationStoreError> {
+        Ok(Self {
+            prompt: FrozenDocument::capture(&PromptRef {
+                effective_system_prompt: &snapshot.effective_system_prompt,
+                system_sections: &snapshot.system_sections,
+            })?,
+            catalog: FrozenDocument::capture(&snapshot.tool_definitions)?,
+        })
+    }
+
+    #[must_use]
+    pub fn identity(&self) -> (&str, &str) {
+        (&self.prompt.digest, &self.catalog.digest)
+    }
+
+    fn bytes(&self) -> usize {
+        self.prompt.json.len() + self.catalog.json.len()
+    }
+
+    fn matches(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
         CONFIGURATION_BYTE_PROBES.with(|count| count.set(count.get() + 1));
-        connection
-            .prepare_cached(
-                "SELECT octet_length(content)=?2 AND CAST(content AS BLOB)=?3 FROM document_revisions WHERE kind='request-configuration' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-            .query_row(rusqlite::params![self.digest, self.json.len(), self.json.as_bytes()], |row| row.get(0))
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))
+        Ok(self.prompt.matches(connection, PROMPT)? == Some(true)
+            && self.catalog.matches(connection, CATALOG)? == Some(true))
     }
 
     pub fn authenticate(&self, connection: &Connection) -> Result<(), ConversationStoreError> {
-        if self.matches(connection)? != Some(true) {
+        if !self.matches(connection)? {
             return Err(invalid("frozen request configuration integrity mismatch"));
         }
         Ok(())
     }
+}
+
+pub fn catalog_at(
+    connection: &Connection,
+    start: u64,
+) -> Result<Vec<ModelToolDefinition>, ConversationStoreError> {
+    let key = connection.query_row(
+        "SELECT content->>'$.snapshot.catalog_digest' FROM document_revisions WHERE kind='request' AND position=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+        [start], |row| row.get(0),
+    ).map_err(|error| storage(error.to_string()))?;
+    let catalog = FrozenDocument::read(connection, CATALOG, key, MAX_BYTES)?;
+    super::decode(&catalog.json, "frozen tool catalog")
 }
 
 /// Only the exact transaction borrowed here may reuse this decoded request.
@@ -280,7 +361,7 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
     pub fn metadata(&mut self, json: &str) -> Result<Arc<RequestSnapshot>, ConversationStoreError> {
         if let Some(request) = &self.request
             && request.metadata == json
-            && request.configuration.matches(self.transaction)? == Some(true)
+            && request.configuration.matches(self.transaction)?
         {
             super::associations::validate_binding(self.transaction, &request.association_binding)?;
             return Ok(Arc::clone(&request.snapshot));
@@ -291,7 +372,7 @@ impl<'transaction, 'connection> Validation<'transaction, 'connection> {
         self.request = None;
         let (mut snapshot, configuration, association_binding, _) =
             read(self.transaction, json, MAX_BYTES)?;
-        decode_configuration(&mut snapshot, &configuration.json)?;
+        decode_configuration(&mut snapshot, &configuration)?;
         let snapshot = Arc::new(snapshot);
         self.request = Some(ValidatedRequest {
             metadata: json.to_owned(),
@@ -315,12 +396,13 @@ pub fn persist(
     let json = encode(
         &MetadataRef {
             snapshot,
-            configuration_digest: &configuration.digest,
+            prompt_digest: &configuration.prompt.digest,
+            catalog_digest: &configuration.catalog.digest,
             association_binding,
         },
         MAX_BYTES + REFERENCE_BYTES + 512,
     )?;
-    let bytes = materialized_bytes(json.len(), configuration.json.len(), association_binding)?;
+    let bytes = materialized_bytes(json.len(), configuration.bytes(), association_binding)?;
     if bytes > MAX_BYTES {
         return Err(invalid("frozen request exceeds storage byte budget"));
     }
@@ -336,27 +418,15 @@ pub fn persist(
         )
         .map_err(|_| invalid("frozen request exceeds storage byte budget"))?;
     }
-    match configuration.matches(connection)? {
-        Some(true) => {}
-        Some(false) => return Err(invalid("frozen request configuration integrity mismatch")),
-        None => {
-            let scope: String = connection
-                .query_row(
-                    "SELECT conversation_id FROM rustx_store WHERE id=1",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|error| storage(error.to_string()))?;
-            crate::records::documents::create_document_base(
-                connection,
-                &scope,
-                "request-configuration",
-                &configuration.digest,
-                None,
-                &configuration.json,
-            )?;
-        }
-    }
+    let scope: String = connection
+        .query_row(
+            "SELECT conversation_id FROM rustx_store WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage(error.to_string()))?;
+    configuration.prompt.persist(connection, &scope, PROMPT)?;
+    configuration.catalog.persist(connection, &scope, CATALOG)?;
     Ok((json, configuration))
 }
 
@@ -377,14 +447,14 @@ fn read(
     ConversationStoreError,
 > {
     let Metadata {
-        configuration_digest,
+        prompt_digest,
+        catalog_digest,
         association_binding,
         snapshot,
     } = super::decode(json, "native request metadata")?;
-    if configuration_digest.len() != 64
-        || !configuration_digest
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+    if [prompt_digest.as_str(), catalog_digest.as_str()]
+        .into_iter()
+        .any(|digest| digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
         || !snapshot.effective_system_prompt.is_empty()
         || !snapshot.system_sections.is_empty()
         || !snapshot.tool_definitions.is_empty()
@@ -406,13 +476,15 @@ fn read(
         })
         .and_then(|n| n.checked_sub(json.len()))
         .unwrap_or(0);
-    let (configuration, length): (Option<String>, usize) = connection.prepare_cached(
-        "SELECT CASE WHEN octet_length(content)<=?2 THEN content END,octet_length(content) FROM document_revisions WHERE kind='request-configuration' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)"
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-        .query_row(rusqlite::params![configuration_digest, configuration_limit], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-        .ok_or_else(|| invalid("frozen request configuration is unavailable"))?;
-    let bytes = materialized_bytes(json.len(), length, &association_binding)?;
+    let prompt = FrozenDocument::read(connection, PROMPT, prompt_digest, configuration_limit)?;
+    let catalog = FrozenDocument::read(
+        connection,
+        CATALOG,
+        catalog_digest,
+        configuration_limit - prompt.json.len(),
+    )?;
+    let configuration = FreshConfiguration { prompt, catalog };
+    let bytes = materialized_bytes(json.len(), configuration.bytes(), &association_binding)?;
     if bytes > MAX_BYTES {
         return Err(invalid("frozen request record exceeds the byte budget"));
     }
@@ -421,25 +493,12 @@ fn read(
             "historical frozen request exceeds materialization bound",
         ));
     }
-    let configuration = configuration
-        .ok_or_else(|| invalid("frozen request configuration has an invalid storage shape"))?;
     #[cfg(any(test, feature = "test-hooks"))]
     CONFIGURATION_READ_WORK.with(|work| {
         let (reads, bytes) = work.get();
-        work.set((reads + 1, bytes + configuration.len()));
+        work.set((reads + 1, bytes + configuration.bytes()));
     });
-    if digest(&configuration) != configuration_digest {
-        return Err(invalid("frozen request configuration integrity mismatch"));
-    }
-    Ok((
-        snapshot,
-        FreshConfiguration {
-            digest: configuration_digest,
-            json: configuration,
-        },
-        association_binding,
-        bytes,
-    ))
+    Ok((snapshot, configuration, association_binding, bytes))
 }
 
 pub fn full(
@@ -449,7 +508,7 @@ pub fn full(
 ) -> Result<(RequestSnapshot, usize), ConversationStoreError> {
     let (mut snapshot, configuration, association_binding, bytes) =
         read(connection, json, max_bytes)?;
-    decode_configuration(&mut snapshot, &configuration.json)?;
+    decode_configuration(&mut snapshot, &configuration)?;
     // A raw ID can be larger than its normalized wire label. Native fact
     // decoding has its own hard bound; the public logical budget below charges
     // the exact request-bound array, preserving the original byte geometry.
@@ -477,14 +536,14 @@ pub fn full(
 
 fn decode_configuration(
     snapshot: &mut RequestSnapshot,
-    json: &str,
+    configuration: &FreshConfiguration,
 ) -> Result<(), ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     CONFIGURATION_DECODES.with(|count| count.set(count.get() + 1));
-    let configuration: Configuration = super::decode(json, "native request configuration")?;
-    snapshot.effective_system_prompt = configuration.effective_system_prompt;
-    snapshot.system_sections = configuration.system_sections;
-    snapshot.tool_definitions = configuration.tool_definitions;
+    let prompt: Prompt = super::decode(&configuration.prompt.json, "frozen system prompt")?;
+    snapshot.effective_system_prompt = prompt.effective_system_prompt;
+    snapshot.system_sections = prompt.system_sections;
+    snapshot.tool_definitions = super::decode(&configuration.catalog.json, "frozen tool catalog")?;
     Ok(())
 }
 

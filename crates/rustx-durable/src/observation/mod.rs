@@ -109,6 +109,9 @@ pub struct WorkflowTraceNode {
     pub timing: crate::observation::trace::TraceTiming,
     pub input: Option<crate::observation::trace::TraceFieldSource>,
     pub output: Option<crate::observation::trace::TraceFieldSource>,
+    /// Schema in the originating request’s frozen catalog for this Tool node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<crate::observation::trace::TraceFieldSource>,
     pub input_preview: Option<String>,
     pub output_preview: Option<String>,
     pub input_omitted: bool,

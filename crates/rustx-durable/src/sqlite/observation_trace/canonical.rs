@@ -277,7 +277,7 @@ pub fn index_proposals(
             let index =
                 u32::try_from(index).map_err(|_| storage("native proposal block exhausted"))?;
             let summary = proposal_from(connection, conversation, position, index, ordinal, call)?;
-            connection.execute("UPDATE canonical_tool_calls SET observation_trace_proposal=?3,observation_tool_identity_digest=?4 WHERE observation_ledger=?1 AND block_index=?2",params![position,index,encode(&summary)?,super::inspection::tool_identity_digest(&call.tool_id).as_slice()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            connection.execute("UPDATE canonical_tool_calls SET observation_trace_proposal=?3 WHERE observation_ledger=?1 AND block_index=?2",params![position,index,encode(&summary)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             ordinal += 1;
         }
     }

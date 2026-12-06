@@ -130,7 +130,7 @@ fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure
                 take_optional_layout_work()
             };
             // Aggregate, Ledger lookup and pending Turn add no empty savepoint.
-            assert_eq!(append(&prepared), 7);
+            assert_eq!(append(&prepared), 6);
             append(&isolated);
             assert_eq!(event_rows(&prepared), event_rows(&isolated));
             take_optional_layout_work();
@@ -749,7 +749,7 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
     let store = store();
     store.initialize(&[]).unwrap();
     let (request, _) = inspection_request(&store, 0, "original model definition");
-    store.lock().unwrap().execute_batch("ALTER TABLE canonical_tool_calls ADD COLUMN reject_definition_commit INTEGER CHECK(observation_definition_commit IS NULL);").unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE message_ledger ADD COLUMN reject_accepted_request INTEGER CHECK(observation_accepted_request IS NULL);").unwrap();
     let writes = count_event_writes(&store);
     event_insert::take_work();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
@@ -796,7 +796,7 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
         .unwrap();
     assert_eq!(foreign_keys, 0);
     connection
-        .execute_batch("ALTER TABLE canonical_tool_calls DROP COLUMN reject_definition_commit;")
+        .execute_batch("ALTER TABLE message_ledger DROP COLUMN reject_accepted_request;")
         .unwrap();
     drop(connection);
     inspection_result(&store, &request);

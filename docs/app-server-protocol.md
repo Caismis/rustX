@@ -2200,6 +2200,11 @@ List payloads never carry complete request contexts or Tool results. Inspection
 reads do not mutate runtime state or advance live cursors. See [Trace](trace.md)
 for native ownership, limits, allowlists and the historical read boundary.
 
+Tool nodes within a Workflow can expose a `definition` field selector in
+`WorkflowTraceNode`. It reads the matching tool by ID from the originating
+model request’s frozen catalog through the usual Trace value reader at the
+same cut.
+
 ## Server-resolved Trace presentation relationships (#372)
 
 Runtime Client 42 -> 43 and App Server 12 -> 13. `TraceRequestSummary` gains

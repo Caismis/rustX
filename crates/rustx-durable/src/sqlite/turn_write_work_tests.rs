@@ -124,20 +124,19 @@ fn warmed_turn_write_work_is_fixed() {
     // without adding commits or event index entries for ordinary turns.
     let expected = [
         TurnWork {
-            calls: 563,
-            prepares: 23,
-            steps: 17_758,
+            calls: 557,
+            prepares: 24,
+            steps: 17_693,
             commits: 7,
-            wal_frames: 256,
+            wal_frames: 254,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1286,
-            prepares: 48,
-            steps: 40_109,
+            calls: 1274,
+            prepares: 50,
+            steps: 39_937,
             commits: 13,
-            // The frozen parity fields add two pages in this fixture.
-            wal_frames: 546,
+            wal_frames: 545,
             event_index_entries: 112,
         },
     ];

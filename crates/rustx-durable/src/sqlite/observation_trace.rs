@@ -9,25 +9,18 @@ use crate::observation::{
 };
 use crate::sqlite::statements::FixedStatements;
 mod canonical;
-mod catalog;
-#[cfg(test)]
-mod catalog_tests;
 mod event;
 mod inspection;
 mod request;
 pub(super) use request::previous_primary;
 mod storage;
 pub use canonical::{index_canonical, index_proposals};
-pub use catalog::{
-    INVALIDATIONS as CATALOG_INVALIDATIONS, create_schema as create_catalog_schema, index_catalog,
-};
 pub use event::settle_fields;
 pub use event::{
     Prepared, index_event, prepare_event, prepare_request_core, request_core, tool_request_owner,
 };
-#[cfg(any(test, feature = "test-hooks"))]
-pub use event::{accepted_compare_work, accepted_identity_equal};
-pub use inspection::{adoption_page, capture_definitions, tool_definition};
+pub(super) use inspection::definition_at;
+pub use inspection::{adoption_page, tool_definition};
 pub use request::{context, index_context, predecessor, retry_failure};
 
 /// Count and seek at most 1,025 operation-owned source rows. Native

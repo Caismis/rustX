@@ -1482,6 +1482,13 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 },
                 input: None,
                 output: None,
+                definition: Some(crate::observation::trace::TraceFieldSource::Value {
+                    field: crate::observation::trace::TraceFieldKind::Definition,
+                    domain: "trace.records.1.detail.request.tools".into(),
+                    item_offset: 0,
+                    path: Vec::new(),
+                    encoded_bytes: 128,
+                }),
                 input_preview: None,
                 output_preview: None,
                 input_omitted: false,

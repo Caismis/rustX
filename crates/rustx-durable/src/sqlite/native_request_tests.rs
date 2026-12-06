@@ -22,14 +22,11 @@ fn configuration_snapshot(store: &SqliteConversationStore, turn: u32) -> Request
     freeze_test_input(store, &mut snapshot, &[]);
     snapshot
 }
-fn configuration_count(store: &SqliteConversationStore) -> u64 {
-    store
-        .lock()
-        .unwrap()
-        .query_row("SELECT count(*) FROM document_revisions WHERE kind='request-configuration'", [], |row| {
-            row.get(0)
-        })
-        .unwrap()
+fn configuration_count(store: &SqliteConversationStore) -> (u64, u64) {
+    store.lock().unwrap().query_row(
+        "SELECT count(*) FILTER (WHERE kind='system-prompt'), count(*) FILTER (WHERE kind='tool-catalog') FROM document_revisions",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap()
 }
 fn stored_configuration_metadata(
     store: &SqliteConversationStore,
@@ -68,7 +65,7 @@ fn shared_native_configuration_reuses_exact_bytes_and_preserves_scalar_validatio
     store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap();
-    assert_eq!(configuration_count(&store), 1);
+    assert_eq!(configuration_count(&store), (1, 1));
     for snapshot in [&first, &second] {
         let json = stored_configuration_metadata(&store, snapshot);
         assert!(json.len() * 10 < encode_snapshot(snapshot).unwrap().len());
@@ -116,7 +113,7 @@ fn shared_native_configuration_reuses_exact_bytes_and_preserves_scalar_validatio
                 .is_ok()
         );
     }
-    assert_eq!(configuration_count(&store), 1);
+    assert_eq!(configuration_count(&store), (1, 1));
 }
 
 #[test]
@@ -141,7 +138,7 @@ fn shared_native_configuration_changed_prompt_and_order_remain_exact_after_reope
             .unwrap();
         snapshots.push(snapshot);
     }
-    assert_eq!(configuration_count(&store), 4);
+    assert_eq!(configuration_count(&store), (3, 2));
     drop(store);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     for snapshot in snapshots {
@@ -157,7 +154,7 @@ fn shared_native_configuration_changed_prompt_and_order_remain_exact_after_reope
                 .is_err()
         );
     }
-    assert_eq!(configuration_count(&store), 4);
+    assert_eq!(configuration_count(&store), (3, 2));
 }
 
 #[test]
@@ -179,7 +176,7 @@ fn native_configuration_reopen_preserves_nondefault_permission_task() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT r.content->'$.snapshot', c.content FROM document_revisions r LEFT JOIN document_revisions c ON c.scope=r.scope AND c.kind='request-configuration' AND c.key=r.content->>'$.snapshot.configuration_digest' WHERE r.kind='request' AND r.key=?1",
+            "SELECT r.content->'$.snapshot', c.content FROM document_revisions r LEFT JOIN document_revisions c ON c.scope=r.scope AND c.kind='system-prompt' AND c.key=r.content->>'$.snapshot.prompt_digest' WHERE r.kind='request' AND r.key=?1",
             [snapshot.request_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -216,8 +213,9 @@ fn native_configuration_reopen_preserves_nondefault_permission_task() {
 #[test]
 fn shared_native_configuration_corruption_is_rejected_by_scalar_full_and_retry_reads() {
     for corruption in [
-        "UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','tampered') WHERE kind='request-configuration'",
-        "DELETE FROM document_revisions WHERE kind='request-configuration'",
+        "UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','tampered') WHERE kind='system-prompt'",
+        "UPDATE document_revisions SET content='[]' WHERE kind='tool-catalog'",
+        "DELETE FROM document_revisions WHERE kind='system-prompt'",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -256,12 +254,12 @@ fn shared_native_configuration_fresh_trigger_mutation_rolls_back_the_configurati
     let store = store();
     store.initialize(&[]).unwrap();
     let snapshot = configuration_snapshot(&store, 1);
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_shared_config AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','changed after insertion') WHERE kind='request-configuration'; END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_shared_config AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','changed after insertion') WHERE kind='system-prompt'; END;").unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &snapshot, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    assert_eq!(configuration_count(&store), 0);
+    assert_eq!(configuration_count(&store), (0, 0));
     assert_eq!(store.read_events(None, 32).unwrap().events, [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]);
     store
         .lock()
@@ -272,13 +270,13 @@ fn shared_native_configuration_fresh_trigger_mutation_rolls_back_the_configurati
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
     let second = configuration_snapshot(&store, 2);
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_existing_shared_config AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','changed reused configuration') WHERE kind='request-configuration'; END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER mutate_existing_shared_config AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE document_revisions SET content=json_set(content,'$.effective_system_prompt','changed reused configuration') WHERE kind='system-prompt'; END;").unwrap();
     assert!(
         store
             .commit_model_turn_start(&[], &second, Utc::now())
             .is_err()
     );
-    assert_eq!(configuration_count(&store), 1);
+    assert_eq!(configuration_count(&store), (1, 1));
     assert_eq!(
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
         snapshot
@@ -344,10 +342,10 @@ fn shared_native_configuration_materialization_charges_full_payload_before_alloc
 fn shared_native_configuration_coherently_rehashed_invalid_types_still_fail_native_validation() {
     let deep = format!("{}0{}", "[".repeat(130), "]".repeat(130));
     let payloads = [
-        r#"{"effective_system_prompt":12,"system_sections":[],"tool_definitions":[]}"#.to_owned(),
-        r#"{"effective_system_prompt":"ok","system_sections":false,"tool_definitions":[]}"#.to_owned(),
+        r#"{"effective_system_prompt":12,"system_sections":[]}"#.to_owned(),
+        r#"{"effective_system_prompt":"ok","system_sections":false}"#.to_owned(),
         r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":[{"id":false,"name":"x","description":"x","input_schema":{}}]}"#.to_owned(),
-        r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":[],"unknown":"field"}"#.to_owned(),
+        r#"{"effective_system_prompt":"ok","system_sections":[],"unknown":"field"}"#.to_owned(),
         r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":[{"id":"x","name":"x","description":"x","input_schema":1e999}]}"#.to_owned(),
         format!(r#"{{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":[{{"id":"x","name":"x","description":"x","input_schema":{deep}}}]}}"#),
     ];
@@ -364,7 +362,7 @@ fn shared_native_configuration_coherently_rehashed_invalid_types_still_fail_nati
         hash.update(b"rustx-native-request-configuration-v1\0");
         hash.update(payload.as_bytes());
         let digest = format!("{:x}", hash.finalize());
-        metadata["configuration_digest"] = serde_json::json!(digest);
+        metadata["prompt_digest"] = serde_json::json!(digest);
         let metadata = serde_json::to_string(&metadata).unwrap();
         {
             let mut connection = store.lock().unwrap();
@@ -372,7 +370,7 @@ fn shared_native_configuration_coherently_rehashed_invalid_types_still_fail_nati
             let manifest = stored_snapshot_digest(&metadata, root);
             connection
                 .execute(
-                    "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='request-configuration'",
+                    "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='system-prompt'",
                     params![digest, payload],
                 )
                 .unwrap();
@@ -408,17 +406,17 @@ fn replace_configuration_tx(
         "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
         [snapshot.request_id.as_str()], |row| row.get::<_, String>(0),
     ).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
-    let old = metadata["configuration_digest"].as_str().unwrap().to_owned();
+    let old = metadata["prompt_digest"].as_str().unwrap().to_owned();
     let mut hash = Sha256::new();
     hash.update(b"rustx-native-request-configuration-v1\0");
     hash.update(payload.as_bytes());
     let digest = format!("{:x}", hash.finalize());
-    metadata["configuration_digest"] = serde_json::json!(digest);
+    metadata["prompt_digest"] = serde_json::json!(digest);
     let metadata = serde_json::to_string(&metadata).unwrap();
     let root = read_stored_snapshot_root(transaction, &snapshot.request_id).unwrap();
     let manifest = stored_snapshot_digest(&metadata, root);
     transaction.execute(
-        "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='request-configuration' AND key=?3",
+        "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='system-prompt' AND key=?3",
         params![digest,payload,old],
     ).unwrap();
     transaction.execute("UPDATE document_revisions SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request' AND key=?2",params![metadata,snapshot.request_id.as_str()]).unwrap();
@@ -433,7 +431,7 @@ fn native_request_transaction_validation_reuses_exact_typed_ownership_and_live_s
     store.commit_model_turn_start(&[], &snapshot, Utc::now()).unwrap();
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    let bytes: usize = transaction.query_row("SELECT octet_length(content) FROM document_revisions WHERE kind='request-configuration'", [], |row| row.get(0)).unwrap();
+    let bytes: usize = transaction.query_row("SELECT sum(octet_length(content)) FROM document_revisions WHERE kind IN ('system-prompt','tool-catalog')", [], |row| row.get(0)).unwrap();
     native_request::CONFIGURATION_DECODES.with(|work| work.set(0));
     native_request::CONFIGURATION_READ_WORK.with(|work| work.set((0, 0)));
     native_request::CONFIGURATION_BYTE_PROBES.with(|work| work.set(0));
@@ -458,9 +456,9 @@ fn native_request_transaction_validation_reuses_exact_typed_ownership_and_live_s
 #[test]
 fn native_request_transaction_validation_rechecks_direct_sql_bytes_and_storage_type() {
     for mutation in [
-        "UPDATE document_revisions SET content=' '||content WHERE kind='request-configuration'",
+        "UPDATE document_revisions SET content=' '||content WHERE kind='system-prompt'",
 
-        "DELETE FROM document_revisions WHERE kind='request-configuration'",
+        "DELETE FROM document_revisions WHERE kind='system-prompt'",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -481,7 +479,7 @@ fn native_request_transaction_validation_rechecks_direct_sql_bytes_and_storage_t
 #[test]
 fn native_request_transaction_validation_rejects_coherently_rehashed_invalid_configuration() {
     for payload in [
-        r#"{"effective_system_prompt":false,"system_sections":[],"tool_definitions":[]}"#,
+        r#"{"effective_system_prompt":false,"system_sections":[]}"#,
         r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":{},"extra":0}"#,
         r#"{"effective_system_prompt":"ok","system_sections":[],"tool_definitions":[{"id":false,"name":"x","description":"x","input_schema":{}}]}"#,
 
@@ -513,7 +511,7 @@ fn native_request_transaction_validation_refreshes_valid_changed_configuration_a
         let transaction = connection.transaction().unwrap();
         let mut validation = native_request::Validation::new(&transaction);
         let (original, _, _) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
-        let mut payload: serde_json::Value = transaction.query_row("SELECT content FROM document_revisions WHERE kind='request-configuration'", [], |row| row.get::<_, String>(0)).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
+        let mut payload: serde_json::Value = transaction.query_row("SELECT content FROM document_revisions WHERE kind='system-prompt'", [], |row| row.get::<_, String>(0)).map(|json| serde_json::from_str(&json).unwrap()).unwrap();
         payload["effective_system_prompt"] = serde_json::json!("changed valid frozen configuration 水");
         replace_configuration_tx(&transaction, &snapshot, &serde_json::to_string(&payload).unwrap());
         let (changed, _, _) = require_started_request_with_validation(&mut validation, store.conversation_id(), &snapshot.request_id).unwrap();
@@ -546,6 +544,6 @@ fn native_request_fresh_configuration_checks_exact_bytes_without_payload_materia
     assert_eq!(native_request::CONFIGURATION_DECODES.with(std::cell::Cell::get), 0);
     assert_eq!(native_request::CONFIGURATION_READ_WORK.with(std::cell::Cell::get), (0, 0));
     let (_, configuration) = native_request::persist(&transaction, &snapshot, &super::associations::Binding::default()).unwrap();
-    transaction.execute("UPDATE document_revisions SET content=' '||content WHERE kind='request-configuration'", []).unwrap();
+    transaction.execute("UPDATE document_revisions SET content=' '||content WHERE kind='system-prompt'", []).unwrap();
     assert!(configuration.authenticate(&transaction).is_err());
 }

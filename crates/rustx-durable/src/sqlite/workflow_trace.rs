@@ -4,6 +4,7 @@ use crate::observation::trace::{TraceFieldKind, TraceFieldSource, TraceTiming};
 use crate::observation::{
     ObservationReadCut, WorkflowNodeTraceState, WorkflowTraceNode, WorkflowTraceNodes,
 };
+use crate::sqlite::statements::FixedStatements;
 
 #[cfg(test)]
 mod query_work;
@@ -136,7 +137,26 @@ pub fn visit(
     else {
         return Ok(None);
     };
-    node(connection, sequence, &timestamp, Some(encoded), through).map(Some)
+    let call: Option<String> = connection
+        .query_row(
+            "SELECT event_tool_call_id FROM events WHERE sequence=?1",
+            [start],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage(error.to_string()))?;
+    let request = owning_request(
+        connection,
+        parent_tool(connection, &instance.block.run, call.as_deref(), start)?,
+    )?;
+    node(
+        connection,
+        sequence,
+        &timestamp,
+        Some(encoded),
+        through,
+        request,
+    )
+    .map(Some)
 }
 const NODE_OWNERSHIP_SQL: &str = "SELECT json_extract(event_json,'$.event.subagent_id'),json_extract(event_json,'$.event.child_agent_id') FROM events INDEXED BY events_workflow_agent_node_idx WHERE event_workflow_agent_node=?3 AND event_kind='subagent_ownership_committed' AND json_extract(event_json,'$.event.ownership')='workflow' AND json_extract(event_json,'$.event.origin.kind')='workflow' AND sequence>?1 AND sequence<=?2 ORDER BY sequence ASC LIMIT 1";
 const NODE_ADMITTED_SQL: &str = "SELECT json_extract(event_json,'$.event.subagent_id') FROM events INDEXED BY events_workflow_agent_node_idx WHERE event_workflow_agent_node=?3 AND event_kind='workflow_agent_admitted' AND sequence>?1 AND sequence<=?2 ORDER BY sequence ASC LIMIT 1";
@@ -144,6 +164,40 @@ const NODE_OWNERSHIP_BY_SUBAGENT_SQL: &str = "SELECT json_extract(event_json,'$.
 
 fn invalid() -> ConversationStoreError {
     ConversationStoreError::InvalidReference("invalid original Workflow node selection".into())
+}
+
+fn parent_tool(
+    connection: &Connection,
+    run: &rustx_types::runtime::workflow::WorkflowRunId,
+    call: Option<&str>,
+    start: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let (Some(attempt), Some(call)) = (run.origin.attempt_id(), call) else {
+        return Ok(None);
+    };
+    let mut query = connection
+        .prepare_cached(TOOL_START_SQL)
+        .map_err(|error| storage(error.to_string()))?;
+    let parents = query
+        .query_map(params![call, attempt.as_str(), start], |row| row.get(0))
+        .map_err(|error| storage(error.to_string()))?
+        .collect::<Result<Vec<u64>, _>>()
+        .map_err(|error| storage(error.to_string()))?;
+    Ok(parents.first().copied().filter(|_| parents.len() == 1))
+}
+
+fn owning_request(
+    connection: &Connection,
+    parent: Option<u64>,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    connection.query_row_cached(
+        "SELECT m.observation_accepted_request FROM events e JOIN message_ledger m ON m.position=e.observation_tool_ledger
+         WHERE e.sequence=?1 AND e.event_kind='tool_call_requested'",
+        [parent], |row| row.get(0),
+    ).optional().map(Option::flatten).map_err(|error| storage(error.to_string()))
 }
 
 pub fn page(
@@ -172,22 +226,8 @@ pub fn page(
         serde_json::from_str(&run).map_err(|error| storage(error.to_string()))?;
     let workflow_id = rustx_types::runtime::workflow::WorkflowId::parse(&workflow_id)
         .map_err(|error| storage(error.to_string()))?;
-    let mut parents = Vec::new();
-    if let (Some(attempt), Some(call)) = (run_id.origin.attempt_id(), call_id) {
-        let mut query = connection
-            .prepare_cached(TOOL_START_SQL)
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        parents = query
-            .query_map(params![call, attempt.as_str(), start], |row| {
-                row.get::<_, u64>(0)
-            })
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| storage(error.to_string()))?;
-    }
-    // Execution proves the Workflow's tool ownership; its captured Trace owner
-    // identifies the request record that remains visible across authorization.
-    let parent_sequence = (parents.len() == 1).then(|| parents[0]);
+    let parent_sequence = parent_tool(connection, &run_id, call_id.as_deref(), start)?;
+    let request = owning_request(connection, parent_sequence)?;
     let through = run_through(connection, &run, start, cut.read.journal)?;
     let total: u64 = connection
         .query_row(RUN_TOTAL_SQL, params![start, through, run], |row| {
@@ -215,7 +255,9 @@ pub fn page(
         .map_err(|error| storage(error.to_string()))?;
     let mut nodes = Vec::with_capacity(starts.len());
     for (sequence, timestamp, instance) in starts {
-        nodes.push(node(connection, sequence, &timestamp, instance, through)?);
+        nodes.push(node(
+            connection, sequence, &timestamp, instance, through, request,
+        )?);
     }
     let next = offset.saturating_add(nodes.len() as u64);
     Ok(WorkflowTraceNodes {
@@ -235,6 +277,7 @@ fn node(
     timestamp: &str,
     instance: Option<String>,
     through: u64,
+    request: Option<u64>,
 ) -> Result<WorkflowTraceNode, ConversationStoreError> {
     let instance = instance.ok_or(ConversationStoreError::ObservationCapacityExceeded)?;
     let input = io(
@@ -293,6 +336,30 @@ fn node(
     } else {
         (None, None)
     };
+    let definition = match (kind, request) {
+        (
+            Some(rustx_types::runtime::workflow::read_model::WorkflowNodeKind::Tool),
+            Some(request),
+        ) => {
+            let tool: Option<String> = connection
+                .query_row_cached(
+                    "SELECT event_json->>'$.event.tool_id' FROM events
+                 WHERE event_kind='native_tool_invocation' AND sequence>?1 AND sequence<=?2
+                 AND event_json->'$.event.invocation_id.node'=?3
+                 ORDER BY sequence LIMIT 1",
+                    params![sequence, through, instance],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| storage(error.to_string()))?;
+            tool.and_then(|id| {
+                super::observation_trace::definition_at(connection, request, &id)
+                    .ok()
+                    .flatten()
+            })
+        }
+        _ => None,
+    };
     Ok(WorkflowTraceNode {
         id: format!("workflow-node:{sequence}"),
         instance: serde_json::from_str(&instance).map_err(|error| storage(error.to_string()))?,
@@ -306,6 +373,7 @@ fn node(
         },
         input: input.as_ref().and_then(|io| io.field.clone()),
         output: output.as_ref().and_then(|io| io.field.clone()),
+        definition,
         input_preview: input.as_ref().and_then(|io| io.preview.clone()),
         output_preview: output.as_ref().and_then(|io| io.preview.clone()),
         input_omitted: input.is_some_and(|io| io.field.is_none()),

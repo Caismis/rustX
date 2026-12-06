@@ -99,7 +99,7 @@ fn t08_t14_tool_schema_unavailable_preserves_own_lifecycle_and_original_fields()
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET observation_definition_ready=0",
+            "DELETE FROM document_revisions WHERE kind='tool-catalog'",
             [],
         )
         .unwrap();

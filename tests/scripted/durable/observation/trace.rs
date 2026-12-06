@@ -1413,7 +1413,7 @@ pub(super) fn trace_acceptance_request(store: &SqliteConversationStore) -> (Requ
     (snapshot, start)
 }
 #[test]
-fn t08_t14_t15_t19_request_acceptance_compares_original_scalar_in_finite_windows() {
+fn t08_t14_t15_t19_request_acceptance_uses_frozen_provisional_identity() {
     let store = store();
     let (snapshot, start) = trace_acceptance_request(&store);
     let attempt = snapshot.identity.attempt_id.clone();
@@ -1423,35 +1423,6 @@ fn t08_t14_t15_t19_request_acceptance_compares_original_scalar_in_finite_windows
         .unwrap()
         .authorizer(Some(deny_native_input_bodies))
         .unwrap();
-    observation_trace::accepted_compare_work();
-    assert!(
-        observation_trace::accepted_identity_equal(
-            &store.lock().unwrap(),
-            start,
-            start,
-            snapshot.provisional_message_id.as_str()
-        )
-        .unwrap()
-    );
-    let (calls, rows, bytes, total) = observation_trace::accepted_compare_work();
-    assert!(calls > 1);
-    assert!(rows <= 2);
-    assert!(bytes <= 65_536);
-    assert_eq!(
-        total,
-        serde_json::to_vec(&snapshot.provisional_message_id)
-            .unwrap()
-            .len()
-    );
-    assert!(
-        !observation_trace::accepted_identity_equal(
-            &store.lock().unwrap(),
-            start,
-            start,
-            "different-original-provisional"
-        )
-        .unwrap()
-    );
     let canonical = assistant_message(
         snapshot.provisional_message_id.as_str(),
         "Accepted original response",

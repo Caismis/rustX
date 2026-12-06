@@ -1021,15 +1021,6 @@ fn capture_assistant_relations(
     message_id: &rustx_types::runtime::identity::MessageId,
 ) {
     let _ = super::super::optional_display_layout(connection, || {
-        super::capture_definitions(
-            connection,
-            event,
-            position(connection, message_id)?
-                .ok_or_else(|| storage("original Assistant C absent"))?,
-            message_id,
-        )
-    });
-    let _ = super::super::optional_display_layout(connection, || {
         capture_accepted_relation(connection, event, message_id)
     });
 }
@@ -1256,97 +1247,6 @@ fn bootstrap(
     })
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! {static COMPARE_WORK:std::cell::Cell<(usize,usize,usize,usize)>=const {std::cell::Cell::new((0,0,0,0))};}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn accepted_compare_work() -> (usize, usize, usize, usize) {
-    COMPARE_WORK.with(|work| work.replace((0, 0, 0, 0)))
-}
-/// Compare the frozen original field, without parsing the growing request object.
-pub fn accepted_identity_equal(
-    connection: &Connection,
-    start: u64,
-    through: u64,
-    identity: &str,
-) -> Result<bool, ConversationStoreError> {
-    struct Compare<'a> {
-        connection: &'a Connection,
-        start: u64,
-        through: u64,
-        bytes: Vec<u8>,
-        index: usize,
-        offset: u64,
-        end: u64,
-        same: bool,
-        failure: Option<ConversationStoreError>,
-    }
-    impl std::io::Write for Compare<'_> {
-        fn write(&mut self, expected: &[u8]) -> std::io::Result<usize> {
-            if self.index == self.bytes.len() {
-                match super::super::observation_request::read_at(
-                    self.connection,
-                    self.start,
-                    self.through,
-                    &["assistant_message_id".into()],
-                    self.offset,
-                    65_536,
-                ) {
-                    Ok(chunk) => {
-                        #[cfg(any(test, feature = "test-hooks"))]
-                        {
-                            let (rows, bytes) = crate::sqlite::content::last_read_work();
-                            COMPARE_WORK.with(|work| {
-                                let (calls, max_rows, max_bytes, total) = work.get();
-                                work.set((
-                                    calls + 1,
-                                    max_rows.max(rows),
-                                    max_bytes.max(bytes),
-                                    total + chunk.bytes.len(),
-                                ));
-                            });
-                        }
-
-                        self.bytes = chunk.bytes;
-                        self.index = 0;
-                        self.end = chunk.readable_end;
-                    }
-                    Err(error) => {
-                        self.failure = Some(error);
-                        return Err(std::io::Error::other("original identity field unavailable"));
-                    }
-                }
-            }
-            let count = expected.len().min(self.bytes.len() - self.index);
-            if count == 0 || expected[..count] != self.bytes[self.index..self.index + count] {
-                self.same = false;
-                return Err(std::io::Error::other("original identity differs"));
-            }
-            self.index += count;
-            self.offset += count as u64;
-            Ok(count)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut compare = Compare {
-        connection,
-        start,
-        through,
-        bytes: Vec::new(),
-        index: 0,
-        offset: 0,
-        end: 0,
-        same: true,
-        failure: None,
-    };
-    let result = serde_json::to_writer(&mut compare, &identity);
-    if let Some(error) = compare.failure {
-        return Err(error);
-    }
-    Ok(result.is_ok() && compare.same && compare.offset == compare.end)
-}
-
 fn refresh_raw_bindings(
     connection: &Connection,
     conversation: &rustx_types::runtime::identity::ConversationId,
@@ -1462,25 +1362,25 @@ fn capture_accepted_relation(
     message_id: &rustx_types::runtime::identity::MessageId,
 ) -> Result<(), ConversationStoreError> {
     if let (Some(attempt), Some(step)) = (&event.attempt_id, &event.turn_id) {
-        let start = find(
-            connection,
+        let start: Option<u64> = connection.query_row_cached(
             concat!(
-                "SELECT sequence FROM events INDEXED BY events_step_kind_idx WHERE attempt_key = ",
+                "SELECT CASE WHEN count(*)=1 THEN min(e.sequence) END FROM events e INDEXED BY events_step_kind_idx ",
+                "JOIN document_revisions r ON r.kind='request' AND r.position=e.sequence ",
+                "AND r.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) ",
+                "WHERE e.attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND turn_key = (",
-                crate::sqlite::event_owner_key::turn!("?2"),
-                ") AND event_kind='model_request_started' AND sequence<?3 ORDER BY sequence DESC LIMIT 1"
+                " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
+                ") AND e.event_kind='model_request_started' AND e.sequence<?3 ",
+                "AND r.content->>'$.snapshot.provisional_message_id'=?4"
             ),
-            params![attempt.as_str(), step.as_str(), event.sequence],
-        )?;
+            params![attempt.as_str(), step.as_str(), event.sequence, message_id.as_str()],
+            |row| row.get(0),
+        ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         if let Some(start) = start {
-            // Coordinates select the candidate; exact original frozen
-            // provisional equality alone proves this accepted relation.
-            let equal =
-                accepted_identity_equal(connection, start, event.sequence, message_id.as_str())?;
-            if equal {
-                connection.execute_cached("UPDATE message_ledger SET observation_accepted_request=?1 WHERE position=?2 AND observation_accepted_request IS NULL",params![start,position(connection,message_id)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            }
+            connection.execute_cached(
+                "UPDATE message_ledger SET observation_accepted_request=?1 WHERE message_id=?2 AND observation_accepted_request IS NULL",
+                params![start, message_id.as_str()],
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         }
     }
     Ok(())

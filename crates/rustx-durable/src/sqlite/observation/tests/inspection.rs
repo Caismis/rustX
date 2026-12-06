@@ -139,12 +139,6 @@ pub fn deny_inspection_original_columns(
         AuthAction::Read {
             table_name: "canonical_tool_calls",
             column_name: "commit_sequence" | "assistant_message_id" | "call_id" | "tool_id"
-        } | AuthAction::Read {
-            table_name: "request_trace_catalogs",
-            column_name: "provisional_message_id"
-        } | AuthAction::Read {
-            table_name: "request_trace_definitions",
-            column_name: "tool_id"
         }
     ) {
         return Authorization::Deny;
@@ -152,7 +146,7 @@ pub fn deny_inspection_original_columns(
     deny_trace_original_columns(context)
 }
 #[test]
-fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog_without_body_reads() {
+fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog() {
     use crate::observation::trace::{TraceFieldKind, TraceFieldSource};
     let store = store();
     store.initialize(&[]).unwrap();
@@ -166,11 +160,6 @@ fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog_without_bo
     let (_, _, second_occurrence) = inspection_assistant(&store, &second);
     let current = store.observation_read_cut().unwrap();
     let expected = serde_json::json!({"tool_id":"same-original-tool","name":"Original 0","description":{"text":first.tool_definitions[1].description,"truncated":false},"input_schema":{"value":first.tool_definitions[1].input_schema,"truncated":false}});
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_inspection_original_columns))
-        .unwrap();
     assert!(matches!(
         store.observation_trace_tool_definition(&before, &first_occurrence),
         Err(ConversationStoreError::InvalidReference(_))
@@ -231,11 +220,6 @@ fn t08_t12_t15_t19_trace_definition_uses_exact_original_retry_catalog_without_bo
             .observation_trace_tool_definition(&foreign, &first_occurrence)
             .is_err()
     );
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     assert_eq!(
         store.load_request_snapshot(&first.request_id).unwrap(),
         first
@@ -248,7 +232,7 @@ fn t10_t12_t19_trace_definition_auxiliary_failure_preserves_native_c_j_and_own_l
     let store = store();
     store.initialize(&[]).unwrap();
     let (request, _) = inspection_request(&store, 0, "original schema");
-    store.lock().unwrap().execute_batch("CREATE TRIGGER fail_definition BEFORE UPDATE OF observation_definition_ready ON canonical_tool_calls BEGIN SELECT RAISE(FAIL,'optional definition failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER fail_definition BEFORE UPDATE OF observation_accepted_request ON message_ledger BEGIN SELECT RAISE(FAIL,'optional definition failure'); END;").unwrap();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
     let cut = store.observation_read_cut().unwrap();
     assert!(matches!(
@@ -313,13 +297,13 @@ fn t10_t12_t19_trace_definition_missing_and_ambiguous_catalogs_never_become_abse
         let (request, start) = inspection_request(&store, 0, "original");
         if ambiguous {
             let (_, other) = inspection_request(&store, 1, "other");
-            store.lock().unwrap().execute("UPDATE request_trace_catalogs SET provisional_message_id=?1 WHERE source_sequence=?2",params![request.provisional_message_id.as_str(),other]).unwrap();
+            store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.snapshot.provisional_message_id',?1) WHERE kind='request' AND position=?2",params![request.provisional_message_id.as_str(),other]).unwrap();
         } else {
             store
                 .lock()
                 .unwrap()
                 .execute(
-                    "DELETE FROM request_trace_catalogs WHERE source_sequence=?1",
+                    "DELETE FROM document_revisions WHERE kind='tool-catalog' AND key=(SELECT content->>'$.snapshot.catalog_digest' FROM document_revisions WHERE kind='request' AND position=?1)",
                     [start],
                 )
                 .unwrap();
@@ -524,56 +508,6 @@ fn t10_t12_t19_trace_adoption_index_failure_never_refuses_native_adoption() {
         .unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.items.len(), 1);
-}
-
-#[test]
-fn t12_t19_trace_definition_rejects_another_real_request_and_later_matching_ordinal() {
-    let store = store();
-    store.initialize(&[]).unwrap();
-    let (first, first_start) = inspection_request(&store, 0, "first original schema");
-    let (_, _, occurrence) = inspection_assistant(&store, &first);
-    inspection_result(&store, &first);
-    let (second, second_start) = inspection_request(&store, 1, "second original schema");
-    inspection_assistant(&store, &second);
-    let cut = store.observation_read_cut().unwrap();
-    let original = store
-        .observation_trace_tool_definition(&cut, &occurrence)
-        .unwrap()
-        .unwrap();
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_inspection_original_columns))
-        .unwrap();
-    store.lock().unwrap().execute("UPDATE canonical_tool_calls SET observation_definition_start=?2 WHERE observation_ledger=?1",params![occurrence.ledger_position,second_start]).unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    store.lock().unwrap().execute("UPDATE canonical_tool_calls SET observation_definition_start=?2,observation_definition_ordinal=0 WHERE observation_ledger=?1",params![occurrence.ledger_position,first_start]).unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    store.lock().unwrap().execute("UPDATE canonical_tool_calls SET observation_definition_ordinal=NULL WHERE observation_ledger=?1",[occurrence.ledger_position]).unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    // Even the same native ToolId cannot select a later duplicate definition.
-    store.lock().unwrap().execute("UPDATE canonical_tool_calls SET observation_definition_ordinal=2 WHERE observation_ledger=?1",[occurrence.ledger_position]).unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
-    store.lock().unwrap().execute("UPDATE canonical_tool_calls SET observation_definition_ordinal=1 WHERE observation_ledger=?1",[occurrence.ledger_position]).unwrap();
-    assert_eq!(
-        store
-            .observation_trace_tool_definition(&cut, &occurrence)
-            .unwrap()
-            .unwrap(),
-        original
-    );
 }
 
 pub fn inspection_definition_bytes(
