@@ -1,4 +1,4 @@
-import type { UserInputBlock } from '../../../../protocol/app-server/v87';
+import type { UserInputBlock } from '../../../../protocol/app-server/v88';
 
 /** The flat Web editor represents uploads* followed by at most one nonempty
  * text block. Reject all other native shapes before decomposing, never reorder

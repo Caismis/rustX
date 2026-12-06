@@ -1,6 +1,6 @@
 import { SettingsNotice } from '../SettingsFeedback';
 import { useRef, useState } from 'react';
-import type { ProviderWrite, SourceMutation } from '../../../../../protocol/app-server/v87';
+import type { ProviderWrite, SourceMutation } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';

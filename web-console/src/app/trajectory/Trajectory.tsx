@@ -11,6 +11,7 @@ import type { TrajectoryRowActions } from './TrajectoryRow';
 import { TrajectoryTimeline } from './TrajectoryTimeline';
 import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
 import { searchItems } from './search';
+import { searchRecords, useTraceSearch, type TraceSearch } from './useTraceSearch';
 import { timelineFocus, timelineProjectionRevision, trajectoryTimeline, type TrajectoryTimeRange } from './timeline';
 import { useTrajectoryDurationMode } from './preferences';
 import { trajectoryCss } from './trajectoryCss';
@@ -41,6 +42,7 @@ function defaultToolRequestWidth(splitWidth: number): number {
 export interface TrajectoryProps {
   cache: TraceCache;
   messageHistory?: TrajectoryRowActions['messageHistory'];
+  searchTrace?: TraceSearch;
   onLatest?: () => void;
   loadEarlier: (gapBefore?: string) => void;
   onSelect: (id?: string) => void;
@@ -48,7 +50,7 @@ export interface TrajectoryProps {
 }
 
 /** Native owner selection stays in the read cache; display/facet lives locally. */
-export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoadDetail, onLatest }: TrajectoryProps) {
+export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, onSelect, onLoadDetail, onLatest }: TrajectoryProps) {
   const tx = useTranslation();
   const [query, setQuery] = useState('');
   const [mode, setMode] = useTrajectoryDurationMode();
@@ -71,11 +73,24 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
   const focusedDisplay = useRef<string | undefined>(undefined);
   const [pendingFocus, setPendingFocus] = useState<string | undefined>(() => selection?.display_key);
   const context = useTraceContexts(cache, selection?.owner_record_id);
-  const records = useMemo(() => [...(context.lineageRecords ?? []), ...context.records], [context.lineageRecords, context.records]);
-  const historyCursor = cache.lineageCursor === undefined ? cache.page.next_cursor : cache.page.next_cursor ?? cache.lineageCursor;
+  const text = query.trim();
+  const remoteQuery = /\b(?:turn|step) \d+\b/i.test(text) ? '' : text;
+  const { result: search, earlier: searchEarlier } = useTraceSearch(searchTrace, remoteQuery, cache.epoch, cache.page.records.at(-1)?.id);
+  const records = useMemo(() => {
+    const loaded = [...(context.lineageRecords ?? []), ...context.records];
+    return search?.records.length ? searchRecords(loaded, search.records) : loaded;
+  }, [context.lineageRecords, context.records, search?.records]);
+  const historyCursor = search ? search.before : cache.lineageCursor === undefined ? cache.page.next_cursor : cache.page.next_cursor ?? cache.lineageCursor;
+  const loadingEarlier = search?.loading ?? cache.loading === true;
   const projection = useMemo(() => projectTrajectory(tx, records), [tx, records]);
   const allItems = useMemo(() => trajectoryItems(tx, projection, historyCursor), [tx, projection, historyCursor]);
-  const matches = useMemo(() => searchItems(projection, query), [projection, query]);
+  const matches = useMemo(() => {
+    const local = searchItems(projection, query);
+    if (!local || !search?.records.length) return local;
+    const ids = new Set(search.records.map(record => record.id));
+    return new Set([...local, ...allItems.filter(item => isInspectable(item) && ids.has(item.owner_record_id)
+      && (item.type !== 'ContextRow' || item.record.kind === 'context')).map(item => item.display_key)]);
+  }, [projection, query, search?.records, allItems]);
   const visible = useMemo(() => visibleItems(tx, allItems, records, calls, matches), [tx, allItems, records, calls, matches]);
   const workflowMap = useMemo(() => workflowCalls(records), [records]);
   const workflowRoots = useMemo(() => [...new Map([...workflowMap.values()].map(root => [root.id, root])).values()], [workflowMap]);
@@ -145,7 +160,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
     }
   }, [selection, selectedItem]);
   const activeKey = selection?.display_key;
-  const canLoadEarlier = Boolean(historyCursor) && !cache.loading;
+  const canLoadEarlier = Boolean(historyCursor) && !loadingEarlier;
   const requestOlder = () => ledger.current?.loadEarlier();
   const toggleTurn = (id: string) => setCollapsedTurns(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   const toggleCalls = (id: string) => setCalls(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
@@ -197,7 +212,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
       sourceMode: 'history',
     }, trigger);
   }, [runCanvas, records, cache.readCuts, cache.fields, completeWorkflowNodes]);
-  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v87').TraceRecord, trigger: HTMLElement | null) => {
+  const openRootCanvas = useCallback((root: import('../../../../protocol/app-server/v88').TraceRecord, trigger: HTMLElement | null) => {
     const loaded = workflowNodes.get(root.id);
     const cacheCut = cache.readCuts?.[root.id];
     const completeLoaded = completeWorkflowNodes(loaded, root.id);
@@ -291,10 +306,10 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
       </div>
       <div className={trajectoryCss.search}>
         <IconSearchOutline16 size={11} className={trajectoryCss.searchIcon} />
-        <TextInput unstyled type="search" className={trajectoryCss.searchInput} aria-label={tx('trajectory:toolbar.search')} value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('trajectory:toolbar.search-placeholder')} />
+        <TextInput unstyled type="search" maxLength={256} spellCheck={false} className={trajectoryCss.searchInput} aria-label={tx('trajectory:toolbar.search')} value={query} onChange={event => setQuery(event.target.value)} placeholder={tx('trajectory:toolbar.search-placeholder')} />
       </div>
     </div>
-    {(cache.error || cache.lineageError || context.error) && <p role="alert" className={trajectoryCss.error}>{cache.error || cache.lineageError || context.error}</p>}
+    {(search?.error || cache.error || cache.lineageError || context.error) && <p role="alert" className={trajectoryCss.error}>{search?.error || cache.error || cache.lineageError || context.error}</p>}
     {[...workflowNodes.values()].filter(value => value.error && !(unresolvedWorkflow && value.root.id === selection?.owner_record_id)).map(value => <p role="alert" className={trajectoryCss.error} key={value.root.id}>{value.error} <button type="button" className={trajectoryCss.action} onClick={() => retryWorkflowNodes(value.root.id)}>{tx('interactions:interactions.retry-details')}</button></p>)}
     {/* Epoch retires read-domain ownership; the Timeline separately fences
         coordinate interactions by its semantic projection revision. */}
@@ -302,7 +317,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
       selectedId={timelineModel?.spans.find(span => span.displayKey === selection?.display_key)?.id ?? null}
       searchMatches={matches === null ? null : new Set(timelineModel?.spans.filter(span => span.displayKey ? matches.has(span.displayKey) : matchingOwners?.has(span.ownerId ?? span.id)).map(span => span.id))}
       onRangeChange={setRange}
-      hasEarlierRecords={Boolean(historyCursor)} canLoadEarlier={canLoadEarlier} loadingEarlier={cache.loading === true} onLoadEarlier={requestOlder}
+      hasEarlierRecords={Boolean(historyCursor)} canLoadEarlier={canLoadEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={requestOlder}
       onSelect={id => {
         const span = timelineModel?.spans.find(span => span.id === id);
         const item = span?.displayKey ? allItems.find((item): item is InspectableDisplayItem => item.display_key === span.displayKey && isInspectable(item)) : preferredItem(allItems, id);
@@ -317,7 +332,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, onSelect, onLoa
       <div className={trajectoryCss.ledgerPane}>
         <TrajectoryLedger ref={ledger} rows={rows} first={records[0]?.id} activeKey={activeKey} focusKey={pendingFocus} onFocused={() => setPendingFocus(undefined)}
           folded={collapsedTurns} focusedIds={focusedIds} actions={actions} close={close}
-          loadEarlier={loadEarlier} canLoadEarlier={canLoadEarlier} loading={cache.loading === true} searching={matches !== null} />
+          loadEarlier={search ? searchEarlier : loadEarlier} canLoadEarlier={canLoadEarlier} loading={loadingEarlier} searching={matches !== null} />
       </div>
       {inspector && <aside className={trajectoryCss.details} aria-label={tx('trajectory:details.event')} style={detailsWidth === null ? undefined : { width: detailsWidth }}>
         <div className={trajectoryCss.detailsResizeHandle} role="separator" aria-label={tx('trajectory:details.resize')} aria-orientation="vertical" tabIndex={0}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { CatalogRule } from '../../../../protocol/app-server/v87';
+import type { CatalogRule } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
 import { RpcFailure } from '../../client/errors';
 import { useTranslation } from '../../locale/react';

@@ -1,5 +1,5 @@
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
-import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation } from '../../../../protocol/app-server/v87.ts';
+import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation } from '../../../../protocol/app-server/v88.ts';
 import type { AppServerClient } from '../../app-server/client.ts';
 import { readPluginInventory, type PluginInventory } from '../../app-server/plugins.ts';
 import type { AppServerSession } from '../../app-server/session.ts';

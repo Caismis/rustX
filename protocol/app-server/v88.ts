@@ -771,6 +771,16 @@ export type Request1 =
       };
     }
   | {
+      method: 'session/traceSearch';
+      params: {
+        session_id: SessionId;
+        node_id?: SessionNodeId | null;
+        query: string;
+        before?: TraceCursor | null;
+        limit: number;
+      };
+    }
+  | {
       method: 'session/traceHistoryDetail';
       params: {
         session_id: SessionId;

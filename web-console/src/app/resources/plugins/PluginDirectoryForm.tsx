@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { PluginBindingKey, PluginDirectorySource } from '../../../../../protocol/app-server/v87';
+import type { PluginBindingKey, PluginDirectorySource } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import { Modal } from '../../../presentation/primitives/Modal';

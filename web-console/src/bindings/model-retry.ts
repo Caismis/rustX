@@ -1,5 +1,5 @@
 import {traceAttemptKey,traceStepKey,traceFieldKey} from '../../../protocol/app-server/trace-identity';
-import type { TraceLocation, TraceRecord } from '../../../protocol/app-server/v87';
+import type { TraceLocation, TraceRecord } from '../../../protocol/app-server/v88';
 
 export interface ModelRetryNotice {
   key: string;

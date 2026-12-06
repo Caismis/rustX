@@ -1,6 +1,6 @@
 import type { LoadMcpTools } from '../types';
 import { useId, useLayoutEffect, useState } from 'react';
-import type { NamedAgentProfileDocument, SourceScope, SourceSettings, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v87';
+import type { NamedAgentProfileDocument, SourceScope, SourceSettings, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { mcpConnectionIdentity } from '../../../bindings/mcp';
 import { Button } from '../../../presentation/primitives/Button';

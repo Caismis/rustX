@@ -70,6 +70,7 @@ mod provenance_tests;
 mod record;
 #[cfg(test)]
 mod request;
+mod search;
 mod summary;
 #[cfg(test)]
 mod tool;

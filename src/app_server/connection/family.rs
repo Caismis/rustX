@@ -160,6 +160,7 @@ impl Family<'_> {
             | Method::SessionMessageVersions { .. }
             | Method::SessionNodeOriginHistory { .. }
             | Method::SessionTraceHistory { .. }
+            | Method::SessionTraceSearch { .. }
             | Method::SessionTraceHistoryDetail { .. }
             | Method::SessionTracePage { .. }
             | Method::SessionTraceValueRead { .. }

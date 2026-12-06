@@ -1,6 +1,6 @@
 import { SettingsNotice } from '../SettingsFeedback';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { ProviderView, ProviderWrite, SourceScope } from '../../../../../protocol/app-server/v87';
+import type { ProviderView, ProviderWrite, SourceScope } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import { Input } from '../../../presentation/primitives/Input';

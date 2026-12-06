@@ -5,7 +5,7 @@ import { subagentToolDetails } from '../../bindings/subagent-tool-details';
 import { useSubagents } from './subagent-context';
 import { useTranslation } from '../../locale/react';
 import type { TranslationKey } from '../../locale/translation';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v87';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v88';
 import { ToolCard } from '../../presentation/agent/ToolCard';
 import { toolCard } from '../../bindings/tools';
 import { recordedToolDetails } from '../../bindings/recorded-tool-details';

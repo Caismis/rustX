@@ -45,12 +45,40 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             .await
             .unwrap();
         let runtime = identity.inspect_runtime().unwrap();
-        let text = "é\\\"\n".repeat(8_000);
+        let text = format!("{} NeedleAfterPreview", "é\\\"\n".repeat(8_000));
         runtime.submit_inbound(input(&text)).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
         let session_id = fixture.sessions[0].id.clone();
+        let MethodResult::SessionTraceHistory { page: found, .. } = call(
+            &connection,
+            46_700,
+            Method::SessionTraceSearch {
+                session_id: session_id.clone(),
+                node_id: None,
+                query: "NEEDLEafterpreview".into(),
+                before: None,
+                limit: 8,
+            },
+        )
+        .await
+        else {
+            panic!("Trace search page");
+        };
+        assert_eq!(found.records.len(), 1);
+        assert_eq!(
+            found.records[0].kind,
+            crate::observation::trace::TraceKind::User
+        );
+        assert!(
+            !found.records[0]
+                .preview
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("NeedleAfterPreview")
+        );
         let MethodResult::SessionTraceHistory { page, .. } = call(
             &connection,
             46_701,

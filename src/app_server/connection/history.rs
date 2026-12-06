@@ -12,6 +12,14 @@ impl AppServerConnection {
     /// Serve one admitted historical read.
     #[allow(clippy::too_many_lines)] // One arm per historical read.
     pub(super) async fn history(&self, method: Method) -> Result<MethodResult, RpcError> {
+        let query = if let Method::SessionTraceSearch { query, .. } = &method {
+            if query.len() > 1024 || query.trim().is_empty() {
+                return Err(domain(ErrorData::InvalidParams));
+            }
+            Some(query.clone())
+        } else {
+            None
+        };
         match method {
             Method::SessionMessageBoundary {
                 session_id,
@@ -81,13 +89,20 @@ impl AppServerConnection {
                 node_id,
                 before,
                 limit,
+            }
+            | Method::SessionTraceSearch {
+                session_id,
+                node_id,
+                before,
+                limit,
+                query: _,
             } => {
                 if limit == 0 || limit > crate::runtime_client::trace::TRACE_PAGE_LIMIT {
                     return Err(domain(ErrorData::InvalidParams));
                 }
                 let (conversation_id, page) = self
                     .sessions
-                    .read_lineage_trace(&session_id, node_id.as_ref(), before, limit)
+                    .read_lineage_trace(&session_id, node_id.as_ref(), before, limit, query)
                     .await
                     .map_err(session_error)?;
                 Ok(MethodResult::SessionTraceHistory {

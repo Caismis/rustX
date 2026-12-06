@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v87.ts';
+import type { Request1 } from './v88.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -77,6 +77,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/historyValueRead': { effect: 'read' },
   'session/statistics': { effect: 'read' },
   'session/traceHistory': { effect: 'read' },
+  'session/traceSearch': { effect: 'read' },
   'session/traceHistoryDetail': { effect: 'read' },
   'session/tracePage': { effect: 'read' },
   'session/traceValueRead': { effect: 'read' },

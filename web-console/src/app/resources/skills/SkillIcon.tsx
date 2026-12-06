@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { SkillDisplayIcon, SkillIconUpload } from '../../../../../protocol/app-server/v87';
+import type { SkillDisplayIcon, SkillIconUpload } from '../../../../../protocol/app-server/v88';
 import { BundledIcon } from '../../../presentation/primitives/BundledIcon';
 import { IconSkillOutline16 } from '../../../presentation/primitives/icons';
 

@@ -1,6 +1,6 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { standaloneTraceCut, inlineTraceDetail, retainedTraceDetailPage, bindTraceDetailReader, isComposedTraceId, TRACE_PAGE_SIZE, TRACE_REFRESH_SIZE, beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace, traceInterestBatches, type TraceCache, type TraceFieldReader } from './trace';
-import type { AttachmentTarget, CheckpointReadCut, MethodResult, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v87';
+import type { AttachmentTarget, CheckpointReadCut, MethodResult, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v88';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -27,6 +27,23 @@ export class TraceReads {
   constructor(private readonly port: TraceReadPort) {}
   private previewLoads = new Map<string, { current: () => boolean; work: Promise<void> }>();
   private readonly coldFieldGenerations = new WeakMap<TraceFieldReader, number>();
+
+  async search(id: string, query: string, before: string | null, owns: () => boolean) {
+    const view = this.port.state().views[id];
+    const observation = this.port.observe(id);
+    const cold = this.port.coldScope(id, owns);
+    const conversation = observation?.target.conversation_id ?? cold?.conversation;
+    const node = view?.nodeId ?? null;
+    const current = () => owns() && (observation?.current() ?? cold?.current() ?? false);
+    if (!conversation || !current()) return;
+    const result = await this.port.request({ method: 'session/traceSearch', params: {
+      session_id: id, node_id: node, query, before, limit: TRACE_PAGE_SIZE,
+    } }, 'session_trace_history', undefined, current);
+    if (!current()) return;
+    if (result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
+    standaloneTraceCut(result.page, conversation);
+    return result.page;
+  }
   /** Read-only trace is independent of slow runtime/resource initialization. */
   readPreview(id: string, admitted: () => boolean, older = false): Promise<void> {
     const view = this.port.state().views[id], previous = older ? view?.tracePreview : undefined;

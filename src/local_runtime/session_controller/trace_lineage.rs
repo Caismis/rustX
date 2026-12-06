@@ -345,6 +345,7 @@ impl SessionController {
         node: Option<&SessionNodeId>,
         before: Option<TraceCursor>,
         limit: usize,
+        query: Option<String>,
     ) -> Result<(ConversationId, TracePage), SessionError> {
         let selected = {
             let catalog = self.catalog.lock().await;
@@ -358,10 +359,15 @@ impl SessionController {
         } else {
             Vec::new()
         };
+        let read =
+            move |projection: &TraceProjection<'_>, before: Option<&TraceCursor>| match &query {
+                Some(query) => projection.search(query, before, limit),
+                None => projection.page(before, limit),
+            };
         if segments.len() <= 1 {
             return self
                 .read_trace(id, Some(&selected.id), move |projection| {
-                    projection.page(before.as_ref(), limit)
+                    read(&projection, before.as_ref())
                 })
                 .await;
         }
@@ -406,9 +412,7 @@ impl SessionController {
                         cut.conversation_id = selected_conversation.clone();
                         (&ancestor_projection, cut)
                     };
-                    let mut page = projection
-                        .page(local.as_ref(), limit)
-                        .map_err(SessionError::Store)?;
+                    let mut page = read(projection, local.as_ref()).map_err(SessionError::Store)?;
                     if page.records.is_empty() {
                         continue;
                     }

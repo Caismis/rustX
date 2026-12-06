@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v87 envelope and method vocabulary.
+//! Rust authority for the App Server v88 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 87;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 88;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -689,6 +689,14 @@ pub enum Method {
     SessionTraceHistory {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
+        before: Option<crate::observation::trace::TraceCursor>,
+        limit: usize,
+    },
+    #[serde(rename = "session/traceSearch")]
+    SessionTraceSearch {
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
+        query: String,
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
     },
@@ -1371,6 +1379,7 @@ impl Method {
             | Self::SessionRead { .. }
             | Self::SessionHistory { .. }
             | Self::SessionTraceHistory { .. }
+            | Self::SessionTraceSearch { .. }
             | Self::SessionTraceHistoryDetail { .. }
             | Self::SessionTracePage { .. }
             | Self::SessionTraceValueRead { .. }
