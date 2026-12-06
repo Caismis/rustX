@@ -178,7 +178,8 @@ impl AgentExecution<'_> {
                     }
                     // Timeout never uses or mutates AgentCancellation. If
                     // cancellation wins this cut, retain its provenance.
-                    return Err(self.cancelled_terminal());
+                    self.hold_interrupted_output();
+                    return Err(self.durable_failure_terminal_from_state().unwrap_or_else(|| self.cancelled_terminal()));
                 }
                 () = publication_wait => {
                     self.flush_publication();
@@ -245,7 +246,10 @@ impl AgentExecution<'_> {
                     if error.kind == ModelErrorKind::Cancelled
                         && self.cancellation.is_cancelled()
             ) {
-                return Err(self.cancelled_terminal());
+                self.hold_interrupted_output();
+                return Err(self
+                    .durable_failure_terminal_from_state()
+                    .unwrap_or_else(|| self.cancelled_terminal()));
             }
             if matches!(&item, ModelStreamItem::Progress(_)) && !stream_started {
                 return Err(Terminal::Failed {
@@ -426,13 +430,26 @@ impl AgentExecution<'_> {
         // returns. No late adapter terminal can re-enter the loop and create
         // a second outcome for this RequestId.
         let generation = self.settle_generation_evidence();
-        self.emit(RuntimeEvent::ModelRequestFailed {
+        let failure = RuntimeEvent::ModelRequestFailed {
             owner,
             request_id,
             error: error.clone(),
             usage,
             generation,
-        });
+        };
+        if error.generation.is_some() {
+            // Generation guards reject buffered output when enforcing integrity or size limits.
+            self.emit(failure);
+        } else {
+            self.hold_interrupted_output();
+            if let Some(terminal) = self.durable_failure_terminal_from_state() {
+                return Err(terminal);
+            }
+            self.settle_interrupted_output(Some(self.event_envelope(failure)))
+                .map_err(|error| Terminal::Failed {
+                    failure: AttemptFailure::Runtime { error },
+                })?;
+        }
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
         }

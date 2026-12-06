@@ -296,7 +296,7 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
             FakeStep::Emit(ModelEvent::Started),
             FakeStep::Emit(ModelEvent::TextDelta {
                 block_index: ContentBlockIndex::new(0),
-                text: "discarded".to_owned(),
+                text: "retained partial".to_owned(),
             }),
             FakeStep::Emit(transient_failure("temporary throttle", Some(0))),
         ],
@@ -382,7 +382,7 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
     assert_eq!(opened[0].request_id, audit.snapshot_history()[0].request_id);
     assert_eq!(opened[1].request_id, audit.snapshot_history()[1].request_id);
     assert_eq!(model.requests()[0], model.requests()[1]);
-    assert_eq!(assistant_texts(&audit), vec!["accepted".to_owned()]);
+    assert_eq!(assistant_texts(&audit), ["retained partial", "accepted"]);
     assert!(
         audit
             .event_history
@@ -930,11 +930,9 @@ async fn transient_retry_does_not_regenerate_status_or_contributors() {
     );
 }
 
-/// Partial failed output settles as a noncanonical publication audit before
-/// the next stream opens; only the successful request reaches canonical
-/// Assistant acceptance.
+/// Partial provider output is retained before the next request opens.
 #[tokio::test]
-async fn failed_partial_publication_settles_before_retry_and_stays_noncanonical() {
+async fn phase_b_failed_partial_is_retained_before_retry() {
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(ModelEvent::Started),
@@ -1006,14 +1004,20 @@ async fn failed_partial_publication_settles_before_retry_and_stays_noncanonical(
             common::PublicationObservation::Opened(_),
         ]
     ));
-    assert_eq!(assistant_texts(&audit), vec!["final answer".to_owned()]);
+    assert_eq!(
+        assistant_texts(&audit),
+        vec!["failed partial", "final answer"]
+    );
     assert_eq!(
         audit
             .event_history
             .iter()
-            .filter(|event| matches!(event, RuntimeEvent::AssistantMessageCommitted { .. }))
-            .count(),
-        1
+            .filter_map(|event| match event {
+                RuntimeEvent::AssistantMessageCommitted { aborted, .. } => Some(*aborted),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [true, false],
     );
     assert!(!publication.released_text().contains("failed partial"));
 }

@@ -22,7 +22,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v88';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v88';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, statusesAt } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -621,7 +621,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         return <div className={`${chatCss.flowItem} ${chatCss.flow}`} data-chat-group-part={response ? 'response' : undefined} data-chat-flow-kind={isUser(message) ? 'user' : undefined} key={`message:${message.id}`}><MessageSeat key="seat" id={`message:${message.id}`} reveal={childUser ? 'always' : undefined}
           prefix={<>{requestFeedback?.messages.get(message.id)}{descriptor && descriptorOwner(descriptor)}</>}
           bodyHidden={descriptor && descriptorCollapsed(descriptor)} message={message.role !== 'assistant' ? message : undefined} tools={tools} {...((childUser || userMessageHistory || editedMessage) && userControls(message))}
-          other={message.role === 'assistant' ? withTurnMentions(headTurnKey, grouped ? pieces(undefined, grouped, true, head) : messageSegments(message, head.blocks ?? message.content, tools)) : undefined} suffix={descriptor && descriptorResponse(descriptor)}/>{panels}</div>;
+          other={message.role === 'assistant' ? withTurnMentions(headTurnKey, grouped ? pieces(undefined, grouped, true, head) : messageSegments(message, head.blocks ?? message.content, tools, { actions: message.aborted && <StoppedActions id={message.id} blocks={head.blocks ?? message.content} time={descriptor?.turn_process?.ended_at}/> })) : undefined} suffix={descriptor && descriptorResponse(descriptor)}/>{panels}</div>;
       }
       if (node.kind === 'streaming') {
         const tools = snapshot.attempt?.foreground?.filter(tool => tool.message_id === node.streaming.message_id) ?? [];
@@ -685,7 +685,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       const trailingHeader = !runPanels.length && (lastStatus ? lastStatus.header && lastStatus.bodyHidden : headerOnly);
       const turnKey = key ?? (entry.turn_process ? attemptOwnerKey(entry.turn_process) : entry.completed_response ? attemptOwnerKey(entry.completed_response.origin) : undefined);
       const deferCollapse = !!key && key === deferredTurnKey && processOpen;
-      const seatContent = reply ?? (stepped ? pieces(entry, stepped, processOpen, undefined, deferCollapse) : body && (entry.item.type === 'message' && entry.item.message.role === 'assistant' ? messageSegments(entry.item.message, entry.item.message.content, toolsOf(entry)) : audit(entry)));
+      const seatContent = reply ?? (stepped ? pieces(entry, stepped, processOpen, undefined, deferCollapse) : body && (entry.item.type === 'message' && entry.item.message.role === 'assistant' ? messageSegments(entry.item.message, entry.item.message.content, toolsOf(entry), { actions: entry.item.message.aborted && <StoppedActions id={entry.item.message.id} blocks={entry.item.message.content} time={entry.turn_process?.ended_at}/> }) : audit(entry)));
       return <div className={`${chatCss.flowItem} ${chatCss.flow}`} hidden={seatHidden && !feedback && !runPanels.length} data-chat-group-part={response ? 'response' : undefined} data-chat-steering-batch={batch} data-chat-flow-kind={batch ? 'steering' : entry.item.type === 'message' && isUser(entry.item.message) ? 'user' : undefined} data-chat-trailing-process={trailingHeader || undefined} key={entryIdentity(entry)} data-chat-anchor-key={entry.turn_process?.outcome==='completed' && entry.turn_process.control_cursor===entry.cursor ? turnAnchor(entry.turn_process) : undefined}><MessageSeat key="seat" id={entryIdentity(entry)} turnOwner={entry.turn_process ? turnAnchor(entry.turn_process) : undefined} hidden={seatHidden && !feedback} owner={key} onReveal={key ? () => revealTurn(key) : undefined} reveal={entry === latestResponse || entry === latestUser ? 'always' : 'hover'}
         prefix={<>
         {entrySeat && disclosure(key!)}
@@ -713,6 +713,14 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
   </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider>;
 }
 
+function StoppedActions({ id, blocks, time }: { id?: string | null; blocks: readonly (UserContentBlock | AssistantContentBlock | InFlightBlock)[]; time?: string | null }) {
+  const text = blocks.flatMap(block => block.type === 'text' || block.type === 'refusal' ? [block.text] : []);
+  return <div className={turnTailCss.actions} data-clock="end">
+    {text.length > 0 && <CopyMessage messageId={id} text={text.join('')} includeRefusals/>}
+    <MessageTime time={time}/>
+  </div>;
+}
+
 function DescriptorContent({ descriptor, editor, actions }: { descriptor: RuntimeClientMessageDescriptor; editor?: ReactNode; actions?: ReactNode }) {
   const { source, read, presentation } = useContentSource(), tx = useTranslation();
   const stopped = descriptor.kind === 'aborted_assistant';
@@ -727,9 +735,9 @@ function DescriptorContent({ descriptor, editor, actions }: { descriptor: Runtim
   if (blocks) {
     const attachments = blocks.flatMap((block,index) => ['uploaded_file','image','file'].includes(block.type) ? [index] : []);
     return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions} attachments={attachments.length ? <Content blocks={blocks} include={attachments} messageAttachments/> : undefined}>{editor ?? <Content blocks={blocks} include={blocks.map((_,index)=>index).filter(index=>!attachments.includes(index))}/>}</UserMessage>
-      : <AssistantMessage label={assistantLabel} stopped={stoppedLabel}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} markdown/></AssistantMessage>;
+      : <AssistantMessage label={assistantLabel} stopped={stoppedLabel} actions={stopped && <StoppedActions id={descriptor.identity} blocks={blocks} time={descriptor.turn_process?.ended_at}/>}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={stopped ? undefined : blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} aborted={stopped} markdown/></AssistantMessage>;
   }
-  const content = <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => descriptor.role === 'assistant' ? <AssistantMarkdown text={text}/> : <MarkdownText text={text}/>}</SourceContent>;
+  const content = <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => descriptor.role === 'assistant' ? <><AssistantMarkdown text={text}/>{stopped && <StoppedActions blocks={[{ type: 'text', text }]} time={descriptor.turn_process?.ended_at}/>}</> : <MarkdownText text={text}/>}</SourceContent>;
   return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions}>{editor ?? content}</UserMessage>
     : <AssistantMessage label={assistantLabel} stopped={stoppedLabel}>{content}</AssistantMessage>;
 }

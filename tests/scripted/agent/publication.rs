@@ -31,7 +31,8 @@ use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    AssistantContentBlock, ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock,
+    UserMessageBlock, UserSource,
 };
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
@@ -136,6 +137,66 @@ fn text(chunk: &str) -> FakeStep {
         block_index: ContentBlockIndex::new(0),
         text: chunk.to_owned(),
     })
+}
+
+#[tokio::test]
+async fn phase_b_cancel_retains_held_and_coalesced_output() {
+    let (_release, receiver) = support::fake::model_release();
+    let model = fake_model(vec![vec![
+        started(),
+        text("held prefix "),
+        text("tail"),
+        FakeStep::ParkUntilReleased(receiver),
+    ]]);
+    let conversation = "conv_5088f8c6-d684-7d86-8008-bcdd7b9ac230";
+    let fixture = common::tool_runtime_with_store(conversation, None);
+    let tool_runtime = (*fixture).clone();
+    let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let publication = common::RecordingPublicationObserver::default();
+    let mut execution = AgentExecution::new(
+        request(conversation, &model),
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        context_runtime(&model),
+        &tool_runtime,
+        rustx::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap();
+    execution.install_publication_policy(
+        CoalescePolicy {
+            max_bytes: "held prefix ".len(),
+            ..quiet_policy()
+        },
+        Arc::new(ManualMonotonicClock::new()),
+    );
+    execution.observe(&publication);
+    let execution = execution.run();
+    tokio::pin!(execution);
+    let mut parked = model.parked();
+    tokio::select! {
+        result = &mut execution => panic!("ended before cancellation: {result:?}"),
+        ready = parked.wait_for(|ready| *ready) => { ready.unwrap(); }
+    }
+    assert_eq!(publication.released_text(), "held prefix ");
+    cancellation.cancel();
+    let audit = common::durable_agent_result_with_publication(
+        execution.await,
+        tool_runtime.durable_store().as_ref(),
+        &publication,
+    );
+    assert!(
+        matches!(
+            audit.canonical_history.as_slice(),
+            [MessageBlock::User(_), MessageBlock::Assistant(message)]
+                if message.aborted && message.content == [AssistantContentBlock::Text(TextBlock {
+                    text: "held prefix tail".to_owned(),
+                })]
+        ),
+        "{:?}",
+        audit.canonical_history
+    );
 }
 
 fn done(reason: ModelFinishReason) -> FakeStep {
@@ -679,12 +740,10 @@ async fn a_failed_publication_terminal_releases_no_final_payload() {
 // Settlement per control-flow exit (regressions 9, 12, 14)
 // ---------------------------------------------------------------------------
 
-/// **Regression 9.** A structural `assembler.finish()` rejection after frames
-/// were already published terminalizes as **Incomplete**, and no provider
-/// outcome (P) is committed at all — the physically ended stream was never
-/// structurally accepted.
+/// A structural `assembler.finish()` rejection can retain the visible prefix
+/// as aborted output without accepting the provider completion or the proposal.
 #[tokio::test]
-async fn assembler_finish_failure_after_published_frames_commits_no_assistant() {
+async fn assembler_finish_failure_retains_aborted_output_without_accepting_proposal() {
     // The proposal starts and the stream terminates without completing it:
     // `assembler.finish()` rejects the turn.
     let model = fake_model(vec![vec![
@@ -714,11 +773,19 @@ async fn assembler_finish_failure_after_published_frames_commits_no_assistant() 
             .any(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. })),
         "a structurally rejected stream commits no provider outcome"
     );
-    assert_eq!(
-        run.audit.messages().len(),
-        1,
-        "no Assistant message became canonical"
-    );
+    let messages = run.audit.messages();
+    let [MessageBlock::User(_), MessageBlock::Assistant(partial)] = messages else {
+        panic!("expected the input and aborted reply, got {messages:?}");
+    };
+    assert!(partial.aborted);
+    assert!(matches!(
+        partial.content.first(),
+        Some(AssistantContentBlock::Text(block)) if block.text == "visible"
+    ));
+    assert!(!run.audit.event_history.iter().any(|event| matches!(
+        event,
+        RuntimeEvent::ToolExecutionStarted { .. } | RuntimeEvent::ToolMessageCommitted { .. }
+    )));
 }
 
 /// A complete proposal rejected at preflight is retained as stopped output

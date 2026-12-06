@@ -117,12 +117,24 @@ pub trait PublicationStore: Send + Sync + 'static {
         message: &MessageBlock,
         event: RuntimeEventEnvelope,
     ) -> Result<(RuntimeEventEnvelope, TranscriptCommitReceipt), ConversationStoreError>;
-    /// Settles a generation with its committed prefix as an aborted Assistant.
+    /// Settles a generation as an aborted Assistant. A live writer includes
+    /// its held output, while recovery sees the last durable prefix.
     fn abort_publication(
         &self,
         start: &PublicationStreamStart,
         timestamp: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<AbortedPublication>, ConversationStoreError>;
+    ) -> Result<Option<AbortedPublication>, ConversationStoreError> {
+        self.settle_interrupted_publication(start, timestamp, None)
+            .map(|(partial, _)| partial)
+    }
+
+    /// Records the request failure and converts the partial in one transaction.
+    fn settle_interrupted_publication(
+        &self,
+        start: &PublicationStreamStart,
+        timestamp: chrono::DateTime<chrono::Utc>,
+        failure: Option<RuntimeEventEnvelope>,
+    ) -> Result<(Option<AbortedPublication>, Option<RuntimeEventEnvelope>), ConversationStoreError>;
 
     /// Loads stream generations still open after the last committed transition.
     fn load_unsettled_publication_streams(

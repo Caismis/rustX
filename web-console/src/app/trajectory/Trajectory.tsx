@@ -78,7 +78,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   const [pendingFocus, setPendingFocus] = useState<string | undefined>(() => selection?.display_key);
   const context = useTraceContexts(cache, selection?.owner_record_id);
   const text = query.trim();
-  const remoteQuery = /\b(?:turn|step) \d+\b/i.test(text) ? '' : text;
+  const remoteQuery = /\b(?:turn|step)\s+\d+\b/i.test(text) ? '' : text;
   const { result: search, earlier: searchEarlier } = useTraceSearch(searchTrace, remoteQuery, cache.epoch, cache.page.records.at(-1)?.id);
   const records = useMemo(() => {
     const loaded = [...(context.lineageRecords ?? []), ...context.records];

@@ -16,8 +16,9 @@ import { Fragment, useContext, type ReactNode } from 'react';
 import { messageContentBinding, useContentSource } from './ObservationSource';
 import { SourceContent } from './SourceContent';
 
-export function Content({ blocks, messageId, markdown = false, streaming = false, tools = [], reasoningHidden = false, include, messageAttachments = false }: { messageId?: string; reasoningHidden?: boolean; tools?: ForegroundToolExecution[]; markdown?: boolean; streaming?: boolean; blocks: (UserContentBlock | AssistantContentBlock | InFlightBlock)[]; include?: readonly number[]; messageAttachments?: boolean }) {
+export function Content({ blocks, messageId, markdown = false, streaming = false, aborted = false, tools = [], reasoningHidden = false, include, messageAttachments = false }: { aborted?: boolean; messageId?: string; reasoningHidden?: boolean; tools?: ForegroundToolExecution[]; markdown?: boolean; streaming?: boolean; blocks: (UserContentBlock | AssistantContentBlock | InFlightBlock)[]; include?: readonly number[]; messageAttachments?: boolean }) {
   const [preferences] = useConversationPreferences();
+  const tx = useTranslation();
   return blocks.map((block, index) => {
     // A step piece renders listed blocks at their canonical indices, which Tool lookup keys on.
     const blockIndex = 'block_index' in block ? block.block_index : index;
@@ -28,6 +29,7 @@ export function Content({ blocks, messageId, markdown = false, streaming = false
     if (block.type === 'reasoning') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text ?? ''} markdown={markdown} streaming={streaming} renderText={text => <Reasoning text={text} running={streaming} hidden={reasoningHidden} preview={streaming || preferences.transcriptMode !== 'compact'}/>}/>;
     if (block.type === 'refusal') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} renderText={text => <p>{text}</p>}/>;
     if (block.type === 'tool_call') {
+      if (aborted) return <p key={blockIndex}>{tx('agent:message.tool-proposed', { name: block.name })}</p>;
       const indexInMessage='block_index' in block?block.block_index:index;
       const id = 'block_index' in block ? block.call_id : block.id;
       const tool = tools.find(tool => tool.block_index === indexInMessage && (id==null||tool.call_id==null||tool.call_id===id) && (block.tool_id==null||tool.tool_id==null||tool.tool_id===block.tool_id));
@@ -67,5 +69,5 @@ export function Message({ message, tools = [], actions, editor, streaming = fals
   if (message.role === 'user' && !isPlainMessageKind(message.kind)) return <details><summary>{tx('agent:message.context')}{' '}{Object.keys(message.kind)[0]}</summary><Content messageId={message.id} blocks={message.content} markdown/></details>;
   if (message.role === 'user' && !isUserBubble(message, receiver?.parent_agent_id)) return <InboundMessage message={message}/>;
   return message.role === 'user' ? <UserMessageContent message={message} label={tx(message.source === 'human' ? 'agent:message.your-message' : 'common:subagents.parent-message')} actions={actions} editor={editor}/>
-    : <AssistantMessage label={tx(stopped ? 'agent:message.incomplete-response' : streaming ? 'agent:agent-transcript.streaming-response' : 'agent:message.assistant-response')} stopped={stopped ? tx('agent:turn-process.stopped') : undefined} actions={actions}><Content messageId={message.id} blocks={blocks ?? message.content} markdown tools={tools} streaming={streaming} reasoningHidden={reasoningHidden} include={include}/></AssistantMessage>;
+    : <AssistantMessage label={tx(stopped ? 'agent:message.incomplete-response' : streaming ? 'agent:agent-transcript.streaming-response' : 'agent:message.assistant-response')} stopped={stopped ? tx('agent:turn-process.stopped') : undefined} actions={actions}><Content messageId={message.id} blocks={blocks ?? message.content} markdown tools={tools} streaming={streaming} aborted={message.aborted} reasoningHidden={reasoningHidden} include={include}/></AssistantMessage>;
 }

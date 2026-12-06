@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
+import { Message } from '../src/app/agent/Message';
 import { installTranscriptWindow } from '../src/client/transcript';
 import { snapshot, readingWindow } from './fixture';
 import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
@@ -8,6 +9,40 @@ import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88
 const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { id: `m-${cursor}`, role: 'assistant', content: [{ type: 'text', text }] } } });
 afterEach(cleanup);
 const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
+it('shows an aborted tool proposal without looking for an execution', () => {
+  render(<Message message={{ role: 'assistant', id: 'partial', aborted: true, content: [
+    { type: 'tool_call', id: 'proposal', tool_id: 'tool-ls', name: 'ls', arguments: {} },
+  ] }}/>);
+  expect(screen.getByText(/ls.*not run/i)).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+});
+
+it('lets the user copy a stopped reply and shows its stop time', async () => {
+  const ended = '2026-12-06T12:00:00Z';
+  const stopped: RuntimeClientTranscriptEntry = {
+    cursor: '5',
+    item: { type: 'message', message: { role: 'assistant', id: 'partial', aborted: true, content: [{ type: 'text', text: 'Unfinished reply' }] } },
+    turn_process: {
+      conversation_id: snapshot().conversation_id, attempt_id: 'attempt-stopped', outcome: 'cancelled',
+      control_cursor: '6', ended_at: ended, final_message_id_deferred: false, message_count: 1, tool_call_count: 0,
+    },
+  };
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    const { container } = render(<AgentTranscript snapshot={{ ...snapshot(), transcript: { entries: [stopped] } }}/>);
+    const copy = screen.getByRole('button', { name: 'Copy' });
+    expect(container.querySelector('time[datetime="' + ended + '"]')).toBeTruthy();
+    await act(async () => { fireEvent.click(copy); });
+    expect(writeText).toHaveBeenCalledWith('Unfinished reply');
+  } finally {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
 it('uses the Harness older control and seats silent continuation after history, before the live tail', () => {
   const old = entry('10', 'Historical answer'), current = entry('90', 'Current answer');
   const history = installTranscriptWindow({ ...readingWindow({ entries: [old], next_cursor: '10' }), newer_cursor: '10' });

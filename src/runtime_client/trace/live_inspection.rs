@@ -11,8 +11,7 @@ use tokio::sync::watch;
 
 use crate::observation::{content::CanonicalContentLocator, tool::RuntimeClientToolOccurrence};
 
-const RESULT_LIMIT: usize = 32;
-const RESULT_BYTES: usize = 64 * 1024;
+const RESULT_LIMIT: usize = 1_000;
 
 #[derive(Default)]
 struct State {
@@ -65,9 +64,7 @@ impl LiveInspection {
         if let RuntimeEvent::ToolExecutionCompleted { result, .. } = event
             && matches!(result.status, ToolExecutionStatus::Success)
             && let Some(occurrence) = occurrence
-            && let Some(bytes) =
-                rustx_types::observation::bounded::bounded_bytes(&result.content, RESULT_BYTES)
-            && let Ok(value) = serde_json::from_slice(&bytes)
+            && let Ok(value) = serde_json::to_value(&result.content)
         {
             self.update(|state| {
                 if state.results.len() == RESULT_LIMIT {
@@ -127,6 +124,49 @@ mod tests {
         runtime::identity::{ToolCallId, ToolId},
         tools::types::{ToolExecutionResult, ToolResultContent},
     };
+
+    #[test]
+    fn retains_successful_results_by_count_only() {
+        let live = LiveInspection::default();
+        let mut result = ToolExecutionResult {
+            workflow: None,
+            status: ToolExecutionStatus::Success,
+            content: vec![],
+            duration_ms: 1,
+            exit_code: None,
+            artifacts: vec![],
+            deliveries: vec![],
+            truncation: None,
+            managed_output: None,
+        };
+        for position in 0..=RESULT_LIMIT as u64 {
+            if position == RESULT_LIMIT as u64 {
+                result.content.push(ToolResultContent::Json {
+                    value: serde_json::json!("x".repeat(65_537)),
+                });
+            }
+            let occurrence = ToolObservationOccurrence {
+                ledger_position: position,
+                block_index: ContentBlockIndex::new(0),
+                tool_ordinal: position,
+            };
+            live.event(
+                &RuntimeEvent::ToolExecutionCompleted {
+                    tool_call_id: ToolCallId::new("call"),
+                    tool_id: ToolId::new("tool"),
+                    result: Arc::new(result.clone()),
+                },
+                Some(&occurrence),
+            );
+        }
+        let results = &live.0.borrow().results;
+        assert_eq!(results.len(), RESULT_LIMIT);
+        assert_eq!(results.front().unwrap().0.ledger_position, 1);
+        assert_eq!(
+            results.back().unwrap().0.ledger_position,
+            RESULT_LIMIT as u64
+        );
+    }
 
     #[tokio::test]
     async fn follows_first_output_and_result_on_the_exact_live_owner() {

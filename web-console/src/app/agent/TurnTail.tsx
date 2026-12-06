@@ -20,7 +20,7 @@ export function MessageTime({ time }: { time?: string | null }) {
   const tx = useTranslation();
   return time ? <time className={turnTailCss.time} dateTime={time} title={new Date(time).toLocaleString(tx.language)}>{new Date(time).toLocaleTimeString(tx.language, { hour: '2-digit', minute: '2-digit' })}</time> : null;
 }
-export function CopyMessage({ text, messageId }: { text: string; messageId?: string | null }) {
+export function CopyMessage({ text, messageId, includeRefusals = false }: { text: string; messageId?: string | null; includeRefusals?: boolean }) {
   const tx = useTranslation();
   const { source, read } = useContentSource(), latest = useRef(source); latest.current = source;
   const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -41,7 +41,7 @@ export function CopyMessage({ text, messageId }: { text: string; messageId?: str
         const cache = new ContentCache((ref, offset, _max, current) => read(ref, offset, current));
         try {
           const parts: string[] = [];
-          for (const [index, block] of message.content.entries()) if (block.type === 'text') {
+          for (const [index, block] of message.content.entries()) if (block.type === 'text' || includeRefusals && block.type === 'refusal') {
             const binding = messageContentBinding(source, message.id, index);
             parts.push(binding ? await readContentText(cache, binding.content_ref, current) : block.text);
           }

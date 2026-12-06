@@ -2677,7 +2677,7 @@ fn publication_row_counts(durable: &Durable) -> [u64; 2] {
 }
 
 #[test]
-fn interruption_commits_only_durable_partial_output_and_excludes_it_from_model_input() {
+fn interruption_commits_held_partial_output_and_excludes_it_from_model_input() {
     let durable = Durable::new();
     let store = durable.open();
     store.initialize(&[]).unwrap();
@@ -2704,7 +2704,7 @@ fn interruption_commits_only_durable_partial_output_and_excludes_it_from_model_i
     assert_eq!(
         assistant.content,
         vec![AssistantContentBlock::Text(TextBlock {
-            text: "visible prefix".into()
+            text: "visible prefix and held suffix".into()
         })]
     );
     drop(store);

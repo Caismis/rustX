@@ -253,48 +253,36 @@ impl PublicationStore for SqliteConversationStore {
         process_death::reach("after:commit_canonical_publication");
         Ok((persisted.event, receipt))
     }
-    fn abort_publication(
+    fn settle_interrupted_publication(
         &self,
         start: &PublicationStreamStart,
         timestamp: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<crate::AbortedPublication>, ConversationStoreError> {
+        failure: Option<RuntimeEventEnvelope>,
+    ) -> Result<
+        (
+            Option<crate::AbortedPublication>,
+            Option<RuntimeEventEnvelope>,
+        ),
+        ConversationStoreError,
+    > {
         process_death::reach("before:abort_publication");
         let mut connection = self.lock()?;
         let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        // Capture only the committed prefix. An ordinary StoreGuard write
-        // also flushes the pending in-memory frames.
-        let transaction = Transaction::new(&mut connection, TransactionBehavior::Immediate)
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let Some(stream) = document::read(&transaction, &start.stream_id)? else {
-            let mut held = self.conn.held_publication.lock().expect("held publication");
-            if held.as_ref().is_some_and(|live| live.matches(start)) {
-                *held = None;
-            }
-            return Ok(None);
-        };
-        if &stream.start != start || stream.settlement.is_some() {
-            return Err(ConversationStoreError::PublicationViolation(format!(
-                "cannot abort publication {} outside its open generation",
-                start.stream_id,
-            )));
-        }
-        // Workflow protocol output can complete the turn without an Assistant entry.
-        // An already completed turn needs retirement only.
-        let partial =
-            if super::journal::turn_is_complete(&transaction, &start.attempt_id, &start.turn_id)? {
-                None
-            } else {
-                partial::message(
-                    &start.message_id,
-                    document::frames(&transaction, &start.stream_id)?,
+        let failure = failure
+            .map(|event| {
+                super::journal::persist_event_tx(
+                    &self.conn.event_guard,
+                    &transaction,
+                    &self.conversation_id,
+                    event,
                 )
-            };
-        document::settle(
-            &transaction,
-            &start.stream_id,
-            PublicationSettlement::Aborted,
-        )?;
-        let aborted = if let Some((message, arguments)) = partial {
+                .map(|persisted| persisted.event)
+            })
+            .transpose()?;
+        let aborted = if let Some((message, arguments)) = abort_stream(&transaction, start)? {
             let message = MessageBlock::Assistant(message);
             super::canonical::ledger::ensure_surface_head(&transaction)?;
             let cursor = validation.append(&transaction, &message, None)?;
@@ -356,7 +344,7 @@ impl PublicationStore for SqliteConversationStore {
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         validation.committed(&connection);
         process_death::reach("after:abort_publication");
-        Ok(aborted)
+        Ok((aborted, failure))
     }
 
     fn load_unsettled_publication_streams(
@@ -365,6 +353,43 @@ impl PublicationStore for SqliteConversationStore {
         let connection = self.lock()?;
         document::unsettled(&connection, &self.conversation_id)
     }
+}
+
+fn abort_stream(
+    transaction: &Transaction<'_>,
+    start: &PublicationStreamStart,
+) -> Result<
+    Option<(
+        rustx_types::message::types::AssistantMessageBlock,
+        Vec<crate::CanonicalRawToolArguments>,
+    )>,
+    ConversationStoreError,
+> {
+    let Some(stream) = document::read(transaction, &start.stream_id)? else {
+        return Ok(None);
+    };
+    if &stream.start != start || stream.settlement.is_some() {
+        return Err(ConversationStoreError::PublicationViolation(format!(
+            "cannot abort publication {} outside its open generation",
+            start.stream_id,
+        )));
+    }
+    // Workflow output can complete a turn without an Assistant entry.
+    let partial =
+        if super::journal::turn_is_complete(transaction, &start.attempt_id, &start.turn_id)? {
+            None
+        } else {
+            partial::message(
+                &start.message_id,
+                document::frames(transaction, &start.stream_id)?,
+            )
+        };
+    document::settle(
+        transaction,
+        &start.stream_id,
+        PublicationSettlement::Aborted,
+    )?;
+    Ok(partial)
 }
 
 /// Reads one publication stream record, when it exists.

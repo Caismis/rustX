@@ -385,8 +385,29 @@ impl AgentExecution<'_> {
         }
     }
 
-    /// Retains the last committed prefix after a generation ends without acceptance.
+    /// Moves buffered output into the live document without publishing it or committing separately.
+    pub(super) fn hold_interrupted_output(&mut self) {
+        if let Some(publication) = self.publication.as_mut() {
+            let frames = publication.coalescer.take_frames();
+            if !frames.is_empty()
+                && let Err(error) = self
+                    .store
+                    .hold_publication_frames(&publication.start, &frames)
+            {
+                self.record_publication_failure(&format!("live publication failed: {error}"));
+            }
+        }
+    }
+
     pub(super) fn abort_publication(&mut self) -> Result<(), RuntimeError> {
+        self.settle_interrupted_output(None)
+    }
+
+    /// Converts the live prefix after a generation ends without acceptance.
+    pub(super) fn settle_interrupted_output(
+        &mut self,
+        failure: Option<RuntimeEventEnvelope>,
+    ) -> Result<(), RuntimeError> {
         if self.durable_failure.is_none()
             && self
                 .publication
@@ -396,11 +417,20 @@ impl AgentExecution<'_> {
             self.commit_publication_terminal()?;
         }
         let Some(publication) = self.publication.as_ref() else {
+            if let Some(failure) = failure {
+                self.emit_envelope(failure);
+            }
             return Ok(());
         };
         let start = publication.start.clone();
-        let aborted = match self.store.abort_publication(&start, Utc::now()) {
-            Ok(aborted) => aborted,
+        let timestamp = failure
+            .as_ref()
+            .map_or_else(Utc::now, |event| event.timestamp);
+        let (aborted, failed_request) = match self
+            .store
+            .settle_interrupted_publication(&start, timestamp, failure)
+        {
+            Ok(settlement) => settlement,
             Err(error) => {
                 let message = format!("could not settle interrupted Assistant output: {error}");
                 self.record_publication_failure(&message);
@@ -410,6 +440,9 @@ impl AgentExecution<'_> {
             }
         };
         self.publication.take();
+        if let Some(event) = failed_request {
+            self.record_persisted_event(event);
+        }
         if let Some(observer) = self.observer {
             observer.observe_publication_discarded(&start);
         }
