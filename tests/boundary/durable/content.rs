@@ -327,7 +327,10 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     drop(store);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
+        .execute(
+            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=2",
+            [],
+        )
         .unwrap();
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let page = store.transcript_header_page(&cut, None, 32).unwrap();
@@ -415,10 +418,6 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     drop(store);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let mut offset = 0;
     let mut blocks = Vec::new();
@@ -844,10 +843,29 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             ])
             .unwrap();
     }
+    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let cut = store.observation_read_cut().unwrap();
+    let blocks = store
+        .message_block_header_page(&cut, &assistant_id, 0, 32)
+        .unwrap();
+    assert!(blocks.headers.iter().all(|header| header.deferred));
+    assert!(
+        blocks
+            .headers
+            .iter()
+            .all(|header| header.content.iter().any(|binding| matches!(
+                binding.content_ref.source,
+                ContentSource::CanonicalMessageBlock {
+                    component: Component::BlockMetadata,
+                    ..
+                }
+            )))
+    );
+    assert!(serde_json::to_vec(&blocks).unwrap().len() < 32_768);
+
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
         .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let read = |message_id: MessageId, block: u32, component| {
         let source = ContentSource::CanonicalMessageBlock {
             component,
@@ -918,24 +936,6 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             )
             .is_err()
     );
-    let cut = store.observation_read_cut().unwrap();
-    let blocks = store
-        .message_block_header_page(&cut, &MessageId::new("large-metadata-call"), 0, 32)
-        .unwrap();
-    assert!(blocks.headers.iter().all(|header| header.deferred));
-    assert!(
-        blocks
-            .headers
-            .iter()
-            .all(|header| header.content.iter().any(|binding| matches!(
-                binding.content_ref.source,
-                ContentSource::CanonicalMessageBlock {
-                    component: Component::BlockMetadata,
-                    ..
-                }
-            )))
-    );
-    assert!(serde_json::to_vec(&blocks).unwrap().len() < 32_768);
 }
 
 #[test]
@@ -1802,7 +1802,10 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
+        .execute(
+            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position<73",
+            [],
+        )
         .unwrap();
     connection
         .execute_batch("PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=1; PRAGMA foreign_keys=ON")
@@ -2060,7 +2063,7 @@ fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
 }
 
 #[test]
-fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_reads() {
+fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions() {
     use crate::events::types::RuntimeEvent;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tool-observation.sqlite");
@@ -2132,7 +2135,7 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_r
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     drop(store);
-    corrupt_tool_observation_bodies(&path);
+    corrupt_tool_result_and_terminal_payload(&path);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let page = store
         .transcript_tool_headers(&cut, &locator, 0, 32)
@@ -2160,10 +2163,13 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_r
     );
     assert!(serde_json::to_vec(&page).unwrap().len() < 786_432);
 }
-fn corrupt_tool_observation_bodies(path: &std::path::Path) {
+fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
+        .execute(
+            "UPDATE message_ledger SET message_json='invalid JSON' WHERE position=2",
+            [],
+        )
         .unwrap();
     connection
         .execute(

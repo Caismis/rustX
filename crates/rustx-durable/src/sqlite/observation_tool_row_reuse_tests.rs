@@ -146,18 +146,16 @@ fn checkpoint_tool_proof_retention_obeys_one_page_byte_budget_and_row_limit() {
         )).unwrap();
     }
     response_complete(&store, &attempt);
-    // Both cells remain within their original native 16 KiB limits. Padding
-    // exercises retained source bytes without enlarging the rendered Tool body.
+    // The transcript descriptor is the remaining source of retained padding.
     let padding = "p".repeat(13_000);
     assert_eq!(store.lock().unwrap().execute("UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.source_padding',?1) AS BLOB) WHERE ledger_position IS NOT NULL", [&padding]).unwrap(), 32);
-    assert_eq!(store.lock().unwrap().execute("UPDATE observation_block_headers SET header_json=CAST(json_set(header_json,'$.value.source_padding',?1) AS BLOB)", [&padding]).unwrap(), 32);
     let cut = store.observation_read_cut().unwrap();
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(actual, expected);
     assert_eq!(actual.transcript_rows.len(), 32);
     let (rows, bytes) = store.conn.response.row_retention();
-    assert!(rows > 0 && rows < 32, "byte pressure, not just the row count, evicts old proofs");
+    assert!((1..=32).contains(&rows));
     assert!(bytes <= 786_432);
 }
 

@@ -3,10 +3,9 @@
 #[cfg(any(test, feature = "test-hooks"))]
 use super::PUBLICATION_CAPTURE_WORK;
 use super::{
-    Connection, ConversationStoreError, HEADER_ENCODED_MAX, MessageBlock, OptionalExtension,
-    PublicationHeader, block_bytes, identity, message_header_bytes, params, seq_to_i64, storage,
+    Connection, ConversationStoreError, MessageBlock, OptionalExtension, PublicationHeader,
+    identity, message_header_bytes, params, seq_to_i64, storage,
 };
-use crate::observation::MessageBlockHeader;
 use crate::sqlite::statements::FixedStatements;
 
 impl PublicationHeader {
@@ -16,25 +15,21 @@ impl PublicationHeader {
         message: &MessageBlock,
         position: u64,
     ) -> Result<(), ConversationStoreError> {
-        let MessageBlock::Assistant(assistant) = message else {
+        let MessageBlock::Assistant(_) = message else {
             return Err(storage("publication display must be an Assistant"));
         };
-        if self.header.ledger_position != Some(position) {
+        if self.header.ledger_position != Some(position)
+            || self
+                .header
+                .identity
+                .as_ref()
+                .is_some_and(|id| id != message.id())
+        {
             return Err(storage(
                 "publication display changed its native Ledger owner",
             ));
         }
         let conversation = identity(connection)?;
-        // Only Tool argument descriptors change at raw retention. All other
-        // block bodies and metadata were stored by the same successful capture.
-        for (index, block) in assistant.content.iter().enumerate() {
-            if matches!(
-                block,
-                rustx_types::message::types::AssistantContentBlock::ToolCall(_)
-            ) {
-                rebind_tool_block(connection, message, position, index)?;
-            }
-        }
         for binding in self.header.content.iter_mut().take(self.captured_bindings) {
             if binding
                 .path
@@ -77,52 +72,11 @@ impl PublicationHeader {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         PUBLICATION_CAPTURE_WORK.with(|work| {
-            let (messages, blocks, reused) = work.get();
-            work.set((messages, blocks, reused + 1));
+            let (messages, reused) = work.get();
+            work.set((messages, reused + 1));
         });
         Ok(())
     }
-}
-
-fn rebind_tool_block(
-    connection: &Connection,
-    message: &MessageBlock,
-    position: u64,
-    index: usize,
-) -> Result<(), ConversationStoreError> {
-    let bytes: Vec<u8> = connection.query_row_cached(
-        "SELECT header_json FROM observation_block_headers WHERE ledger_position=?1 AND block_index=?2 AND message_id=?3",
-        params![position, index, message.id().as_str()], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if bytes.len() > HEADER_ENCODED_MAX {
-        return Err(storage("oversized canonical block header"));
-    }
-    let header: MessageBlockHeader = serde_json::from_slice(&bytes)
-        .map_err(|_| storage("canonical publication block header corrupt"))?;
-    if usize::try_from(header.block_index.get()).ok() != Some(index) || header.kind != "tool_call" {
-        return Err(storage("canonical publication block owner differs"));
-    }
-    // Original admitted value is unchanged; only final physical descriptors
-    // need rebinding. The shared builder preserves order, deferred markers,
-    // raw spelling, metadata fallback and the complete 16 KiB admission.
-    let (rebound, actual_position) = block_bytes(
-        connection,
-        message,
-        index,
-        "tool_call",
-        header.value,
-        &["arguments"],
-    )?;
-    if actual_position != position {
-        return Err(storage("publication block changed its native Ledger owner"));
-    }
-    if rebound != bytes {
-        connection.execute_cached(
-            "UPDATE observation_block_headers SET header_json=?3 WHERE ledger_position=?1 AND block_index=?2 AND message_id=?4",
-            params![position, index, rebound, message.id().as_str()],
-        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

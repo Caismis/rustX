@@ -333,10 +333,9 @@ fn checkpoint_tool_rows_share_cut_proof_but_keep_each_native_tool_validation() {
     assert_eq!(super::super::observation_response::row_work(), (0, 2));
     assert_eq!(super::super::observation::descriptor_work(), (0, 2), "message descriptor decoding is reused while each Tool page is still read and validated");
     assert_eq!(super::super::observation_tools::page_work(), 2, "proof retention reuses the mandatory native encodes, without another encoding pass");
-    // Transcript rows are visited newest first. Keep JSON syntax and the indexed
-    // kind valid, but make the second Tool's typed block invalid. The reader must
-    // reject that block instead of inheriting row one's proof.
-    assert_eq!(store.lock().unwrap().execute("UPDATE observation_block_headers SET header_json=CAST(json_set(header_json,'$.deferred','not-a-bool') AS BLOB) WHERE ledger_position=1", []).unwrap(), 1);
+    // The second Tool's canonical block is invalid. The reader must check
+    // its body independently instead of inheriting the first row's proof.
+    assert_eq!(store.lock().unwrap().execute("UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].type','invalid') WHERE position=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     store.lock().unwrap().prepare_cached(query).unwrap().reset_status(rusqlite::StatementStatus::Run);
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();

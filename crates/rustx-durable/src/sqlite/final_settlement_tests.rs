@@ -1246,30 +1246,17 @@ fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
 
 fn publication_display_rows(store: &SqliteConversationStore) -> Vec<Vec<rusqlite::types::Value>> {
     let connection = store.lock().unwrap();
-    let mut result = Vec::new();
-    for sql in [
-        "SELECT header_json,ledger_position,position,journal_position FROM transcript_entries WHERE reference_kind='message' ORDER BY ledger_position",
-        "SELECT header_json,ledger_position,block_index,NULL FROM observation_block_headers ORDER BY ledger_position,block_index",
-    ] {
-        let mut statement = connection.prepare(sql).unwrap();
-        result.extend(
-            statement
-                .query_map([], |row| {
-                    (0..4)
-                        .map(|column| row.get(column))
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                })
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap(),
-        );
-    }
-    result
+    let mut statement = connection.prepare("SELECT header_json,ledger_position,position,journal_position FROM transcript_entries WHERE reference_kind='message' ORDER BY ledger_position").unwrap();
+    statement
+        .query_map([], |row| (0..4).map(|column| row.get(column)).collect())
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 #[test]
 #[allow(clippy::too_many_lines)] // One exact-output/work oracle across finite and unretained native bodies.
-fn publication_header_reuses_one_body_capture_and_only_rebinds_changed_tool_blocks() {
+fn publication_header_reuses_one_body_capture() {
     for kind in ["text", "large_text", "tool", "unretained_tool"] {
         let mut fixture = FinalFixture::new();
         let tool = kind.ends_with("tool");
@@ -1310,28 +1297,6 @@ fn publication_header_reuses_one_body_capture_and_only_rebinds_changed_tool_bloc
             };
         }
         let before = fixture.store.observation_read_cut().unwrap();
-        let writes = Arc::new(Mutex::new((0_u64, 0_u64)));
-        let observed = Arc::clone(&writes);
-        fixture
-            .store
-            .lock()
-            .unwrap()
-            .preupdate_hook(Some(
-                move |_: rusqlite::hooks::Action,
-                      db: &str,
-                      table: &str,
-                      change: &rusqlite::hooks::PreUpdateCase| {
-                    if db == "main" && table == "observation_block_headers" {
-                        let mut count = observed.lock().unwrap();
-                        match change {
-                            rusqlite::hooks::PreUpdateCase::Insert(_) => count.0 += 1,
-                            rusqlite::hooks::PreUpdateCase::Update { .. } => count.1 += 1,
-                            _ => {}
-                        }
-                    }
-                },
-            ))
-            .unwrap();
         observation::take_publication_capture_work();
         let mut candidate = fixture.candidate(None);
         if tool {
@@ -1348,10 +1313,9 @@ fn publication_header_reuses_one_body_capture_and_only_rebinds_changed_tool_bloc
         let retained = kind != "unretained_tool";
         assert_eq!(
             observation::take_publication_capture_work(),
-            if retained { (1, 1, 1) } else { (2, 2, 0) },
+            if retained { (1, 1) } else { (2, 0) },
             "{kind}"
         );
-        assert_eq!(*writes.lock().unwrap(), (1, u64::from(tool)), "{kind}");
         let actual = publication_display_rows(&fixture.store);
         {
             // Independent original complete capture at the actual final T/raw
@@ -1379,15 +1343,10 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
         "header_before_t",
         "content",
         "header_after_t",
-        "tool_after_raw",
         "trigger",
     ] {
-        let mut prepared = FinalFixture::new();
-        let mut original = FinalFixture::new();
-        if fault == "tool_after_raw" {
-            prepared.frames = final_tool_frames(&mut prepared);
-            original.frames = final_tool_frames(&mut original);
-        }
+        let prepared = FinalFixture::new();
+        let original = FinalFixture::new();
         for fixture in [&prepared, &original] {
             let sql = match fault {
                 "header_before_t" => {
@@ -1399,9 +1358,6 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
                 "header_after_t" => {
                     "ALTER TABLE transcript_entries ADD COLUMN reject_late INTEGER CHECK(reference_kind!='message' OR json_extract(header_json,'$.transcript_cursor') IS NULL)"
                 }
-                "tool_after_raw" => {
-                    "ALTER TABLE observation_block_headers ADD COLUMN reject_raw INTEGER CHECK(instr(CAST(header_json AS TEXT),'raw_json_utf8')=0)"
-                }
                 _ => {
                     "CREATE TEMP TRIGGER observe_publication_header AFTER INSERT ON transcript_entries BEGIN SELECT NEW.reference_id; END"
                 }
@@ -1411,11 +1367,7 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
         original.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER original_display_order AFTER INSERT ON message_ledger BEGIN SELECT NEW.position; END").unwrap();
         observation::take_publication_capture_work();
         let settle = |fixture: &FinalFixture| {
-            let mut candidate = fixture.candidate(None);
-            if fault == "tool_after_raw" {
-                candidate.boundary = None;
-            }
-            fixture.store.settle_model_turn(candidate).unwrap()
+            fixture.store.settle_model_turn(fixture.candidate(None)).unwrap()
         };
         let actual = settle(&prepared);
         let work = observation::take_publication_capture_work();
@@ -1457,12 +1409,12 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             };
             assert_eq!(count(&prepared), count(&original), "{fault}: {table}");
         }
-        if fault == "header_after_t" || fault == "tool_after_raw" {
+        if fault == "header_after_t" {
             // A real final CHECK rejection is one optional attempt; reuse does
             // not add a second complete capture or change the failure domain.
-            assert_eq!(work, (1, 1, 0), "{fault}");
+            assert_eq!(work, (1, 0), "{fault}");
         } else {
-            assert_eq!(work.2, 0, "{fault}");
+            assert_eq!(work.1, 0, "{fault}");
             assert_eq!(work.0, if fault == "content" { 1 } else { 2 }, "{fault}");
         }
         if fault == "header_before_t" || fault == "content" {

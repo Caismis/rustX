@@ -8,7 +8,7 @@
 use super::PUBLICATION_CAPTURE_WORK;
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static DESCRIPTOR_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
-use super::{block, cut, has_text_preview, identity, kind, message_locator};
+use super::{cut, has_text_preview, identity, kind, message_locator};
 use crate::observation::capture::Capture;
 use crate::observation::transcript::RuntimeClientTranscriptEntry;
 use crate::observation::{HEADER_ENCODED_MAX, HEADER_PAGE_MAX, MessageHeader, TranscriptHeader};
@@ -177,12 +177,9 @@ pub fn index_message_capture(
 ) -> Result<Option<PublicationHeader>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     PUBLICATION_CAPTURE_WORK.with(|work| {
-        let (messages, blocks, reused) = work.get();
-        work.set((messages + 1, blocks, reused));
+        let (messages, reused) = work.get();
+        work.set((messages + 1, reused));
     });
-    if position.is_some() {
-        index_blocks(connection, message)?;
-    }
     let conversation = identity(connection)?;
     let (mut header, captured_bindings) = capture_message_header(
         connection,
@@ -752,56 +749,9 @@ pub fn index_item(
     store_transcript_header(transaction, kind, id, header)
 }
 
-pub fn index_blocks(
-    connection: &Connection,
-    message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    use rustx_types::message::types::{
-        AssistantContentBlock as Assistant, UserContentBlock as User,
-    };
-    use rustx_types::tools::types::ToolResultContent as Tool;
-    match message {
-        MessageBlock::User(value) => {
-            for (index, value) in value.content.iter().enumerate() {
-                let (kind, field): (&str, &[&str]) = match value {
-                    User::Text(_) => ("text", &["text"]),
-                    User::Image(_) => ("image", &[]),
-                    User::File(_) => ("file", &[]),
-                    User::UploadedFile(_) => ("uploaded_file", &[]),
-                };
-                block(connection, message, index, kind, value, field)?;
-            }
-        }
-        MessageBlock::Assistant(value) => {
-            for (index, value) in value.content.iter().enumerate() {
-                let (kind, field): (&str, &[&str]) = match value {
-                    Assistant::Text(_) => ("text", &["text"]),
-                    Assistant::Reasoning(_) => ("reasoning", &["text"]),
-                    Assistant::Refusal(_) => ("refusal", &["text"]),
-                    Assistant::ToolCall(_) => ("tool_call", &["arguments"]),
-                    Assistant::Image(_) => ("image", &[]),
-                };
-                block(connection, message, index, kind, value, field)?;
-            }
-        }
-        MessageBlock::Tool(value) => {
-            for (index, value) in value.result.content.iter().enumerate() {
-                let (kind, field): (&str, &[&str]) = match value {
-                    Tool::Text(_) => ("text", &["text"]),
-                    Tool::Json { .. } => ("json", &["value"]),
-                    Tool::Image(_) => ("image", &[]),
-                    Tool::File(_) => ("file", &[]),
-                };
-                block(connection, message, index, kind, value, field)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn take_publication_capture_work() -> (usize, usize, usize) {
-    PUBLICATION_CAPTURE_WORK.with(|work| work.replace((0, 0, 0)))
+pub fn take_publication_capture_work() -> (usize, usize) {
+    PUBLICATION_CAPTURE_WORK.with(|work| work.replace((0, 0)))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

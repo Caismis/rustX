@@ -9,6 +9,7 @@ use rusqlite::Transaction;
 #[cfg(test)]
 pub mod tests;
 
+pub(super) mod canonical_blocks;
 pub mod index;
 mod store;
 use super::{
@@ -577,44 +578,36 @@ pub fn message(
         })
         .transpose()
 }
-fn block_bytes(
+fn block_header(
     connection: &Connection,
+    conversation: &ConversationId,
+    position: u64,
     message: &MessageBlock,
     index: usize,
-    kind: &str,
-    value: Option<serde_json::Value>,
-    field: &[&str],
-) -> Result<(Vec<u8>, u64), ConversationStoreError> {
+) -> Result<crate::observation::MessageBlockHeader, ConversationStoreError> {
     use rustx_types::observation::content::{ContentRepresentation as Rep, ContentSource};
-    let conversation = identity(connection)?;
+    let (kind, field, value) = canonical_blocks::shape(message, index)
+        .ok_or_else(|| storage("canonical block coordinate is absent"))?;
     let block_index = rustx_types::message::types::ContentBlockIndex::new(
         u32::try_from(index).map_err(|_| storage("canonical block index exhausted"))?,
     );
-    #[cfg(any(test, feature = "test-hooks"))]
-    crate::sqlite::content::record_canonical_lookup();
-    let position = connection
-        .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
-            [message.id().as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let locator = message_locator(message.id(), position);
     let source = ContentSource::CanonicalMessageBlock {
         component: rustx_types::observation::content::CanonicalContentComponent::Payload,
         locator: locator.clone(),
         block_index,
     };
+    let representations: &[Rep] = match kind {
+        "text" | "reasoning" | "refusal" => &[Rep::Utf8Text],
+        "tool_call" => &[Rep::RawJsonUtf8, Rep::CanonicalJsonV1],
+        "image" | "file" => &[Rep::CanonicalJsonV1, Rep::BinaryBytes],
+        _ => &[Rep::CanonicalJsonV1],
+    };
     let mut content = Vec::new();
-    for representation in [
-        Rep::Utf8Text,
-        Rep::RawJsonUtf8,
-        Rep::CanonicalJsonV1,
-        Rep::BinaryBytes,
-    ] {
+    for &representation in representations {
         if let Some(reference) = crate::sqlite::content::canonical_descriptor_at_position(
             connection,
-            &conversation,
+            conversation,
             &source,
             representation,
             position,
@@ -641,7 +634,7 @@ fn block_bytes(
         };
         if let Some(reference) = crate::sqlite::content::canonical_descriptor_at_position(
             connection,
-            &conversation,
+            conversation,
             &metadata_source,
             Rep::CanonicalJsonV1,
             position,
@@ -661,37 +654,14 @@ fn block_bytes(
         value,
         content,
     };
-    let bytes = bounded_bytes(&header, HEADER_ENCODED_MAX)
-        .ok_or_else(|| storage("canonical block identity exceeds finite descriptor budget"))?;
-    Ok((bytes, position))
+    if rustx_types::observation::preflight::bounded_fit(&header, HEADER_ENCODED_MAX) != Some(true) {
+        return Err(storage(
+            "canonical block identity exceeds finite descriptor budget",
+        ));
+    }
+    Ok(header)
 }
 
-fn block(
-    connection: &Connection,
-    message: &MessageBlock,
-    index: usize,
-    kind: &str,
-    body: &impl serde::Serialize,
-    field: &[&str],
-) -> Result<(), ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    PUBLICATION_CAPTURE_WORK.with(|work| {
-        let (messages, blocks, reused) = work.get();
-        work.set((messages, blocks + 1, reused));
-    });
-    let value = bounded_bytes(body, 1024)
-        .map(|bytes| serde_json::from_slice(&bytes).expect("native canonical block encoding"));
-    let (bytes, position) = block_bytes(connection, message, index, kind, value, field)?;
-    // This exact capture resolved the native owner. The next block resolves
-    // again: an INSERT trigger may have invalidated that earlier evidence.
-    // MessageId remains binding evidence, not a second access coordinate. A
-    // trigger cannot replace the native owner between capture and insertion.
-    let changed=connection.execute_cached("INSERT INTO observation_block_headers(ledger_position,block_index,header_json,message_id) VALUES(?1,?2,?3,?4) ON CONFLICT(ledger_position,block_index) DO UPDATE SET header_json=excluded.header_json WHERE observation_block_headers.message_id=excluded.message_id",params![position,index,bytes,message.id().as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if changed != 1 {
-        return Err(storage("canonical block identity differs"));
-    }
-    Ok(())
-}
 pub fn blocks(
     connection: &Connection,
     conversation: &ConversationId,
@@ -728,47 +698,28 @@ pub fn blocks_by_locator(
             "canonical block source beyond captured cut".into(),
         ));
     }
-    let bytes:Vec<u8>=connection.query_row("SELECT h.header_json FROM transcript_entries h WHERE h.reference_kind='message' AND h.ledger_position=?1",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if bytes.len() > HEADER_ENCODED_MAX {
-        return Err(storage("oversized canonical observation header"));
-    }
-    let header: MessageHeader =
-        serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-    if offset > header.block_count {
+    let message = canonical_blocks::load(connection, position)?;
+    let count = canonical_blocks::count(&message);
+    if offset > count as u64 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical block offset beyond captured source".into(),
         ));
     }
-    let mut statement=connection.prepare_cached("SELECT h.header_json FROM observation_block_headers h WHERE h.ledger_position=?1 AND h.block_index>=?2 ORDER BY h.block_index LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(params![position, seq_to_i64(offset)?, limit], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut headers = Vec::new();
-    for row in rows {
-        let bytes = row.map_err(|error| storage(error.to_string()))?;
-        if bytes.len() > HEADER_ENCODED_MAX {
-            return Err(storage("oversized canonical block header"));
-        }
-        headers.push(serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?);
-    }
-    let next = offset
-        .checked_add(headers.len() as u64)
-        .ok_or(ConversationStoreError::SequenceExhausted)?;
-    if next == offset && offset < header.block_count {
-        return Err(storage("canonical block descriptor index incomplete"));
-    }
+    let start = usize::try_from(offset).map_err(|_| ConversationStoreError::SequenceExhausted)?;
+    let end = count.min(start.saturating_add(limit));
+    let headers = (start..end)
+        .map(|index| block_header(connection, conversation, position, &message, index))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(crate::observation::MessageBlockHeaderPage {
         cut: at.clone(),
-        message_id: header.identity,
+        message_id: (message.id().as_str().len() <= 256).then(|| message.id().clone()),
         locator: rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
             position,
         },
-        total: header.block_count,
+        total: count as u64,
         offset,
         headers,
-        next_offset: (next < header.block_count).then_some(next),
+        next_offset: (end < count).then_some(end as u64),
     })
 }
 
@@ -1012,7 +963,8 @@ fn tools_by_locator_at(
         ));
     }
     let assistant = tool_owner(connection, at, position, offset, known)?;
-    let mut statement=connection.prepare_cached("SELECT c.block_index,c.observation_call_id,c.observation_tool_id,b.header_json,h.header_json FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_observation_idx JOIN observation_block_headers b ON b.ledger_position=c.observation_ledger AND b.block_index=c.block_index LEFT JOIN transcript_entries h ON h.ledger_position=c.result_ledger_position AND h.position<=?5 AND h.ledger_position<=?3 AND h.journal_position<=?6 WHERE c.observation_ledger=?1 AND c.block_index>=?2 ORDER BY c.block_index LIMIT ?4").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let message = canonical_blocks::load(connection, position)?;
+    let mut statement=connection.prepare_cached("SELECT c.block_index,c.observation_call_id,c.observation_tool_id,h.header_json FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_observation_idx LEFT JOIN transcript_entries h ON h.ledger_position=c.result_ledger_position AND h.position<=?5 AND h.ledger_position<=?3 AND h.journal_position<=?6 WHERE c.observation_ledger=?1 AND c.block_index>=?2 ORDER BY c.block_index LIMIT ?4").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let rows = statement
         .query_map(
             params![
@@ -1028,8 +980,7 @@ fn tools_by_locator_at(
                     row.get::<_, u32>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                    row.get::<_, Option<Vec<u8>>>(4)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?,
                 ))
             },
         )
@@ -1038,24 +989,32 @@ fn tools_by_locator_at(
     let mut more = false;
     let mut remaining = 786_432usize - 1024;
     for row in rows {
-        let (index, call_id, tool_id, call, result) =
-            row.map_err(|error| storage(error.to_string()))?;
+        let (index, call_id, tool_id, result) = row.map_err(|error| storage(error.to_string()))?;
         if headers.len() == limit {
             more = true;
             break;
         }
-        if call.len() > HEADER_ENCODED_MAX
-            || result
-                .as_ref()
-                .is_some_and(|bytes| bytes.len() > HEADER_ENCODED_MAX)
+        if result
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > HEADER_ENCODED_MAX)
         {
             return Err(storage("oversized canonical Tool header"));
+        }
+        let call = block_header(
+            connection,
+            &at.read.conversation_id,
+            position,
+            &message,
+            index as usize,
+        )?;
+        if call.kind != "tool_call" {
+            return Err(storage("canonical Tool call block owner differs"));
         }
         let header = crate::observation::ToolAssociationHeader {
             block_index: rustx_types::message::types::ContentBlockIndex::new(index),
             call_id: call_id.map(rustx_types::runtime::identity::ToolCallId::new),
             tool_id: tool_id.map(rustx_types::runtime::identity::ToolId::new),
-            call: serde_json::from_slice(&call).map_err(|error| storage(error.to_string()))?,
+            call,
             result: result
                 .map(|bytes| {
                     serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
@@ -1508,7 +1467,7 @@ pub use index::{PublicationHeader, message_header_bytes};
 pub use store::response_identity_fields;
 
 #[cfg(any(test, feature = "test-hooks"))]
-thread_local! { static PUBLICATION_CAPTURE_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0,0,0)) }; }
+thread_local! { static PUBLICATION_CAPTURE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {

@@ -317,49 +317,49 @@ pub fn preview(
     position: u64,
     limit: usize,
 ) -> Result<String, ConversationStoreError> {
-    let mut blocks = Vec::with_capacity(66);
-    let key = format!("ledger:{position}");
-    for kind in ["text", "refusal"] {
-        let mut statement=connection.prepare_cached("SELECT h.block_index,substr(f.bytes,1,?3),f.readable_end FROM observation_block_headers h INDEXED BY observation_block_ledger_kind_idx JOIN content_frontiers f ON f.source_kind='canonical' AND f.source_id=?4 AND f.block_index=h.block_index AND f.representation='t' AND f.revision=1 WHERE h.ledger_position=?1 AND json_extract(h.header_json,'$.kind')=?2 ORDER BY h.block_index LIMIT 33").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        for row in statement
-            .query_map(
-                params![
-                    position,
-                    kind,
-                    limit * 8,
-                    super::content::keys::read(connection, "canonical", &key)?
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, u32>(0)?,
-                        row.get::<_, Vec<u8>>(1)?,
-                        row.get::<_, u64>(2)?,
-                    ))
-                },
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        {
-            blocks.push(row.map_err(|error| storage(error.to_string()))?);
+    use rustx_types::message::types::{
+        AssistantContentBlock as Assistant, UserContentBlock as User,
+    };
+    use rustx_types::tools::types::ToolResultContent as Tool;
+    let message = super::observation::canonical_blocks::load(connection, position)?;
+    let blocks: Box<dyn Iterator<Item = &str>> = match &message {
+        rustx_types::message::types::MessageBlock::Assistant(message) => {
+            Box::new(message.content.iter().filter_map(|block| match block {
+                Assistant::Text(value) => Some(value.text.as_str()),
+                Assistant::Refusal(value) => Some(value.text.as_str()),
+                _ => None,
+            }))
         }
-    }
-    blocks.sort_unstable_by_key(|(index, _, _)| *index);
+        rustx_types::message::types::MessageBlock::User(message) => {
+            Box::new(message.content.iter().filter_map(|block| match block {
+                User::Text(value) => Some(value.text.as_str()),
+                _ => None,
+            }))
+        }
+        rustx_types::message::types::MessageBlock::Tool(message) => Box::new(
+            message
+                .result
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    Tool::Text(value) => Some(value.text.as_str()),
+                    _ => None,
+                }),
+        ),
+    };
     let mut text = String::new();
-    let mut unread = blocks.len() > 32;
-    for (_, bytes, end) in blocks.into_iter().take(32) {
-        if text.chars().count() >= limit * 2 {
+    let mut unread = false;
+    for (index, value) in blocks.take(33).enumerate() {
+        if index == 32 || text.chars().count() >= limit * 2 {
             unread = true;
             break;
         }
-        let valid = match std::str::from_utf8(&bytes) {
-            Ok(text) => text,
-            Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()])
-                .map_err(|_| storage("turn preview UTF-8 unavailable"))?,
-        };
         if !text.is_empty() {
             text.push(' ');
         }
-        text.extend(valid.chars().take(limit * 2));
-        if end > bytes.len() as u64 || valid.chars().count() > limit * 2 {
+        let mut chars = value.chars();
+        text.extend(chars.by_ref().take(limit * 2));
+        if chars.next().is_some() {
             unread = true;
             break;
         }

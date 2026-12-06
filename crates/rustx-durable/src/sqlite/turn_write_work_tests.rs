@@ -130,21 +130,23 @@ fn warmed_turn_write_work_is_fixed() {
     // Tool transitions use canonical ownership and skip the proposal table's
     // per-frame and per-transition statements.
     // Removing the audit transcript path simplifies the remaining transcript reads.
+    // Canonical block headers are projected on read. Their removal saves WAL
+    // frames for both turns and trades a few Tool reads for fewer VM steps.
     let expected = [
         TurnWork {
-            calls: 464,
+            calls: 446,
             prepares: 24,
-            steps: 14_864,
+            steps: 14_448,
             commits: 7,
-            wal_frames: 224,
+            wal_frames: 216,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1068,
+            calls: 1073,
             prepares: 50,
-            steps: 32_240,
+            steps: 32_113,
             commits: 13,
-            wal_frames: 507,
+            wal_frames: 495,
             event_index_entries: 112,
         },
     ];

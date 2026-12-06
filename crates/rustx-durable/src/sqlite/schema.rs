@@ -452,14 +452,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     connection
         .execute_batch(
             concat!(crate::sqlite::schema::store_root::table!(), ";
-            CREATE TABLE IF NOT EXISTS observation_block_headers (
-                ledger_position INTEGER NOT NULL,
-                block_index INTEGER NOT NULL CHECK(block_index>=0),
-                header_json BLOB NOT NULL CHECK(length(header_json)<=16384),
-                message_id TEXT NOT NULL,
-                PRIMARY KEY(ledger_position,block_index),
-                FOREIGN KEY(ledger_position,message_id) REFERENCES message_ledger(position,message_id)
-            );
             CREATE TABLE IF NOT EXISTS transcript_entries (
                 header_json BLOB CHECK(header_json IS NULL OR length(header_json)<=16384),
                 tool_result_json BLOB CHECK(tool_result_json IS NULL OR length(tool_result_json)<=16384),
@@ -472,7 +464,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
             );
             CREATE UNIQUE INDEX IF NOT EXISTS transcript_entries_ledger_idx ON transcript_entries(ledger_position) WHERE ledger_position IS NOT NULL;
             ", include_str!("live_content.sql"), "
-            CREATE INDEX IF NOT EXISTS observation_block_ledger_kind_idx ON observation_block_headers(ledger_position,json_extract(header_json,'$.kind'),block_index);
             CREATE TABLE IF NOT EXISTS observation_models (
                 owner_anchor INTEGER NOT NULL REFERENCES events(sequence),
                 ordinal INTEGER NOT NULL CHECK(ordinal>=0),
