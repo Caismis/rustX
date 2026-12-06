@@ -240,13 +240,10 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     // from defeating the bounded query even if a corrupt writer is attempted.
     assert!(
         connection
-            .execute(
-                "UPDATE transcript_entries SET header_json=zeroblob(16385)",
-                []
-            )
+            .execute("UPDATE entries SET header_json=zeroblob(16385)", [])
             .is_err()
     );
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT h.header_json FROM entries m CROSS JOIN transcript_entries h WHERE m.message_ordinal>41 AND m.message_ordinal<=73 AND h.reference_kind='message' AND h.reference_id=m.message_id ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT m.header_json FROM entries m WHERE m.message_ordinal>41 AND m.message_ordinal<=73 AND m.header_json IS NOT NULL ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
     assert!(
         plan.contains("SEARCH m USING INDEX entries_message_ordinal"),
         "{plan}"
@@ -1806,7 +1803,10 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
 
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute("DELETE FROM transcript_entries WHERE ledger_position=1", [])
+        .execute(
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=1",
+            [],
+        )
         .unwrap();
     assert!(store.surface_boundary_header_page(through, 0, 1).is_err());
     let second = store.surface_boundary_header_page(through, 1, 1).unwrap();
@@ -1948,7 +1948,7 @@ fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     store.initialize(&[]).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch("CREATE TRIGGER reject_observation_header BEFORE UPDATE OF header_json ON transcript_entries BEGIN SELECT RAISE(ABORT,'derived header unavailable'); END;").unwrap();
+    connection.execute_batch("CREATE TRIGGER reject_observation_header BEFORE UPDATE OF header_json ON entries BEGIN SELECT RAISE(ABORT,'derived header unavailable'); END;").unwrap();
     let timestamp = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let message = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("original-native-c"),
@@ -2446,7 +2446,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
         .execute(
-            "UPDATE transcript_entries SET header_json=NULL,reference_kind=NULL,reference_id=NULL,ledger_position=NULL WHERE ledger_position=3",
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=3",
             [],
         )
         .unwrap();
@@ -2519,7 +2519,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE transcript_entries SET header_json=NULL,reference_kind=NULL,reference_id=NULL,ledger_position=NULL WHERE ledger_position=2",
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=2",
             [],
         )
         .unwrap();
@@ -2534,7 +2534,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     }
     let counts: (u64, u64) = connection
         .query_row(
-            "SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT COUNT(*) FROM transcript_entries)",
+            "SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT COUNT(*) FROM visible_transcript)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -2546,10 +2546,10 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     );
     assert_eq!(store.observation_read_cut().unwrap(), cut);
     let plan: String = connection.query_row(
-        "EXPLAIN QUERY PLAN SELECT t.position,t.header_json FROM transcript_entries t WHERE t.position>0 AND t.position<4 ORDER BY t.position DESC LIMIT 33",
+        "EXPLAIN QUERY PLAN SELECT t.position,t.header_json FROM visible_transcript t WHERE t.position<4 ORDER BY t.position DESC LIMIT 33",
         [], |row| row.get(3),
     ).unwrap();
-    assert!(plan.contains("INTEGER PRIMARY KEY"), "{plan}");
+    assert!(plan.contains("entries_visible_transcript"), "{plan}");
 }
 
 #[test]

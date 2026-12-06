@@ -4,9 +4,9 @@ use super::{
     Connection, ConversationId, ConversationStoreError, MessageBlock, RuntimeEvent,
     RuntimeEventEnvelope, Transaction, TranscriptCursor, append_facts, observation,
     observation_event, observation_execution, observation_members, observation_receipt,
-    observation_turn, optional_display_layout, params,
+    observation_turn, params,
 };
-use crate::sqlite::canonical::ledger::{PendingMessage, append_transcript_reference};
+use crate::sqlite::canonical::ledger::PendingMessage;
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::EphemeralObservation;
 
@@ -95,6 +95,7 @@ struct Row {
     source: Option<observation_event::SourceCapture>,
     turn: Option<observation_turn::Prepared>,
     transcript: Option<TranscriptCursor>,
+    transcript_header: Option<Vec<u8>>,
     trace_total: u64,
     trace_anchor_total: Option<u64>,
     available: bool,
@@ -137,23 +138,7 @@ pub fn prepared(
     if !guard.can_prepare(transaction)? {
         return Ok(None);
     }
-    // Only transcript-producing preparation writes before the INSERT. The SQL
-    // statement itself rolls back on failure, and the guard excluded triggers.
-    let transcript_kind = prepared_transcript_kind(&event.event);
-    if transcript_kind.is_some() {
-        transaction
-            .execute_cached("SAVEPOINT rustx_prepared_event", [])
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("prepare native event: {error}"))
-            })?;
-    }
-    let row = match prepare(
-        transaction,
-        event,
-        entry.message,
-        previous_members,
-        transcript_kind,
-    ) {
+    let row = match prepare(transaction, event, entry, previous_members) {
         Ok(row) => row,
         Err(
             error @ (ConversationStoreError::OperationCancelled
@@ -164,9 +149,6 @@ pub fn prepared(
                 return Err(ConversationStoreError::TransactionInvalid(
                     error.to_string(),
                 ));
-            }
-            if transcript_kind.is_some() {
-                rollback(transaction)?;
             }
             return Ok(None);
         }
@@ -184,9 +166,6 @@ pub fn prepared(
                 error.to_string(),
             ));
         }
-        if transcript_kind.is_some() {
-            rollback(transaction)?;
-        }
         #[cfg(any(test, feature = "test-hooks"))]
         WORK.with(|work| {
             let (ok, isolated) = work.get();
@@ -195,16 +174,6 @@ pub fn prepared(
         return Ok(None);
     }
     super::auxiliary::index_event_tx(transaction, event)?;
-    if transcript_kind.is_some() {
-        transaction
-            .execute_cached("RELEASE rustx_prepared_event", [])
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("release native event preparation: {error}"),
-                )
-            })?;
-    }
     #[cfg(any(test, feature = "test-hooks"))]
     WORK.with(|work| {
         let (ok, isolated) = work.get();
@@ -216,25 +185,12 @@ pub fn prepared(
         event,
         row,
         prepare_observation,
-        entry.recovery.as_deref(),
+        entry,
     )
     .map(Some)
 }
 
-fn rollback(connection: &Connection) -> Result<(), ConversationStoreError> {
-    connection
-        .execute_cached("ROLLBACK TO rustx_prepared_event", [])
-        .and_then(|_| connection.execute_cached("RELEASE rustx_prepared_event", []))
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("rollback native event preparation: {error}"),
-            )
-        })?;
-    Ok(())
-}
-
-fn prepared_transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
+pub(super) fn transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
     match event {
         RuntimeEvent::AttemptCancelled { .. }
         | RuntimeEvent::AttemptFailed { .. }
@@ -243,6 +199,7 @@ fn prepared_transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
         RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. } => {
             Some("interaction_event")
         }
+        RuntimeEvent::ConfigurationApplied { .. } => Some("configuration_event"),
         _ => None,
     }
 }
@@ -250,10 +207,11 @@ fn prepared_transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
 fn prepare(
     transaction: &Transaction<'_>,
     event: &mut RuntimeEventEnvelope,
-    message: Option<&PendingMessage<'_>>,
+    entry: &Entry<'_>,
     previous_members: Option<&observation_members::Captured>,
-    transcript_kind: Option<&str>,
 ) -> Result<Row, ConversationStoreError> {
+    let message = entry.message;
+    let transcript_kind = transcript_kind(&event.event);
     event.tool_occurrence = match message.map(|entry| entry.message) {
         Some(MessageBlock::Tool(tool)) => {
             observation::committed_tool_occurrence(transaction, &tool.occurrence)?
@@ -272,9 +230,7 @@ fn prepare(
     let execution =
         super::optional_display_value(observation_execution::prepare_terminal(transaction, event))?
             .flatten();
-    let transcript = transcript_kind
-        .map(|kind| append_transcript_reference(transaction, kind, event.event_id.as_str()))
-        .transpose()?;
+    let transcript = transcript_kind.map(|_| TranscriptCursor::new(entry.position));
     let (trace_total, trace_anchor_total) =
         super::observation_statistics::next_trace_total(transaction, event)?;
     let pending = append_facts::PendingEvent {
@@ -300,25 +256,28 @@ fn prepare(
         .transpose()?
         .flatten();
     available &= !turn_required || turn.is_some();
-    if let (Some(cursor), Some(kind)) = (transcript, transcript_kind) {
-        available &= optional_display_layout(transaction, || {
-            observation::index::index_pending_native_event(
+    let transcript_header = if let (Some(cursor), Some(kind)) = (transcript, transcript_kind) {
+        let header =
+            super::optional_display_value(observation::index::prepare_native_event_header(
                 transaction,
                 kind,
                 event,
                 cursor,
                 members.as_ref(),
                 pending.execution,
-            )
-        })?
-        .is_some();
-    }
+            ))?;
+        available &= header.is_some();
+        header
+    } else {
+        None
+    };
     Ok(Row {
         members,
         execution,
         source,
         turn,
         transcript,
+        transcript_header,
         trace_total,
         trace_anchor_total,
         available,
@@ -355,6 +314,10 @@ fn insert(
     };
     let kind = observation_event::native_kind(&event.event);
     let message = entry.message;
+    let transcript_kind = match message {
+        Some(message) => message.transcript.map(|_| "message"),
+        None => transcript_kind(&event.event),
+    };
     let assistant_ledger = row
         .and(message)
         .filter(|entry| matches!(entry.message, MessageBlock::Assistant(_)))
@@ -368,16 +331,17 @@ fn insert(
         observation_kind,observation_turn_required,
         observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,
         observation_witness,
-        observation_transcript,observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,event_json_digest,trace_anchor_total,
-        position,context,kind,at,native_transcript,observation_identity_digest,native_todo,todo_publication,head)
-        VALUES(?1,?2,?3,?4,?5,CASE WHEN ?32 THEN json_remove(?6,'$.message.result') ELSE ?6 END,?7,?33,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,
-               ?24,?25,?26,?27,?28,?29,?30,?31,?34)",
+        observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,event_json_digest,trace_anchor_total,
+        position,context,kind,at,transcript_kind,observation_identity_digest,native_todo,todo_publication,head,transcript_rank,header_json)
+        VALUES(?1,?2,?3,?4,?5,CASE WHEN ?31 THEN json_remove(?6,'$.message.result') ELSE ?6 END,?7,?32,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
+               ?23,?24,?25,?26,?27,?28,?29,?30,?33,
+               CASE WHEN ?27 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?34)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),entry.record,event.timestamp.to_rfc3339(),
             kind,observation_turn::required(event),
             assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),
             source.map(|value|&value.witness.bytes),
-            row.and_then(|row|row.transcript).map(TranscriptCursor::get),turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.is_some_and(|row|row.available),super::observation_event::event_digest(json),row.and_then(|row|row.trace_anchor_total),
-            entry.position, message.map_or(if entry.head.is_some() {3} else {0}, |entry| entry.context),if message.is_some(){"message"}else{kind},event.timestamp.timestamp_millis(),message.and_then(|entry|entry.transcript).map(TranscriptCursor::get),identity.as_ref().map(<[u8; 32]>::as_slice),message.is_some_and(|entry|super::observation_state::todo_value(entry.message).is_some()),message.is_some_and(|entry|rustx_types::tools::todo::is_publication(entry.message)),message.is_some_and(PendingMessage::references_tool_result),json,entry.head])
+            turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.is_some_and(|row|row.available),super::observation_event::event_digest(json),row.and_then(|row|row.trace_anchor_total),
+            entry.position, message.map_or(if entry.head.is_some() {3} else {0}, |entry| entry.context),if message.is_some(){"message"}else{kind},event.timestamp.timestamp_millis(),transcript_kind,identity.as_ref().map(<[u8; 32]>::as_slice),message.is_some_and(|entry|super::observation_state::todo_value(entry.message).is_some()),message.is_some_and(|entry|rustx_types::tools::todo::is_publication(entry.message)),message.is_some_and(PendingMessage::references_tool_result),json,entry.head,row.and_then(|row|row.transcript_header.as_deref())])
         .map_err(|error|crate::sqlite::sqlite_error(&error,format!("insert Journal entry: {error}")))?;
     Ok(())
 }
@@ -388,13 +352,18 @@ fn finish(
     event: &mut RuntimeEventEnvelope,
     row: Row,
     prepare_observation: bool,
-    recovery: Option<&[u8]>,
+    entry: &Entry<'_>,
 ) -> Result<Inserted, ConversationStoreError> {
     super::recovery_frontier::advance(
         transaction,
         conversation,
         event,
-        super::recovery_frontier::Advance::Prepared(recovery),
+        super::recovery_frontier::Advance::Prepared {
+            recovery: entry.recovery.as_deref(),
+            transcript: row
+                .transcript
+                .or(entry.message.and_then(|message| message.transcript)),
+        },
     )?;
     let witness = row.source.map(|source| source.witness);
     let execution = row.execution;

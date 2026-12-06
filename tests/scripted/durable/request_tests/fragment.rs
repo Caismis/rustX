@@ -266,7 +266,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT ledger_position,header_json FROM transcript_entries ORDER BY ledger_position DESC LIMIT 1",
+            "SELECT message_ordinal,header_json FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -275,7 +275,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET header_json=X'7b' WHERE ledger_position=?1",
+            "UPDATE entries SET header_json=X'7b' WHERE message_ordinal=?1",
             [position],
         )
         .unwrap();
@@ -299,7 +299,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET header_json=?1 WHERE ledger_position=?2",
+            "UPDATE entries SET header_json=?1 WHERE message_ordinal=?2",
             params![header, position],
         )
         .unwrap();

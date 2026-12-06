@@ -41,7 +41,10 @@ fn decode(bytes: Option<&[u8]>) -> Result<RecoveryFrontier, ConversationStoreErr
 
 #[derive(Clone, Copy)]
 pub enum Advance<'a> {
-    Prepared(Option<&'a [u8]>),
+    Prepared {
+        recovery: Option<&'a [u8]>,
+        transcript: Option<crate::TranscriptCursor>,
+    },
     Isolated,
 }
 
@@ -52,17 +55,23 @@ pub fn advance(
     event: &RuntimeEventEnvelope,
     mode: Advance<'_>,
 ) -> Result<(), ConversationStoreError> {
-    let mut frontier = match mode {
-        Advance::Prepared(bytes) => decode(bytes)?,
-        Advance::Isolated => read(connection)?,
+    let (mut frontier, transcript, advance_sequence) = match mode {
+        Advance::Prepared {
+            recovery,
+            transcript,
+        } => (
+            decode(recovery)?,
+            transcript.map(crate::TranscriptCursor::get),
+            true,
+        ),
+        Advance::Isolated => (read(connection)?, None, false),
     };
-    let advance_sequence = matches!(mode, Advance::Prepared(_));
     if frontier.through().checked_add(1) != Some(event.sequence) {
         if advance_sequence {
             connection
                 .execute_cached(
-                    "UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1",
-                    [event.sequence],
+                    "UPDATE rustx_store SET next_event_sequence=?1,transcript_through=coalesce(?2,transcript_through),transcript_total=transcript_total+(?2 IS NOT NULL) WHERE id=1",
+                    rusqlite::params![event.sequence, transcript],
                 )
                 .map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
         }
@@ -92,12 +101,18 @@ pub fn advance(
     let bytes = frontier
         .encode()
         .map_err(|error| storage(format!("encode recovery frontier: {error}")))?;
-    connection
-        .execute_cached(
+    let advanced = if let Some(transcript) = transcript {
+        connection.execute_cached(
+            "UPDATE rustx_store SET next_event_sequence=?1,recovery_frontier=?2,transcript_through=?3,transcript_total=transcript_total+1 WHERE id=1",
+            rusqlite::params![event.sequence, bytes.as_slice(), transcript],
+        )
+    } else {
+        connection.execute_cached(
             "UPDATE rustx_store SET next_event_sequence=?1,recovery_frontier=?2 WHERE id=1",
             rusqlite::params![event.sequence, bytes.as_slice()],
         )
-        .map_err(|error| sqlite_error(&error, format!("advance Journal frontier: {error}")))?;
+    };
+    advanced.map_err(|error| sqlite_error(&error, format!("advance Journal frontier: {error}")))?;
     Ok(())
 }
 

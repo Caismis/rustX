@@ -5213,6 +5213,17 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
 }
 
 #[test]
+fn sparse_transcript_positions_count_only_visible_rows() {
+    let (mut projection, _store) = initialized_source_projection();
+    for position in [3, 7, 7, 3] {
+        projection.observe_transcript_position(crate::durable::TranscriptCursor::new(position));
+    }
+    let cut = projection.working_read_cut().source_cut.unwrap();
+    assert_eq!(cut.read.transcript, 7);
+    assert_eq!(cut.transcript_total, 2);
+}
+
+#[test]
 fn t19_atomic_canonical_batch_advances_its_exact_transcript_interval() {
     use crate::durable::SqliteConversationStore;
     let mut projection = projection();

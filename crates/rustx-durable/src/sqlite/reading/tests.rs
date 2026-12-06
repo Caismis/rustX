@@ -405,8 +405,8 @@ fn paging_terminal_empty_and_running_attempts_keep_native_identity_order() {
             .collect::<Vec<_>>(),
         ["interrupted", "multiple-members", "running"]
     );
-    assert_eq!(all.turns[0].cursor.unwrap().get(), 1);
-    assert_eq!(all.turns[1].cursor.unwrap().get(), 2);
+    assert_eq!(all.turns[0].cursor.unwrap().get(), 2);
+    assert_eq!(all.turns[1].cursor.unwrap().get(), 4);
     assert!(all.turns[2].cursor.is_none());
     for (offset, expected) in all.turns.iter().enumerate() {
         assert_eq!(
@@ -600,7 +600,7 @@ fn turn_locations_appear_once_native_work_commits() {
             .iter()
             .map(|turn| (turn.id.attempt_id.as_str(), turn.cursor.unwrap().get()))
             .collect::<Vec<_>>(),
-        [("running", 1), ("new-attempt", 2)]
+        [("running", 2), ("new-attempt", 4)]
     );
     for turn in &fresh.turns {
         located(&store, turn);
@@ -907,9 +907,9 @@ fn inherited_boundary_query_work_is_independent_of_seed_size() {
             let mut aggregate = connection.prepare(
                 "SELECT COALESCE(MAX(position),0) FROM (
                  SELECT t.position FROM entries m
-                 JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id
+                 JOIN entries t ON t.transcript_kind='message' AND t.message_id=m.message_id
                  WHERE m.message_ordinal <= (SELECT message_count FROM bootstrap_identity WHERE id=1)
-                 UNION ALL SELECT position FROM transcript_entries WHERE native_reference_kind='inherited_turn')",
+                 UNION ALL SELECT position FROM visible_transcript WHERE native_reference_kind='inherited_turn')",
             ).unwrap();
             assert_eq!(
                 aggregate.query_row([], |row| row.get::<_, i64>(0)).unwrap(),
@@ -1157,15 +1157,15 @@ fn inherited_context_and_invalid_opening_owners_never_supply_a_prompt() {
         assert_eq!(page.turns[0].prompt, "");
         assert_eq!(page.turns[0].response, "Retained answer");
         assert_eq!(page.turns[0].id, turn.id);
-        // Context records do not allocate destination transcript positions.
-        assert_eq!(page.turns[0].cursor.unwrap().get(), 2);
+        // The hidden context entry leaves a gap before the retained answer.
+        assert_eq!(page.turns[0].cursor.unwrap().get(), 3);
         assert_eq!(
             store
                 .load_transcript_page(None, 64)
                 .unwrap()
                 .inherited_through
                 .get(),
-            2
+            3
         );
     }
 }

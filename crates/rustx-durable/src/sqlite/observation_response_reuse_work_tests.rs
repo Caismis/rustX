@@ -128,7 +128,7 @@ fn response_reuse_authenticates_user_seats_and_keeps_a_fixed_capacity() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE entries SET native_transcript=NULL WHERE message_ordinal=40",
+            "UPDATE entries SET transcript_kind=NULL WHERE message_ordinal=40",
             [],
         )
         .unwrap();

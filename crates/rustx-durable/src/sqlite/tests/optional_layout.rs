@@ -96,7 +96,7 @@ fn transcript_abort_cannot_commit_canonical_or_surface_metadata() {
     let head = store.load_head().unwrap();
     let transcript = store.load_transcript_page(None, 32).unwrap();
     store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER abort_optional_transcript BEFORE INSERT ON transcript_entries WHEN NEW.position=2 BEGIN SELECT RAISE(ROLLBACK,'optional DML aborted the transaction'); END;"
+        "CREATE TRIGGER abort_optional_transcript BEFORE UPDATE OF header_json ON entries WHEN NEW.position=2 BEGIN SELECT RAISE(ROLLBACK,'optional DML aborted the transaction'); END;"
     ).unwrap();
     let message = assistant_message("next", "must not partially commit");
     assert!(matches!(
@@ -110,7 +110,7 @@ fn transcript_abort_cannot_commit_canonical_or_surface_metadata() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT next_transcript_position,retained_transcript_count FROM rustx_store WHERE id=1",
+            "SELECT position,transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

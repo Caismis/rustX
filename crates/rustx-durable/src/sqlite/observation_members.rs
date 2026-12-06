@@ -234,7 +234,14 @@ fn apply(
     let cursor: Option<u64> = if let Some(pending) = pending {
         pending.transcript.map(crate::TranscriptCursor::get)
     } else {
-        connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+        connection
+            .query_row_cached(
+                "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+                [message_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
     };
     if let Some(cursor) = cursor {
         counts.first_cursor = Some(
@@ -296,7 +303,14 @@ pub fn inherited_members(
             .tool_call_count
             .checked_add(header.tool_call_count)
             .ok_or_else(|| storage("native member Tool count exhausted"))?;
-        let cursor:Option<u64>=connection.query_row_cached("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",[id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let cursor: Option<u64> = connection
+            .query_row_cached(
+                "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         if let Some(cursor) = cursor {
             counts.first_cursor = Some(
                 counts
@@ -401,7 +415,7 @@ fn inherited_terminal_at(
     transcript: u64,
 ) -> Result<Option<crate::observation::turn::TurnProcessView>, ConversationStoreError> {
     let reference: Option<Option<String>> = connection.query_row(
-        "SELECT CASE WHEN typeof(native_reference_id)='text' AND length(CAST(native_reference_id AS BLOB))<=16 THEN native_reference_id END FROM transcript_entries WHERE position=?1 AND position<=?2 AND native_reference_kind='inherited_turn'",
+        "SELECT CASE WHEN typeof(native_reference_id)='text' AND length(CAST(native_reference_id AS BLOB))<=16 THEN native_reference_id END FROM visible_transcript WHERE position=?1 AND position<=?2 AND native_reference_kind='inherited_turn'",
         params![transcript, cut.inherited_through.get()], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some(reference) = reference else {
@@ -437,14 +451,14 @@ pub fn transcript_process(
         ));
     }
     let position: Option<u64> = connection.query_row(
-        "SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2",
+        "SELECT message_ordinal FROM entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",
         params![transcript, cut.ledger_through], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some(mut position) = position else {
         if let Some(process) = inherited_terminal_at(connection, cut, transcript)? {
             return Ok(Some(process));
         }
-        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND wire_sequence<=?2 AND observation_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND observation_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         return sequence
             .map(|sequence| {
                 process_view(
@@ -458,7 +472,7 @@ pub fn transcript_process(
             .map(Option::flatten);
     };
     let role: Option<String> = connection.query_row(
-        "SELECT json_extract(header_json,'$.role') FROM transcript_entries INDEXED BY transcript_entries_ledger_idx WHERE ledger_position=?1 AND ledger_position IS NOT NULL AND position=?2 AND journal_position<=?3",
+        "SELECT json_extract(header_json,'$.role') FROM entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3",
         params![position, transcript, cut.read.journal], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let role = role.ok_or_else(|| storage("native member message header unavailable"))?;

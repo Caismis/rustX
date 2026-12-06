@@ -1193,12 +1193,14 @@ fn exact_window_decoration_keeps_attempt_tool_occurrences_and_response_identity(
         assistant(&store, attempt, &format!("{attempt}-final"));
         finish(&store, attempt);
     }
-    let original = page(&store, Some(crate::durable::TranscriptCursor::new(5)), 4);
+    let outline = store.conversation_turns(0, 64).unwrap();
+    let next_turn = outline.turns[1].cursor.unwrap();
+    let original = page(&store, Some(next_turn), 4);
     let selected = store
         .read_window_headers(
             &crate::durable::reading::ConversationWindowAt::Older {
                 cut: None,
-                before: crate::durable::TranscriptCursor::new(5),
+                before: next_turn,
             },
             4,
         )
@@ -1211,13 +1213,12 @@ fn exact_window_decoration_keeps_attempt_tool_occurrences_and_response_identity(
         &expected.entries[0].tool_calls[0],
         &original.entries[0].tool_calls[0],
     );
-    let outline = store.conversation_turns(0, 64).unwrap();
     add_unrelated_assistants(&store);
     let old = store
         .read_window_headers(
             &crate::durable::reading::ConversationWindowAt::Older {
                 cut: Some(frozen_cut),
-                before: outline.turns[1].cursor.unwrap(),
+                before: next_turn,
             },
             4,
         )
@@ -1233,7 +1234,7 @@ fn exact_window_decoration_keeps_attempt_tool_occurrences_and_response_identity(
         .read_window_headers(
             &crate::durable::reading::ConversationWindowAt::Older {
                 cut: None,
-                before: outline.turns[1].cursor.unwrap(),
+                before: next_turn,
             },
             4,
         )

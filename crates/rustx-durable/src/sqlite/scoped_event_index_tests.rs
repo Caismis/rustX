@@ -421,8 +421,8 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "message_id=?",
         ),
         (
-            "SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id='message'",
-            "native_reference_kind=? AND native_reference_id=?",
+            "SELECT position FROM entries WHERE message_id='message' AND transcript_kind='message'",
+            "message_id=?",
         ),
         (
             "SELECT position FROM entries WHERE conversation_id='c' AND position>7 ORDER BY position LIMIT 32",
@@ -441,7 +441,7 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "scope=? AND kind=? AND key=? AND revision>?",
         ),
         (
-            "SELECT header_json FROM transcript_entries WHERE position=7",
+            "SELECT header_json FROM entries WHERE position=7",
             "INTEGER PRIMARY KEY",
         ),
     ] {

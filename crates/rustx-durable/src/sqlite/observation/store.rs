@@ -515,9 +515,9 @@ impl ObservationStore for SqliteConversationStore {
                 "response source beyond native transcript cut".into(),
             ));
         }
-        let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
-            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
@@ -798,7 +798,7 @@ impl ObservationStore for SqliteConversationStore {
         let Some(position) = position else {
             return Ok(None);
         };
-        let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM transcript_entries INDEXED BY transcript_entries_ledger_idx WHERE ledger_position=?1 AND reference_kind='message'",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
+        let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
         let header: crate::observation::MessageHeader = serde_json::from_slice(&bytes)
             .map_err(|_| storage("native retry message header corrupt"))?;
         Ok(header.identity)
@@ -970,7 +970,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let cursor: Option<u64> = connection
             .query_row(
-                "SELECT observation_transcript FROM entries WHERE wire_sequence=?1",
+                "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM entries WHERE wire_sequence=?1",
                 [sequence],
                 |row| row.get(0),
             )

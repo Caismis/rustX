@@ -112,16 +112,10 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     assert!(length_limit > 64 * 1024 * 1024 + 4096);
     let header = vec![b'h'; 16 * 1024];
     let body = serde_json::json!({"text":"水".repeat(64 * 1024)}).to_string();
-    connection
-        .execute(
-            "INSERT INTO transcript_entries(position,header_json) VALUES(1,?1)",
-            [&header],
-        )
-        .unwrap();
-    connection.execute("INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT conversation_id,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)) FROM rustx_store WHERE id=1", [&body]).unwrap();
+    connection.execute("INSERT INTO entries(conversation_id,position,context,kind,at,record,header_json) SELECT conversation_id,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)),?2 FROM rustx_store WHERE id=1", rusqlite::params![body,header]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
-            "SELECT header_json FROM transcript_entries WHERE position=1",
+            "SELECT header_json FROM entries WHERE position=1",
             [],
             |r| r.get(0),
         )
@@ -138,21 +132,19 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     assert!(
         connection
             .execute(
-                "UPDATE transcript_entries SET header_json=?1 WHERE position=1",
+                "UPDATE entries SET header_json=?1 WHERE position=1",
                 [vec![0u8; 16 * 1024 + 1]]
             )
             .is_err()
     );
-    for table in ["transcript_entries", "entries"] {
-        let overflow: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM dbstat WHERE name=?1 AND pagetype='overflow'",
-                [table],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(overflow > 0, "{table} should use overflow pages");
-    }
+    let overflow: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM dbstat WHERE name='entries' AND pagetype='overflow'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(overflow > 0);
     let integrity: String = connection
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
@@ -160,10 +152,13 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     drop(connection);
     drop(store);
     let reopened = Connection::open(path).unwrap();
-    let restored: (Vec<u8>, String) = reopened.query_row(
-        "SELECT (SELECT header_json FROM transcript_entries WHERE position=1), (SELECT message_json FROM entries WHERE message_ordinal=1)",
-        [], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let restored: (Vec<u8>, String) = reopened
+        .query_row(
+            "SELECT header_json,message_json FROM entries WHERE position=1 AND message_ordinal=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(restored, (header, body));
 }
 

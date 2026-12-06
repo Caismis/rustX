@@ -48,7 +48,12 @@ CREATE TABLE IF NOT EXISTS entries (
     observation_membership_digest BLOB CHECK(observation_membership_digest IS NULL OR length(observation_membership_digest)=32),
     observation_membership_witness BLOB CHECK(observation_membership_witness IS NULL OR length(observation_membership_witness)=32),
     observation_identity_digest BLOB CHECK(observation_identity_digest IS NULL OR length(observation_identity_digest)=32),
-    native_transcript INTEGER,
+    transcript_kind TEXT,
+    transcript_rank INTEGER,
+
+    header_json BLOB CHECK(header_json IS NULL OR length(header_json)<=16384),
+    tool_result_json BLOB CHECK(tool_result_json IS NULL OR length(tool_result_json)<=16384),
+    header_journal INTEGER NOT NULL DEFAULT 0,
     human_activity_at TEXT,
     human_activity_max_seconds INTEGER,
     human_activity_max_nanos INTEGER,
@@ -94,12 +99,20 @@ CREATE INDEX IF NOT EXISTS entries_inherited_membership ON entries(conversation_
     WHERE membership_digest IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_producing_request_idx ON entries(conversation_id,producing_request_id) WHERE producing_request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_first_human_idx ON entries(message_ordinal) WHERE ordinary_human=1;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_native_transcript_idx ON entries(native_transcript) WHERE native_transcript IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_visible_transcript ON entries(position) WHERE transcript_kind IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_inherited_transcript ON entries(CAST(record->>'$.provenance_id' AS TEXT)) WHERE transcript_kind='inherited_turn';
+CREATE VIEW IF NOT EXISTS visible_transcript AS
+    SELECT position, message_ordinal AS ledger_position, header_json,
+           CASE WHEN message_ordinal IS NOT NULL THEN header_journal ELSE coalesce(wire_sequence,0) END AS journal_position,
+           transcript_kind AS native_reference_kind,
+           coalesce(message_id,event_id,record->>'$.provenance_id') AS native_reference_id,
+           transcript_rank
+    FROM entries INDEXED BY entries_visible_transcript WHERE transcript_kind IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_tool_result_idx ON entries(
                 json_extract(message_json,'$.occurrence.assistant_message_id'),
                 json_extract(message_json,'$.occurrence.block_index')
             ) WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool';
-CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(message_ordinal) WHERE native_transcript IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(message_ordinal) WHERE transcript_kind='message';
 CREATE INDEX IF NOT EXISTS entries_todo_idx ON entries(message_ordinal) WHERE native_todo=1;
 CREATE INDEX IF NOT EXISTS entries_todo_publication_idx ON entries(message_ordinal) WHERE todo_publication=1;
 CREATE INDEX IF NOT EXISTS entries_opening_idx ON entries(message_ordinal) WHERE ordinary_user=1;

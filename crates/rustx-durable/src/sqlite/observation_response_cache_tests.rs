@@ -92,8 +92,8 @@ fn response_cache_revalidates_same_connection_sources_and_survives_rollback() {
     for mutation in [
         "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE observation_kind='attempt_completed'",
         "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_kind='assistant_message_committed'",
-        "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
-        "UPDATE entries SET native_transcript=NULL",
+        "UPDATE entries SET header_json=CAST(json_set(header_json,'$.role','user') AS BLOB)",
+        "UPDATE entries SET transcript_kind=NULL",
         "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE kind='message'",
     ] {
         let store = store();

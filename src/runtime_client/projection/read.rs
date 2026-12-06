@@ -267,13 +267,13 @@ impl RuntimeClientProjection {
 
     pub(super) fn observe_transcript_position(&mut self, cursor: crate::durable::TranscriptCursor) {
         let position = cursor.get();
-        if let Some(cut) = &mut self.source_cut {
-            if position > cut.read.transcript {
-                cut.transcript_total = cut
-                    .transcript_total
-                    .saturating_add(position - cut.read.transcript);
-            }
-            cut.read.transcript = cut.read.transcript.max(position);
+        if let Some(cut) = &mut self.source_cut
+            && position > cut.read.transcript
+        {
+            // Each observation supplies one visible row. Entry positions can
+            // skip facts and context messages outside the transcript.
+            cut.transcript_total = cut.transcript_total.saturating_add(1);
+            cut.read.transcript = position;
         }
     }
 

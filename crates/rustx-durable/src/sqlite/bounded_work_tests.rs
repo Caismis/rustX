@@ -434,9 +434,9 @@ fn bounded_work_message_pages_preserve_cuts_gaps_and_wrong_kinds() {
         }
     }
     for damage in [
-        "UPDATE transcript_entries SET header_json=NULL,reference_kind=NULL,reference_id=NULL,ledger_position=NULL WHERE ledger_position=20",
-        "UPDATE transcript_entries SET reference_kind='wrong-kind' WHERE ledger_position=20",
-        "UPDATE transcript_entries SET header_json=X'7b' WHERE ledger_position=20",
+        "UPDATE entries SET header_json=NULL WHERE message_ordinal=20",
+        "UPDATE entries SET header_json=CAST(json_set(header_json,'$.ledger_position',40) AS BLOB) WHERE message_ordinal=20",
+        "UPDATE entries SET header_json=X'7b' WHERE message_ordinal=20",
     ] {
         let connection = store.lock().unwrap();
         connection.execute_batch("SAVEPOINT damage").unwrap();
@@ -460,10 +460,10 @@ fn bounded_work_message_pages_preserve_cuts_gaps_and_wrong_kinds() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
         .join("\n");
-    assert!(plan.contains("transcript_entries_ledger_idx"), "{plan}");
+    assert!(plan.contains("entries_message_ordinal"), "{plan}");
     assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     connection
-        .execute_batch("DROP INDEX transcript_entries_ledger_idx")
+        .execute_batch("DROP INDEX entries_message_ordinal")
         .unwrap();
     assert!(
         connection
@@ -685,7 +685,7 @@ fn bounded_work_message_probe_reproduces_and_rejects_the_old_scan_sort_plan() {
         let connection = store.lock().unwrap();
         let old = query_work::measure(
             &connection,
-            "SELECT h.header_json FROM transcript_entries h WHERE h.ledger_position>?1 AND h.ledger_position<=?2 AND h.reference_kind='message' ORDER BY h.ledger_position LIMIT ?3",
+            "SELECT header_json FROM entries WHERE message_ordinal+0>?1 AND message_ordinal+0<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal+0 LIMIT ?3",
             params![size - 8, size, 8],
         );
         let new = query_work::measure(

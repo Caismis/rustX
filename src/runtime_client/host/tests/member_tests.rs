@@ -121,6 +121,7 @@ fn assert_completed_member_head(
     checkpoint: &RuntimeClientCheckpoint,
     origin: &ConversationId,
     attempt: &AttemptId,
+    control_cursor: crate::durable::TranscriptCursor,
 ) {
     let first = member_descriptor(checkpoint, 1);
     let final_row = member_descriptor(checkpoint, 2);
@@ -133,7 +134,7 @@ fn assert_completed_member_head(
         owner.outcome,
         crate::durable::reading::TurnProcessOutcome::Completed
     );
-    assert_eq!(owner.control_cursor.get(), 1);
+    assert_eq!(owner.control_cursor, control_cursor.into());
     assert_eq!(owner.message_count, 1);
     assert_eq!(owner.tool_call_count, 1);
     assert!(owner.final_message_id.is_none());
@@ -202,6 +203,7 @@ struct NativeMemberFixture {
     inner: Arc<super::super::ClientInner>,
     store: Arc<dyn ConversationStore>,
     attempt: AttemptId,
+    first_message_id: MessageId,
     running: RuntimeClientCheckpoint,
 }
 
@@ -221,7 +223,9 @@ async fn native_member_fixture() -> NativeMemberFixture {
         ))
         .unwrap();
     install_member_commit(&inner, &start);
-    for message in member_messages() {
+    let messages = member_messages();
+    let first_message_id = messages[0].id().clone();
+    for message in messages {
         let (event, _) = store
             .append_canonical_with_event(
                 &message,
@@ -268,6 +272,7 @@ async fn native_member_fixture() -> NativeMemberFixture {
         inner,
         store,
         attempt,
+        first_message_id,
         running,
     }
 }
@@ -299,7 +304,15 @@ async fn t08_t12_t14_t19_host_giant_members_keep_exact_native_and_inherited_proc
     let completed = case.fixture.host.checkpoint().unwrap();
     assert!(completed.cursor > case.running.cursor);
     assert_eq!(completed.read_cut.through, terminal.sequence);
-    assert_completed_member_head(&completed, case.store.conversation_id(), &case.attempt);
+    assert_completed_member_head(
+        &completed,
+        case.store.conversation_id(),
+        &case.attempt,
+        case.store
+            .message_transcript_cursor(&case.first_message_id)
+            .unwrap()
+            .unwrap(),
+    );
     assert_eq!(member_descriptor(&completed, 1).content, first.content);
     assert_member_frontiers(
         &first,
@@ -330,7 +343,15 @@ async fn t08_t12_t14_t19_host_giant_members_keep_exact_native_and_inherited_proc
     let (_directory, inherited, destination) = copied_member_host(case.store.as_ref());
     assert_ne!(destination.conversation_id(), case.store.conversation_id());
     let copied = inherited.checkpoint().unwrap();
-    assert_completed_member_head(&copied, case.store.conversation_id(), &case.attempt);
+    assert_completed_member_head(
+        &copied,
+        case.store.conversation_id(),
+        &case.attempt,
+        destination
+            .message_transcript_cursor(&case.first_message_id)
+            .unwrap()
+            .unwrap(),
+    );
     assert_eq!(copied.read_cut.through, 0);
     assert_eq!(
         destination.read_events(None, 32).unwrap().events,

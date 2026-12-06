@@ -46,9 +46,12 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
     store
         .accept_inbound(draft("accepted after compaction"))
         .unwrap();
-    store
+    let later_cursor = store
         .append_canonical(&user_message("anchor-later", "later C"))
-        .unwrap();
+        .unwrap()
+        .transcript_cursor
+        .unwrap()
+        .get();
     let later = store
         .commit_projection(observation_projection_input(&store, "later-head"))
         .unwrap();
@@ -63,7 +66,7 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
             .unwrap()
             .transcript_anchor
             .get(),
-        2
+        later_cursor
     );
     let page = crate::runtime_client::projection_history::page(
         &store,
@@ -77,7 +80,7 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
             .iter()
             .map(|head| head.transcript_anchor.get())
             .collect::<Vec<_>>(),
-        [1, 2]
+        [1, later_cursor]
     );
 }
 #[test]
@@ -147,11 +150,18 @@ fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
             .unwrap()
             .transcript_anchor
             .get(),
-        2
+        source
+            .event_transcript_cursor(&rustx_identity::EventId::new("timeout"))
+            .unwrap()
+            .unwrap()
+            .get()
     );
     checkpoint.activation.destination_installation = Some(
         rustx_types::runtime::identity::LineageInstallationId::new("installed-anchor"),
     );
+    checkpoint.candidate.read_cut.journal = crate::context::resources::JournalFrontier(0);
+    checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+    checkpoint.fingerprint = checkpoint.candidate.fingerprint();
     let destination = SqliteConversationStore::in_memory(source.conversation_id().clone()).unwrap();
     let seed = crate::durable::LineageSeed::history(vec![
         original,

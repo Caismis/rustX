@@ -1104,7 +1104,7 @@ fn inherited_provenance_bootstrap_failures_roll_back_every_native_authority() {
         assert!(store.initialize_lineage(&seed).is_err());
         for authority in [
             "entries",
-            "transcript_entries",
+            "visible_transcript",
             "bootstrap_identity",
             "document_revisions",
         ] {
@@ -1470,10 +1470,15 @@ pub(super) fn materialized_member_process(
     store: &SqliteConversationStore,
     id: &str,
 ) -> Result<Option<crate::durable::observation::turn::TurnProcessView>, ConversationStoreError> {
-    let transcript: u64 = store.lock().unwrap().query_row(
-        "SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",
-        [id], |row| row.get(0),
-    ).unwrap();
+    let transcript: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
     let cut = store.observation_read_cut()?;
     store.observation_transcript_process(&cut, transcript)
 }
@@ -1905,7 +1910,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     let transcript: u64 = store.lock().unwrap().query_row(
-        "SELECT position FROM transcript_entries WHERE native_reference_kind='inherited_turn' AND native_reference_id='8'",
+        "SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)='8'",
         [], |row| row.get(0),
     ).unwrap();
     let cut = store.observation_read_cut().unwrap();
@@ -1944,7 +1949,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET native_reference_id='0' WHERE position=?1",
+            "UPDATE entries SET record=json_set(record,'$.provenance_id','0') WHERE position=?1",
             [transcript],
         )
         .unwrap();
@@ -1958,7 +1963,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET native_reference_id='8' WHERE position=?1",
+            "UPDATE entries SET record=json_set(record,'$.provenance_id','8') WHERE position=?1",
             [transcript],
         )
         .unwrap();
@@ -2065,7 +2070,7 @@ fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigatio
     let frontier = store.presentation_frontier().unwrap();
     store.conversation_turns(0, 64).unwrap();
     assert_eq!(store.presentation_frontier().unwrap(), frontier);
-    store.lock().unwrap().execute("DELETE FROM transcript_entries WHERE native_reference_kind='inherited_turn' AND native_reference_id='8'",[]).unwrap();
+    store.lock().unwrap().execute("DELETE FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)='8'",[]).unwrap();
     assert!(store.conversation_turns(8, 1).is_err());
     assert!(store.load_inherited_turns().is_err());
 }

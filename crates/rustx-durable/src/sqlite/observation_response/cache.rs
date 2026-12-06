@@ -79,7 +79,6 @@ enum Domain {
     Journal,
     Ledger,
     Transcript,
-    TranscriptEntry,
 }
 
 impl Owner {
@@ -91,16 +90,8 @@ impl Owner {
                 vec![
                     ("wire_sequence", Domain::Journal),
                     ("observation_assistant_ledger", Domain::Ledger),
-                    ("observation_transcript", Domain::Transcript),
                     ("message_ordinal", Domain::Ledger),
-                    ("native_transcript", Domain::Transcript),
-                ],
-            ),
-            (
-                "transcript_entries",
-                vec![
-                    ("ledger_position", Domain::Ledger),
-                    ("position", Domain::TranscriptEntry),
+                    ("position", Domain::Transcript),
                 ],
             ),
             ("document_revisions", vec![("position", Domain::Journal)]),
@@ -162,18 +153,11 @@ impl Owner {
         let frontier = match domain {
             Domain::Journal => &self.journal,
             Domain::Ledger => &self.ledger,
-            Domain::Transcript | Domain::TranscriptEntry => &self.transcript,
+            Domain::Transcript => &self.transcript,
         }
         .load(Ordering::Relaxed);
         match value {
             Ok(ValueRef::Null) => false,
-            // Negative carrier rowids are not T cursors. Ledger dependencies
-            // still invalidate changes to already observed hidden messages.
-            Ok(ValueRef::Integer(value))
-                if matches!(domain, Domain::TranscriptEntry) && *value < 0 =>
-            {
-                false
-            }
             Ok(ValueRef::Integer(value)) => {
                 u64::try_from(*value).map_or(true, |value| value <= frontier)
             }

@@ -13,7 +13,7 @@ use crate::observation::capture::Capture;
 use crate::observation::transcript::RuntimeClientTranscriptEntry;
 use crate::observation::{HEADER_ENCODED_MAX, HEADER_PAGE_MAX, MessageHeader, TranscriptHeader};
 use crate::sqlite::statements::FixedStatements;
-use crate::sqlite::{Connection, ConversationStoreError, Transaction, params, seq_to_i64, storage};
+use crate::sqlite::{Connection, ConversationStoreError, Transaction, params, storage};
 use rustx_types::message::types::{InboundKind, MessageBlock};
 use rustx_types::observation::bounded::bounded_bytes;
 use rustx_types::runtime::identity::ConversationId;
@@ -174,6 +174,8 @@ pub fn index_message_capture(
     position: Option<u64>,
     retain_publication: bool,
     transcript_cursor: Option<crate::TranscriptCursor>,
+    adopting: bool,
+    preserve_admission: bool,
 ) -> Result<Option<PublicationHeader>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     PUBLICATION_CAPTURE_WORK.with(|work| {
@@ -210,12 +212,38 @@ pub fn index_message_capture(
             (message_header_bytes(&mut header)?, prepared)
         }
     } else {
-        (message_header_bytes(&mut header)?, None)
+        let original = if preserve_admission && header.transcript_cursor.is_some() {
+            let cursor = header.transcript_cursor.take();
+            let admitted = bounded_bytes(&header, HEADER_ENCODED_MAX).is_some();
+            header.transcript_cursor = cursor;
+            // The cursor used to be added after admission. Keep that display
+            // whenever the final JSON also fits the byte cap.
+            admitted
+                .then(|| serde_json::to_vec(&header).ok())
+                .flatten()
+                .filter(|bytes| bytes.len() <= HEADER_ENCODED_MAX)
+        } else {
+            None
+        };
+        let bytes = match original {
+            Some(bytes) => bytes,
+            None => message_header_bytes(&mut header)?,
+        };
+        (bytes, None)
     };
-    // Hidden carriers use their own negative rowids, independent of the full
-    // width Ledger/Inbound coordinates. MIN is a primary-key endpoint seek.
-    connection.execute_cached("INSERT INTO transcript_entries(position,reference_kind,reference_id,ledger_position,header_json) VALUES(COALESCE((SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1),(SELECT position FROM transcript_entries WHERE reference_kind='message' AND reference_id=?1),(SELECT CASE WHEN MIN(position)<0 THEN MIN(position)-1 ELSE -1 END FROM transcript_entries)),'message',?1,?2,?3) ON CONFLICT(position) DO UPDATE SET reference_kind=excluded.reference_kind,reference_id=excluded.reference_id,ledger_position=excluded.ledger_position,header_json=excluded.header_json",params![message.id().as_str(),position.map(seq_to_i64).transpose()?,bytes]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    index_tool_result(connection, message, position)?;
+    let result = if let MessageBlock::Tool(tool) = message {
+        let result = crate::sqlite::observation_tools::result_header(&tool.result);
+        Some(
+            bounded_bytes(&result, HEADER_ENCODED_MAX)
+                .ok_or_else(|| storage("native Tool result summary exceeds header budget"))?,
+        )
+    } else {
+        None
+    };
+    connection.execute_cached(
+        "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT next_event_sequence+?4 FROM rustx_store WHERE id=1)) ELSE header_journal END WHERE message_id=?1",
+        params![message.id().as_str(), bytes, result, adopting],
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(prepared)
 }
 
@@ -355,26 +383,7 @@ pub fn index_message(
         "message",
         message.id().as_str(),
     )?;
-    index_message_capture(connection, message, position, false, cursor).map(|_| ())
-}
-
-pub fn index_tool_result(
-    connection: &Connection,
-    message: &MessageBlock,
-    position: Option<u64>,
-) -> Result<(), ConversationStoreError> {
-    if let MessageBlock::Tool(tool) = message {
-        let result = crate::sqlite::observation_tools::result_header(&tool.result);
-        let bytes = bounded_bytes(&result, HEADER_ENCODED_MAX)
-            .ok_or_else(|| storage("native Tool result summary exceeds header budget"))?;
-        connection
-            .execute(
-                "UPDATE transcript_entries SET tool_result_json=?2 WHERE ledger_position=?1",
-                params![position, bytes],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
-    Ok(())
+    index_message_capture(connection, message, position, false, cursor, false, false).map(|_| ())
 }
 
 pub fn message_header_bytes(header: &mut MessageHeader) -> Result<Vec<u8>, ConversationStoreError> {
@@ -523,48 +532,32 @@ fn transcript_header_bytes(
 pub fn store_transcript_header(
     connection: &Connection,
     kind: &str,
-    id: &str,
     header: TranscriptHeader,
 ) -> Result<(), ConversationStoreError> {
+    let header_cursor = header.cursor;
     let bytes = transcript_header_bytes(header)?;
-    let journal: u64 = if matches!(
-        kind,
-        "attempt_terminal" | "interaction_event" | "configuration_event"
-    ) {
-        crate::sqlite::journal::find_event_sequence(connection, id)?
-            .ok_or_else(|| storage("transcript event identity is missing"))?
-    } else {
-        0
-    };
-    store_transcript_bytes(connection, kind, id, journal, &bytes)
-}
-
-fn store_transcript_bytes(
-    connection: &Connection,
-    kind: &str,
-    id: &str,
-    journal: u64,
-    bytes: &[u8],
-) -> Result<(), ConversationStoreError> {
-    connection.execute("UPDATE transcript_entries SET reference_kind=?1,reference_id=?2,journal_position=?3,header_json=?4 WHERE native_reference_kind=?1 AND native_reference_id=?2",params![kind,id,journal,bytes]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    connection
+        .execute_cached(
+            "UPDATE entries SET header_json=?3 WHERE position=?1 AND transcript_kind=?2",
+            params![header_cursor.get(), kind, bytes],
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(())
 }
 
-/// The trigger-free append builder already allocated the native T seat and
-/// prepared this exact event's member/execution domains in its savepoint.
-/// No historical read uses this entry point or substitutes pending evidence.
-pub fn index_pending_native_event(
+/// Prepare the descriptor before the event INSERT while its reserved position
+/// remains private to this write transaction.
+pub fn prepare_native_event_header(
     transaction: &Transaction<'_>,
     kind: &str,
     event: &rustx_types::events::types::RuntimeEventEnvelope,
     cursor: crate::TranscriptCursor,
     members: Option<&crate::observation::AttemptMemberCounts>,
     execution: Option<&crate::sqlite::observation_execution::Captured>,
-) -> Result<(), ConversationStoreError> {
+) -> Result<Vec<u8>, ConversationStoreError> {
     let header = if kind == "attempt_terminal" {
-        // Keep the actual metadata/counter validation. process_view uses only
-        // this cut's T frontier, already advanced by native seat allocation.
-        let cut = cut(transaction, &event.conversation_id)?;
+        let mut cut = cut(transaction, &event.conversation_id)?;
+        cut.read.transcript = cursor.get();
         let counts = members.ok_or_else(|| storage("native member header unavailable"))?;
         let process = crate::sqlite::observation_members::pending_process_view(
             &cut,
@@ -578,14 +571,7 @@ pub fn index_pending_native_event(
     } else {
         other_native_header(transaction, kind, event, cursor)?
     };
-    let bytes = transcript_header_bytes(header)?;
-    store_transcript_bytes(
-        transaction,
-        kind,
-        event.event_id.as_str(),
-        event.sequence,
-        &bytes,
-    )
+    transcript_header_bytes(header)
 }
 
 fn terminal_header(
@@ -644,7 +630,7 @@ pub fn index_native_event(
     } else {
         other_native_header(transaction, kind, event, cursor)?
     };
-    store_transcript_header(transaction, kind, event.event_id.as_str(), header)
+    store_transcript_header(transaction, kind, header)
 }
 
 fn other_native_header(
@@ -737,14 +723,14 @@ pub fn index_item(
             cursor,
         )?
         .ok_or_else(|| storage("inherited terminal process unavailable"))?;
-        return store_transcript_header(transaction,kind,id,TranscriptHeader {
+        return store_transcript_header(transaction,kind,TranscriptHeader {
             tool_calls:Vec::new(),cursor,reference_kind:kind.into(),reference_id:id.into(),message:None,
             display:Some(crate::observation::transcript::RuntimeClientTranscriptEntry { cursor:crate::observation::transcript::RuntimeClientTranscriptCursor::new(cursor.get()), item:crate::observation::transcript::RuntimeClientTranscriptItem::AttemptTerminal{turn:process}, tool_calls:Vec::new(),turn_process:None,completed_response:None,response_pending:false }),
             content:Vec::new(),collections:Vec::new(),deferred:false,
         });
     }
     let header = item_header(transaction, kind, id, item, cursor)?;
-    store_transcript_header(transaction, kind, id, header)
+    store_transcript_header(transaction, kind, header)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

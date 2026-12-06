@@ -4,7 +4,7 @@
 use super::PUBLICATION_CAPTURE_WORK;
 use super::{
     Connection, ConversationStoreError, MessageBlock, OptionalExtension, PublicationHeader,
-    identity, message_header_bytes, params, seq_to_i64, storage,
+    identity, message_header_bytes, params, storage,
 };
 use crate::sqlite::statements::FixedStatements;
 
@@ -56,19 +56,27 @@ impl PublicationHeader {
                     .into();
             }
         }
-        self.header.transcript_cursor = connection.query_row_cached(
-            "SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",
-            [message.id().as_str()], |row| row.get::<_, u64>(0),
-        ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(crate::TranscriptCursor::new);
+        self.header.transcript_cursor = connection
+            .query_row_cached(
+                "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+                [message.id().as_str()],
+                |row| row.get::<_, u64>(0),
+            )
+            .optional()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+            .map(crate::TranscriptCursor::new);
         let bytes = message_header_bytes(&mut self.header)?;
         let actual: Option<Vec<u8>> = connection.query_row_cached(
-            "SELECT header_json FROM transcript_entries WHERE reference_kind='message' AND reference_id=?1 AND ledger_position=?2",
+            "SELECT header_json FROM entries WHERE message_id=?1 AND message_ordinal=?2 AND header_json IS NOT NULL",
             params![message.id().as_str(),position], |row|row.get(0),
         ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if actual.as_deref() != Some(bytes.as_slice()) {
-            // This also repairs a failed/over-budget T patch. Use the same
-            // upsert as the original final capture, with its exact typed budget.
-            connection.execute_cached("INSERT INTO transcript_entries(position,reference_kind,reference_id,ledger_position,header_json) VALUES(COALESCE((SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1),(SELECT position FROM transcript_entries WHERE reference_kind='message' AND reference_id=?1),(SELECT CASE WHEN MIN(position)<0 THEN MIN(position)-1 ELSE -1 END FROM transcript_entries)),'message',?1,?2,?3) ON CONFLICT(position) DO UPDATE SET reference_kind=excluded.reference_kind,reference_id=excluded.reference_id,ledger_position=excluded.ledger_position,header_json=excluded.header_json",params![message.id().as_str(),seq_to_i64(position)?,bytes]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            connection
+                .execute_cached(
+                    "UPDATE entries SET header_json=?3 WHERE message_id=?1 AND message_ordinal=?2",
+                    params![message.id().as_str(), position, bytes],
+                )
+                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         }
         #[cfg(any(test, feature = "test-hooks"))]
         PUBLICATION_CAPTURE_WORK.with(|work| {

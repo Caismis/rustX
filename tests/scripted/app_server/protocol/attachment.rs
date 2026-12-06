@@ -1354,7 +1354,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
                 }
             )
             .await,
-            ErrorData::ObservationUnavailable {diagnostic} if diagnostic.contains("inherited occupancy reading source unavailable")
+            ErrorData::ObservationUnavailable {diagnostic} if diagnostic.contains("inconsistent immutable bootstrap occupancy")
         ));
         assert!(matches!(
             rejected(
@@ -1365,7 +1365,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
                 }
             )
             .await,
-            ErrorData::ObservationUnavailable {diagnostic} if diagnostic.contains("inherited occupancy reading source unavailable")
+            ErrorData::ObservationUnavailable {diagnostic} if diagnostic.contains("inconsistent immutable bootstrap occupancy")
         ));
         while let Some((notification,_))=connection.next_notification_candidate().now_or_never() {
             assert!(matches!(notification.notification,NotificationMethod::ThreadStatusChanged(..)|NotificationMethod::ThreadStatusResyncRequired{..}|NotificationMethod::SummaryInvalidated{..}|NotificationMethod::SourceRepairChanged{..}),"unavailable registration cannot deliver attachment observations");

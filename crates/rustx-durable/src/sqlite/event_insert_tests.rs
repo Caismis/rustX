@@ -58,7 +58,7 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
     let old = event_rows(&store);
     response_message(&store, &attempt, "prepared-row-message");
     response_complete(&store, &attempt);
-    assert_eq!(*writes.lock().unwrap(), (3, 0));
+    assert_eq!(*writes.lock().unwrap(), (3, 1));
     assert_eq!(event_insert::take_work(), (3, 0));
     assert_eq!(event_rows(&store)[0], old[0]);
     let connection = store.lock().unwrap();
@@ -470,7 +470,7 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
             )
         };
         let next = store.observation_read_cut().unwrap().read.journal + 1;
-        store.lock().unwrap().execute_batch(&format!("ALTER TABLE transcript_entries ADD COLUMN reject_current_header INTEGER CHECK(journal_position!={next});")).unwrap();
+        store.lock().unwrap().execute_batch(&format!("ALTER TABLE entries ADD COLUMN reject_current_header INTEGER CHECK(wire_sequence!={next} OR header_json IS NULL);")).unwrap();
         let writes = count_event_writes(&store);
         event_insert::take_work();
         let (persisted, cursor) = if interaction {
@@ -484,8 +484,8 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
             (persisted, cursor)
         };
         assert_eq!(persisted.sequence, next);
-        assert_eq!(*writes.lock().unwrap(), (1, 0));
-        assert_eq!(event_insert::take_work(), (1, 0));
+        assert_eq!(*writes.lock().unwrap(), (1, 3));
+        assert_eq!(event_insert::take_work(), (0, 1));
         assert_eq!(
             store.read_events(Some(next - 1), 1).unwrap().events[0].event,
             bad.event
@@ -517,7 +517,7 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
         store
             .lock()
             .unwrap()
-            .execute_batch("ALTER TABLE transcript_entries DROP COLUMN reject_current_header;")
+            .execute_batch("ALTER TABLE entries DROP COLUMN reject_current_header;")
             .unwrap();
         let healthy = if let Some(event) = followup {
             store.append_interaction_audit(event).unwrap().0
@@ -571,7 +571,7 @@ fn prepared_tool_definition_keeps_own_fact_and_later_catalog_independent() {
     event_insert::take_work();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
     assert_eq!(event_insert::take_work(), (1, 0));
-    assert_eq!(*writes.lock().unwrap(), (1, 0));
+    assert_eq!(*writes.lock().unwrap(), (1, 1));
     assert!(!event.observation.native_batch().unwrap().source_unavailable);
     let cut = store.observation_read_cut().unwrap();
     let original = store.observation_trace_tool_definition(&cut, &occurrence).unwrap().unwrap();

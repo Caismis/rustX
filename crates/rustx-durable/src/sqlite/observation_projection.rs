@@ -4,7 +4,7 @@ use crate::observation::head::RuntimeClientProjectionHeadView;
 use crate::projection::ProjectionCheckpoint;
 use rustx_types::context::checkpoint::{CheckpointCandidate, ProjectionActivation};
 use sha2::{Digest, Sha256};
-pub const INHERITED_TRANSCRIPT_ANCHOR_SQL: &str = "SELECT coalesce((SELECT native_transcript FROM entries INDEXED BY entries_transcript_position_idx WHERE message_ordinal<=?1 AND native_transcript IS NOT NULL ORDER BY message_ordinal DESC LIMIT 1),0)";
+pub const INHERITED_TRANSCRIPT_ANCHOR_SQL: &str = "SELECT coalesce((SELECT position FROM entries INDEXED BY entries_transcript_position_idx WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1),0)";
 
 const MAX: usize = 16_384;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -63,7 +63,7 @@ fn view(
     // uses the destination's translated canonical prefix, never the source's T.
     let transcript_anchor: u64 = if activation.destination_installation.is_none() {
         connection.query_row(
-            "SELECT next_transcript_position FROM rustx_store WHERE id=1",
+            "SELECT coalesce(max(position),0) FROM visible_transcript",
             [],
             |row| row.get(0),
         )

@@ -344,7 +344,7 @@ impl TraceIndexFault {
             rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
                 .unwrap();
         let (sequence, original): (i64, rusqlite::types::Value) = connection.query_row(
-            "SELECT wire_sequence,event_json_digest FROM entries WHERE observation_kind='attempt_started' ORDER BY wire_sequence LIMIT 1",
+            "SELECT wire_sequence,event_json_digest FROM entries WHERE observation_kind='inbound_turn_adopted' ORDER BY wire_sequence LIMIT 1",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(

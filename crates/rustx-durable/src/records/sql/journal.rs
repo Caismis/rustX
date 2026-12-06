@@ -18,7 +18,7 @@ macro_rules! columns {
             "observation_kind TEXT CHECK(observation_kind IS NULL OR length(observation_kind)<=128),
                 trace_anchor_total INTEGER CHECK(trace_anchor_total > 0),
                 observation_unavailable INTEGER NOT NULL DEFAULT 0 CHECK(observation_unavailable BETWEEN 0 AND 1),
-                observation_transcript INTEGER,
+
                 observation_witness BLOB CHECK(observation_witness IS NULL OR length(observation_witness)<=49152),
                 observation_assistant_ledger INTEGER,
                 observation_tool_ledger INTEGER,observation_tool_block INTEGER,
@@ -69,7 +69,7 @@ CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_lifecycle_idx ON ent
 CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_idx ON entries(event_tool_call_id,attempt_key,event_kind,wire_sequence) WHERE event_tool_call_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_journal_trace_anchors_idx ON entries(wire_sequence) WHERE trace_anchor_total IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_journal_observation_unavailable_idx ON entries(wire_sequence) WHERE observation_unavailable=1;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_observation_transcript_idx ON entries(observation_transcript) WHERE observation_transcript IS NOT NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_observation_turn_ordinal_idx ON entries(observation_turn_ordinal) WHERE observation_turn_ordinal IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_anchor_idx ON entries(observation_turn_anchor,wire_sequence) WHERE observation_turn_header IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_prompt_idx ON entries(attempt_key,wire_sequence) WHERE observation_turn_prompt_positive=1;

@@ -1123,7 +1123,7 @@ fn prepared_final_settlement_writes_each_event_once_with_final_raw_trace_binding
         }
         let result = fixture.store.settle_model_turn(candidate).unwrap();
         let events = if tool { 3 } else { 4 };
-        assert_eq!(*writes.lock().unwrap(), (events, 0));
+        assert_eq!(*writes.lock().unwrap(), (events, 1));
         assert_eq!(event_insert::take_work(), (events, 0));
         let connection = fixture.store.lock().unwrap();
         let trace = observation_trace::header(
@@ -1211,7 +1211,7 @@ fn prepared_final_derived_constraint_retry_retains_original_raw_exactly_once() {
 
 fn publication_display_rows(store: &SqliteConversationStore) -> Vec<Vec<rusqlite::types::Value>> {
     let connection = store.lock().unwrap();
-    let mut statement = connection.prepare("SELECT header_json,ledger_position,position,journal_position FROM transcript_entries WHERE reference_kind='message' ORDER BY ledger_position").unwrap();
+    let mut statement = connection.prepare("SELECT header_json,message_ordinal,CASE WHEN transcript_kind='message' THEN position END,header_journal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal").unwrap();
     statement
         .query_map([], |row| (0..4).map(|column| row.get(column)).collect())
         .unwrap()
@@ -1313,13 +1313,13 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
         for fixture in [&prepared, &original] {
             let sql = match fault {
                 "header_before_t" => {
-                    "ALTER TABLE transcript_entries ADD COLUMN reject_early INTEGER CHECK(reference_kind!='message' OR json_extract(header_json,'$.transcript_cursor') IS NOT NULL)"
+                    "ALTER TABLE entries ADD COLUMN reject_early INTEGER CHECK(message_ordinal IS NULL OR header_json IS NULL OR json_extract(header_json,'$.transcript_cursor') IS NOT NULL)"
                 }
                 "header_after_t" => {
-                    "ALTER TABLE transcript_entries ADD COLUMN reject_late INTEGER CHECK(reference_kind!='message' OR json_extract(header_json,'$.transcript_cursor') IS NULL)"
+                    "ALTER TABLE entries ADD COLUMN reject_late INTEGER CHECK(message_ordinal IS NULL OR json_extract(header_json,'$.transcript_cursor') IS NULL)"
                 }
                 _ => {
-                    "CREATE TEMP TRIGGER observe_publication_header AFTER INSERT ON transcript_entries BEGIN SELECT NEW.reference_id; END"
+                    "CREATE TEMP TRIGGER observe_publication_header AFTER UPDATE OF header_json ON entries BEGIN SELECT NEW.message_id; END"
                 }
             };
             fixture.store.lock().unwrap().execute_batch(sql).unwrap();

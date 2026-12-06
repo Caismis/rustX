@@ -335,11 +335,12 @@ pub fn update_surface_head(
     transaction: &Transaction<'_>,
     revision: SurfaceRevision,
     generation: u64,
+    transcript: Option<TranscriptCursor>,
 ) -> Result<(), ConversationStoreError> {
     transaction
         .execute_cached(
-            "UPDATE rustx_store SET surface_revision=?1,surface_compaction_generation=?2 WHERE id=1 AND surface_revision IS NOT NULL",
-            params![seq_to_i64(revision.get())?, seq_to_i64(generation)?],
+            "UPDATE rustx_store SET surface_revision=?1,surface_compaction_generation=?2,transcript_through=max(transcript_through,coalesce(?3,0)),transcript_total=transcript_total+coalesce(?3>transcript_through,0) WHERE id=1 AND surface_revision IS NOT NULL",
+            params![seq_to_i64(revision.get())?, seq_to_i64(generation)?, transcript.map(TranscriptCursor::get)],
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("update Surface head: {error}"))
@@ -526,7 +527,7 @@ pub fn append_message_with_head<T>(
         insert,
     )?;
     advance_identity_frontier(transaction, head_revision, revision, &id)?;
-    update_surface_head(transaction, revision, generation)?;
+    update_surface_head(transaction, revision, generation, appended.0)?;
     Ok(appended)
 }
 
@@ -564,6 +565,7 @@ pub struct PendingMessage<'a> {
     pub ordinal: u64,
     revision: SurfaceRevision,
     pub context: u8,
+    pub position: u64,
     pub transcript: Option<TranscriptCursor>,
     tool_result: Option<super::tools::ExecutionResultReference>,
     ordinary_user: bool,
@@ -598,21 +600,20 @@ impl PendingMessage<'_> {
     }
 
     pub fn insert(&self, transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
-        transaction.execute_cached("INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,native_transcript,observation_identity_digest)
-             SELECT s.conversation_id,
-                    (SELECT coalesce(max(position),0)+1 FROM entries),
-                    ?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
+        transaction.execute_cached("INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,transcript_kind,transcript_rank,observation_identity_digest)
+             SELECT s.conversation_id,?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
                     CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
-                    ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?14
+                    ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,
+                    CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14
              FROM rustx_store s WHERE s.id=1",
-            params![self.context,self.record(None, None)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(TranscriptCursor::get),crate::sqlite::observation_membership::identity(self.message.id()).as_slice()],
+            params![self.context,self.record(None, None)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
         ).map_err(|error| map_insert_error(&error, self.message.id()))?;
         Ok(())
     }
 }
 
 #[allow(clippy::too_many_lines)]
-fn append_message_entry<T>(
+pub(super) fn append_message_entry<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
     revision: SurfaceRevision,
@@ -628,11 +629,11 @@ fn append_message_entry<T>(
         return Err(ConversationStoreError::DuplicateMessageId(id));
     }
     super::tools::validate_message(transaction, message)?;
-    let position: i64 = transaction
+    let (position, ordinal): (u64, i64) = transaction
         .query_row_cached(
-            "SELECT COALESCE(MAX(message_ordinal),0)+1 FROM entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(position),0)+1, (SELECT coalesce(max(message_ordinal),0)+1 FROM entries WHERE message_ordinal IS NOT NULL) FROM entries",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("next Ledger position: {error}"))
@@ -654,7 +655,7 @@ fn append_message_entry<T>(
         None
     };
     let activity_max = human_activity_at
-        .map(|time| human_activity_max(transaction, position, time))
+        .map(|time| human_activity_max(transaction, ordinal, time))
         .transpose()?;
     let tool_result = match message {
         MessageBlock::Tool(tool) => super::tools::completed_result(transaction, tool)?,
@@ -666,23 +667,15 @@ fn append_message_entry<T>(
     } else {
         1
     };
-    let prior_cursor = if final_publication {
-        Ok(None)
-    } else {
-        match load_transcript_reference(transaction, "message", id.as_str()) {
-            Err(error @ ConversationStoreError::OperationCancelled) => return Err(error),
-            result => result,
-        }
-    };
-    let ordinal = nonnegative(position, "header ledger position")?;
-    let transcript_cursor = transcript_visible_message(message)
-        .then(|| insert_transcript_reference(transaction, "message", id.as_str()))
-        .transpose()?;
+    let ordinal = nonnegative(ordinal, "header ledger position")?;
+    let transcript_cursor =
+        transcript_visible_message(message).then(|| TranscriptCursor::new(position));
     let inserted = insert(&PendingMessage {
         message,
         ordinal,
         revision,
         context,
+        position,
         transcript: transcript_cursor,
         tool_result,
         ordinary_user,
@@ -693,22 +686,16 @@ fn append_message_entry<T>(
         title_source_text,
     })?;
     let _ = optional_display_layout(transaction, || {
-        let cursor = if final_publication {
-            transcript_cursor
-        } else {
-            prior_cursor?
-        };
         observation::index::index_message_capture(
             transaction,
             message,
             Some(ordinal),
             false,
-            cursor,
+            transcript_cursor,
+            allowed_pending_message_id.is_some(),
+            !final_publication,
         )
     })?;
-    if !final_publication && let Some(cursor) = transcript_cursor {
-        patch_message_transcript(transaction, &id, cursor)?;
-    }
     record_pending_change(transaction, message)?;
     Ok((transcript_cursor, inserted))
 }
@@ -750,115 +737,34 @@ pub fn transcript_visible_message(message: &MessageBlock) -> bool {
     )
 }
 
-/// Appends one low-frequency transcript reference, or verifies the existing
-/// reference when an accepted Pending Inbound message is adopted into the
-/// Ledger. No message, audit, or event body is stored here.
-pub fn append_transcript_reference(
-    transaction: &Connection,
-    reference_kind: &str,
-    reference_id: &str,
-) -> Result<TranscriptCursor, ConversationStoreError> {
-    let cursor = insert_transcript_reference(transaction, reference_kind, reference_id)?;
-    if reference_kind == "message" {
-        transaction
-            .execute_cached(
-                "UPDATE entries SET native_transcript=?1 WHERE message_id=?2",
-                params![cursor.get(), reference_id],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
-    Ok(cursor)
-}
-
-fn insert_transcript_reference(
-    transaction: &Connection,
-    reference_kind: &str,
-    reference_id: &str,
-) -> Result<TranscriptCursor, ConversationStoreError> {
-    let existing: Option<i64> = transaction
-        .query_row_cached(
-            "SELECT position FROM transcript_entries
-             WHERE native_reference_kind=?1 AND native_reference_id=?2",
-            params![reference_kind, reference_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript reference probe: {error}"))
-        })?;
-    if let Some(position) = existing {
-        return Ok(TranscriptCursor::new(
-            u64::try_from(position).map_err(|_| storage("negative transcript position"))?,
-        ));
-    }
-    let current: i64 = transaction
-        .query_row_cached(
-            "SELECT next_transcript_position FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read transcript position: {error}"))
-        })?;
-    let position = current
-        .checked_add(1)
-        .ok_or_else(|| storage("transcript position exhausted"))?;
-    transaction
-        .execute_cached(
-            "INSERT INTO transcript_entries(position,native_reference_kind,native_reference_id) VALUES(?1,?2,?3)",
-            params![position, reference_kind, reference_id],
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("insert transcript reference: {error}"),
-            )
-        })?;
-    transaction . execute_cached ( "UPDATE rustx_store SET next_transcript_position=?1,retained_transcript_count=retained_transcript_count+1 WHERE id=1" , [ position ] , ) . map_err ( | error | crate::sqlite::sqlite_error(&error, format ! ( "update transcript position: {error}" ) ) ) ? ;
-    Ok(TranscriptCursor::new(
-        u64::try_from(position).map_err(|_| storage("negative transcript position"))?,
-    ))
-}
-
 pub fn load_transcript_reference(
-    transaction: &Connection,
+    connection: &Connection,
     reference_kind: &str,
     reference_id: &str,
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    transaction
-        .query_row_cached(
-            "SELECT position FROM transcript_entries
-             WHERE native_reference_kind=?1 AND native_reference_id=?2",
-            params![reference_kind, reference_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript reference lookup: {error}"))
-        })?
-        .map(|position| {
-            u64::try_from(position)
-                .map(TranscriptCursor::new)
-                .map_err(|_| storage("negative transcript position"))
-        })
-        .transpose()
-}
-
-pub fn patch_message_transcript(
-    connection: &Connection,
-    id: &MessageId,
-    cursor: TranscriptCursor,
-) -> Result<(), ConversationStoreError> {
-    // Preserve the separate, optional post-admission JSON patch and its failure
-    // boundary. It must not rerun typed admission or roll back native authority.
-    let _ = optional_display_layout(connection, || {
-        connection.execute_cached(
-            "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.transcript_cursor',?1) AS BLOB) WHERE reference_kind='message' AND reference_id=?2",
-            params![cursor.get(), id.as_str()],
-        ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(())
-    })?;
-    Ok(())
+    let position = match reference_kind {
+        "message" => connection.query_row_cached(
+            "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+            [reference_id],
+            |row| row.get(0),
+        ).optional(),
+        "inherited_turn" => connection.query_row_cached(
+            "SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",
+            [reference_id],
+            |row| row.get(0),
+        ).optional(),
+        _ => {
+            let Some(sequence) = crate::sqlite::journal::find_event_sequence(connection, reference_id)? else {
+                return Ok(None);
+            };
+            connection.query_row_cached(
+                "SELECT position FROM entries WHERE wire_sequence=?1 AND transcript_kind=?2",
+                params![sequence, reference_kind],
+                |row| row.get(0),
+            ).optional()
+        }
+    }.map_err(|error| crate::sqlite::sqlite_error(&error, format!("transcript reference lookup: {error}")))?;
+    Ok(position.map(TranscriptCursor::new))
 }
 
 pub fn message_exists(

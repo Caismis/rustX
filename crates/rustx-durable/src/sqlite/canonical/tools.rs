@@ -284,11 +284,11 @@ pub fn result_transcript(
 ) -> Result<Option<(String, u64)>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT message_id,native_transcript FROM entries
+            "SELECT message_id,CASE WHEN transcript_kind='message' THEN position END FROM entries
              WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
                AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
                AND json_extract(message_json,'$.occurrence.block_index')=?2
-               AND native_transcript IS NOT NULL",
+               AND transcript_kind='message'",
             params![assistant.as_str(), block.get()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

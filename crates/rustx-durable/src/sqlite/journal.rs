@@ -25,7 +25,7 @@ pub mod reference;
 use self::reference::{
     native_approval_key, validate_agent_admission_reference, validate_event_reference,
 };
-use super::canonical::ledger::{append_transcript_reference, load_message_tx};
+use super::canonical::ledger::load_message_tx;
 use super::request::validate_request_start_metadata;
 use super::schema::presentation_statements;
 use super::{
@@ -939,6 +939,11 @@ pub(super) fn persist_event_tx_with_requests(
     }
     let json = encode(&event, "runtime event")?;
     let record = if let Some(commit) = &canonical {
+        if commit.message.position != position {
+            return Err(storage(
+                "canonical entry position changed before Journal append",
+            ));
+        }
         let request = super::observation_trace::producing_request(transaction, &event)?;
         Some(
             commit
@@ -1093,42 +1098,13 @@ fn persist_event_isolated(
     let witness_facts =
         observation_event::index_optional(transaction, &event, execution_facts.as_ref())?;
     let witness_available = witness_facts.available;
-    transaction
-        .prepare_cached("UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1")
-        .and_then(|mut statement| statement.execute([sequence]))
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("update event sequence: {error}"))
-        })?;
-    let transcript_cursor = if matches!(
-        &event.event,
-        RuntimeEvent::AttemptCancelled { .. }
-            | RuntimeEvent::AttemptFailed { .. }
-            | RuntimeEvent::AttemptTimedOut { .. }
-            | RuntimeEvent::AttemptLimitExceeded { .. }
-    ) {
-        Some(append_transcript_reference(
-            transaction,
-            "attempt_terminal",
-            event.event_id.as_str(),
-        )?)
-    } else if matches!(
-        &event.event,
-        RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. }
-    ) {
-        Some(append_transcript_reference(
-            transaction,
-            "interaction_event",
-            event.event_id.as_str(),
-        )?)
-    } else if matches!(event.event, RuntimeEvent::ConfigurationApplied { .. }) {
-        Some(append_transcript_reference(
-            transaction,
-            "configuration_event",
-            event.event_id.as_str(),
-        )?)
-    } else {
-        None
-    };
+    let transcript_cursor =
+        event_insert::transcript_kind(&event.event).map(|_| TranscriptCursor::new(entry.position));
+    let position = transcript_cursor.or(entry.message.and_then(|message| message.transcript));
+    transaction.execute_cached(
+        "UPDATE rustx_store SET next_event_sequence=?1,transcript_through=coalesce(?2,transcript_through),transcript_total=transcript_total+(?2 IS NOT NULL) WHERE id=1",
+        params![sequence,position.map(TranscriptCursor::get)],
+    ).map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
     let transcript_available = enrich_event_transcript(transaction, &event, transcript_cursor)?;
     // Unowned adoptions still capture the prompt; the required flag only
     // describes the separate attempt-owned turn header.
@@ -1211,16 +1187,6 @@ pub fn enrich_event_transcript(
     let Some(cursor) = cursor else {
         return Ok(true);
     };
-    let coordinates = optional_display_layout(transaction, || {
-        transaction
-            .execute(
-                "UPDATE entries SET observation_transcript=?1 WHERE wire_sequence=?2",
-                params![cursor.get(), event.sequence],
-            )
-            .map_err(|error| sqlite_error(&error, error.to_string()))?;
-        Ok(())
-    })?
-    .is_some();
     let witness = optional_display_layout(transaction, || {
         observation_event::attach_transcript(transaction, event.sequence, cursor)
     })?
@@ -1236,7 +1202,7 @@ pub fn enrich_event_transcript(
         observation::index::index_native_event(transaction, kind, event, cursor)
     })?
     .is_some();
-    Ok(coordinates && witness && header)
+    Ok(witness && header)
 }
 
 pub fn validate_event_identity(

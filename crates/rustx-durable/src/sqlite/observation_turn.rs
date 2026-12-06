@@ -136,7 +136,7 @@ pub fn prepare(
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             let cursor = connection
                 .query_row_cached(
-                    "SELECT native_transcript FROM entries WHERE message_ordinal=?1",
+                    "SELECT CASE WHEN transcript_kind='message' THEN position END FROM entries WHERE message_ordinal=?1",
                     [position],
                     |row| row.get(0),
                 )
@@ -172,7 +172,7 @@ pub fn prepare(
             } else {
                 connection
                     .query_row(
-                        "SELECT observation_transcript FROM entries WHERE wire_sequence=?1",
+                        "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM entries WHERE wire_sequence=?1",
                         [event.sequence],
                         |row| row.get(0),
                     )
@@ -390,7 +390,7 @@ pub fn seed(
         let cursor = if let Some(cursor) = members.first_cursor {
             Some(cursor)
         } else {
-            connection.query_row("SELECT position FROM transcript_entries WHERE native_reference_kind='inherited_turn' AND native_reference_id=?1",[ordinal.to_string()],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.map(crate::TranscriptCursor::new)
+            connection.query_row("SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",[ordinal.to_string()],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.map(crate::TranscriptCursor::new)
         };
         let mut prompt = String::new();
         let inputs = turn.prompt_message_id.iter().chain(

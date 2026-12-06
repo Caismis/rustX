@@ -713,7 +713,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .unwrap();
         // The first derived witness write succeeds. Only the later T
         // enrichment faults, exercising the exact post-allocation seam.
-        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON entries WHEN NEW.observation_transcript IS NOT NULL BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
+        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON entries WHEN OLD.observation_witness IS NOT NULL AND NEW.transcript_kind='attempt_terminal' BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
         let outcome = if failed {
             RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
@@ -745,7 +745,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .unwrap()
             .unwrap();
         let (native_t, unavailable): (u64, bool) = store.lock().unwrap().query_row(
-            "SELECT observation_transcript,observation_unavailable FROM entries WHERE wire_sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            "SELECT CASE WHEN transcript_kind='attempt_terminal' THEN position END,observation_unavailable FROM entries WHERE wire_sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(native_t, cursor.get());
         assert!(unavailable);
         let witness = store
@@ -881,7 +881,7 @@ fn t10_t14_t19_event_witness_failure_keeps_original_terminal_and_lifecycle() {
     use rustx_types::runtime::types::{CancellationReason, RuntimeError};
     for (column, condition) in [
         ("observation_unavailable", "NEW.observation_unavailable=0"),
-        ("observation_transcript", "1=1"),
+        ("header_json", "1=1"),
         ("observation_witness", "1=1"),
     ] {
         for failed in [false, true] {

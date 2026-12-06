@@ -99,7 +99,7 @@ fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
 #[test]
 fn checkpoint_tool_proof_rechecks_external_witness_and_result_corruption() {
     for damage in [
-        "UPDATE transcript_entries SET tool_result_json=x'7b' WHERE ledger_position=2",
+        "UPDATE entries SET tool_result_json=x'7b' WHERE message_ordinal=2",
         "UPDATE entries SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
         "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].name','changed exact native name'))) WHERE message_ordinal=1",
     ] {
@@ -145,7 +145,7 @@ fn checkpoint_tool_proof_retention_obeys_one_page_byte_budget_and_row_limit() {
     response_complete(&store, &attempt);
     // The transcript descriptor is the remaining source of retained padding.
     let padding = "p".repeat(13_000);
-    assert_eq!(store.lock().unwrap().execute("UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.source_padding',?1) AS BLOB) WHERE ledger_position IS NOT NULL", [&padding]).unwrap(), 32);
+    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET header_json=CAST(json_set(header_json,'$.source_padding',?1) AS BLOB) WHERE message_ordinal IS NOT NULL", [&padding]).unwrap(), 32);
     let cut = store.observation_read_cut().unwrap();
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
@@ -196,7 +196,7 @@ fn checkpoint_body_proof_rechecks_transactional_source_and_rollback() {
     {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        assert_eq!(transaction.execute("UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.display.content[0].text','provisional different body') AS BLOB) WHERE ledger_position=1", []).unwrap(), 1);
+        assert_eq!(transaction.execute("UPDATE entries SET header_json=CAST(json_set(header_json,'$.display.content[0].text','provisional different body') AS BLOB) WHERE message_ordinal=1", []).unwrap(), 1);
         let provisional = super::super::observation_checkpoint::read(&transaction, &store.conn.response, store.conversation_id(), &cut, cut.read.journal, 32).unwrap();
         assert_ne!(provisional.transcript.entries, original.transcript.entries);
         assert!(!provisional.transcript_rows[0].same_body(&original.transcript_rows[0]));
@@ -218,7 +218,7 @@ fn checkpoint_tool_body_proof_preserves_native_admission_boundary_and_current_me
     }
     let cut = store.observation_read_cut().unwrap();
     assert_eq!(cut.read.journal, 9);
-    let bytes: Vec<u8> = store.lock().unwrap().query_row("SELECT header_json FROM transcript_entries WHERE ledger_position=1", [], |row| row.get(0)).unwrap();
+    let bytes: Vec<u8> = store.lock().unwrap().query_row("SELECT header_json FROM entries WHERE message_ordinal=1", [], |row| row.get(0)).unwrap();
     let mut header: crate::observation::MessageHeader = serde_json::from_slice(&bytes).unwrap();
     let Some(MessageBlock::Assistant(assistant)) = &mut header.display else { unreachable!() };
     let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else { unreachable!() };
@@ -229,7 +229,7 @@ fn checkpoint_tool_body_proof_preserves_native_admission_boundary_and_current_me
         let Some(MessageBlock::Assistant(assistant)) = &mut header.display else { unreachable!() };
         let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else { unreachable!() };
         call.arguments["padding"] = serde_json::Value::String("p".repeat(length));
-        store.lock().unwrap().execute("UPDATE transcript_entries SET header_json=?1 WHERE ledger_position=1", [serde_json::to_vec(&header).unwrap()]).unwrap();
+        store.lock().unwrap().execute("UPDATE entries SET header_json=?1 WHERE message_ordinal=1", [serde_json::to_vec(&header).unwrap()]).unwrap();
     };
     // Locate the actual legacy admission boundary, not an assumed byte charge.
     let (mut low, mut high) = (0, maximum + 1);

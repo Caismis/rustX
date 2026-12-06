@@ -536,7 +536,7 @@ fn t14_canonical_after_boundary_uses_original_ledger_and_selected_revision() {
     {
         let connection = store.lock().unwrap();
         connection
-            .execute_batch("DELETE FROM transcript_entries")
+            .execute_batch("UPDATE entries SET header_json=NULL")
             .unwrap();
         connection
             .execute(
@@ -816,7 +816,7 @@ fn lineage_prefix_cut_through_a_prompt_keeps_its_own_turn_facts() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT journal_position FROM transcript_entries WHERE ledger_position=2",
+            "SELECT header_journal FROM entries WHERE message_ordinal=2",
             [],
             |row| row.get(0),
         )
@@ -850,7 +850,7 @@ fn lineage_prefix_cut_through_an_attempt_message_stops_before_its_later_message(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT journal_position FROM transcript_entries WHERE ledger_position=3",
+            "SELECT header_journal FROM entries WHERE message_ordinal=3",
             [],
             |row| row.get(0),
         )
@@ -871,7 +871,7 @@ fn lineage_prefix_queries_use_indexed_seeks() {
     append_completed_turns(&store, 0, 1, false);
     let connection = store.lock().unwrap();
     for (sql, index) in [
-        (super::MESSAGE_FRONTIER_SQL, "transcript_entries_ledger_idx"),
+        (super::MESSAGE_FRONTIER_SQL, "entries_message_ordinal"),
         (
             super::MESSAGE_ATTEMPT_SQL,
             "entries_journal_message_id_kind_idx",

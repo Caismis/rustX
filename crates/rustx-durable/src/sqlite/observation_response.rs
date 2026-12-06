@@ -288,7 +288,7 @@ impl Reader<'_> {
         let mut deps = self.dependencies.get();
         deps.transcript = deps.transcript.max(cursor);
         self.dependencies.set(deps);
-        let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM entries INDEXED BY entries_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(position) = position else {
             // This delegated reader does not return its native-terminal
             // dependencies. Preserve its full validation without certifying it.
@@ -297,7 +297,7 @@ impl Reader<'_> {
             // their own validation; they are not ordinary assistant members.
             let process =
                 super::observation_members::transcript_process(self.connection, self.cut, cursor)?;
-            let sequence: Option<u64> = self.connection.prepare_cached("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence: Option<u64> = self.connection.prepare_cached("SELECT wire_sequence FROM entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if let Some(sequence) = sequence {
                 self.journal(sequence);
             }
@@ -307,7 +307,7 @@ impl Reader<'_> {
             ));
         };
         self.ledger(position);
-        let role: Option<String> = self.connection.prepare_cached("SELECT json_extract(header_json,'$.role') FROM transcript_entries INDEXED BY transcript_entries_ledger_idx WHERE ledger_position=?1 AND ledger_position IS NOT NULL AND position=?2 AND journal_position<=?3").and_then(|mut statement| statement.query_row(params![position,cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let role: Option<String> = self.connection.prepare_cached("SELECT json_extract(header_json,'$.role') FROM entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3").and_then(|mut statement| statement.query_row(params![position,cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let role = role.ok_or_else(|| storage("native member message header unavailable"))?;
         let proposal =
             crate::sqlite::canonical::tools::result_assistant_position(self.connection, position)?;
@@ -403,7 +403,7 @@ impl Reader<'_> {
             return Ok((None, None));
         };
         self.ledger(position);
-        let bytes: Vec<u8> = self.connection.prepare_cached("SELECT header_json FROM transcript_entries INDEXED BY transcript_entries_ledger_idx WHERE ledger_position=?1 AND reference_kind='message'").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
+        let bytes: Vec<u8> = self.connection.prepare_cached("SELECT header_json FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
         let header: crate::observation::MessageHeader = serde_json::from_slice(&bytes)
             .map_err(|_| storage("native retry message header corrupt"))?;
         Ok((

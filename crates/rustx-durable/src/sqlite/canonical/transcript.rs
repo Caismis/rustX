@@ -110,8 +110,8 @@ pub fn load_transcript_page(
     let mut statement = connection
         .prepare(
             "SELECT position,native_reference_kind,native_reference_id
-             FROM transcript_entries
-             WHERE position>0 AND position < ?1
+             FROM visible_transcript
+             WHERE position < ?1
              ORDER BY position DESC
              LIMIT ?2",
         )

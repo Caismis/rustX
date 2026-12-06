@@ -3606,7 +3606,7 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
             .iter()
             .map(|turn| turn.cursor.unwrap().get())
             .collect::<Vec<_>>(),
-        [2, 6]
+        [3, 8]
     );
     for turn in &inherited.turns {
         let located = child

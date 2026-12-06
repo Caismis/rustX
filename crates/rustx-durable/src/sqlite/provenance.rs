@@ -155,7 +155,7 @@ pub fn validate_turn_cursor(
     if let Some(cursor) = cursor {
         let present: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM transcript_entries WHERE position=?1)",
+                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position=?1)",
                 [cursor.get()],
                 |row| row.get(0),
             )
@@ -469,7 +469,7 @@ fn validated_turn(
     }
     if turn.process_message_ids.is_empty() {
         use crate::reading::InheritedTurnOutcome;
-        let anchor:Option<i64>=connection.query_row("SELECT position FROM transcript_entries WHERE native_reference_kind='inherited_turn' AND native_reference_id=?1",[ordinal.to_string()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let anchor:Option<i64>=connection.query_row("SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",[ordinal.to_string()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if matches!(
             turn.outcome,
             InheritedTurnOutcome::Completed | InheritedTurnOutcome::IncompleteAtCut
@@ -845,7 +845,7 @@ pub fn observation_native_oracle(
     }
     let mut turns: BTreeMap<i64, TurnReadingProvenance> = BTreeMap::new();
     let mut responses: BTreeMap<i64, crate::observation::InheritedResponseHeader> = BTreeMap::new();
-    let mut statement=connection.prepare_cached("SELECT l.turn_ordinal,l.response_ordinal,l.membership_digest,t.display_provenance,r.display_provenance FROM entries l JOIN transcript_entries h ON h.reference_kind='message' AND h.reference_id=l.message_id LEFT JOIN document_revisions t ON t.scope=l.conversation_id AND t.kind='turn_provenance' AND t.key=CAST(l.turn_ordinal AS TEXT) LEFT JOIN document_revisions r ON r.scope=l.conversation_id AND r.kind='response_provenance' AND r.key=CAST(l.response_ordinal AS TEXT) WHERE l.message_id=?1 AND json_extract(h.header_json,'$.role')='assistant' AND l.message_ordinal<=(SELECT message_count FROM bootstrap_identity WHERE id=1)").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement=connection.prepare_cached("SELECT l.turn_ordinal,l.response_ordinal,l.membership_digest,t.display_provenance,r.display_provenance FROM entries l LEFT JOIN document_revisions t ON t.scope=l.conversation_id AND t.kind='turn_provenance' AND t.key=CAST(l.turn_ordinal AS TEXT) LEFT JOIN document_revisions r ON r.scope=l.conversation_id AND r.kind='response_provenance' AND r.key=CAST(l.response_ordinal AS TEXT) WHERE l.message_id=?1 AND json_extract(l.header_json,'$.role')='assistant' AND l.message_ordinal<=(SELECT message_count FROM bootstrap_identity WHERE id=1)").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     for id in messages.iter().collect::<BTreeSet<_>>() {
         let row: Option<DisplayMembershipRow> = statement
             .query_row([id.as_str()], |row| {

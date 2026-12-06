@@ -87,7 +87,7 @@ fn validate_canonical_provenance(
     if expected.ledger_through == 0 {
         return Ok(());
     }
-    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT h.journal_position,l.native_transcript FROM entries l LEFT JOIN transcript_entries h ON h.ledger_position=l.message_ordinal WHERE l.message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
+    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN position END FROM entries WHERE message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)
@@ -193,7 +193,7 @@ pub fn enrich_message_header(
 // Both the access path and the physical window are part of the read contract.
 // Filtering by kind must never make SQLite scan/sort that kind's entire history,
 // or walk beyond the requested ledger window when a descriptor is missing.
-pub const MESSAGE_HEADERS_SQL: &str = "SELECT h.header_json FROM transcript_entries h INDEXED BY transcript_entries_ledger_idx WHERE h.ledger_position>?1 AND h.ledger_position<=?2 AND h.reference_kind='message' ORDER BY h.ledger_position";
+pub const MESSAGE_HEADERS_SQL: &str = "SELECT header_json FROM entries INDEXED BY entries_message_ordinal WHERE message_ordinal>?1 AND message_ordinal<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal";
 
 pub fn messages(
     connection: &Connection,
@@ -322,7 +322,7 @@ fn transcript_at(
         at.read.transcript.saturating_add(1),
         crate::TranscriptCursor::get,
     );
-    let mut statement=connection.prepare_cached("SELECT t.position,t.native_reference_kind,CASE WHEN t.native_reference_kind='message' THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position) ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,CASE WHEN t.reference_kind=t.native_reference_kind THEN t.header_json END,t.ledger_position,t.journal_position FROM transcript_entries t WHERE t.position>0 AND t.position<?1 AND t.position<=?2 ORDER BY t.position DESC LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement=connection.prepare_cached("SELECT t.position,t.native_reference_kind,CASE WHEN t.native_reference_kind='message' THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position) ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,t.header_json,t.ledger_position,t.journal_position FROM visible_transcript t WHERE t.position<?1 AND t.position<=?2 ORDER BY t.position DESC LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let rows = statement
         .query_map(
             params![
@@ -569,7 +569,14 @@ pub fn message(
     connection: &Connection,
     message_id: &rustx_types::runtime::identity::MessageId,
 ) -> Result<Option<MessageHeader>, ConversationStoreError> {
-    let bytes:Option<Vec<u8>>=connection.query_row_cached("SELECT h.header_json FROM entries m JOIN transcript_entries h ON h.reference_kind='message' AND h.reference_id=m.message_id WHERE m.message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes: Option<Vec<u8>> = connection
+        .query_row_cached(
+            "SELECT header_json FROM entries WHERE message_id=?1 AND header_json IS NOT NULL",
+            [message_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     bytes
         .map(|bytes| {
             if bytes.len() > HEADER_ENCODED_MAX {
@@ -893,7 +900,7 @@ fn tool_owner(
     offset: u64,
     known: Option<(&[u8], &ToolOwner)>,
 ) -> Result<ToolOwner, ConversationStoreError> {
-    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM transcript_entries WHERE reference_kind='message' AND ledger_position=?1 AND journal_position<=?2",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM entries WHERE message_ordinal=?1 AND header_journal<=?2 AND header_json IS NOT NULL",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if bytes.len() > HEADER_ENCODED_MAX {
         return Err(storage("oversized canonical Tool owner header"));
     }
@@ -987,7 +994,7 @@ fn tools_by_locator_at(
             result_position.filter(|position| *position <= at.ledger_through)
         {
             connection.query_row_cached(
-                "SELECT header_json FROM transcript_entries WHERE ledger_position=?1 AND position<=?2 AND journal_position<=?3",
+                "SELECT header_json FROM entries WHERE message_ordinal=?1 AND position<=?2 AND header_journal<=?3",
                 params![position, seq_to_i64(at.read.transcript)?, seq_to_i64(at.read.journal)?],
                 |row| row.get(0),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?.flatten()
@@ -1110,7 +1117,7 @@ pub fn window(
     if let Some(first) = page.headers.first() {
         let older: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM transcript_entries WHERE position>0 AND position<?1)",
+                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position<?1)",
                 [seq_to_i64(first.cursor.get())?],
                 |row| row.get(0),
             )
@@ -1120,7 +1127,7 @@ pub fn window(
     let newer_cursor = if let Some(last) = page.headers.last() {
         let newer: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM transcript_entries WHERE position>?1 AND position<=?2)",
+                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position>?1 AND position<=?2)",
                 params![
                     seq_to_i64(last.cursor.get())?,
                     seq_to_i64(captured.read.transcript)?
@@ -1367,8 +1374,7 @@ pub fn surface_boundaries(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT m.message_ordinal, h.header_json FROM entries m
-             LEFT JOIN transcript_entries h ON h.ledger_position=m.message_ordinal AND h.reference_kind='message'
+            "SELECT m.message_ordinal, m.header_json FROM entries m
              WHERE m.ordinary_user=1 AND m.message_ordinal<=?1
              ORDER BY m.message_ordinal LIMIT ?2 OFFSET ?3",
         )
@@ -1553,12 +1559,9 @@ mod tool_owner_work_tests {
         let bytes = serde_json::to_vec(&header).unwrap();
         let known = ToolOwner::from_header(&header);
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE transcript_entries(reference_kind TEXT, ledger_position INTEGER, journal_position INTEGER, header_json BLOB)").unwrap();
+        connection.execute_batch("CREATE TABLE entries(message_ordinal INTEGER, header_journal INTEGER, header_json BLOB)").unwrap();
         connection
-            .execute(
-                "INSERT INTO transcript_entries VALUES('message', 1, 1, ?1)",
-                [&bytes],
-            )
+            .execute("INSERT INTO entries VALUES(1, 1, ?1)", [&bytes])
             .unwrap();
 
         TOOL_OWNER_DECODE_WORK.with(|work| work.set((0, 0)));
@@ -1595,7 +1598,7 @@ mod tool_owner_work_tests {
         );
 
         connection
-            .execute("UPDATE transcript_entries SET header_json=x'7b'", [])
+            .execute("UPDATE entries SET header_json=x'7b'", [])
             .unwrap();
         assert!(tool_owner(&connection, &cut, 1, 0, Some((&bytes, &known))).is_err());
         assert_eq!(
@@ -1604,7 +1607,7 @@ mod tool_owner_work_tests {
         );
         connection
             .execute(
-                "UPDATE transcript_entries SET reference_kind='other', header_json=?1",
+                "UPDATE entries SET message_ordinal=2, header_json=?1",
                 [&bytes],
             )
             .unwrap();

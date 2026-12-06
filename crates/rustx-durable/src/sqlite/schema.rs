@@ -459,17 +459,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     connection
         .execute_batch(
             concat!(crate::sqlite::schema::store_root::table!(), ";
-            CREATE TABLE IF NOT EXISTS transcript_entries (
-                header_json BLOB CHECK(header_json IS NULL OR length(header_json)<=16384),
-                tool_result_json BLOB CHECK(tool_result_json IS NULL OR length(tool_result_json)<=16384),
-                position INTEGER PRIMARY KEY,ledger_position INTEGER,
-                journal_position INTEGER NOT NULL DEFAULT 0 CHECK(journal_position>=0),
-                reference_kind TEXT, reference_id TEXT,
-                native_reference_kind TEXT, native_reference_id TEXT,
-                UNIQUE(reference_kind,reference_id),
-                UNIQUE(native_reference_kind,native_reference_id)
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS transcript_entries_ledger_idx ON transcript_entries(ledger_position) WHERE ledger_position IS NOT NULL;
             CREATE TABLE IF NOT EXISTS bootstrap_identity (
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 message_count INTEGER NOT NULL,
@@ -534,7 +523,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     }
     connection
         .execute(
-            "INSERT OR IGNORE INTO rustx_store(id,conversation_id,next_inbound_sequence,next_event_sequence,next_transcript_position,logical_step_sequence) VALUES(1,'',0,0,0,0)",
+            "INSERT OR IGNORE INTO rustx_store(id,conversation_id,next_inbound_sequence,next_event_sequence,logical_step_sequence) VALUES(1,'',0,0,0)",
             [],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema root: {error}")))?;

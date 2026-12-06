@@ -749,7 +749,7 @@ pub fn validate_source_cut(
     let allowed = match &reference.source {
         Source::CanonicalMessageBlock { locator, .. } => {
             let position = canonical_position(connection, locator)?;
-            position<=cut.ledger_through && connection.query_row("SELECT journal_position<=?2 AND (position IS NULL OR position<=?3) FROM transcript_entries WHERE ledger_position=?1",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
+            position<=cut.ledger_through && connection.query_row("SELECT header_journal<=?2 AND (transcript_kind IS NULL OR position<=?3) FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
         }
         Source::LivePublicationPrefix { .. } => true,
         Source::ConfigurationInstructions { journal_sequence }

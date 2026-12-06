@@ -1458,10 +1458,7 @@ pub mod event_insert;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod event_insert;
 pub mod event_kind_key;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod event_owner_key;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod event_owner_key;
+pub(crate) mod event_owner_key;
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod auxiliary_lineage;

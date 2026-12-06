@@ -105,9 +105,8 @@ fn identity_review_parent_nonkey_writes_do_not_scan_history() {
     let writes = [
         "next_inbound_sequence=next_inbound_sequence+1",
         "next_event_sequence=next_event_sequence+1",
-        "next_transcript_position=next_transcript_position+1,retained_transcript_count=retained_transcript_count+1",
         "pending_observation_count=pending_observation_count+1",
-        "retained_transcript_count=retained_transcript_count,reading_mutation_revision=reading_mutation_revision+1",
+        "reading_mutation_revision=reading_mutation_revision+1",
         "logical_step_sequence=logical_step_sequence+1",
         "bootstrap_initialized=1",
     ];

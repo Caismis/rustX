@@ -13,9 +13,9 @@ pub(super) mod tools;
 pub mod transcript;
 
 use self::ledger::{
-    append_seeded_ledger_message, append_transcript_reference, ensure_surface_head, load_head,
-    load_message, load_surface_history, load_transcript_reference, reconstruct_surface,
-    replay_surface_history, update_surface_head,
+    append_seeded_ledger_message, ensure_surface_head, load_head, load_message,
+    load_surface_history, load_transcript_reference, reconstruct_surface, replay_surface_history,
+    update_surface_head,
 };
 use self::transcript::{
     inherited_transcript_through, load_canonical_rows, load_transcript_item, load_transcript_page,
@@ -346,7 +346,7 @@ impl CanonicalStore for SqliteConversationStore {
                         if turn.process_message_ids.is_empty()
                             && turn.preceding_message_id.as_ref() == predecessor
                         {
-                            crate::records::entries::append_entry(
+                            let position = crate::records::entries::append_entry(
                                 &transaction,
                                 &self.conversation_id,
                                 crate::records::entries::EntryContext::None,
@@ -355,11 +355,10 @@ impl CanonicalStore for SqliteConversationStore {
                                 chrono::Utc::now().timestamp_millis(),
                                 &serde_json::json!({"provenance_id": index.to_string()}),
                             )?;
-                            append_transcript_reference(
-                                &transaction,
-                                "inherited_turn",
-                                &index.to_string(),
-                            )?;
+                            transaction.execute_cached(
+                                "UPDATE entries SET transcript_kind='inherited_turn', transcript_rank=coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 WHERE position=?1",
+                                [position],
+                            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
                         }
                     }
                     Ok(())
@@ -392,11 +391,11 @@ impl CanonicalStore for SqliteConversationStore {
                 })?;
             }
             if revision != SurfaceRevision::INITIAL {
-                update_surface_head(&transaction, revision, 0)?;
+                update_surface_head(&transaction, revision, 0, None)?;
             }
             transaction
                 .execute(
-                    "INSERT INTO bootstrap_identity(id,message_count,history_digest,turn_count,response_count,occupancy_json,occupancy_digest,provenance_digest,inherited_transcript_through) VALUES(1,?1,?2,?3,?4,?5,?6,?7,(SELECT next_transcript_position FROM rustx_store WHERE id=1))",
+                    "INSERT INTO bootstrap_identity(id,message_count,history_digest,turn_count,response_count,occupancy_json,occupancy_digest,provenance_digest,inherited_transcript_through) VALUES(1,?1,?2,?3,?4,?5,?6,?7,coalesce((SELECT max(position) FROM visible_transcript),0))",
                     params![
                         i64::try_from(messages.len()).map_err(|_| storage("initial message count is not representable"))?,
                         history_digest,
@@ -416,7 +415,7 @@ impl CanonicalStore for SqliteConversationStore {
             projection::install_lineage(&transaction, &self.conversation_id, seed.projections())?;
             transaction
                 .execute(
-                    "UPDATE rustx_store SET bootstrap_initialized=1 WHERE id=1",
+                    "UPDATE rustx_store SET bootstrap_initialized=1,transcript_through=coalesce((SELECT max(position) FROM visible_transcript),0),transcript_total=coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0) WHERE id=1",
                     [],
                 )
                 .map_err(|error| {
@@ -592,25 +591,13 @@ impl CanonicalStore for SqliteConversationStore {
         &self,
         message_id: &MessageId,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-        let position: Option<i64> = self.lock()?.query_row_cached(
-            "SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",
-            [message_id.as_str()], |row| row.get(0),
-        ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,format!("process control position: {error}")))?;
-        position
-            .map(|value| nonnegative(value, "process control position").map(TranscriptCursor::new))
-            .transpose()
+        load_transcript_reference(&*self.lock()?, "message", message_id.as_str())
     }
     fn event_transcript_cursor(
         &self,
         event_id: &EventId,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-        let position: Option<i64> = self.lock()?.query_row(
-            "SELECT position FROM transcript_entries WHERE native_reference_kind='attempt_terminal' AND native_reference_id=?1",
-            [event_id.as_str()], |row| row.get(0),
-        ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,format!("terminal control position: {error}")))?;
-        position
-            .map(|value| nonnegative(value, "terminal control position").map(TranscriptCursor::new))
-            .transpose()
+        load_transcript_reference(&*self.lock()?, "attempt_terminal", event_id.as_str())
     }
     fn message_append_revision_by_locator(
         &self,
@@ -1026,14 +1013,11 @@ impl CanonicalStore for SqliteConversationStore {
         // the current ledger head. Pending rows are supplied below from C.
         let mut statement = connection
             .prepare(
-                "SELECT t.position,t.native_reference_kind,t.native_reference_id FROM transcript_entries t
-             WHERE (t.native_reference_kind='message' AND EXISTS
-               (SELECT 1 FROM entries m WHERE m.message_id=t.native_reference_id)
+                "SELECT t.position,t.native_reference_kind,t.native_reference_id FROM visible_transcript t
+             WHERE (t.native_reference_kind='message'
                AND (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?2))))
              OR (t.native_reference_kind='inherited_turn' AND t.position<=?1)
-             OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND EXISTS
-               (SELECT 1 FROM entries e WHERE e.wire_sequence=(SELECT CAST(substr(t.native_reference_id,length(conversation_id)+8) AS INTEGER) FROM rustx_store WHERE id=1) AND e.event_id=t.native_reference_id AND e.wire_sequence<=?3
-                UNION ALL SELECT 1 FROM entries e INDEXED BY entries_journal_alias_idx WHERE e.event_id=t.native_reference_id AND e.event_id != e.conversation_id || '-event-' || e.wire_sequence AND e.wire_sequence<=?3))
+             OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND t.journal_position<=?3)
              ORDER BY t.position DESC LIMIT ?4",
             )
             .map_err(|e| storage(e.to_string()))?;
@@ -1159,23 +1143,35 @@ pub fn canonical_observation_batch(
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let through = journal_prefix(connection)?;
+    let mut read_cut = observation::cut(connection, conversation)?;
+    let through = read_cut.read.journal;
+    let mut stamped = false;
     let mut source_unavailable = false;
     let mut positions = Vec::with_capacity(items.len());
     for (id, _) in items {
-        let position: u64 = connection
+        let (position, journal): (u64, u64) = connection
             .query_row_cached(
-                "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                "SELECT message_ordinal,header_journal FROM entries WHERE message_id=?1",
                 [id.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        source_unavailable |= connection.execute_cached("UPDATE transcript_entries SET journal_position=?1,header_json=CAST(json_set(header_json,'$.transcript_cursor',CASE WHEN position>0 THEN position END) AS BLOB) WHERE ledger_position=?2",params![through,position]).is_err();
+        if journal != through {
+            stamped = true;
+            source_unavailable |= connection
+                .execute_cached(
+                    "UPDATE entries SET header_journal=?1 WHERE message_ordinal=?2",
+                    params![through, position],
+                )
+                .is_err();
+        }
         positions.push(position);
     }
     let first_position = *positions.first().expect("nonempty canonical batch");
     let last_position = *positions.last().expect("nonempty canonical batch");
-    let read_cut = observation::cut(connection, conversation)?;
+    if stamped {
+        read_cut = observation::cut(connection, conversation)?;
+    }
     let head = canonical_display_head(connection, conversation, &read_cut, &mut source_unavailable);
     let scalars = complete_canonical_scalars(connection, &read_cut).unwrap_or_else(|_| {
         source_unavailable = true;
@@ -1360,15 +1356,32 @@ pub fn append_assistant_history_fixture(
         validate_canonical_event_for_message(&message, &event.event)?;
         head.active_message_ids.push(assistant.id.clone());
         head.revision = head.revision.next();
-        append_seeded_ledger_message(&transaction, &message, head.revision)?;
-        persist_event_tx(
-            &store.conn.event_guard,
+        ledger::append_message_entry(
             &transaction,
-            store.conversation_id(),
-            event.clone(),
+            &message,
+            head.revision,
+            None,
+            false,
+            |entry| {
+                persist_canonical_event_tx(
+                    &store.conn.event_guard,
+                    &transaction,
+                    store.conversation_id(),
+                    event.clone(),
+                    CanonicalCommit {
+                        message: entry,
+                        raw_arguments: None,
+                    },
+                )
+            },
         )?;
     }
-    update_surface_head(&transaction, head.revision, head.compaction_generation)?;
+    update_surface_head(
+        &transaction,
+        head.revision,
+        head.compaction_generation,
+        None,
+    )?;
     // Verify the same final durable invariants as ordinary appends, once.
     load_head(&transaction)?;
     transaction.commit().map_err(|error| {
@@ -1656,7 +1669,7 @@ pub(super) fn historical_prefix_journal(
     let journal_at = |position| -> Result<Option<u64>, ConversationStoreError> {
         connection
             .query_row_cached(
-                "SELECT journal_position FROM transcript_entries WHERE ledger_position=?1",
+                "SELECT header_journal FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
                 [position],
                 |row| row.get(0),
             )
@@ -1715,10 +1728,10 @@ fn prefix_cut(
     // Pending frontier; presentation pins the mutable-body epoch.
     let transcript: Option<i64> = connection
         .query_row_cached(
-            "SELECT MAX(native_transcript) FROM entries WHERE message_ordinal<=?1",
+            "SELECT position FROM entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
             [seq_to_i64(ledger_through)?],
             |row| row.get(0),
-        )
+        ).optional()
         .map_err(|error| {
             super::sqlite_error(&error, format!("lineage prefix transcript: {error}"))
         })?;
@@ -1728,7 +1741,7 @@ fn prefix_cut(
         .unwrap_or(0);
     let transcript_total: i64 = connection
         .query_row_cached(
-            "SELECT COUNT(*) FROM transcript_entries WHERE position>0 AND position<=?1",
+            "SELECT coalesce((SELECT transcript_rank FROM visible_transcript WHERE position<=?1 ORDER BY position DESC LIMIT 1),0)",
             [seq_to_i64(transcript)?],
             |row| row.get(0),
         )
@@ -1759,7 +1772,7 @@ fn prefix_cut(
 
 /// The canonical message identity and recorded Journal frontier of one Ledger
 /// position. Both lookups are primary/unique index seeks.
-const MESSAGE_FRONTIER_SQL: &str = "SELECT l.message_id,t.journal_position FROM entries l LEFT JOIN transcript_entries t ON t.ledger_position=l.message_ordinal WHERE l.message_ordinal=?1";
+const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM entries WHERE message_ordinal=?1";
 
 /// Direct message facts carry the exact Attempt identity in an indexed
 /// generated column.

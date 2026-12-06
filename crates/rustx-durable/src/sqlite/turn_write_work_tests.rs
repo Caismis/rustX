@@ -148,19 +148,19 @@ fn warmed_turn_write_work_is_fixed() {
     // reserving both cursors together cuts SQL calls and WAL frames.
     let expected = [
         TurnWork {
-            calls: 265,
+            calls: 245,
             prepares: 24,
             steps: 11_726,
             commits: 7,
-            wal_frames: 154,
+            wal_frames: 141,
             event_index_entries: 32,
         },
         TurnWork {
-            calls: 659,
-            prepares: 48,
-            steps: 26_907,
+            calls: 618,
+            prepares: 47,
+            steps: 26_861,
             commits: 13,
-            wal_frames: 360,
+            wal_frames: 330,
             event_index_entries: 65,
         },
     ];
