@@ -1,14 +1,11 @@
 //! Durable reference validation of Journal facts against their owners.
 
-use super::{
-    AUTHORITY_KIND, find_event_at_sequence, find_event_by_id, load_user_notification_tx,
-    runtime_event_dependency_name,
-};
+use super::{AUTHORITY_KIND, find_event_at_sequence, find_event_by_id, load_user_notification_tx};
 use crate::model::snapshot::ModelRequestOwner;
 use crate::sqlite::auxiliary;
-use crate::sqlite::canonical::ledger::{ledger_message_exists, load_head, load_message_tx};
-use crate::sqlite::publication::proposal::{
-    canonical_generation_owner, record_tool_proposal_dependency,
+use crate::sqlite::canonical::ledger::{
+    canonical_generation_owner, ledger_message_exists, load_head, load_message_tx,
+    validate_tool_dependency,
 };
 use crate::sqlite::request::configuration;
 use crate::sqlite::request::contribution::{
@@ -622,9 +619,7 @@ pub fn validate_event_reference_with_requests(
                 auxiliary::validate_request_terminal_event_tx(transaction, envelope)?;
             }
         },
-        // Every Tool Plane transition that names a proposal uses the same
-        // semantic owner. This includes execution starts/progress/outcomes
-        // and detached background authorization.
+        // Execution facts must name a ToolCall in the canonical Assistant.
         RuntimeEvent::ToolCallRequested {
             tool_call_id,
             tool_id,
@@ -668,32 +663,14 @@ pub fn validate_event_reference_with_requests(
             tool_id,
             ..
         } => {
-            record_tool_proposal_dependency(
-                transaction,
-                tool_call_id,
-                envelope.attempt_id.as_ref(),
-                envelope.turn_id.as_ref(),
-                Some(tool_id),
-                runtime_event_dependency_name(&envelope.event),
-                false,
-                None,
-            )?;
+            validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), false)?;
         }
         RuntimeEvent::BackgroundExecutionCommitted {
             tool_call_id,
             tool_id,
             ..
         } => {
-            record_tool_proposal_dependency(
-                transaction,
-                tool_call_id,
-                envelope.attempt_id.as_ref(),
-                envelope.turn_id.as_ref(),
-                Some(tool_id),
-                runtime_event_dependency_name(&envelope.event),
-                true,
-                None,
-            )?;
+            validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), true)?;
         }
         RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id,
@@ -720,16 +697,7 @@ pub fn validate_event_reference_with_requests(
                 )));
             }
             if let Some(tool_call_id) = origin.tool_call_id() {
-                record_tool_proposal_dependency(
-                    transaction,
-                    tool_call_id,
-                    envelope.attempt_id.as_ref(),
-                    envelope.turn_id.as_ref(),
-                    None,
-                    runtime_event_dependency_name(&envelope.event),
-                    true,
-                    None,
-                )?;
+                validate_tool_dependency(transaction, tool_call_id, envelope, None, true)?;
             }
             // The durable identity of an ownership fact is canonical: the
             // EventId must be the deterministic `subagent-committed-event:{id}`
@@ -944,16 +912,15 @@ pub fn validate_event_reference_with_requests(
                     tool_call_id, tool.tool_call_id
                 )));
             }
-            record_tool_proposal_dependency(
-                transaction,
-                tool_call_id,
-                envelope.attempt_id.as_ref(),
-                envelope.turn_id.as_ref(),
-                Some(&tool.tool_id),
-                runtime_event_dependency_name(&envelope.event),
-                false,
-                Some(&tool.occurrence.assistant_message_id),
-            )?;
+            if let (Some(attempt), Some(turn)) = (&envelope.attempt_id, &envelope.turn_id)
+                && let Some(owner) =
+                    canonical_generation_owner(transaction, tool_call_id, attempt, turn)?
+                && owner != tool.occurrence.assistant_message_id
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "Tool result event differs from its canonical Assistant occurrence".into(),
+                ));
+            }
         }
         RuntimeEvent::CompactionCompleted {
             checkpoint_id,

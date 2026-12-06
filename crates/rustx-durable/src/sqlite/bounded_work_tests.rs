@@ -515,153 +515,38 @@ fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One fixture checks all owner scopes and their ambiguity/error order.
-fn bounded_work_publication_queries_prune_reused_wire_ids_by_owner() {
+fn bounded_work_unsettled_live_documents_skip_settled_history() {
     use crate::PublicationStore;
-    use crate::sqlite::publication::proposal::{
-        canonical_generation_owner, record_tool_proposal_dependency,
-    };
-    use rustx_types::runtime::identity::{ToolCallId, ToolId, TurnId};
-    use rustx_types::tools::types::ToolCall;
-    let mut samples = vec![];
+    let mut samples = Vec::new();
     for size in HISTORY_SIZES {
         let store = store();
-        let assistant =
-            MessageBlock::Assistant(rustx_types::message::types::AssistantMessageBlock {
-                id: MessageId::new("chosen-message"),
-                content: vec![AssistantContentBlock::ToolCall(ToolCall {
-                    id: ToolCallId::new("reused"),
-                    tool_id: ToolId::new("tool"),
-                    name: "tool".into(),
-                    arguments: serde_json::json!({}),
-                })],
-            });
-        store.initialize(&[assistant]).unwrap();
-        let mut connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO document_revisions(scope,kind,key,revision,form,content) SELECT (SELECT conversation_id FROM rustx_store WHERE id=1),'live','stream-'||x,1,'base',json_object('start',json_object('stream_id','stream-'||x,'attempt_id','old-'||x,'turn_id','1','request_id','request-'||x,'message_id','old-message-'||x),'settlement','canonical') FROM n", [size]).unwrap();
-        connection.execute_batch("INSERT INTO document_revisions(scope,kind,key,revision,form,content) VALUES((SELECT conversation_id FROM rustx_store WHERE id=1),'live','chosen',1,'base',json_object('start',json_object('stream_id','chosen','attempt_id','chosen','turn_id','1','request_id','chosen-request','message_id','chosen-message'),'settlement','canonical')); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) SELECT key,'reused',0,'tool','tool','completed',0,'canonical' FROM document_revisions WHERE kind='live';").unwrap();
-        let attempt = AttemptId::new("chosen");
-        let turn = TurnId::new("1");
-        let call = ToolCallId::new("reused");
-        let message = MessageId::new("chosen-message");
+        store.initialize(&[]).unwrap();
+        let connection = store.lock().unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO document_revisions(scope,kind,key,revision,form,content) SELECT (SELECT conversation_id FROM rustx_store WHERE id=1),'live','stream-'||x,1,'base',json_object('settlement','canonical') FROM n", [size]).unwrap();
         query_work::capture(&connection);
-        let transaction = connection.transaction().unwrap();
-        assert_eq!(
-            canonical_generation_owner(&transaction, &call, &attempt, &turn).unwrap(),
-            Some(message.clone())
-        );
-        assert_eq!(
-            canonical_generation_owner(&transaction, &call, &AttemptId::new("absent"), &turn)
-                .unwrap(),
-            None
-        );
-        record_tool_proposal_dependency(
-            &transaction,
-            &call,
-            Some(&attempt),
-            Some(&turn),
-            None,
-            "test",
-            false,
-            None,
-        )
-        .unwrap();
-        record_tool_proposal_dependency(
-            &transaction,
-            &call,
-            None,
-            None,
-            None,
-            "test",
-            false,
-            Some(&message),
-        )
-        .unwrap();
-        record_tool_proposal_dependency(&transaction, &call, None, None, None, "test", false, None)
-            .unwrap();
-        transaction.commit().unwrap();
         drop(connection);
         assert_eq!(
             store.load_unsettled_publication_streams().unwrap(),
-            [] as [rustx_publication::frame::PublicationStreamRecord; 0]
+            [] as [rustx_publication::PublicationStreamRecord; 0]
         );
-        let mut connection = store.lock().unwrap();
-        samples.push((size, query_work::finish(&connection)));
-        let transaction = connection.transaction().unwrap();
-        let mismatch = record_tool_proposal_dependency(
-            &transaction,
-            &call,
-            Some(&AttemptId::new("absent")),
-            Some(&turn),
-            None,
-            "test",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(
-            mismatch
-                .to_string()
-                .contains("does not match any exact publication generation")
-        );
-        transaction
-            .execute(
-                "UPDATE publication_proposals SET settlement='unaccepted' WHERE stream_id='chosen'",
-                [],
-            )
-            .unwrap();
-        assert!(
-            record_tool_proposal_dependency(
-                &transaction,
-                &call,
-                Some(&attempt),
-                Some(&turn),
-                None,
-                "test",
-                false,
-                None
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("unaccepted")
-        );
-        transaction.rollback().unwrap();
-        connection.execute_batch("INSERT INTO document_revisions(scope,kind,key,revision,form,content) VALUES((SELECT conversation_id FROM rustx_store WHERE id=1),'live','duplicate',1,'base',json_object('start',json_object('stream_id','duplicate','attempt_id','chosen','turn_id','1','request_id','duplicate-request','message_id','chosen-message'),'settlement','canonical')); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('duplicate','reused',0,'tool','tool','completed',0,'canonical');").unwrap();
-        let transaction = connection.transaction().unwrap();
-        assert!(
-            canonical_generation_owner(&transaction, &call, &attempt, &turn)
-                .unwrap_err()
-                .to_string()
-                .contains("ambiguous")
-        );
-        assert!(
-            record_tool_proposal_dependency(
-                &transaction,
-                &call,
-                Some(&attempt),
-                Some(&turn),
-                None,
-                "test",
-                false,
-                None
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("ambiguous canonical")
-        );
+        let statements = query_work::finish(&store.lock().unwrap());
+        assert_eq!(statements.len(), 1);
+        let (sql, work) = statements.first_key_value().unwrap();
+        assert!(sql.contains("live_document_unsettled_idx"));
+        assert_eq!(work.calls, 1);
+        assert_eq!(work.automatic, 0);
+        samples.push((
+            size,
+            query_work::Work {
+                steps: work.steps,
+                scans: work.scans,
+                sorts: work.sorts,
+                rows: work.rows,
+                bytes: 0,
+            },
+        ));
     }
-    let baseline = &samples[0].1;
-    for (history, statements) in &samples {
-        assert_eq!(statements.len(), baseline.len(), "history {history}");
-        for (sql, work) in statements {
-            let first = &baseline[sql];
-            assert_eq!(work.steps, first.steps, "history {history}: {sql}");
-            assert_eq!(work.calls, first.calls, "history {history}: {sql}");
-            assert_eq!(work.sorts, 0, "history {history}: {sql}");
-            assert_eq!(work.automatic, 0, "automatic index at {history}: {sql}");
-            assert_eq!(work.scans, first.scans, "history {history}: {sql}");
-        }
-    }
+    query_work::assert_flat(&samples, 100, 1, 8);
 }
 
 #[test]
@@ -909,9 +794,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
 
 #[test]
 fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
-    use super::publication::proposal::record_tool_proposal_dependency;
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
-    use rustx_types::runtime::identity::{ToolCallId, TurnId};
     use std::cell::Cell;
 
     thread_local! {
@@ -935,70 +818,33 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
     let store = store();
     store.initialize(&[user_message("seed", "seed")]).unwrap();
     let mut connection = store.lock().unwrap();
-    connection.execute_batch("INSERT INTO document_revisions(scope,kind,key,revision,form,content) VALUES((SELECT conversation_id FROM rustx_store WHERE id=1),'live','chosen',1,'base',json_object('start',json_object('stream_id','chosen','attempt_id','chosen','turn_id','1','request_id','request','message_id','message'),'settlement','canonical')); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('chosen','call',0,'tool','tool','completed',0,'canonical');").unwrap();
-    for target in [
-        "SELECT EXISTS(SELECT 1 FROM publication_proposals",
-        "SELECT p.stream_id,json_extract(s.content,'$.start.attempt_id')",
-        canonical::HUMAN_ACTIVITY_SQL,
-    ] {
-        let transaction = connection.transaction().unwrap();
-        transaction
-            .execute("UPDATE publication_proposals SET executed=1", [])
-            .unwrap();
-        TARGET.with(|value| value.set(Some(target)));
-        transaction.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
-        transaction
-            .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
-            .unwrap();
-        let result = if target == canonical::HUMAN_ACTIVITY_SQL {
-            canonical::ledger::append_seeded_ledger_message(
-                &transaction,
-                &user_message("cancelled", "cancelled"),
-            )
-        } else {
-            record_tool_proposal_dependency(
-                &transaction,
-                &ToolCallId::new("call"),
-                Some(&AttemptId::new("chosen")),
-                Some(&TurnId::new("1")),
-                None,
-                "test",
-                false,
-                None,
-            )
-        };
-        transaction.trace_v2(TraceEventCodes::empty(), None);
-        transaction
-            .progress_handler(0, None::<fn() -> bool>)
-            .unwrap();
-        assert!(
-            TARGET.with(|value| value.get().is_none()),
-            "missed {target}"
-        );
-        assert_eq!(
-            result.unwrap_err(),
-            ConversationStoreError::OperationCancelled,
-            "{target}"
-        );
-        transaction.rollback().unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT executed FROM publication_proposals WHERE stream_id='chosen'",
-                    [],
-                    |row| row.get::<_, u64>(0)
-                )
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM message_ledger", [], |row| row
-                    .get::<_, u64>(0))
-                .unwrap(),
-            1
-        );
-    }
+    let transaction = connection.transaction().unwrap();
+    TARGET.with(|value| value.set(Some(canonical::HUMAN_ACTIVITY_SQL)));
+    transaction.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
+    transaction
+        .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
+        .unwrap();
+    let result = canonical::ledger::append_seeded_ledger_message(
+        &transaction,
+        &user_message("cancelled", "cancelled"),
+    );
+    transaction.trace_v2(TraceEventCodes::empty(), None);
+    transaction
+        .progress_handler(0, None::<fn() -> bool>)
+        .unwrap();
+    assert!(TARGET.with(|value| value.get().is_none()));
+    assert_eq!(
+        result.unwrap_err(),
+        ConversationStoreError::OperationCancelled
+    );
+    transaction.rollback().unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM message_ledger", [], |row| row
+                .get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -1006,7 +852,7 @@ fn bounded_work_canonical_tool_fallback_seeks_one_native_owner() {
     use rustx_types::message::types::AssistantMessageBlock;
     use rustx_types::runtime::identity::{ToolCallId, ToolId};
     use rustx_types::tools::types::ToolCall;
-    let sql = publication::proposal::CANONICAL_SURFACE_TOOL_SQL;
+    let sql = canonical::ledger::CANONICAL_SURFACE_TOOL_SQL;
     let mut found = Vec::new();
     let mut absent = Vec::new();
     for size in HISTORY_SIZES {
@@ -1032,7 +878,7 @@ fn bounded_work_canonical_tool_fallback_seeks_one_native_owner() {
             let transaction = connection.transaction().unwrap();
             query_work::capture(&transaction);
             assert_eq!(
-                publication::proposal::canonical_surface_tool_id(
+                canonical::ledger::canonical_surface_tool_id(
                     &transaction,
                     &ToolCallId::new("same-call")
                 )
@@ -1065,7 +911,7 @@ fn bounded_work_canonical_tool_fallback_seeks_one_native_owner() {
         {
             let transaction = connection.transaction().unwrap();
             assert_eq!(
-                publication::proposal::canonical_surface_tool_id(
+                canonical::ledger::canonical_surface_tool_id(
                     &transaction,
                     &ToolCallId::new("same-call")
                 )

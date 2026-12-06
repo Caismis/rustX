@@ -1,6 +1,5 @@
 //! The durable publication plane: streams, staged frames, terminals, and audits.
 
-use self::proposal::PublicationProposalOwner;
 use super::request::configuration;
 use super::request::snapshot::{
     ensure_publication_stream_tx, require_started_request_with_validation,
@@ -10,12 +9,8 @@ use rusqlite::OptionalExtension;
 pub(in crate::sqlite) mod document;
 mod held;
 mod live_content;
-pub mod proposal;
 pub(super) use held::{HeldPublication, retire_committed_prefix};
 
-use self::proposal::{
-    load_publication_proposal_owners, validate_audit_proposal_ownership, validate_proposal_frames,
-};
 use super::canonical::ledger::append_transcript_reference;
 use super::journal::validate_canonical_event_for_message;
 use super::request::snapshot::require_started_request_tx;
@@ -312,22 +307,8 @@ impl PublicationStore for SqliteConversationStore {
         // present means the released output was complete but never accepted;
         // U absent means publication never reached its own terminal boundary.
         let kind = stream.audit_kind();
-        let executed: Option<String> = transaction
-            .query_row(
-                "SELECT call_id FROM publication_proposals WHERE stream_id=?1 AND executed=1 LIMIT 1",
-                [stream_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("publication proposal execution probe: {error}")))?;
-        if let Some(call_id) = executed {
-            return Err(ConversationStoreError::PublicationViolation(format!(
-                "publication stream {stream_id} cannot terminalize as an audit: proposal {call_id} already has a Tool Plane execution fact"
-            )));
-        }
         let frames = document::frames(&transaction, stream_id)?;
         let content = consolidate_audit_content(&frames);
-        validate_audit_proposal_ownership(&transaction, stream_id, &content)?;
         let audit = PublicationAudit {
             stream_id: stream_id.clone(),
             attempt_id: stream.start.attempt_id.clone(),
@@ -354,14 +335,6 @@ impl PublicationStore for SqliteConversationStore {
             append_transcript_reference(&transaction, "publication_audit", stream_id.as_str())?;
         // Consolidation replaces the transient frames: the durable footprint
         // of a settled audit is one bounded object, never O(frames) rows.
-        transaction
-            .execute_cached(
-                "UPDATE publication_proposals SET settlement=?1 WHERE stream_id=?2",
-                params![settlement.as_str(), stream_id.as_str()],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("ban audited tool proposals: {error}"))
-            })?;
         document::settle(&transaction, stream_id, settlement)?;
         let receipt = audit_observation_receipt(
             &transaction,
@@ -489,17 +462,10 @@ pub fn audit_observation_receipt(
     })
 }
 
-pub struct PreparedPublicationFrames {
-    pub stream: PublicationStreamRecord,
-    owners: Vec<PublicationProposalOwner>,
-}
-
-/// Validate sequence, stream identity and proposal ownership before either
-/// retaining a live prefix or consuming final frames in canonical settlement.
 pub fn prepare_publication_frames_tx(
     transaction: &Transaction<'_>,
     frames: &[PublicationFrame],
-) -> Result<PreparedPublicationFrames, ConversationStoreError> {
+) -> Result<PublicationStreamRecord, ConversationStoreError> {
     let stream_id = &frames[0].stream_id;
     if frames.iter().any(|frame| frame.stream_id != *stream_id) {
         return Err(ConversationStoreError::PublicationViolation(
@@ -514,11 +480,6 @@ pub fn prepare_publication_frames_tx(
         )));
     }
     let mut next = document::next_frame(transaction, stream_id)?;
-    let mut owners = load_publication_proposal_owners(transaction, stream_id)?;
-
-    // Preflight the complete transaction before inserting a frame or changing
-    // an ownership row. In particular, a suffix/completion cannot become an
-    // orphaned audit proposal merely because it appeared in a later batch.
     for frame in frames {
         if frame.message_id != stream.start.message_id {
             return Err(ConversationStoreError::PublicationViolation(format!(
@@ -535,9 +496,7 @@ pub fn prepare_publication_frames_tx(
             .checked_add(1)
             .ok_or_else(|| storage("publication frame sequence overflow"))?;
     }
-    validate_proposal_frames(stream_id, frames, &mut owners)?;
-
-    Ok(PreparedPublicationFrames { stream, owners })
+    Ok(stream)
 }
 
 /// Stages one contiguous run of frames onto an open unsettled stream and
@@ -553,55 +512,16 @@ pub fn stage_frames_tx(
     ),
     ConversationStoreError,
 > {
-    let prepared = prepare_publication_frames_tx(transaction, frames)?;
-    let mut content =
-        live_content::LiveContent::load(transaction, conversation_id, &prepared.stream.start)?;
-    let receipts = content.apply(conversation_id, &prepared.stream.start, frames)?;
-    persist_publication_progress_tx(transaction, &prepared)?;
+    let stream = prepare_publication_frames_tx(transaction, frames)?;
+    let mut content = live_content::LiveContent::load(transaction, conversation_id, &stream.start)?;
+    let receipts = content.apply(conversation_id, &stream.start, frames)?;
     document::append(
         transaction,
         conversation_id,
-        &prepared.stream.start.stream_id,
+        &stream.start.stream_id,
         frames,
     )?;
-    Ok((prepared.stream, receipts))
-}
-
-pub fn persist_publication_progress_tx(
-    transaction: &Transaction<'_>,
-    prepared: &PreparedPublicationFrames,
-) -> Result<(), ConversationStoreError> {
-    let stream_id = &prepared.stream.start.stream_id;
-    for owner in &prepared.owners {
-        match owner.persisted_state {
-            None => {
-                transaction
-                    .execute(
-                        "INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement)
-                         VALUES(?1,?2,?3,?4,?5,?6,0,NULL)",
-                        params![
-                            stream_id.as_str(),
-                            owner.call_id.as_str(),
-                            i64::from(owner.block_index.get()),
-                            owner.tool_id.as_str(),
-                            owner.name,
-                            owner.state.as_str(),
-                        ],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error,format!("register tool proposal: {error}")))?;
-            }
-            Some(previous) if previous != owner.state => {
-                transaction
-                    .execute(
-                        "UPDATE publication_proposals SET state=?1 WHERE stream_id=?2 AND call_id=?3",
-                        params![owner.state.as_str(), stream_id.as_str(), owner.call_id.as_str()],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error,format!("advance tool proposal state: {error}")))?;
-            }
-            Some(_) => {}
-        }
-    }
-    Ok(())
+    Ok((stream, receipts))
 }
 
 /// Whether **P** is durable for one exact provider request.

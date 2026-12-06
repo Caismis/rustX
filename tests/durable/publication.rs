@@ -49,8 +49,8 @@ use rustx::publication::{
     PublicationStreamStart,
 };
 use rustx::runtime::identity::{
-    AgentId, AttemptId, CapabilityRevision, ConversationId, EventId, MessageId,
-    PublicationStreamId, RequestId, SubagentId, ToolCallId, ToolId, TurnId,
+    AttemptId, CapabilityRevision, ConversationId, EventId, MessageId, PublicationStreamId,
+    RequestId, ToolCallId, ToolId, TurnId,
 };
 use rustx::runtime::recovery::{RecoveryReport, recover};
 use rustx::runtime::types::RuntimeClock;
@@ -452,711 +452,8 @@ fn event_count(store: &SqliteConversationStore) -> usize {
 // Proposal staging state machine (Issue #108)
 // ---------------------------------------------------------------------------
 
-/// A suffix and a completion cannot create ownership by themselves. The
-/// failed transaction leaves sequence zero available for the real Started
-/// frame, proving that no frame or proposal row was partially inserted.
-#[test]
-fn proposal_arguments_and_completion_require_a_started_owner() {
-    for (label, payload) in [
-        (
-            "arguments",
-            PublicationPayload::ProposedToolCallArgumentsSuffix {
-                block_index: ContentBlockIndex::new(0),
-                call_id: ToolCallId::new("orphan-arguments"),
-                suffix: "{}".to_owned(),
-            },
-        ),
-        (
-            "completion",
-            PublicationPayload::ProposedToolCallCompleted {
-                block_index: ContentBlockIndex::new(0),
-                call: ToolCall {
-                    id: ToolCallId::new("orphan-completion"),
-                    tool_id: ToolId::new("tool-alpha"),
-                    name: "alpha".to_owned(),
-                    arguments: serde_json::json!({}),
-                },
-            },
-        ),
-    ] {
-        let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-        store.initialize(&[]).expect("initialize");
-        let (_request_id, start) = prepared_test_stream(&store, "proposal-orphan");
-        let before_head = store.load_head().expect("head");
-        let before_events = event_count(&store);
-        let rejected = store.stage_publication_frames(&start, &[frame(&start, 0, payload)]);
-        assert!(
-            matches!(
-                &rejected,
-                Err(ConversationStoreError::PublicationViolation(detail))
-                    if detail.contains("no Started frame")
-            ),
-            "orphan {label} must be rejected: {rejected:?}"
-        );
-        assert_eq!(store.load_head().expect("head"), before_head);
-        assert_eq!(event_count(&store), before_events);
-        assert_eq!(store.load_canonical().expect("canonical").len(), 0);
-        assert!(
-            store
-                .load_publication_audit(&start.stream_id)
-                .expect("audit")
-                .is_none()
-        );
-        assert!(
-            store
-                .load_unsettled_publication_streams()
-                .expect("streams")
-                .is_empty(),
-            "rejected first output cannot leave an admitted empty stream"
-        );
-
-        // Sequence zero and the ownership slot were untouched by the
-        // rejected transaction.
-        let call_id = ToolCallId::new(format!("valid-{label}"));
-        store
-            .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
-            .expect("Started can be staged at the unchanged sequence");
-        let admitted = store
-            .load_unsettled_publication_streams()
-            .expect("admitted stream");
-        assert_eq!(admitted.len(), 1);
-        assert_eq!(admitted[0].start, start);
-        assert!(!admitted[0].reached_publication_terminal());
-    }
-}
-
-/// Duplicate starts, duplicate completions, and argument suffixes after
-/// completion are all rejected without consuming the next frame sequence.
-#[test]
-fn proposal_duplicate_and_post_completion_transitions_are_rejected() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (_request_id, start) = prepared_test_stream(&store, "proposal-duplicates");
-    let call_id = ToolCallId::new("duplicate-call");
-    store
-        .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
-        .expect("first Started");
-
-    let duplicate_start =
-        store.stage_publication_frames(&start, &[proposal_start_frame(&start, 1, &call_id)]);
-    assert!(matches!(
-        duplicate_start,
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    store
-        .stage_publication_frames(
-            &start,
-            &[proposal_arguments_frame(
-                &start,
-                1,
-                ContentBlockIndex::new(0),
-                &call_id,
-                "{}",
-            )],
-        )
-        .expect("the duplicate start did not consume sequence one");
-    store
-        .stage_publication_frames(
-            &start,
-            &[proposal_complete_frame_with(
-                &start,
-                2,
-                ContentBlockIndex::new(0),
-                &call_id,
-                ToolId::new("tool-alpha"),
-                "alpha",
-            )],
-        )
-        .expect("completion");
-
-    let duplicate_completion = store.stage_publication_frames(
-        &start,
-        &[proposal_complete_frame_with(
-            &start,
-            3,
-            ContentBlockIndex::new(0),
-            &call_id,
-            ToolId::new("tool-alpha"),
-            "alpha",
-        )],
-    );
-    assert!(matches!(
-        duplicate_completion,
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    let suffix_after_completion = store.stage_publication_frames(
-        &start,
-        &[proposal_arguments_frame(
-            &start,
-            3,
-            ContentBlockIndex::new(0),
-            &call_id,
-            "more",
-        )],
-    );
-    assert!(matches!(
-        suffix_after_completion,
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-
-    // Both rejected transitions left sequence three free, and the complete
-    // proposal can still enter U and the bounded audit exactly once.
-    let request_id = RequestId::new(start.request_id.as_str());
-    commit_provider_outcome(&store, "proposal-duplicates", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(3, &start, "done")])
-        .expect("U after rejected duplicate transitions");
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("audit")
-        .0;
-    assert_eq!(audit.proposed_call_ids(), vec![call_id]);
-    assert!(matches!(
-        audit.content[0],
-        PublicationAuditBlock::ProposedToolCall { complete: true, .. }
-    ));
-}
-
-/// The frozen block index, tool identity, and tool name belong to the Started
-/// owner. A mismatched completion is rejected atomically, and the exact
-/// completion can reuse that same sequence afterwards.
-#[test]
-fn proposal_completion_must_match_frozen_identity() {
-    let cases = [
-        (
-            "foreign-block",
-            ContentBlockIndex::new(1),
-            ToolId::new("tool-alpha"),
-            "alpha",
-        ),
-        (
-            "foreign-tool",
-            ContentBlockIndex::new(0),
-            ToolId::new("tool-beta"),
-            "alpha",
-        ),
-        (
-            "foreign-name",
-            ContentBlockIndex::new(0),
-            ToolId::new("tool-alpha"),
-            "beta",
-        ),
-    ];
-    for (label, block_index, tool_id, name) in cases {
-        let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-        store.initialize(&[]).expect("initialize");
-        let (_request_id, start) = prepared_test_stream(&store, &format!("proposal-{label}"));
-        let call_id = ToolCallId::new(format!("call-{label}"));
-        store
-            .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
-            .expect("Started");
-        let rejected = store.stage_publication_frames(
-            &start,
-            &[proposal_complete_frame_with(
-                &start,
-                1,
-                block_index,
-                &call_id,
-                tool_id,
-                name,
-            )],
-        );
-        assert!(
-            matches!(
-                rejected,
-                Err(ConversationStoreError::PublicationViolation(_))
-            ),
-            "mismatched {label} completion was accepted: {rejected:?}"
-        );
-        store
-            .stage_publication_frames(
-                &start,
-                &[proposal_complete_frame_with(
-                    &start,
-                    1,
-                    ContentBlockIndex::new(0),
-                    &call_id,
-                    ToolId::new("tool-alpha"),
-                    "alpha",
-                )],
-            )
-            .expect("exact completion reuses the unchanged sequence");
-    }
-}
-
-/// A call ID owned by one stream never satisfies a suffix or completion in a
-/// different stream. Reusing the provider ID is legal only after the second
-/// stream creates its own Started owner.
-#[test]
-fn proposal_ownership_is_namespaced_by_stream_for_every_staging_transition() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (_first_request, first) = prepared_test_stream(&store, "proposal-owner-first");
-    let (_second_request, second) = prepared_test_stream(&store, "proposal-owner-second");
-    let call_id = ToolCallId::new("reused-provider-call");
-    store
-        .stage_publication_frames(&first, &[proposal_start_frame(&first, 0, &call_id)])
-        .expect("first owner");
-
-    for payload in [
-        proposal_arguments_frame(&second, 0, ContentBlockIndex::new(0), &call_id, "{}"),
-        proposal_complete_frame_with(
-            &second,
-            0,
-            ContentBlockIndex::new(0),
-            &call_id,
-            ToolId::new("tool-alpha"),
-            "alpha",
-        ),
-    ] {
-        assert!(matches!(
-            store.stage_publication_frames(&second, &[payload]),
-            Err(ConversationStoreError::PublicationViolation(_))
-        ));
-    }
-    store
-        .stage_publication_frames(&second, &[proposal_start_frame(&second, 0, &call_id)])
-        .expect("second stream creates its own owner");
-    store
-        .stage_publication_frames(
-            &second,
-            &[proposal_arguments_frame(
-                &second,
-                1,
-                ContentBlockIndex::new(0),
-                &call_id,
-                "{}",
-            )],
-        )
-        .expect("second stream arguments");
-    store
-        .stage_publication_frames(
-            &second,
-            &[proposal_complete_frame_with(
-                &second,
-                2,
-                ContentBlockIndex::new(0),
-                &call_id,
-                ToolId::new("tool-alpha"),
-                "alpha",
-            )],
-        )
-        .expect("second stream completion");
-    store
-        .stage_publication_frames(
-            &first,
-            &[proposal_complete_frame_with(
-                &first,
-                1,
-                ContentBlockIndex::new(0),
-                &call_id,
-                ToolId::new("tool-alpha"),
-                "alpha",
-            )],
-        )
-        .expect("first stream still resolves its own owner");
-}
-
-/// The same proposal-state validator is used by U. A malformed terminal batch
-/// rolls back its frame rows, owner rows, sequence, and terminal marker as one
-/// unit; the valid batch can then use the original sequence zero.
-#[test]
-fn terminal_staging_uses_the_proposal_state_machine_atomically() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "proposal-terminal");
-    commit_provider_outcome(&store, "proposal-terminal", &request_id);
-    let before_head = store.load_head().expect("head");
-    let before_events = event_count(&store);
-    let before_streams = store.load_unsettled_publication_streams().expect("streams");
-    let orphan_id = ToolCallId::new("orphan-terminal");
-    let rejected = store.commit_publication_terminal(
-        &start,
-        &[
-            proposal_start_frame(&start, 0, &ToolCallId::new("valid-terminal")),
-            proposal_complete_frame_with(
-                &start,
-                1,
-                ContentBlockIndex::new(0),
-                &orphan_id,
-                ToolId::new("tool-alpha"),
-                "alpha",
-            ),
-        ],
-    );
-    assert!(matches!(
-        rejected,
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    assert_eq!(store.load_head().expect("head"), before_head);
-    assert_eq!(event_count(&store), before_events);
-    assert_eq!(
-        store.load_unsettled_publication_streams().expect("streams"),
-        before_streams
-    );
-    assert!(
-        store
-            .load_publication_audit(&start.stream_id)
-            .expect("audit")
-            .is_none()
-    );
-    assert_eq!(
-        store.load_canonical().expect("canonical"),
-        [] as [rustx::message::MessageBlock; 0]
-    );
-
-    let valid_id = ToolCallId::new("valid-terminal");
-    store
-        .commit_publication_terminal(
-            &start,
-            &[
-                proposal_start_frame(&start, 0, &valid_id),
-                proposal_complete_frame_with(
-                    &start,
-                    1,
-                    ContentBlockIndex::new(0),
-                    &valid_id,
-                    ToolId::new("tool-alpha"),
-                    "alpha",
-                ),
-            ],
-        )
-        .expect("valid terminal batch after rollback");
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("valid audit")
-        .0;
-    assert_eq!(audit.proposed_call_ids(), vec![valid_id]);
-}
-
-/// The former orphan-completion exploit is rejected before it can reach U or
-/// an audit. No audited content can therefore be resolved by a later Tool
-/// Plane transition under that unowned provider call ID.
-#[test]
-fn orphan_completion_cannot_become_an_audited_tool_proposal() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "proposal-orphan-exploit");
-    let orphan_id = ToolCallId::new("call-1");
-    let rejected = store.stage_publication_frames(
-        &start,
-        &[proposal_complete_frame_with(
-            &start,
-            0,
-            ContentBlockIndex::new(0),
-            &orphan_id,
-            ToolId::new("tool-alpha"),
-            "alpha",
-        )],
-    );
-    assert!(matches!(
-        rejected,
-        Err(ConversationStoreError::PublicationViolation(_))
-    ));
-    commit_provider_outcome(&store, "proposal-orphan-exploit", &request_id);
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("the empty stream can settle as Incomplete")
-        .0;
-    assert_eq!(
-        audit.proposed_call_ids(),
-        [] as [rustx::runtime::ToolCallId; 0]
-    );
-    assert_eq!(
-        store
-            .load_publication_audit(&start.stream_id)
-            .expect("audit")
-            .expect("audit exists")
-            .proposed_call_ids(),
-        [] as [rustx::runtime::ToolCallId; 0]
-    );
-    let events_before = event_count(&store);
-    let rejected = store.append_event(envelope(
-        "orphan-tool-start",
-        "proposal-orphan-exploit",
-        RuntimeEvent::ToolExecutionStarted {
-            tool_call_id: orphan_id,
-            tool_id: ToolId::new("tool-alpha"),
-        },
-    ));
-    assert!(
-        matches!(
-            rejected,
-            Err(ConversationStoreError::PublicationViolation(ref detail))
-                if detail.contains("no durable proposal or canonical Assistant owner")
-        ),
-        "an unowned orphan call must not be accepted as a no-op: {rejected:?}"
-    );
-    assert_eq!(event_count(&store), events_before);
-}
-
-/// C is bidirectional: a completed durable proposal cannot disappear between
-/// publication assembly and the canonical Assistant acceptance. The failed C
-/// transaction leaves the stream available for honest audit settlement.
-#[test]
-fn canonical_acceptance_rejects_an_omitted_completed_proposal_atomically() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "canonical-omitted");
-    let call_id = ToolCallId::new("call-omitted");
-    let next = stage_completed_proposal(
-        &store,
-        &start,
-        0,
-        ContentBlockIndex::new(0),
-        &call_id,
-        ToolId::new("tool-alpha"),
-        "alpha",
-    );
-    commit_provider_outcome(&store, "canonical-omitted", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(next, &start, "done")])
-        .expect("U");
-
-    let before_head = store.load_head().expect("head");
-    let before_events = event_count(&store);
-    let before_streams = store.load_unsettled_publication_streams().expect("streams");
-    let rejected = store.commit_canonical_publication(
-        &start.stream_id,
-        &assistant(&start.message_id, "done"),
-        committed_event(&start.message_id, "canonical-omitted"),
-    );
-    assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("omits Completed proposal")
-        ),
-        "C accepted an omitted Completed proposal: {rejected:?}"
-    );
-    assert_eq!(store.load_head().expect("head"), before_head);
-    assert_eq!(event_count(&store), before_events);
-    assert_eq!(store.load_canonical().expect("canonical").len(), 0);
-    assert_eq!(
-        store.load_unsettled_publication_streams().expect("streams"),
-        before_streams
-    );
-    assert!(
-        store
-            .load_publication_audit(&start.stream_id)
-            .expect("audit")
-            .is_none()
-    );
-
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("failed C left the proposal settlement untouched")
-        .0;
-    assert_eq!(audit.proposed_call_ids(), vec![call_id]);
-}
-
-/// C must accept the complete proposal set, not merely a valid subset. This
-/// also rejects a duplicate/missing ownership projection before any Ledger,
-/// Surface, Journal, or settlement mutation can begin.
-#[test]
-fn canonical_acceptance_rejects_a_strict_proposal_subset_atomically() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "canonical-subset");
-    let first = ToolCallId::new("call-subset-a");
-    let second = ToolCallId::new("call-subset-b");
-    let next = stage_completed_proposal(
-        &store,
-        &start,
-        0,
-        ContentBlockIndex::new(0),
-        &first,
-        ToolId::new("tool-alpha"),
-        "alpha",
-    );
-    let next = stage_completed_proposal(
-        &store,
-        &start,
-        next,
-        ContentBlockIndex::new(1),
-        &second,
-        ToolId::new("tool-beta"),
-        "beta",
-    );
-    commit_provider_outcome(&store, "canonical-subset", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(next, &start, "done")])
-        .expect("U");
-
-    let accepted_subset = assistant_with_tools(
-        &start.message_id,
-        vec![ToolCall {
-            id: first.clone(),
-            tool_id: ToolId::new("tool-alpha"),
-            name: "alpha".to_owned(),
-            arguments: serde_json::json!({}),
-        }],
-    );
-    let before_head = store.load_head().expect("head");
-    let before_events = event_count(&store);
-    let before_streams = store.load_unsettled_publication_streams().expect("streams");
-    let rejected = store.commit_canonical_publication(
-        &start.stream_id,
-        &accepted_subset,
-        committed_event(&start.message_id, "canonical-subset"),
-    );
-    assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("omits Completed proposal")
-        ),
-        "C accepted a strict proposal subset: {rejected:?}"
-    );
-    assert_eq!(store.load_head().expect("head"), before_head);
-    assert_eq!(event_count(&store), before_events);
-    assert_eq!(store.load_canonical().expect("canonical").len(), 0);
-    assert_eq!(
-        store.load_unsettled_publication_streams().expect("streams"),
-        before_streams
-    );
-    assert!(
-        store
-            .load_publication_audit(&start.stream_id)
-            .expect("audit")
-            .is_none()
-    );
-
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("failed C left both proposal owners intact")
-        .0;
-    assert_eq!(audit.proposed_call_ids(), vec![first, second]);
-}
-
-/// A Started-only proposal is not a valid C-side ownership set. It remains an
-/// immutable incomplete proposal audit after the rejected canonical attempt.
-#[test]
-fn canonical_acceptance_rejects_a_started_only_proposal_atomically() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "canonical-started-only");
-    let call_id = ToolCallId::new("call-started-only");
-    store
-        .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
-        .expect("Started");
-    commit_provider_outcome(&store, "canonical-started-only", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(1, &start, "done")])
-        .expect("U");
-
-    let before_head = store.load_head().expect("head");
-    let before_events = event_count(&store);
-    let before_streams = store.load_unsettled_publication_streams().expect("streams");
-    let rejected = store.commit_canonical_publication(
-        &start.stream_id,
-        &assistant(&start.message_id, "done"),
-        committed_event(&start.message_id, "canonical-started-only"),
-    );
-    assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("Started-only proposal")
-        ),
-        "C accepted a Started-only proposal: {rejected:?}"
-    );
-    assert_eq!(store.load_head().expect("head"), before_head);
-    assert_eq!(event_count(&store), before_events);
-    assert_eq!(store.load_canonical().expect("canonical").len(), 0);
-    assert_eq!(
-        store.load_unsettled_publication_streams().expect("streams"),
-        before_streams
-    );
-    assert!(
-        store
-            .load_publication_audit(&start.stream_id)
-            .expect("audit")
-            .is_none()
-    );
-
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("failed C left the Started proposal auditable")
-        .0;
-    assert_eq!(audit.proposed_call_ids(), vec![call_id]);
-    assert!(matches!(
-        audit.content.as_slice(),
-        [
-            PublicationAuditBlock::ProposedToolCall {
-                complete: false,
-                ..
-            },
-            ..
-        ]
-    ));
-}
-
-/// Tool execution authorization is bound to the frozen tool identity, not
-/// merely the provider call ID. The rejected event also leaves `executed=0`:
-/// the stream can still be terminalized as an audit in the same transaction
-/// boundary that would otherwise detect a leaked execution fact.
-#[test]
-fn tool_execution_started_rejects_a_foreign_tool_id_atomically() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (request_id, start) = prepared_test_stream(&store, "tool-id-mismatch");
-    let call_id = ToolCallId::new("call-tool-id-mismatch");
-    let next = stage_completed_proposal(
-        &store,
-        &start,
-        0,
-        ContentBlockIndex::new(0),
-        &call_id,
-        ToolId::new("tool-alpha"),
-        "alpha",
-    );
-    commit_provider_outcome(&store, "tool-id-mismatch", &request_id);
-    store
-        .commit_publication_terminal(&start, &[text(next, &start, "done")])
-        .expect("U");
-
-    let before_head = store.load_head().expect("head");
-    let before_events = event_count(&store);
-    let before_streams = store.load_unsettled_publication_streams().expect("streams");
-    let rejected = store.append_event(envelope(
-        "wrong-tool-id-start",
-        "tool-id-mismatch",
-        RuntimeEvent::ToolExecutionStarted {
-            tool_call_id: call_id.clone(),
-            tool_id: ToolId::new("tool-beta"),
-        },
-    ));
-    assert!(
-        matches!(
-            &rejected,
-            Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("tool id")
-        ),
-        "wrong tool ID was authorized: {rejected:?}"
-    );
-    assert_eq!(store.load_head().expect("head"), before_head);
-    assert_eq!(event_count(&store), before_events);
-    assert_eq!(
-        store.load_unsettled_publication_streams().expect("streams"),
-        before_streams
-    );
-    assert!(
-        store
-            .load_publication_audit(&start.stream_id)
-            .expect("audit")
-            .is_none()
-    );
-
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("wrong ToolExecutionStarted left no executed fact")
-        .0;
-    assert_eq!(audit.proposed_call_ids(), vec![call_id]);
-}
-
 /// Two proposals in one canonical Assistant remain independently owned by
-/// their `(stream_id, call_id)` rows, including their frozen tool IDs, and can
+/// their canonical `ToolCall` entries, including their frozen tool IDs, and can
 /// complete the ordinary execution plus atomic `ToolResult` batch path.
 #[test]
 fn canonical_multiple_proposals_execute_and_commit_results() {
@@ -1879,7 +1176,7 @@ fn a_partial_tool_proposal_settles_incomplete_and_can_never_execute() {
         matches!(
             &rejected,
             Err(ConversationStoreError::PublicationViolation(detail))
-                if detail.contains("may never execute")
+                if detail.contains("has no canonical Assistant owner")
         ),
         "an audited proposal must never acquire an execution fact, got {rejected:?}"
     );
@@ -1957,244 +1254,6 @@ fn a_complete_unaccepted_proposal_never_acquires_an_execution_fact() {
         )),
         Err(ConversationStoreError::PublicationViolation(_))
     ));
-}
-
-/// Every dependent Tool Plane transition is owned by the same durable
-/// proposal guard. An audit may not be bypassed by writing an outcome,
-/// canonical `ToolResult`, batched `ToolResult`, or detached authorization fact
-/// through a different store API.
-#[test]
-fn audited_proposals_reject_all_dependent_tool_transitions_atomically() {
-    for reaches_u in [false, true] {
-        let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-        store.initialize(&[]).expect("initialize");
-        let request_id = start_request(&store, "1");
-        let start = stream_start(&request_id, "1", "msg-1");
-        let call_id = ToolCallId::new("call-audited");
-
-        store
-            .stage_publication_frames(&start, &[proposal_start_frame(&start, 0, &call_id)])
-            .expect("proposal registration");
-        if reaches_u {
-            commit_provider_outcome(&store, "1", &request_id);
-            store
-                .commit_publication_terminal(&start, &[text(1, &start, "done")])
-                .expect("U");
-        }
-        let expected_kind = if reaches_u {
-            PublicationAuditKind::Unaccepted
-        } else {
-            PublicationAuditKind::Incomplete
-        };
-        let audit = store
-            .terminalize_publication_audit(&start, fixed_time())
-            .expect("audit")
-            .0;
-        assert_eq!(audit.kind, expected_kind);
-
-        let assert_unchanged = |before_head: &rustx::durable::DurableConversationHead,
-                                before_events: usize,
-                                label: &str| {
-            assert_eq!(
-                store.load_head().expect("head"),
-                *before_head,
-                "{label}: head changed"
-            );
-            assert_eq!(
-                store.load_canonical().expect("canonical").len(),
-                0,
-                "{label}: Ledger changed"
-            );
-            assert_eq!(
-                store.read_events(None, 256).expect("events").events.len(),
-                before_events,
-                "{label}: Journal changed"
-            );
-            assert_eq!(
-                store
-                    .load_unsettled_publication_streams()
-                    .expect("streams")
-                    .len(),
-                0,
-                "{label}: stream changed"
-            );
-            assert_eq!(
-                store
-                    .load_publication_audit(&start.stream_id)
-                    .expect("audit"),
-                Some(audit.clone()),
-                "{label}: audit changed"
-            );
-        };
-
-        let before_head = store.load_head().expect("head");
-        let before_events = store.read_events(None, 256).expect("events").events.len();
-        let dependent_events = [
-            envelope(
-                "audited-start",
-                "1",
-                RuntimeEvent::ToolExecutionStarted {
-                    tool_call_id: call_id.clone(),
-                    tool_id: ToolId::new("tool-alpha"),
-                },
-            ),
-            envelope(
-                "audited-progress",
-                "1",
-                RuntimeEvent::ToolExecutionProgress {
-                    tool_call_id: call_id.clone(),
-                    tool_id: ToolId::new("tool-alpha"),
-                    execution_id: None,
-                    progress: rustx::tools::types::ToolProgress::default(),
-                },
-            ),
-            envelope(
-                "audited-completed",
-                "1",
-                RuntimeEvent::ToolExecutionCompleted {
-                    tool_call_id: call_id.clone(),
-                    tool_id: ToolId::new("tool-alpha"),
-                    result: ToolExecutionResult {
-                        deliveries: Vec::new(),
-                        status: ToolExecutionStatus::Success,
-                        content: Vec::new(),
-                        duration_ms: 0,
-                        exit_code: Some(0),
-                        artifacts: Vec::new(),
-                        truncation: None,
-                        workflow: None,
-                        managed_output: None,
-                    }
-                    .into(),
-                },
-            ),
-            envelope(
-                "audited-failed",
-                "1",
-                RuntimeEvent::ToolExecutionFailed {
-                    tool_call_id: call_id.clone(),
-                    tool_id: ToolId::new("tool-alpha"),
-                    error: "failed".to_owned(),
-                },
-            ),
-        ];
-        for event in dependent_events {
-            let rejected = store.append_event(event);
-            assert!(
-                matches!(
-                    rejected,
-                    Err(ConversationStoreError::PublicationViolation(_))
-                ),
-                "audited proposal accepted a dependent event: {rejected:?}"
-            );
-            assert_unchanged(&before_head, before_events, "dependent event");
-        }
-
-        let single = tool_message("tool-result-single", &start.message_id, &call_id);
-        let single_event = envelope(
-            "audited-tool-message",
-            "1",
-            RuntimeEvent::ToolMessageCommitted {
-                message_id: MessageId::new("tool-result-single"),
-                tool_call_id: call_id.clone(),
-            },
-        );
-        let rejected = store.append_canonical_with_event(&single, single_event);
-        assert!(
-            matches!(rejected, Err(ConversationStoreError::InvalidReference(_))),
-            "audited proposal accepted a single ToolResult: {rejected:?}"
-        );
-        assert_unchanged(&before_head, before_events, "single ToolResult");
-
-        let batch = [
-            tool_message("tool-result-batch-a", &start.message_id, &call_id),
-            tool_message("tool-result-batch-b", &start.message_id, &call_id),
-        ];
-        let batch_events = [
-            envelope(
-                "audited-tool-batch-a",
-                "1",
-                RuntimeEvent::ToolMessageCommitted {
-                    message_id: MessageId::new("tool-result-batch-a"),
-                    tool_call_id: call_id.clone(),
-                },
-            ),
-            envelope(
-                "audited-tool-batch-b",
-                "1",
-                RuntimeEvent::ToolMessageCommitted {
-                    message_id: MessageId::new("tool-result-batch-b"),
-                    tool_call_id: call_id.clone(),
-                },
-            ),
-        ];
-        let rejected = store.append_canonical_batch_with_events(&batch, &batch_events);
-        assert!(
-            matches!(rejected, Err(ConversationStoreError::InvalidReference(_))),
-            "audited proposal accepted a ToolResult batch: {rejected:?}"
-        );
-        assert_unchanged(&before_head, before_events, "ToolResult batch");
-
-        let mut background = envelope(
-            "audited-background",
-            "1",
-            RuntimeEvent::BackgroundExecutionCommitted {
-                execution_id: rustx::runtime::identity::ToolExecutionId::new(
-                    "exec_deb98904-49c7-7914-8acf-a96b97f78e4b",
-                ),
-                tool_call_id: call_id.clone(),
-                tool_id: ToolId::new("tool-alpha"),
-                tool_name: "alpha".to_owned(),
-            },
-        );
-        background.attempt_id = None;
-        background.turn_id = None;
-        let rejected = store.append_event(background);
-        assert!(
-            matches!(
-                rejected,
-                Err(ConversationStoreError::PublicationViolation(_))
-            ),
-            "audited proposal accepted background authorization: {rejected:?}"
-        );
-        assert_unchanged(&before_head, before_events, "background authorization");
-
-        let subagent_id = SubagentId::new("subagent-audited");
-        let mut subagent = envelope(
-            "audited-subagent",
-            "1",
-            RuntimeEvent::SubagentOwnershipCommitted {
-                parent_agent_id: rustx::runtime::identity::AgentId::new("agent-parent"),
-                admitted_authority: None,
-                subagent_id: subagent_id.clone(),
-                child_agent_id: AgentId::new("child-audited"),
-                child_conversation_id: ConversationId::new(
-                    "conv_b520d0ec-730a-7133-8d51-7de417e31c5a",
-                ),
-                origin: rustx::runtime::subagent::AgentActivationOrigin::CreationTool {
-                    tool_call_id: call_id,
-                },
-                agent: "profile".to_owned(),
-                definition_digest: "sha256:definition".to_owned(),
-                profile_digest: "sha256:profile".to_owned(),
-                ownership: rustx::events::types::SubagentOwnershipKind::Normal,
-                workspace: std::path::PathBuf::from("/shared-workspace"),
-            },
-        );
-        subagent.event_id = EventId::new(format!("subagent-committed-event:{subagent_id}"));
-        subagent.attempt_id = None;
-        subagent.turn_id = None;
-        let (subagent, authority) = crate::agent_authority::admit_agent(subagent);
-        let rejected = store.append_agent_admission(subagent, &authority);
-        assert!(
-            matches!(
-                rejected,
-                Err(ConversationStoreError::PublicationViolation(_))
-            ),
-            "audited proposal accepted subagent authorization: {rejected:?}"
-        );
-        assert_unchanged(&before_head, before_events, "subagent authorization");
-    }
 }
 
 /// A proposal owned by a canonical Assistant may take the normal execution
@@ -2446,7 +1505,7 @@ fn reused_tool_call_id_keeps_publication_ownership_exact() {
         },
     ));
     assert!(
-        matches!(rejected, Err(ConversationStoreError::PublicationViolation(ref detail)) if detail.contains("may never execute")),
+        matches!(rejected, Err(ConversationStoreError::PublicationViolation(ref detail)) if detail.contains("has no canonical Assistant owner")),
         "the audited first owner must remain forbidden: {rejected:?}"
     );
 }
@@ -4386,10 +3445,10 @@ fn t08_t14_t15_t19_audit_blocks_advance_past_giant_proposal_metadata_and_exact_r
     );
 }
 
-fn publication_row_counts(durable: &Durable) -> [u64; 5] {
+fn publication_row_counts(durable: &Durable) -> [u64; 4] {
     rusqlite::Connection::open(&durable.path).unwrap().query_row(
-        "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'),(SELECT COUNT(*) FROM publication_proposals),(SELECT COUNT(*) FROM publication_audits),(SELECT COUNT(*) FROM transcript_entries WHERE native_reference_kind='publication_audit')",
-        [], |row| Ok([row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?]),
+        "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'),(SELECT COUNT(*) FROM publication_audits),(SELECT COUNT(*) FROM transcript_entries WHERE native_reference_kind='publication_audit')",
+        [], |row| Ok([row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?]),
     ).unwrap()
 }
 
@@ -4400,14 +3459,14 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
     store.initialize(&[]).unwrap();
     let (_, start) = prepared_test_stream(&store, "first-frame");
     let raw = rusqlite::Connection::open(&durable.path).unwrap();
-    assert_eq!(publication_row_counts(&durable), [0; 5]);
+    assert_eq!(publication_row_counts(&durable), [0; 4]);
 
     // Admission already happened inside this transaction, and frame zero has
     // written its bytes before frame one's native insertion aborts.
     raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' AND json_extract(NEW.content,'$[1].sequence')=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
     let frames = [text(0, &start, "prefix"), text(1, &start, "suffix")];
     assert!(store.stage_publication_frames(&start, &frames).is_err());
-    assert_eq!(publication_row_counts(&durable), [0; 5]);
+    assert_eq!(publication_row_counts(&durable), [0; 4]);
     raw.execute_batch("DROP TRIGGER reject_second_frame")
         .unwrap();
 
@@ -4417,7 +3476,7 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
         store.stage_publication_frames(&start, &frames),
         Err(ConversationStoreError::PublicationViolation(_))
     ));
-    assert_eq!(publication_row_counts(&durable), [0; 5]);
+    assert_eq!(publication_row_counts(&durable), [0; 4]);
     raw.execute_batch("DROP TRIGGER alter_first_generation")
         .unwrap();
     drop(raw);
@@ -4484,7 +3543,7 @@ fn every_first_publication_write_rejects_foreign_generation_without_admission() 
             store.terminalize_publication_audit(&candidate, fixed_time()),
             Err(ConversationStoreError::PublicationViolation(_))
         ));
-        assert_eq!(publication_row_counts(&durable), [0; 5]);
+        assert_eq!(publication_row_counts(&durable), [0; 4]);
         assert_eq!(event_count(&store), before_events);
         assert_eq!(store.load_head().unwrap(), before_head);
     }
@@ -4497,7 +3556,7 @@ fn every_first_publication_write_rejects_foreign_generation_without_admission() 
     ] {
         assert!(store.stage_publication_frames(&start, &frames).is_err());
         assert!(store.commit_publication_terminal(&start, &frames).is_err());
-        assert_eq!(publication_row_counts(&durable), [0; 5]);
+        assert_eq!(publication_row_counts(&durable), [0; 4]);
     }
     store
         .commit_publication_terminal(&start, &[text(0, &start, "accepted tail")])
@@ -4520,7 +3579,7 @@ fn first_audit_failure_rolls_back_admission_and_explicit_retry_settles_once() {
             )
             .is_err()
     );
-    assert_eq!(publication_row_counts(&durable), [0; 5]);
+    assert_eq!(publication_row_counts(&durable), [0; 4]);
     let raw = rusqlite::Connection::open(&durable.path).unwrap();
     raw.execute_batch("CREATE TRIGGER reject_first_audit BEFORE INSERT ON publication_audits BEGIN SELECT RAISE(ABORT,'native audit failed'); END").unwrap();
     assert!(
@@ -4528,7 +3587,7 @@ fn first_audit_failure_rolls_back_admission_and_explicit_retry_settles_once() {
             .terminalize_publication_audit(&start, fixed_time())
             .is_err()
     );
-    assert_eq!(publication_row_counts(&durable), [0; 5]);
+    assert_eq!(publication_row_counts(&durable), [0; 4]);
     raw.execute_batch("DROP TRIGGER reject_first_audit")
         .unwrap();
     drop(raw);
@@ -4540,7 +3599,7 @@ fn first_audit_failure_rolls_back_admission_and_explicit_retry_settles_once() {
         audit.content,
         [] as [rustx::publication::PublicationAuditBlock; 0]
     );
-    assert_eq!(publication_row_counts(&durable)[..5], [1, 0, 0, 1, 1]);
+    assert_eq!(publication_row_counts(&durable), [1, 0, 1, 1]);
     assert!(
         store
             .terminalize_publication_audit(&start, fixed_time())
@@ -4569,7 +3628,7 @@ fn an_unpublished_request_does_not_recover_as_an_empty_stream_audit() {
             if provider_completed {
                 commit_provider_outcome(&store, "no-output", &request);
             }
-            assert_eq!(publication_row_counts(&durable), [0; 5]);
+            assert_eq!(publication_row_counts(&durable), [0; 4]);
             start
         };
         for _ in 0..2 {
@@ -4597,7 +3656,7 @@ fn an_unpublished_request_does_not_recover_as_an_empty_stream_audit() {
                 reopened.load_canonical().unwrap(),
                 [] as [rustx::message::MessageBlock; 0]
             );
-            assert_eq!(publication_row_counts(&durable), [0; 5]);
+            assert_eq!(publication_row_counts(&durable), [0; 4]);
         }
     }
 }

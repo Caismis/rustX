@@ -492,27 +492,6 @@ fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
             if let Some(record) = record {
                 assert_eq!((record.terminal_sequence, record.settlement), (None, None));
             }
-            if prefix {
-                assert_eq!(
-                    connection
-                        .query_row("SELECT state FROM publication_proposals", [], |row| row
-                            .get::<_, String>(
-                            0
-                        ))
-                        .unwrap(),
-                    "started"
-                );
-            } else {
-                assert_eq!(
-                    connection
-                        .query_row("SELECT COUNT(*) FROM publication_proposals", [], |row| row
-                            .get::<_, u64>(
-                            0
-                        ))
-                        .unwrap(),
-                    0
-                );
-            }
             connection
                 .execute_batch("DROP TRIGGER fail_final_raw;")
                 .unwrap();
@@ -535,97 +514,30 @@ fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
                 .unwrap(),
             0
         );
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT state,settlement FROM publication_proposals",
-                    [],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                )
-                .unwrap(),
-            ("completed".into(), "canonical".into())
-        );
+
     }
 }
 
 #[test]
-fn final_model_frames_keep_sequence_identity_and_proposal_validation_atomic() {
-    for invalid in 0..4 {
+fn final_model_frames_keep_sequence_and_identity_atomic() {
+    for invalid in 0..3 {
         let mut fixture = FinalFixture::new();
         let frontier = fixture.store.presentation_frontier().unwrap();
         match invalid {
             0 => fixture.frames[0].sequence = 1,
             1 => fixture.frames[0].message_id = MessageId::new("foreign"),
             2 => fixture.frames[0].stream_id = PublicationStreamId::new("foreign"),
-            _ => {
-                fixture.frames[0].payload = PublicationPayload::ProposedToolCallArgumentsSuffix {
-                    block_index: ContentBlockIndex::new(0),
-                    call_id: ToolCallId::new("orphan"),
-                    suffix: "{}".into(),
-                }
-            }
+            _ => unreachable!(),
         }
         assert!(fixture.settle(None).is_err());
         assert_eq!(fixture.store.presentation_frontier().unwrap(), frontier);
         assert_eq!(fixture.store.load_canonical().unwrap(), [] as [rustx_types::message::types::MessageBlock; 0]);
         let connection = fixture.store.lock().unwrap();
         assert!(super::publication::document::read(&connection, &fixture.start.stream_id).unwrap().is_none());
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM publication_proposals", [], |row| row
-                    .get::<_, u64>(
-                    0
-                ))
-                .unwrap(),
-            0
-        );
+
     }
 }
 
-#[test]
-fn final_model_tool_owner_mismatch_rolls_back_final_progress() {
-    for invalid in 0..3 {
-        let mut fixture = FinalFixture::new();
-        fixture.frames = final_tool_frames(&mut fixture);
-        let MessageBlock::Assistant(message) = &mut fixture.message else {
-            unreachable!();
-        };
-        if invalid == 0 {
-            message.content.insert(
-                0,
-                AssistantContentBlock::Text(rustx_types::message::content::TextBlock {
-                    text: "shifted tool".into(),
-                }),
-            );
-        } else {
-            let AssistantContentBlock::ToolCall(call) = &mut message.content[0] else {
-                unreachable!();
-            };
-            if invalid == 1 {
-                call.id = ToolCallId::new("foreign-call");
-            } else {
-                call.tool_id = ToolId::new("foreign-tool");
-            }
-        }
-        let frontier = fixture.store.presentation_frontier().unwrap();
-        let mut candidate = fixture.candidate(None);
-        candidate.boundary = None;
-        assert!(fixture.store.settle_model_turn(candidate).is_err());
-        assert_eq!(fixture.store.presentation_frontier().unwrap(), frontier);
-        assert_eq!(fixture.store.load_canonical().unwrap(), [] as [rustx_types::message::types::MessageBlock; 0]);
-        let connection = fixture.store.lock().unwrap();
-        assert!(super::publication::document::read(&connection, &fixture.start.stream_id).unwrap().is_none());
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM publication_proposals", [], |row| row
-                    .get::<_, u64>(
-                    0
-                ))
-                .unwrap(),
-            0
-        );
-    }
-}
 
 #[test]
 fn final_model_commit_contains_ordered_facts_and_readable_canonical_output() {

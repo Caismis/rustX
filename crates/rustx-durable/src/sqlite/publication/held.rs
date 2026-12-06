@@ -2,8 +2,7 @@
 use super::{
     Connection, ConversationId, ConversationStoreError, PublicationFrame, PublicationStreamStart,
     SqliteConversationStore, Transaction, configuration, document, ensure_publication_stream_tx,
-    live_content::LiveContent, persist_publication_progress_tx, prepare_publication_frames_tx,
-    storage,
+    live_content::LiveContent, prepare_publication_frames_tx, storage,
 };
 use rustx_types::observation::content::ContentSource;
 use std::sync::Mutex;
@@ -76,8 +75,7 @@ impl HeldPublication {
                 "held generation already closed".into(),
             ));
         }
-        let progress = prepare_publication_frames_tx(tx, &self.pending)?;
-        persist_publication_progress_tx(tx, &progress)?;
+        prepare_publication_frames_tx(tx, &self.pending)?;
         document::append(tx, conversation, &self.start.stream_id, &self.pending)
     }
 

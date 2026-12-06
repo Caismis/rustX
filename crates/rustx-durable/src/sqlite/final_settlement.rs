@@ -15,9 +15,7 @@ use crate::sqlite::inbox::{load_pending_until, queued};
 use crate::sqlite::journal::persist_event_tx_deferred;
 use crate::sqlite::journal::persist_event_tx_with_requests;
 use crate::sqlite::publication::document;
-use crate::sqlite::publication::persist_publication_progress_tx;
 use crate::sqlite::publication::prepare_publication_frames_tx;
-use crate::sqlite::publication::proposal::validate_canonical_tool_proposals;
 use crate::sqlite::publication::request_outcome_is_durable;
 use crate::sqlite::publication::require_publication_stream;
 use crate::sqlite::publication::stage_frames_tx;
@@ -45,7 +43,7 @@ impl SqliteConversationStore {
 
     /// The final canonical transaction consumes these frames before COMMIT, so
     /// neither a staging row nor a live `ContentRef` may escape it. Retain only
-    /// proposal ownership and sequence/terminal progress here; raw Tool suffixes
+    /// sequence and terminal progress here; raw Tool suffixes
     /// are copied directly to canonical authority by `canonical_publication_tx`.
     fn final_publication_terminal_tx(
         &self,
@@ -55,9 +53,8 @@ impl SqliteConversationStore {
     ) -> Result<(), ConversationStoreError> {
         let transaction = requests.transaction();
         self.validate_publication_terminal_tx(requests, stream_id, frames)?;
-        let prepared = prepare_publication_frames_tx(transaction, frames)?;
-        persist_publication_progress_tx(transaction, &prepared)?;
-        Self::finish_publication_terminal_tx(transaction, stream_id, frames, &prepared.stream)
+        let stream = prepare_publication_frames_tx(transaction, frames)?;
+        Self::finish_publication_terminal_tx(transaction, stream_id, frames, &stream)
     }
 
     fn validate_publication_terminal_tx(
@@ -148,7 +145,6 @@ impl SqliteConversationStore {
             message,
             &event,
         )?;
-        validate_canonical_tool_proposals(transaction, stream_id, message)?;
         if let Some(settlement) = stream.settlement {
             return Err(ConversationStoreError::PublicationViolation(format!(
                 "publication stream {stream_id} already settled as {}; canonical acceptance is permanently forbidden",
@@ -218,24 +214,6 @@ impl SqliteConversationStore {
         // Final raw bytes and T are now fixed. Reuse only this transaction's
         // successful pre-trim capture, retaining full repair after any failure.
         super::publication::rebind_canonical_display(transaction, message, publication_header)?;
-        // Proposal ownership remains as one bounded `(stream_id, call_id)`
-        // fact after C. Recovery ToolResult repair and later Tool Plane
-        // transitions must still resolve the exact accepted proposal rather
-        // than falling back to a bare call id.
-        transaction
-            .execute_cached(
-                "UPDATE publication_proposals SET settlement=?1 WHERE stream_id=?2",
-                params![
-                    PublicationSettlement::Canonical.as_str(),
-                    stream_id.as_str()
-                ],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("settle canonical publication proposals: {error}"),
-                )
-            })?;
         if !persisted.facts.canonical_publication_prepared {
             document::settle(transaction, stream_id, PublicationSettlement::Canonical)?;
         }

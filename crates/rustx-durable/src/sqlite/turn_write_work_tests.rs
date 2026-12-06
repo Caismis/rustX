@@ -127,21 +127,21 @@ fn warmed_turn_write_work_is_fixed() {
     // Queued submissions replace the inbox rows and temporary transcript
     // headers, saving statements and WAL frames. Using the queued index
     // also keeps the cost independent of previously adopted inputs.
-    // Seeking the live document base and its append frontier changes the
-    // prepared SQL plan without adding writes to an ordinary turn.
+    // Tool transitions use canonical ownership and skip the proposal table's
+    // per-frame and per-transition statements.
     let expected = [
         TurnWork {
             calls: 464,
             prepares: 24,
-            steps: 14_915,
+            steps: 14_909,
             commits: 7,
             wal_frames: 224,
             event_index_entries: 58,
         },
         TurnWork {
-            calls: 1075,
+            calls: 1068,
             prepares: 50,
-            steps: 32_477,
+            steps: 32_329,
             commits: 13,
             wal_frames: 507,
             event_index_entries: 112,

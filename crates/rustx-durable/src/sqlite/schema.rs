@@ -621,18 +621,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 receipt_digest TEXT NOT NULL,
                 receipt_json TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS publication_proposals (
-                stream_id TEXT NOT NULL,
-                call_id TEXT NOT NULL,
-                block_index INTEGER NOT NULL CHECK(block_index >= 0),
-                tool_id TEXT NOT NULL,
-                tool_name TEXT NOT NULL,
-                state TEXT NOT NULL CHECK(state IN ('started','completed')),
-                executed INTEGER NOT NULL CHECK(executed IN (0,1)),
-                settlement TEXT,
-                PRIMARY KEY(stream_id, call_id)
-            );
-            CREATE INDEX IF NOT EXISTS publication_proposals_call_idx ON publication_proposals(call_id);
             CREATE TABLE IF NOT EXISTS publication_audits (
                 stream_id TEXT PRIMARY KEY,
                 audit_json TEXT NOT NULL
@@ -681,8 +669,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         })?;
     connection
         .execute_batch(
-            "CREATE INDEX IF NOT EXISTS live_document_owner_idx ON document_revisions(scope, json_extract(content,'$.start.attempt_id'), json_extract(content,'$.start.turn_id'), key) WHERE kind='live' AND revision=1;
-             CREATE INDEX IF NOT EXISTS live_document_message_idx ON document_revisions(scope, json_extract(content,'$.start.message_id'), json_extract(content,'$.settlement'), key) WHERE kind='live' AND revision=1;
+            "CREATE INDEX IF NOT EXISTS live_document_message_idx ON document_revisions(scope, json_extract(content,'$.start.message_id'), json_extract(content,'$.settlement'), key) WHERE kind='live' AND revision=1;
              CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND revision=1 AND json_extract(content, '$.settlement') IS NULL;",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

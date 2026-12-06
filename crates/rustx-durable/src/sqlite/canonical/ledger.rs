@@ -10,8 +10,11 @@ use crate::{ConversationStoreError, DurableConversationHead, TranscriptCursor};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
+use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::{AssistantContentBlock, InboundKind, MessageBlock, UserSource};
-use rustx_types::runtime::identity::{ConversationId, MessageId};
+use rustx_types::runtime::identity::{
+    AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
@@ -344,6 +347,160 @@ pub fn update_surface_head(
             crate::sqlite::sqlite_error(&error, format!("update Surface head: {error}"))
         })?;
     Ok(())
+}
+
+/// Resolves an approved call from the canonical Assistant commit that owns it.
+pub fn canonical_generation_owner(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+    attempt_id: &AttemptId,
+    turn_id: &TurnId,
+) -> Result<Option<MessageId>, ConversationStoreError> {
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT t.assistant_message_id FROM canonical_tool_calls t
+         JOIN events e ON e.sequence=t.commit_sequence
+         WHERE t.attempt_id=?1 AND t.call_id=?2 AND e.turn_id=?3 LIMIT 2",
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let owners = statement
+        .query_map(
+            params![attempt_id.as_str(), call_id.as_str(), turn_id.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    match owners.as_slice() {
+        [] => Ok(None),
+        [owner] => Ok(Some(MessageId::new(owner.clone()))),
+        _ => Err(ConversationStoreError::PublicationViolation(format!(
+            "tool call {call_id} has ambiguous canonical ownership in attempt {attempt_id} turn {turn_id}"
+        ))),
+    }
+}
+
+pub fn validate_tool_dependency(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+    envelope: &RuntimeEventEnvelope,
+    expected: Option<&ToolId>,
+    detached: bool,
+) -> Result<(), ConversationStoreError> {
+    let owner = match (&envelope.attempt_id, &envelope.turn_id) {
+        (Some(attempt), Some(turn)) => {
+            match canonical_generation_owner(transaction, call_id, attempt, turn)? {
+                Some(owner) => canonical_message_tool_id(transaction, &owner, call_id)?,
+                None => seeded_surface_tool_id(transaction, call_id)?,
+            }
+        }
+        _ => canonical_surface_tool_id(transaction, call_id)?,
+    };
+    let dependency = crate::sqlite::journal::runtime_event_dependency_name(&envelope.event);
+    match (owner, expected) {
+        (Some(tool), Some(expected)) if &tool != expected => {
+            Err(ConversationStoreError::PublicationViolation(format!(
+                "{dependency} for tool call {call_id} uses tool id {expected}, but the canonical Assistant owner freezes {tool}"
+            )))
+        }
+        (None, _) if !detached => Err(ConversationStoreError::PublicationViolation(format!(
+            "{dependency} for tool call {call_id} has no canonical Assistant owner"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn seeded_surface_tool_id(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+) -> Result<Option<ToolId>, ConversationStoreError> {
+    let exists = transaction.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM canonical_tool_calls WHERE call_id=?1 AND commit_sequence IS NULL)",
+        [call_id.as_str()],
+        |row| row.get(0),
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    if exists {
+        canonical_surface_tool_id(transaction, call_id)
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn canonical_surface_tool_id(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+) -> Result<Option<ToolId>, ConversationStoreError> {
+    let (ledger, checkpoint) = crate::sqlite::canonical::ledger::head_frontier(transaction)?;
+    let base = checkpoint
+        .as_ref()
+        .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
+    // A checkpoint's Original order precedes the appended suffix. Only probe
+    // its explicitly selected identities; never materialize the suffix.
+    let originals = checkpoint
+        .iter()
+        .flat_map(|checkpoint| &checkpoint.candidate.items)
+        .filter_map(|item| {
+            if let rustx_types::context::checkpoint::CheckpointMessage::Original(reference) =
+                &item.message
+            {
+                Some(&reference.message_id)
+            } else {
+                None
+            }
+        });
+    let mut selected = None;
+    for message_id in originals {
+        let (exists, owns): (bool, bool) = transaction.query_row_cached(
+            "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1),EXISTS(SELECT 1 FROM canonical_tool_calls WHERE assistant_message_id=?1 AND call_id=?2)",
+            params![message_id.as_str(),call_id.as_str()], |row|Ok((row.get(0)?,row.get(1)?)),
+        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        if !exists {
+            return Err(ConversationStoreError::InvalidReference(
+                "missing checkpoint Original dependency".into(),
+            ));
+        }
+        if owns && selected.is_none() {
+            selected = Some(message_id);
+        }
+    }
+    if let Some(owner) = selected {
+        return canonical_message_tool_id(transaction, owner, call_id);
+    }
+    let owner: Option<String> = transaction
+        .query_row_cached(
+            CANONICAL_SURFACE_TOOL_SQL,
+            params![call_id.as_str(), base, ledger],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    owner
+        .map(|owner| canonical_message_tool_id(transaction, &MessageId::new(owner), call_id))
+        .transpose()
+        .map(Option::flatten)
+}
+
+pub const CANONICAL_SURFACE_TOOL_SQL: &str =
+    "SELECT c.assistant_message_id FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_call_ledger_idx
+     JOIN message_ledger m ON m.position=c.assistant_ledger_position AND m.message_id=c.assistant_message_id
+     WHERE c.call_id=?1 AND c.assistant_ledger_position>?2 AND c.assistant_ledger_position<=?3
+     ORDER BY c.assistant_ledger_position,c.block_index LIMIT 1";
+
+fn canonical_message_tool_id(
+    transaction: &Transaction<'_>,
+    message_id: &MessageId,
+    call_id: &ToolCallId,
+) -> Result<Option<ToolId>, ConversationStoreError> {
+    let message = load_message_tx(transaction, message_id)?;
+    let MessageBlock::Assistant(assistant) = message else {
+        return Err(storage("canonical tool owner is not an Assistant"));
+    };
+    if let Some(tool_id) = assistant.content.iter().find_map(|block| match block {
+        AssistantContentBlock::ToolCall(call) if call.id == *call_id => Some(call.tool_id.clone()),
+        _ => None,
+    }) {
+        return Ok(Some(tool_id));
+    }
+    Err(storage("canonical tool index disagrees with its Assistant"))
 }
 
 /// Validates explicit canonical ownership; this index contains no independent

@@ -29,7 +29,6 @@ use self::transcript::{
 use super::journal::{
     persist_event_tx, persist_event_tx_deferred, validate_canonical_event_for_message,
 };
-use super::publication::proposal::record_tool_proposal_dependency;
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, journal_prefix,
     nonnegative, observation, observation_members, observation_occupancy, observation_receipt,
@@ -1440,18 +1439,6 @@ pub fn append_canonical_messages(
 
     let mut receipts = Vec::with_capacity(messages.len());
     for message in messages {
-        if let MessageBlock::Tool(tool) = message {
-            record_tool_proposal_dependency(
-                &transaction,
-                &tool.tool_call_id,
-                None,
-                None,
-                Some(&tool.tool_id),
-                "canonical ToolMessage",
-                true,
-                Some(&tool.occurrence.assistant_message_id),
-            )?;
-        }
         receipts.push(validation.append(&transaction, message, None)?);
     }
     let receipts = canonical_observation_batch(
