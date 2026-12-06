@@ -42,3 +42,4 @@ time	unit	decision_or_result	evidence
 2026-12-07T01:50	review-phase-b	fix 1-4	chat
 2026-12-07T04:00	Phase B fixes + L4-27/28	stop/provider-error keep partial (pi parity), stopped controls, live results 1000 like deepseek; canonical_tool_calls and surface_ops gone; suite green; text 3/84,720 tool 6/185,488 busy 8/190,848	92125208b
 2026-12-07T04:00	Phase E blocked	message_ledger move (L4-29) and journal position model (L4-32) need a design: wire events gap-free vs shared allocator; L4-29 draft duplicated bodies. Design pass before more slices.	chat
+2026-12-07T04:30	Phase E plan	one entries stream: position for all entries, nullable wire_sequence for wire-visible; message entry is its commit event; 9 slices E1-E9 replace L4-09,24-26,29-33 (docs/session-store/phase-e-plan.md, gpt-6.2-astra)	chat
