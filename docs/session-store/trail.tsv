@@ -37,3 +37,6 @@ time	unit	decision_or_result	evidence
 2026-12-06T18:10	L4-09	deferred into Phase E: request prep reads canonical projected history, so queued input cannot be adopted inside request-start until history lives in entries	chat
 2026-12-06T18:10	review-l4-16-20	fix 1,2,3,5; accept 4	chat
 2026-12-07T00:20	review fixes + L4-10..13	findings 1,2,3,5 fixed with failing-first tests; publication live doc, proposals, audit removal, aborted assistant entry; -10,251 net; suite green; text 3/87,936 tool 6/201,568 busy 8/198,888	00bff6e47
+2026-12-07T01:50	L4-21..23	server trajectory search (v88), live partial + tool result watch, observation_block_headers gone; suite green; text 3/83,648 tool 6/191,920 busy 8/189,776	c48717d3a
+2026-12-07T01:50	L4-24..26	deferred after Phase E: production history not yet in entries	chat
+2026-12-07T01:50	review-phase-b	fix 1-4	chat
