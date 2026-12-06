@@ -162,10 +162,6 @@ pub fn inherited(
     connection: &Connection,
     occupancy: Option<&rustx_types::context::occupancy::ContextOccupancy>,
 ) -> Result<(), ConversationStoreError> {
-    #[derive(serde::Serialize, schemars::JsonSchema)]
-    struct Source<'a> {
-        occupancy: Option<&'a rustx_types::context::occupancy::ContextOccupancy>,
-    }
     let value = occupancy.map(|value| {
         RuntimeClientContextOccupancy::from_native(
             value,
@@ -179,13 +175,8 @@ pub fn inherited(
             "UPDATE bootstrap_identity SET occupancy_observation=?1 WHERE id=1",
             [bytes],
         )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    super::observation_request::index_state(
-        connection,
-        "observation_context",
-        "context/inherited",
-        &Source { occupancy },
-    )
+        .map(|_| ())
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
 }
 
 pub fn read(
@@ -291,41 +282,5 @@ pub fn model_read(
     offset: u64,
     max_bytes: u32,
 ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let source = if let Some(sequence) = sequence {
-        if sequence == 0 || sequence > through {
-            return Err(ConversationStoreError::InvalidContentRange);
-        }
-        let kind = super::observation_event::kind(connection, sequence, through)?
-            .ok_or_else(|| storage("occupancy native kind unavailable"))?;
-        if kind != "compaction_completed" {
-            return Err(ConversationStoreError::InvalidReference(
-                "occupancy model source is not a compaction reading".into(),
-            ));
-        }
-        format!("context/{sequence}")
-    } else {
-        let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM bootstrap_identity WHERE id=1)",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if !exists {
-            return Err(ConversationStoreError::InvalidReference(
-                "inherited occupancy source unavailable".into(),
-            ));
-        }
-        "context/inherited".into()
-    };
-    let chunk = super::observation_request::read_from(
-        connection,
-        "observation_context",
-        "state_observation_fields",
-        &source,
-        &["occupancy".into(), "model".into()],
-        offset,
-        max_bytes,
-    )?;
-    Ok(chunk)
+    super::observation_state::occupancy_model(connection, sequence, through, offset, max_bytes)
 }

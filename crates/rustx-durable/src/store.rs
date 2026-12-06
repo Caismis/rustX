@@ -28,8 +28,6 @@ pub mod observation;
 pub mod projection;
 pub mod publication;
 pub mod request;
-pub mod schedule;
-pub mod scheduled_workflow;
 
 use rustx_types::runtime::identity::{ConversationId, MessageId, RequestId};
 
@@ -183,8 +181,6 @@ pub trait ConversationStore:
     + ProjectionStore
     + ObservationStore
     + AuxiliaryStore
-    + schedule::ScheduleStore
-    + scheduled_workflow::ScheduledWorkflowStore
 {
     /// The conversation this store is the durable authority of.
     fn conversation_id(&self) -> &ConversationId;

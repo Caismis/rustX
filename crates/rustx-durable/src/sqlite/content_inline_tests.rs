@@ -656,28 +656,6 @@ fn frontier_index_writes_and_lookup_stay_bounded_with_history() {
     }
 }
 
-#[test]
-#[cfg(test)]
-fn goal_cleanup_uses_its_partial_index_without_touching_other_sources() {
-    use rusqlite::StatementStatus;
-
-    let connection = connection();
-    for id in 0..2048 {
-        connection.execute("INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES('canonical',?1,0,'j',1,1)", [id]).unwrap();
-    }
-    connection.execute("INSERT INTO content_frontiers(source_kind,source_id,block_index,representation,revision,readable_end) VALUES('observation_goal',-1,0,'j',1,1)", []).unwrap();
-    let mut statement = connection.prepare("DELETE FROM content_frontiers INDEXED BY content_frontiers_goal_idx WHERE source_kind='observation_goal'").unwrap();
-    assert_eq!(statement.execute([]).unwrap(), 1);
-    assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);
-    assert_eq!(
-        connection
-            .query_row("SELECT count(*) FROM content_frontiers", [], |row| row
-                .get::<_, u64>(0))
-            .unwrap(),
-        2048
-    );
-}
-
 #[cfg(test)]
 fn connection() -> Connection {
     let mut connection = Connection::open_in_memory().unwrap();
@@ -905,13 +883,6 @@ fn frontier_write_cost(history: u64, tool: bool) -> (usize, usize, i32) {
     connection
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .unwrap();
-    let goal_root: u32 = connection
-        .query_row(
-            "SELECT rootpage FROM sqlite_schema WHERE name='content_frontiers_goal_idx'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
     for turn in history..history + if tool { 2 } else { 1 } {
         for start in (0..8).step_by(2) {
             let transaction = connection.transaction().unwrap();
@@ -929,10 +900,6 @@ fn frontier_write_cost(history: u64, tool: bool) -> (usize, usize, i32) {
         .chunks_exact(frame_size)
         .map(|frame| u32::from_be_bytes(frame[..4].try_into().unwrap()))
         .collect();
-    assert!(
-        !pages.contains(&goal_root),
-        "ordinary content must not write the goal-only index"
-    );
     let distinct = pages.iter().copied().collect::<BTreeSet<_>>().len();
     let mut query = connection.prepare("SELECT readable_end FROM content_frontiers WHERE source_kind='canonical' AND source_id=?1 AND block_index=2 AND representation='j' AND revision=1").unwrap();
     assert_eq!(

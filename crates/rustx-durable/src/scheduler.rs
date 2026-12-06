@@ -555,7 +555,7 @@ impl ScheduleOperation {
     #[allow(clippy::too_many_lines)] // Closed native store operation dispatch.
     pub fn execute(
         &self,
-        store: &dyn crate::ConversationStore,
+        store: &crate::sqlite::SqliteConversationStore,
         binding: &ScheduleBinding,
         clock: &dyn rustx_types::runtime::types::RuntimeClock,
     ) -> Result<ScheduleOperationResult, crate::ConversationStoreError> {

@@ -103,8 +103,6 @@ pub mod scheduler;
 pub mod sqlite;
 pub mod store;
 pub mod subagent_facts;
-pub use store::schedule::ScheduleStore;
-pub use store::scheduled_workflow::ScheduledWorkflowStore;
 pub mod trace;
 pub mod workflow;
 

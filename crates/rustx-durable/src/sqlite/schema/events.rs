@@ -64,7 +64,7 @@ macro_rules! table {
                 event_request_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.request_id')) VIRTUAL,
                 event_message_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.message_id')) VIRTUAL,
                 event_tool_call_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.tool_call_id')) VIRTUAL,
-                event_operation_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.operation_id')) VIRTUAL,
+                event_operation_id GENERATED ALWAYS AS (coalesce(json_extract(event_json,'$.event.operation_id'), CASE WHEN event_kind='compaction_operation_updated' THEN json_extract(event_json,'$.event.status.operation_id') END)) VIRTUAL,
                 event_execution_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.execution_id')) VIRTUAL,
                 event_subagent_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.subagent_id')) VIRTUAL,
                 event_run_id GENERATED ALWAYS AS (json_extract(event_json,'$.event.run_id')) VIRTUAL,

@@ -1,83 +1,376 @@
-//! Byte/field layouts of existing Goal, canonical Todo and Compaction owners.
-//! Goal layouts are current-only; immutable Todo/J layouts share their native retention.
-use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
+//! State observation from the native Goal, Todo and Compaction records.
+use super::{Connection, ConversationStoreError, OptionalExtension, decode, params, storage};
 use crate::observation::{
     ObservationReadCut, ObservationValueChunk, RequestObservationField, RequestObservationPage,
 };
+use crate::sqlite::observation_event::inline::Source;
 use crate::sqlite::statements::FixedStatements;
-const TABLE: &str = "state_observation_fields";
-fn kind(domain: &str) -> Result<&'static str, ConversationStoreError> {
-    match domain {
-        "goal" => Ok("observation_goal"),
-        "todos" => Ok("observation_todo"),
-        "context" => Ok("observation_context"),
-        _ => Err(ConversationStoreError::InvalidReference(
-            "unknown native state domain".into(),
-        )),
-    }
-}
-#[must_use]
-pub fn goal_key(reference: &rustx_types::goal::GoalRef) -> String {
-    format!("goal/{}/{}", reference.id, reference.revision)
-}
-pub fn goal(
+use rustx_types::context::operation::{
+    CompactionMode, CompactionOperationStatus, RuntimeClientCompactionProgress,
+};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::goal::GoalSnapshot;
+use rustx_types::goal_lifecycle::GoalView;
+use rustx_types::message::types::MessageBlock;
+use rustx_types::runtime::identity::CompactionOperationId;
+
+const FOREGROUND_KINDS: [&str; 6] = [
+    "compaction_started",
+    "compaction_chunk_accepted",
+    "compaction_skipped",
+    "compaction_cancelled",
+    "compaction_failed",
+    "compaction_completed",
+];
+const STATUS_KIND: &str = "compaction_operation_updated";
+
+fn goal_at(
     connection: &Connection,
-    value: &rustx_types::goal::GoalSnapshot,
-) -> Result<(), ConversationStoreError> {
-    connection
-        .execute(
-            "DELETE FROM state_observation_fields WHERE source_id LIKE 'goal/%'",
-            [],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    connection
-        .execute(
-            "DELETE FROM content_segments WHERE source_kind='observation_goal'",
-            [],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    connection
-        .execute(
-            "DELETE FROM content_frontiers INDEXED BY content_frontiers_goal_idx WHERE source_kind='observation_goal'",
-            [],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let id = goal_key(&value.reference);
-    super::observation_request::index_state(
+    cut: &ObservationReadCut,
+) -> Result<Option<GoalSnapshot>, ConversationStoreError> {
+    crate::records::documents::read_positioned_document(
         connection,
-        "observation_goal",
-        &id,
-        &rustx_types::goal_lifecycle::GoalView {
-            current: Some(value.clone()),
-        },
-    )?;
-    Ok(())
+        cut.read.conversation_id.as_str(),
+        super::inbox::GOAL_KIND,
+        "",
+        cut.read.journal,
+    )?
+    .map(|content| decode(&content, "Goal"))
+    .transpose()
 }
-pub fn message(
+
+fn todo_position(
     connection: &Connection,
-    message: &rustx_types::message::types::MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    let Some(value) = todo_value(message) else {
-        return Ok(());
-    };
-    let ledger: u64 = connection
+    first: u64,
+    last: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    connection
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
-            [message.id().as_str()],
+            "SELECT position FROM message_ledger INDEXED BY message_ledger_todo_idx
+         WHERE native_todo=1 AND position BETWEEN ?1 AND ?2 ORDER BY position DESC LIMIT 1",
+            params![first, last],
             |row| row.get(0),
         )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let id = format!("todos/{ledger}");
-    let summary = todo_summary(value, ledger)?;
-    let header = rustx_types::observation::bounded::bounded_bytes(&summary, 16_384)
-        .ok_or_else(|| storage("native Todo header exceeds bound"))?;
-    connection.execute("INSERT INTO state_observation_sources(domain,source_id,ledger_position,todo_header) VALUES('todos',?1,?2,?3)",params![id,ledger,header]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    super::observation_request::index_state(
-        connection,
-        "observation_todo",
-        &id,
-        &BorrowedTodo(value),
-    )
+        .optional()
+        .map_err(|error| storage(error.to_string()))
+}
+
+fn todo_message(
+    connection: &Connection,
+    position: u64,
+) -> Result<MessageBlock, ConversationStoreError> {
+    let json: String = connection
+        .query_row_cached(
+            "SELECT message_json FROM message_ledger WHERE position=?1 AND native_todo=1",
+            [position],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| storage(error.to_string()))?
+        .ok_or_else(unavailable)?;
+    decode(&json, "canonical Todo message")
+}
+
+pub fn todo_head(
+    connection: &Connection,
+    first: u64,
+    last: u64,
+) -> Result<Option<crate::NativeTodoObservation>, ConversationStoreError> {
+    let Some(position) = todo_position(connection, first, last)? else {
+        return Ok(None);
+    };
+    let message = todo_message(connection, position)?;
+    todo_summary(todo_value(&message).ok_or_else(unavailable)?, position).map(Some)
+}
+
+fn unavailable() -> ConversationStoreError {
+    ConversationStoreError::InvalidReference("native state source unavailable at read cut".into())
+}
+
+fn latest_compaction(
+    connection: &Connection,
+    through: u64,
+    foreground: bool,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let through = super::seq_to_i64(through)?;
+    let mut statement = connection.prepare_cached(concat!(
+        "SELECT sequence FROM events AS event INDEXED BY events_kind_idx WHERE ",
+        crate::sql!("event_kind"), "=?1 AND sequence<=?2 AND (?3=0 OR NOT EXISTS (
+            SELECT 1 FROM events AS start INDEXED BY events_compaction_operation_kind_idx
+            WHERE start.event_operation_id=event.event_operation_id AND start.event_kind='compaction_started'
+              AND start.sequence<=event.sequence AND json_extract(start.event_json,'$.event.mode')='proactive'
+        )) ORDER BY sequence DESC LIMIT 1",
+    )).map_err(|error| storage(error.to_string()))?;
+    let mut latest = None;
+    for kind in FOREGROUND_KINDS
+        .into_iter()
+        .chain((!foreground).then_some(STATUS_KIND))
+    {
+        let sequence: Option<u64> = statement
+            .query_row(params![kind, through, foreground], |row| row.get(0))
+            .optional()
+            .map_err(|error| storage(error.to_string()))?;
+        latest = latest.max(sequence);
+    }
+    Ok(latest)
+}
+
+pub(super) fn latest_foreground_compaction(
+    connection: &Connection,
+    through: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    latest_compaction(connection, through, true)
+}
+
+pub(super) fn compaction_event(
+    connection: &Connection,
+    sequence: u64,
+) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
+    let json: String = connection
+        .query_row_cached(
+            "SELECT event_json FROM events WHERE sequence=?1",
+            [sequence],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| storage(error.to_string()))?
+        .ok_or_else(unavailable)?;
+    decode(&json, "Compaction event")
+}
+
+pub(super) fn has_compaction_status(
+    connection: &Connection,
+    operation: &CompactionOperationId,
+) -> Result<bool, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx
+         WHERE event_operation_id=?1 AND event_kind='compaction_operation_updated')",
+            [operation.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|error| storage(error.to_string()))
+}
+
+pub(super) fn latest_compaction_operations(
+    connection: &Connection,
+    through: u64,
+) -> Result<Vec<CompactionOperationStatus>, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT json_extract(event_json,'$.event.status') FROM events WHERE sequence IN (
+         SELECT MAX(sequence) FROM events INDEXED BY events_compaction_generation_idx
+         WHERE event_kind='compaction_operation_updated' AND sequence<=?1
+         GROUP BY json_extract(event_json,'$.event.status.admission_generation')
+         ORDER BY json_extract(event_json,'$.event.status.admission_generation') DESC LIMIT 2)
+         ORDER BY json_extract(event_json,'$.event.status.admission_generation')",
+        )
+        .map_err(|error| storage(error.to_string()))?;
+    let statuses = statement
+        .query_map([super::seq_to_i64(through)?], |row| row.get::<_, String>(0))
+        .map_err(|error| storage(error.to_string()))?;
+    statuses
+        .map(|row| {
+            let status: CompactionOperationStatus = decode(
+                &row.map_err(|error| storage(error.to_string()))?,
+                "Compaction operation",
+            )?;
+            status.validate().map_err(storage)?;
+            Ok(status)
+        })
+        .collect()
+}
+
+pub fn source(
+    connection: &Connection,
+    domain: &str,
+    cut: &ObservationReadCut,
+) -> Result<Option<String>, ConversationStoreError> {
+    Ok(match domain {
+        "goal" => goal_at(connection, cut)?.map(|goal| goal_id(&goal)),
+        "todos" => todo_position(connection, 1, cut.ledger_through)?
+            .map(|position| format!("todos/{position}")),
+        "context" => latest_compaction(connection, cut.read.journal, false)?
+            .map(|sequence| format!("context/{sequence}")),
+        _ => return Err(unavailable()),
+    })
+}
+
+fn goal_id(goal: &GoalSnapshot) -> String {
+    format!("goal/{}/{}", goal.reference.id, goal.reference.revision)
+}
+
+fn positioned_id(id: &str, domain: &str, through: u64) -> Result<u64, ConversationStoreError> {
+    let position = id
+        .strip_prefix(domain)
+        .and_then(|tail| tail.strip_prefix('/'))
+        .and_then(|part| part.parse::<u64>().ok())
+        .filter(|position| *position <= through)
+        .ok_or_else(unavailable)?;
+    if id != format!("{domain}/{position}") {
+        return Err(unavailable());
+    }
+    Ok(position)
+}
+
+fn layout(
+    value: &(impl serde::Serialize + schemars::JsonSchema),
+) -> Result<Source, ConversationStoreError> {
+    Source::new(crate::read_layout::SeekableObservationSource::new(value).map_err(storage)?)
+}
+
+fn context_layout(
+    connection: &Connection,
+    event: &RuntimeEventEnvelope,
+) -> Result<Source, ConversationStoreError> {
+    let value = match &event.event {
+        RuntimeEvent::CompactionStarted { operation_id, mode }
+            if *mode != CompactionMode::Proactive =>
+        {
+            serde_json::json!({"compaction_progress": RuntimeClientCompactionProgress {
+                operation_id: operation_id.clone(), mode: *mode, accepted_fragments: 0, source_ranges: Vec::new(), generation: None,
+            }})
+        }
+        RuntimeEvent::CompactionStarted { .. } => serde_json::json!({}),
+        RuntimeEvent::CompactionOperationUpdated { status } => {
+            serde_json::json!({"compaction_operation": status})
+        }
+        RuntimeEvent::CompactionChunkAccepted {
+            operation_id,
+            accepted_fragments,
+            source_ranges,
+            generation,
+        } => {
+            let mode = compaction_start_mode(connection, operation_id, event.sequence)?;
+            if mode == CompactionMode::Proactive {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({"compaction_progress": RuntimeClientCompactionProgress {
+                    operation_id: operation_id.clone(), mode, accepted_fragments: *accepted_fragments,
+                    source_ranges: source_ranges.clone(), generation: generation.clone(),
+                }})
+            }
+        }
+        RuntimeEvent::CompactionSkipped { .. } | RuntimeEvent::CompactionCancelled { .. } => {
+            serde_json::json!({"compaction_progress": null})
+        }
+        RuntimeEvent::CompactionFailed { error, .. } => {
+            serde_json::json!({"compaction_error": error, "compaction_progress": null})
+        }
+        RuntimeEvent::CompactionCompleted { occupancy, .. } => {
+            #[derive(serde::Serialize, schemars::JsonSchema)]
+            struct Completion<'a> {
+                latest_compaction: crate::observation::head::RuntimeClientCompactionView,
+                occupancy: &'a Option<rustx_types::context::occupancy::ContextOccupancy>,
+                compaction_progress: Option<RuntimeClientCompactionProgress>,
+            }
+            return layout(&Completion {
+                latest_compaction: super::observation_occupancy::compaction(connection, event)?,
+                occupancy,
+                compaction_progress: None,
+            });
+        }
+        _ => return Err(unavailable()),
+    };
+    layout(&value)
+}
+
+fn load(
+    connection: &Connection,
+    domain: &str,
+    id: &str,
+    cut: &ObservationReadCut,
+) -> Result<Source, ConversationStoreError> {
+    if id.len() > 512 {
+        return Err(unavailable());
+    }
+    match domain {
+        "goal" => {
+            let goal = goal_at(connection, cut)?
+                .filter(|goal| goal_id(goal) == id)
+                .ok_or_else(unavailable)?;
+            layout(&GoalView {
+                current: Some(goal),
+            })
+        }
+        "todos" => {
+            let message = todo_message(connection, positioned_id(id, domain, cut.ledger_through)?)?;
+            layout(&BorrowedTodo(todo_value(&message).ok_or_else(unavailable)?))
+        }
+        "context" => context_layout(
+            connection,
+            &compaction_event(connection, positioned_id(id, domain, cut.read.journal)?)?,
+        ),
+        _ => Err(unavailable()),
+    }
+}
+
+pub fn header(
+    connection: &Connection,
+    domain: &str,
+    id: &str,
+    cut: &ObservationReadCut,
+    path: &[String],
+) -> Result<RequestObservationField, ConversationStoreError> {
+    let (start, end, children_total, bytes) = load(connection, domain, id, cut)?.field(path)?;
+    Ok(RequestObservationField {
+        path: path.to_vec(),
+        key: None,
+        value: serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?,
+        content: Vec::new(),
+        collections: Vec::new(),
+        encoded_bytes: end - start,
+        children_total,
+        deferred: end - start > bytes.len() as u64,
+    })
+}
+
+pub fn page(
+    connection: &Connection,
+    domain: &str,
+    id: &str,
+    cut: &ObservationReadCut,
+    path: &[String],
+    offset: u64,
+    limit: usize,
+) -> Result<RequestObservationPage, ConversationStoreError> {
+    load(connection, domain, id, cut)?.page(path, offset, limit)
+}
+
+pub fn read(
+    connection: &Connection,
+    domain: &str,
+    id: &str,
+    cut: &ObservationReadCut,
+    path: &[String],
+    offset: u64,
+    max_bytes: u32,
+) -> Result<ObservationValueChunk, ConversationStoreError> {
+    load(connection, domain, id, cut)?.read(path, offset, max_bytes)
+}
+
+pub(super) fn occupancy_model(
+    connection: &Connection,
+    sequence: Option<u64>,
+    through: u64,
+    offset: u64,
+    max_bytes: u32,
+) -> Result<ObservationValueChunk, ConversationStoreError> {
+    let occupancy = if let Some(sequence) = sequence {
+        if sequence == 0 || sequence > through {
+            return Err(ConversationStoreError::InvalidContentRange);
+        }
+        let RuntimeEvent::CompactionCompleted { occupancy, .. } =
+            compaction_event(connection, sequence)?.event
+        else {
+            return Err(unavailable());
+        };
+        occupancy
+    } else {
+        super::canonical::read_inherited_occupancy(connection)?
+    }
+    .ok_or_else(unavailable)?;
+    layout(&occupancy)?.read(&["model".into()], offset, max_bytes)
 }
 
 struct BorrowedTodo<'a>(&'a serde_json::Value);
@@ -149,24 +442,6 @@ fn todo_summary(
         next_offset: (loaded < total).then_some(loaded),
     })
 }
-pub fn todo_head(
-    connection: &Connection,
-    first: u64,
-    last: u64,
-) -> Result<Option<crate::NativeTodoObservation>, ConversationStoreError> {
-    let bytes: Option<Option<Vec<u8>>> = connection.query_row_cached(
-        "SELECT s.todo_header FROM message_ledger m INDEXED BY message_ledger_todo_idx LEFT JOIN state_observation_sources s ON s.domain='todos' AND s.ledger_position=m.position WHERE m.native_todo=1 AND m.position>=?1 AND m.position<=?2 ORDER BY m.position DESC LIMIT 1",
-        params![first,last], |row| row.get(0),
-    ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    match bytes {
-        None => Ok(None),
-        Some(None) => Err(storage("native Todo observation header unavailable")),
-        Some(Some(bytes)) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| storage(error.to_string())),
-    }
-}
-
 /// Resolve the immutable native admission at a bounded Journal cut.
 pub(super) fn compaction_start_mode(
     connection: &Connection,
@@ -187,348 +462,4 @@ pub(super) fn compaction_start_mode(
     serde_json::from_value(serde_json::Value::String(mode)).map_err(|_| {
         ConversationStoreError::InvalidReference("invalid compaction start mode".into())
     })
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep the closed event-to-observation mapping together"
-)]
-pub fn event(
-    connection: &Connection,
-    event: &rustx_types::events::types::RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    use rustx_types::events::types::RuntimeEvent;
-    if matches!(
-        event.event,
-        RuntimeEvent::CompactionStarted { .. }
-            | RuntimeEvent::CompactionOperationUpdated { .. }
-            | RuntimeEvent::CompactionChunkAccepted { .. }
-            | RuntimeEvent::CompactionSkipped { .. }
-            | RuntimeEvent::CompactionCancelled { .. }
-            | RuntimeEvent::CompactionFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-    ) {
-        connection.execute("INSERT INTO state_observation_sources(domain,source_id,journal_sequence) VALUES('context',?1,?2)",params![format!("context/{}",event.sequence),event.sequence]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    }
-    match &event.event {
-        RuntimeEvent::CompactionStarted { operation_id, mode }
-            if *mode != rustx_types::context::operation::CompactionMode::Proactive =>
-        {
-            let value = rustx_types::context::operation::RuntimeClientCompactionProgress {
-                operation_id: operation_id.clone(),
-                mode: *mode,
-                accepted_fragments: 0,
-                source_ranges: Vec::new(),
-                generation: None,
-            };
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &serde_json::json!({"compaction_progress": value}),
-            )?;
-        }
-        RuntimeEvent::CompactionStarted { .. } => {
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &serde_json::json!({}),
-            )?;
-        }
-        RuntimeEvent::CompactionOperationUpdated { status } => {
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &serde_json::json!({"compaction_operation": status}),
-            )?;
-        }
-        RuntimeEvent::CompactionChunkAccepted {
-            operation_id,
-            accepted_fragments,
-            source_ranges,
-            generation,
-        } => {
-            let mode = compaction_start_mode(connection, operation_id, event.sequence)?;
-            if mode == rustx_types::context::operation::CompactionMode::Proactive {
-                super::observation_request::index_state(
-                    connection,
-                    "observation_context",
-                    &format!("context/{}", event.sequence),
-                    &serde_json::json!({}),
-                )?;
-                return Ok(());
-            }
-            let value = rustx_types::context::operation::RuntimeClientCompactionProgress {
-                operation_id: operation_id.clone(),
-                mode,
-                accepted_fragments: *accepted_fragments,
-                source_ranges: source_ranges.clone(),
-                generation: generation.clone(),
-            };
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &serde_json::json!({"compaction_progress": value}),
-            )?;
-        }
-        RuntimeEvent::CompactionSkipped { .. } | RuntimeEvent::CompactionCancelled { .. } => {
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &serde_json::json!({"compaction_progress": null}),
-            )?;
-        }
-        RuntimeEvent::CompactionFailed { error, .. } => {
-            #[derive(serde::Serialize, schemars::JsonSchema)]
-            struct Diagnostic<'a> {
-                compaction_error: &'a str,
-                compaction_progress:
-                    Option<rustx_types::context::operation::RuntimeClientCompactionProgress>,
-            }
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &Diagnostic {
-                    compaction_error: error,
-                    compaction_progress: None,
-                },
-            )?;
-        }
-        RuntimeEvent::CompactionCompleted { occupancy, .. } => {
-            #[derive(serde::Serialize, schemars::JsonSchema)]
-            struct Diagnostic<'a> {
-                latest_compaction: crate::observation::head::RuntimeClientCompactionView,
-                occupancy: &'a Option<rustx_types::context::occupancy::ContextOccupancy>,
-                compaction_progress:
-                    Option<rustx_types::context::operation::RuntimeClientCompactionProgress>,
-            }
-            let value = Diagnostic {
-                latest_compaction: super::observation_occupancy::compaction(connection, event)?,
-                occupancy,
-                compaction_progress: None,
-            };
-            super::observation_request::index_state(
-                connection,
-                "observation_context",
-                &format!("context/{}", event.sequence),
-                &value,
-            )?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-pub fn source(
-    connection: &Connection,
-    domain: &str,
-    cut: &ObservationReadCut,
-) -> Result<Option<String>, ConversationStoreError> {
-    kind(domain)?;
-    match domain {
-        "goal" => goal_source(connection, &cut.read.conversation_id, cut.read.journal),
-        "todos" => connection.query_row("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_ledger_idx WHERE domain='todos' AND ledger_position<=?1 ORDER BY ledger_position DESC LIMIT 1",[cut.ledger_through],|row|row.get(0)).optional().map_err(|error|storage(error.to_string())),
-        "context" => connection.query_row("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_journal_idx WHERE domain='context' AND journal_sequence<=?1 ORDER BY journal_sequence DESC LIMIT 1",[cut.read.journal],|row|row.get(0)).optional().map_err(|error|storage(error.to_string())),
-        _=>unreachable!(),
-    }
-}
-
-/// The Goal source admitted at or before `through`, read from the one `goal`
-/// document of `conversation`. A Goal fact and its document commit together, so
-/// the document's admission position is the fact's Journal sequence.
-fn goal_source(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    through: u64,
-) -> Result<Option<String>, ConversationStoreError> {
-    let scope = conversation.as_str();
-    let Some(position) = crate::records::documents::read_document_position(
-        connection,
-        scope,
-        super::inbox::GOAL_KIND,
-        "",
-    )?
-    else {
-        return Ok(None);
-    };
-    if position > through {
-        return Ok(None);
-    }
-    let Some(document) =
-        crate::records::documents::read_document(connection, scope, super::inbox::GOAL_KIND, "")?
-    else {
-        return Ok(None);
-    };
-    let goal: rustx_types::goal::GoalSnapshot = serde_json::from_str(&document.content)
-        .map_err(|error| storage(format!("decode Goal: {error}")))?;
-    Ok(Some(goal_key(&goal.reference)))
-}
-fn validate(
-    connection: &Connection,
-    domain: &str,
-    id: &str,
-    cut: &ObservationReadCut,
-) -> Result<&'static str, ConversationStoreError> {
-    let kind = kind(domain)?;
-    if id.len() > 512 {
-        return Err(ConversationStoreError::InvalidReference(
-            "native state locator exceeds bound".into(),
-        ));
-    }
-    let admitted = match domain {
-        "goal" => Ok(goal_source(connection, &cut.read.conversation_id, cut.read.journal)?.as_deref() == Some(id)),
-        "todos" => connection.query_row("SELECT EXISTS(SELECT 1 FROM state_observation_sources s JOIN message_ledger m ON m.position=s.ledger_position WHERE s.domain='todos' AND s.source_id=?1 AND m.position<=?2)",params![id,cut.ledger_through],|row|row.get::<_,bool>(0)),
-        "context" => connection.query_row("SELECT EXISTS(SELECT 1 FROM state_observation_sources s JOIN events e ON e.sequence=s.journal_sequence WHERE s.domain='context' AND s.source_id=?1 AND e.sequence<=?2)",params![id,cut.read.journal],|row|row.get::<_,bool>(0)),
-        _ => unreachable!(),
-    }.map_err(|error|storage(error.to_string()))?;
-    if !admitted {
-        return Err(ConversationStoreError::InvalidReference(
-            "native state source is outside read cut or has been replaced".into(),
-        ));
-    }
-    Ok(kind)
-}
-pub fn header(
-    connection: &Connection,
-    domain: &str,
-    id: &str,
-    cut: &ObservationReadCut,
-    path: &[String],
-) -> Result<RequestObservationField, ConversationStoreError> {
-    validate(connection, domain, id, cut)?;
-    let (start, end, children_total, bytes) =
-        super::observation_request::field_from(connection, TABLE, id, path)?;
-    Ok(RequestObservationField {
-        path: path.to_vec(),
-        key: None,
-        value: serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?,
-        content: Vec::new(),
-        collections: Vec::new(),
-        encoded_bytes: end - start,
-        children_total,
-        deferred: end - start > bytes.len() as u64,
-    })
-}
-pub fn page(
-    connection: &Connection,
-    domain: &str,
-    id: &str,
-    cut: &ObservationReadCut,
-    path: &[String],
-    offset: u64,
-    limit: usize,
-) -> Result<RequestObservationPage, ConversationStoreError> {
-    validate(connection, domain, id, cut)?;
-    super::observation_request::page_from(connection, TABLE, id, path, offset, limit)
-}
-pub fn read(
-    connection: &Connection,
-    domain: &str,
-    id: &str,
-    cut: &ObservationReadCut,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    let kind = validate(connection, domain, id, cut)?;
-    super::observation_request::read_from(connection, kind, TABLE, id, path, offset, max_bytes)
-}
-
-/// Two admission seeks and two indexed status seeks, bounded independently of Journal size.
-pub(super) fn latest_compaction_operations(
-    connection: &Connection,
-    through: u64,
-) -> Result<Vec<rustx_types::context::operation::CompactionOperationStatus>, ConversationStoreError>
-{
-    let through = super::seq_to_i64(through)?;
-    let mut statement = connection.prepare_cached("SELECT source_id FROM state_observation_sources INDEXED BY state_observation_journal_idx WHERE domain='compaction_admission' AND journal_sequence<=?1 ORDER BY journal_sequence DESC LIMIT 2").map_err(|e| storage(e.to_string()))?;
-    let keys = statement
-        .query_map([through], |row| row.get::<_, String>(0))
-        .map_err(|e| storage(e.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| storage(e.to_string()))?;
-    let mut statuses = Vec::new();
-    let mut read_status = connection.prepare_cached("SELECT CASE WHEN octet_length(e.event_json)<=16384 THEN e.event_json END FROM state_observation_sources s INDEXED BY state_observation_journal_idx JOIN events e ON e.sequence=s.journal_sequence WHERE s.domain=?1 AND s.journal_sequence<=?2 ORDER BY s.journal_sequence DESC LIMIT 1").map_err(|error| storage(error.to_string()))?;
-    for key in keys {
-        let domain = format!("compaction_operation/{key}");
-        let text = read_status
-            .query_row(params![domain, through], |row| {
-                row.get::<_, Option<String>>(0)
-            })
-            .map_err(|error| storage(error.to_string()))?
-            .ok_or_else(|| {
-                ConversationStoreError::ResourceBoundExceeded(
-                    "compaction status exceeds its byte budget".into(),
-                )
-            })?;
-        let envelope: rustx_types::events::types::RuntimeEventEnvelope =
-            serde_json::from_str(&text).map_err(|e| storage(e.to_string()))?;
-        let rustx_types::events::types::RuntimeEvent::CompactionOperationUpdated { status } =
-            envelope.event
-        else {
-            return Err(storage("invalid compaction status source"));
-        };
-        status.validate().map_err(|e| storage(e.to_string()))?;
-        statuses.push(status);
-    }
-    statuses.reverse();
-    Ok(statuses)
-}
-
-/// Index only foreground lifecycle facts. Proactive progress can be arbitrarily dense
-/// between a foreground failure and the next cold attach.
-pub(super) fn index_foreground_compaction(
-    connection: &Connection,
-    event: &rustx_types::events::types::RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    use rustx_types::events::types::RuntimeEvent;
-    match &event.event {
-        RuntimeEvent::CompactionStarted {
-            mode: rustx_types::context::operation::CompactionMode::Proactive,
-            ..
-        } => return Ok(()),
-        RuntimeEvent::CompactionStarted { .. }
-        | RuntimeEvent::CompactionFailed { .. }
-        | RuntimeEvent::CompactionCancelled { .. }
-        | RuntimeEvent::CompactionSkipped { .. } => {}
-        RuntimeEvent::CompactionChunkAccepted { operation_id, .. }
-        | RuntimeEvent::CompactionCompleted { operation_id, .. } => {
-            if is_proactive_operation(connection, operation_id)? {
-                return Ok(());
-            }
-        }
-        _ => return Ok(()),
-    }
-    connection.execute_cached("INSERT INTO state_observation_sources(domain,source_id,journal_sequence) VALUES('foreground_compaction',?1,?2)",
-        params![format!("context/{}", event.sequence),event.sequence]).map_err(|e| storage(e.to_string()))?;
-    Ok(())
-}
-
-pub(super) fn is_proactive_operation(
-    connection: &Connection,
-    operation_id: &rustx_types::runtime::identity::CompactionOperationId,
-) -> Result<bool, ConversationStoreError> {
-    connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM state_observation_sources WHERE domain='compaction_identity' AND source_id=?1)", [operation_id.as_str()], |row| row.get(0)).map_err(|error| storage(error.to_string()))
-}
-
-/// Index authoritative operation admission and each exact status update.
-pub(super) fn index_compaction_operation(
-    connection: &Connection,
-    event: &rustx_types::events::types::RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    let rustx_types::events::types::RuntimeEvent::CompactionOperationUpdated { status } =
-        &event.event
-    else {
-        return Ok(());
-    };
-    let key = status.admission_generation.to_string();
-    connection.execute("INSERT OR IGNORE INTO state_observation_sources(domain,source_id,journal_sequence) VALUES('compaction_admission',?1,?2)", params![key,event.sequence]).map_err(|e| storage(e.to_string()))?;
-    connection.execute("INSERT OR IGNORE INTO state_observation_sources(domain,source_id,journal_sequence) VALUES('compaction_identity',?1,?2)", params![status.operation_id.as_str(),event.sequence]).map_err(|e| storage(e.to_string()))?;
-    let domain = format!("compaction_operation/{}", status.admission_generation);
-    connection.execute("INSERT INTO state_observation_sources(domain,source_id,journal_sequence) VALUES(?1,?2,?3)", params![domain,format!("status/{}",event.sequence),event.sequence]).map_err(|e| storage(e.to_string()))?;
-    Ok(())
 }

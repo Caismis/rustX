@@ -1224,11 +1224,16 @@ impl ConversationRuntime {
                 ..
             } = &command.mutation
             {
-                if let Some(receipt) = self.inner.store.schedule_command_receipt(
-                    binding,
-                    command,
-                    &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
-                )? {
+                if let Some(receipt) = self
+                    .inner
+                    .tool_runtime
+                    .sqlite_store()
+                    .schedule_command_receipt(
+                        binding,
+                        command,
+                        &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
+                    )?
+                {
                     return Ok(crate::scheduler::ScheduleOperationResult::Command(receipt));
                 }
                 // Contract preparation runs off the coordinator lock, on a
@@ -1262,7 +1267,7 @@ impl ConversationRuntime {
             operation
         };
         let result = self.inner.mailbox.schedule_operation(
-            self.inner.store.as_ref(),
+            self.inner.tool_runtime.sqlite_store().as_ref(),
             binding,
             operation,
             self.inner.clock.as_ref(),

@@ -143,12 +143,6 @@ enum Selection {
     Wait(Arc<Flight>),
     Cold(Arc<StorageFlight>),
 }
-struct CancelRead(Arc<crate::durable::sqlite::schedule_read::ScheduleReadScope>);
-impl Drop for CancelRead {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
 struct CommitPermit(watch::Sender<usize>);
 impl Drop for CommitPermit {
     fn drop(&mut self) {
@@ -315,8 +309,6 @@ impl SessionRuntimeManager {
             state.schedule_reads.send_modify(|n| *n += 1);
             CommitPermit(state.schedule_reads.clone())
         };
-        let scope = Arc::new(crate::durable::sqlite::schedule_read::ScheduleReadScope::default());
-        let _cancel = CancelRead(scope.clone());
         let deadline = self
             .clock
             .now_millis()
@@ -354,13 +346,10 @@ impl SessionRuntimeManager {
                 if let Some(probe) = &probe {
                     runtime_handle.block_on(probe.schedule_native_read.park());
                 }
-                scope.check().map_err(error)?;
                 let access = plan.open().map_err(error)?;
-                scope.check().map_err(error)?;
-                let store = SqliteConversationStore::open_schedule_reader(
+                let store = SqliteConversationStore::open_existing(
                     access.conversation_id,
                     &access.database_path,
-                    &scope,
                 )
                 .map_err(error)?
                 .with_lifecycle(access.allocation);

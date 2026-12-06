@@ -879,8 +879,6 @@ pub fn persist_event_tx_with_requests(
             prepare_observation,
         )?
     };
-    observation_state::index_compaction_operation(transaction, &persisted.event)?;
-    observation_state::index_foreground_compaction(transaction, &persisted.event)?;
     if let RuntimeEvent::CompactionOperationUpdated { status } = &persisted.event.event
         && status.phase.is_terminal()
         && status.phase != rustx_types::context::operation::CompactionOperationPhase::Committed
@@ -981,21 +979,6 @@ fn persist_event_isolated(
         .flatten()
         .flatten();
     let execution_available = !execution_required || execution_facts.is_some();
-    let state_required = matches!(
-        event.event,
-        RuntimeEvent::CompactionStarted { .. }
-            | RuntimeEvent::CompactionChunkAccepted { .. }
-            | RuntimeEvent::CompactionOperationUpdated { .. }
-            | RuntimeEvent::CompactionCancelled { .. }
-            | RuntimeEvent::CompactionSkipped { .. }
-            | RuntimeEvent::CompactionFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-    );
-    let state_available = !state_required
-        || optional_display_layout(transaction, || {
-            observation_state::event(transaction, &event)
-        })?
-        .is_some();
     let request_required = matches!(
         event.event,
         RuntimeEvent::ModelRequestCompleted { .. }
@@ -1119,7 +1102,6 @@ fn persist_event_isolated(
         && assistant_available
         && tool_available
         && execution_available
-        && state_available
         && request_available
         && witness_available
         && trace_available
@@ -1271,7 +1253,7 @@ fn validate_compaction_status(
     if let RuntimeEvent::CompactionFailed { operation_id, .. }
     | RuntimeEvent::CompactionCancelled { operation_id }
     | RuntimeEvent::CompactionSkipped { operation_id } = &envelope.event
-        && observation_state::is_proactive_operation(transaction, operation_id)?
+        && observation_state::has_compaction_status(transaction, operation_id)?
     {
         return Err(ConversationStoreError::InvalidReference(
             "proactive compaction requires an operation status for terminal settlement".into(),
@@ -1321,7 +1303,6 @@ fn validate_compaction_status(
         transaction,
         u64::try_from(i64::MAX).expect("positive"),
     )?;
-    let known: Option<u64> = transaction.query_row("SELECT journal_sequence FROM state_observation_sources WHERE domain='compaction_identity' AND source_id=?1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
     if status.phase == rustx_types::context::operation::CompactionOperationPhase::Committed {
         let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
         if !completed {
@@ -1346,7 +1327,7 @@ fn validate_compaction_status(
                 "invalid compaction status transition".into(),
             ));
         }
-    } else if known.is_some()
+    } else if observation_state::has_compaction_status(transaction, &status.operation_id)?
         || recent
             .iter()
             .any(|old| old.admission_generation >= status.admission_generation)

@@ -1,5 +1,5 @@
 //! Actual file-backed admission/reopen and independent SQLite writer races.
-use crate::durable::{CanonicalStore, InboxStore, ScheduleStore, SqliteConversationStore};
+use crate::durable::{CanonicalStore, InboxStore, SqliteConversationStore};
 use crate::runtime::identity::{ConversationId, SessionId, SessionNodeId};
 use crate::runtime::types::RuntimeClock;
 use crate::scheduler::*;

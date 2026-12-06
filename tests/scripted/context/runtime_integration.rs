@@ -4002,7 +4002,7 @@ async fn committed_checkpoint_hot_reconciliation_never_starts_from_stale_input()
         let store = sqlite.clone() as Arc<dyn rustx::durable::ConversationStore>;
         let tool_runtime = common::tool_runtime_with_store(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
-            Some(store.clone()),
+            Some(sqlite.clone()),
         );
         sqlite.arm_compaction_fault_script([stage]);
         let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;

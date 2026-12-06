@@ -489,7 +489,7 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn schedule_operation(
         &self,
-        store: &dyn crate::durable::ConversationStore,
+        store: &crate::durable::SqliteConversationStore,
         binding: &crate::scheduler::ScheduleBinding,
         operation: &crate::scheduler::ScheduleOperation,
         clock: &dyn crate::runtime::types::RuntimeClock,

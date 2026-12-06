@@ -15,8 +15,6 @@ pub use composed::exercise_workspace_spill;
 mod input;
 pub mod provenance;
 pub mod state_preview;
-#[cfg(test)]
-mod state_preview_tests;
 const SEGMENT: usize = 65_536;
 pub struct SourceWriter<'a> {
     connection: &'a Connection,
@@ -108,15 +106,6 @@ pub fn index_selection(
         selection,
         configuration,
     )
-}
-pub fn index_state<T: serde::Serialize + schemars::JsonSchema>(
-    connection: &Connection,
-    kind: &'static str,
-    id: &str,
-    value: &T,
-) -> Result<(), ConversationStoreError> {
-    let source = crate::read_layout::SeekableObservationSource::new(value).map_err(storage)?;
-    index_state_source(connection, kind, id, &source)
 }
 pub fn index_state_source(
     connection: &Connection,
@@ -1309,36 +1298,6 @@ fn index_key(
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
     Ok(())
-}
-
-#[cfg(test)]
-fn stored_preview(
-    source: &crate::read_layout::SeekableObservationSource,
-    path: &[String],
-    start: u64,
-    end: u64,
-    preview: crate::read_layout::FieldPreview<'_>,
-) -> Result<Vec<u8>, ConversationStoreError> {
-    let crate::read_layout::FieldPreview::Inline(preview) = preview else {
-        return Err(storage("uncaptured state field preview unavailable"));
-    };
-    let original_message = if path.len() == 2 && path[0] == "messages" && end - start <= 16_384 {
-        Some(
-            serde_json::from_slice(
-                &source
-                    .indexed_span(start, end, 16_384)
-                    .map_err(|error| storage(error.to_string()))?,
-            )
-            .map_err(|error| storage(error.to_string()))?,
-        )
-    } else {
-        None
-    };
-    Ok(crate::observation::bounded::bounded_bytes(
-        original_message.as_ref().unwrap_or(preview),
-        16_384,
-    )
-    .unwrap_or_else(|| b"null".to_vec()))
 }
 
 #[cfg(test)]

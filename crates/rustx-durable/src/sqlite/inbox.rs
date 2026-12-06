@@ -12,8 +12,8 @@ use super::journal::reference::validate_subagent_terminal_publication;
 use super::journal::{find_event_by_id, persist_event_tx};
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, map_insert_error,
-    observation, observation_receipt, observation_state, optional_display_layout, read_sequence,
-    reading, seq_to_i64, sequence_from_i64, storage,
+    observation, observation_receipt, optional_display_layout, read_sequence, reading, seq_to_i64,
+    sequence_from_i64, storage,
 };
 use crate::inbound::InboundSequence;
 use crate::observation::NativeObservationBatch;
@@ -668,10 +668,9 @@ pub fn save_goal(
         GOAL_KIND,
         "",
         Some(sequence),
+        None,
         &content,
-    )?;
-    let _ = optional_display_layout(tx, || observation_state::goal(tx, goal))?;
-    Ok(())
+    )
 }
 
 pub fn refresh_pending_receipt(

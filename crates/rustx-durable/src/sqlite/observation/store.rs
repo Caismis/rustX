@@ -1059,12 +1059,8 @@ impl ObservationStore for SqliteConversationStore {
         &self,
         through: u64,
     ) -> Result<Option<crate::observation::ObservationEventWitness>, ConversationStoreError> {
-        use crate::sqlite::statements::FixedStatements as _;
-        use rusqlite::OptionalExtension;
         let connection = self.lock()?;
-        let sequence: Option<u64> = connection.query_row_cached("SELECT journal_sequence FROM state_observation_sources INDEXED BY state_observation_journal_idx WHERE domain='foreground_compaction' AND journal_sequence<=?1 ORDER BY journal_sequence DESC LIMIT 1",
-            [crate::sqlite::seq_to_i64(through)?], |row| row.get(0)).optional().map_err(|error| ConversationStoreError::Storage(error.to_string()))?;
-        sequence
+        observation_state::latest_foreground_compaction(&connection, through)?
             .map(|sequence| {
                 observation_event::witness(&connection, sequence, through)?.ok_or_else(|| {
                     ConversationStoreError::InvalidReference(

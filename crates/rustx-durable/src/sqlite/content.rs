@@ -1145,7 +1145,6 @@ pub fn index_message(
         MessageBlock::Assistant(assistant) => index_assistant_blocks(connection, assistant)?,
         MessageBlock::Tool(tool) => index_tool_blocks(connection, tool)?,
     }
-    super::observation_state::message(connection, message)?;
     super::observation_delivery::index(connection, position, message)?;
     Ok(())
 }

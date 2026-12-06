@@ -35,50 +35,6 @@ fn fixture() -> (SqliteConversationStore, ScheduleBinding, Clock) {
         Clock::new(),
     )
 }
-#[test]
-fn schedule_reader_does_not_install_write_workspace() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("schedule.sqlite");
-    let id = ConversationId::generate();
-    drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    let scope = Arc::new(crate::sqlite::schedule_read::ScheduleReadScope::default());
-    let reader = SqliteConversationStore::open_schedule_reader(id, &path, &scope).unwrap();
-    assert_eq!(reader.schedule_summary().unwrap().enabled, 0);
-    let connection = reader.lock().unwrap();
-    let temporary_objects: u64 = connection
-        .query_row("SELECT COUNT(*) FROM sqlite_temp_schema", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(temporary_objects, 0);
-}
-
-#[test]
-fn schedule_state_lives_in_the_generic_tables_only() {
-    let (store, _, _) = fixture();
-    let connection = store.lock().unwrap();
-    for table in [
-        "schedule_control",
-        "schedules",
-        "schedule_commands",
-        "scheduled_workflow_starts",
-        "scheduled_workflow_effects",
-    ] {
-        assert!(
-            !crate::sqlite::schema::has_table(&connection, table).unwrap(),
-            "{table}"
-        );
-    }
-    let indexes: u64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='pending_scheduler_correlation'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(indexes, 1);
-}
-
 fn command(id: &str, mutation: ScheduleMutation) -> ScheduleCommand {
     ScheduleCommand {
         command_id: id.into(),
@@ -640,8 +596,8 @@ fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE tasks SET record=json_set(record,'$.target','invalid body') WHERE kind='schedule' AND id=?1",
-            [super::schedule_task_id(later.id.ordinal)],
+            "UPDATE document_revisions SET content=json_set(content,'$.target','invalid body') WHERE kind='schedule' AND key=?1",
+            [super::schedule_key(later.id.ordinal)],
         )
         .unwrap();
     assert_eq!(

@@ -1231,7 +1231,6 @@ mod request_owner_shape;
 pub mod schedule;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schedule;
-pub mod schedule_read;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod scheduled_workflow;
 #[cfg(not(any(test, feature = "test-hooks")))]

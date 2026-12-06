@@ -2377,7 +2377,6 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines, clippy::large_futures)] // Real pagination, cold admission and native settlement share one fixture.
 async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
-    use crate::durable::ScheduledWorkflowStore;
     use crate::runtime::workflow::scheduled::lifecycle::{
         ScheduledWorkflowOutcome, ScheduledWorkflowState,
     };

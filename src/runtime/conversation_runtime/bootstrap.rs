@@ -1053,7 +1053,7 @@ impl ConversationRuntime {
             crate::runtime::workflow::scheduled::executor::ScheduledExecutor::new(
                 crate::runtime::workflow::scheduled::executor::ScheduledExecutorParts {
                     lifecycle: lifecycle.clone(),
-                    store: store.clone(),
+                    store: config.tool_runtime.sqlite_store(),
                     mailbox: mailbox.clone(),
                     interaction: interaction.clone(),
                     subagents: config.subagents.clone(),

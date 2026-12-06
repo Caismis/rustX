@@ -120,11 +120,13 @@ fn warmed_turn_write_work_is_fixed() {
     // Retiring tool hooks now seeks open `tasks` kind `hook_occurrence` rows and
     // filters the frozen plan in SQL, so each turn pays three more VM steps than the
     // dedicated Attempt index did. Commits, WAL frames and index entries are unchanged.
+    // Native Todo lookup and Compaction event indexing change the VM work
+    // without adding commits or event index entries for ordinary turns.
     let expected = [
         TurnWork {
             calls: 575,
             prepares: 18,
-            steps: 18_793,
+            steps: 18_765,
             commits: 7,
             wal_frames: 260,
             event_index_entries: 58,
@@ -132,9 +134,9 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 1310,
             prepares: 38,
-            steps: 42_153,
+            steps: 42_123,
             commits: 13,
-            wal_frames: 548,
+            wal_frames: 547,
             event_index_entries: 112,
         },
     ];

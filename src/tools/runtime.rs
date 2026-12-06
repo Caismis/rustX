@@ -52,7 +52,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::durable::{ConversationStore, ConversationStoreBinding, SqliteConversationStore};
+use crate::durable::{
+    CanonicalStore, ConversationStore, ConversationStoreBinding, SqliteConversationStore,
+};
 use crate::events::RuntimeEventSink;
 use crate::runtime::RuntimeClock;
 use crate::runtime::SystemClock;
@@ -632,6 +634,10 @@ impl ConversationToolRuntime {
     /// [`Self::mailbox`], while the owning conversation runtime obtains the
     /// full handle from the same binding.
     pub(crate) fn durable_store(&self) -> Arc<dyn ConversationStore> {
+        self.sqlite_store()
+    }
+
+    pub(crate) fn sqlite_store(&self) -> Arc<SqliteConversationStore> {
         self.durable_binding.full_store()
     }
 

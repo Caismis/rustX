@@ -234,8 +234,13 @@ fn t08_t19_generic_json_message_lookalikes_never_claim_native_header_placeholder
     let connection = store.lock().unwrap();
     observation_request::take_header_constructions();
     crate::durable::read_layout::take_field_preview_work();
-    observation_request::index_state(&connection, "opaque-header-test", "original", &opaque)
-        .unwrap();
+    observation_request::index_state_source(
+        &connection,
+        "opaque-header-test",
+        "original",
+        &crate::durable::read_layout::SeekableObservationSource::new(&opaque).unwrap(),
+    )
+    .unwrap();
     assert_eq!(observation_request::take_header_constructions(), 0);
     let (computed, skipped) = crate::durable::read_layout::take_field_preview_work();
     assert_eq!(computed, 0, "generic state previews are now lazy too");

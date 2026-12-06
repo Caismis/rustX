@@ -11,7 +11,7 @@
 //! Every interleaving here is decided by explicit gates — watches, channels,
 //! and the registry's own authoritative state — never by a sleep.
 
-use rustx::durable::{CanonicalStore, InboxStore, ObservationStore};
+use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ObservationStore};
 mod contribution;
 mod schedule;
 
@@ -1760,7 +1760,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
 /// mutations — so it commits no new `ToolResult` and emits no new event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it() {
-    use rustx::durable::ConversationStore;
     use rustx::tools::todo::TodoCreate;
 
     let dir = tempfile::tempdir().expect("lab");
@@ -1768,7 +1767,7 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     std::fs::create_dir_all(&workspace).expect("workspace");
     let conversation =
         rustx::runtime::identity::ConversationId::new("conv_b804ac0f-9015-746d-89ec-146a29f6b0c2");
-    let store: Arc<dyn ConversationStore> = Arc::new(
+    let store = Arc::new(
         rustx::durable::SqliteConversationStore::open(
             conversation.clone(),
             &dir.path().join("conversation.sqlite"),

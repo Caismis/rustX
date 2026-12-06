@@ -1,10 +1,10 @@
-//! Native request-local model authority over the ordinary `ScheduleStore`.
+//! Native request-local model authority over the durable schedule records.
 //! No model argument can establish a binding or a Human request identity.
 use super::{
     ScheduleBinding, ScheduleCommand, ScheduleCommandAuthority, ScheduleCommandResult, ScheduleId,
     ScheduleSnapshot,
 };
-use crate::durable::ConversationStore;
+use crate::durable::{ConversationStore, SqliteConversationStore};
 use crate::runtime::identity::{AttemptId, ConversationId, MessageId};
 use crate::runtime::inbound::ConversationInboundMailbox;
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ struct BoundControl {
 }
 
 struct ControlInner {
-    store: Arc<dyn ConversationStore>,
+    store: Arc<SqliteConversationStore>,
     mailbox: ConversationInboundMailbox,
     clock: Arc<dyn crate::runtime::types::RuntimeClock>,
     bound: OnceLock<BoundControl>,
@@ -36,7 +36,7 @@ pub(crate) struct ScheduleControl(Arc<ControlInner>);
 
 impl ScheduleControl {
     pub(crate) fn new(
-        store: Arc<dyn ConversationStore>,
+        store: Arc<SqliteConversationStore>,
         mailbox: ConversationInboundMailbox,
         clock: Arc<dyn crate::runtime::types::RuntimeClock>,
     ) -> Self {

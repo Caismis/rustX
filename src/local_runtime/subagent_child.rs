@@ -1577,8 +1577,7 @@ pub(crate) mod tests {
         .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
             crate::context::AgentStatusConfig::default(),
         ));
-        config.durable_binding =
-            store.map(|store| crate::durable::ConversationStoreBinding::new(store));
+        config.durable_binding = store.map(crate::durable::ConversationStoreBinding::new);
         let tool_runtime = ConversationToolRuntime::from_config(conversation_id.clone(), config)
             .expect("tool runtime");
         let mut activation = crate::capabilities::AgentActivation::default();

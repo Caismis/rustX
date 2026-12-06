@@ -53,7 +53,6 @@ async fn scheduled_target_pending(
     let path = access.database_path.clone();
     let allocation = access.allocation.clone();
     tokio::task::spawn_blocking(move || {
-        use crate::durable::ScheduleStore;
         let store = crate::durable::SqliteConversationStore::open_existing(id, &path)
             .map_err(error)?
             .with_lifecycle(allocation);

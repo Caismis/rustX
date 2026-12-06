@@ -300,8 +300,9 @@ impl McpInitialSubmission {
     }
     fn recognize_recovery_intent(
         &self,
-        store: &dyn crate::durable::ConversationStore,
+        store: &crate::durable::SqliteConversationStore,
     ) -> Result<(), LocalRuntimeError> {
+        use crate::durable::InboxStore as _;
         let received = self
             .state
             .lock()
@@ -979,7 +980,7 @@ impl LocalConversationCore {
                 paths.managed_python.clone(),
             );
             if !source_demand.sources.is_empty() {
-                startup.recognize_recovery_intent(tool_runtime.durable_store().as_ref())?;
+                startup.recognize_recovery_intent(tool_runtime.sqlite_store().as_ref())?;
             }
             let preparation = startup.consume_preparation(paths, cancellation).await?;
             let capability = CapabilityCoordinator::new_with_mcp_preparation(

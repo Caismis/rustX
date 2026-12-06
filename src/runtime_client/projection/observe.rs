@@ -734,12 +734,10 @@ impl RuntimeClientProjection {
     pub(super) fn advance_domain_revisions(&mut self, observation: &ConversationObservation) {
         let owners: &[&'static str] = match observation {
             ConversationObservation::CanonicalCommitted { .. } => {
-                &["messages", "transcript", "attempt", "todos"]
+                &["messages", "transcript", "attempt"]
             }
             #[cfg(test)]
-            ConversationObservation::Committed { .. } => {
-                &["messages", "transcript", "attempt", "todos"]
-            }
+            ConversationObservation::Committed { .. } => &["messages", "transcript", "attempt"],
             ConversationObservation::PublicationOpened { .. }
             | ConversationObservation::Publication { .. } => &["attempt"],
             ConversationObservation::AuditSettled { .. } => &["attempt", "transcript"],
@@ -758,7 +756,7 @@ impl RuntimeClientProjection {
                 &["pending_interactions", "transcript"]
             }
             ConversationObservation::NativeToolResultCommit(_) => &["attempt.foreground"],
-            ConversationObservation::GoalChanged(_) => &["goal"],
+            ConversationObservation::GoalChanged(_) => &[],
             ConversationObservation::Background(_) => &["jobs"],
             ConversationObservation::SubagentLifecycle { .. }
             | ConversationObservation::SubagentActivity(_) => &["agents"],
@@ -773,14 +771,14 @@ impl RuntimeClientProjection {
             ConversationObservation::SessionModelChanged { .. } => &["model", "capabilities"],
             ConversationObservation::Status(_) => &["statuses"],
             #[cfg(test)]
-            ConversationObservation::ManualCompactionEvent { .. } => &["context"],
+            ConversationObservation::ManualCompactionEvent { .. } => &[],
             ConversationObservation::ToolProgress { .. }
             | ConversationObservation::AttemptAdmitted { .. } => &["attempt"],
             #[cfg(test)]
             ConversationObservation::Event {
                 event: RuntimeEvent::CompactionChunkAccepted { .. },
                 ..
-            } => &["context"],
+            } => &[],
             #[cfg(test)]
             ConversationObservation::Event { event, .. }
                 if event.is_auxiliary_model_request() || event.auxiliary_call_id().is_some() =>
@@ -790,7 +788,7 @@ impl RuntimeClientProjection {
             ConversationObservation::JournalFact(witness)
                 if witness.event_kind == "compaction_chunk_accepted" =>
             {
-                &["context"]
+                &[]
             }
             ConversationObservation::JournalFact(witness)
                 if witness.auxiliary_call_id.is_some()
@@ -801,7 +799,7 @@ impl RuntimeClientProjection {
             {
                 &["auxiliary"]
             }
-            _ => &["attempt", "context", "trace"],
+            _ => &["attempt", "trace"],
         };
         for owner in owners {
             let Some(revision) = self.domain_revisions.advance_revision(owner) else {

@@ -333,20 +333,23 @@ pub fn inbound_adoption_event(
 
 /// The one composition-time binding of a conversation's durable authority.
 ///
-/// A binding owns the full backend-independent store handle and is the only
+/// A binding owns the full store handle and is the only
 /// production composition object from which the narrow inbound capability is
 /// derived. Keeping those handles together means a mailbox cannot be selected
 /// independently from the full store used by the conversation runtime.
 #[derive(Clone)]
 pub struct ConversationStoreBinding {
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::sqlite::SqliteConversationStore>,
 }
 
 impl std::fmt::Debug for ConversationStoreBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ConversationStoreBinding")
-            .field("conversation_id", self.store.conversation_id())
+            .field(
+                "conversation_id",
+                ConversationStore::conversation_id(self.store.as_ref()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -354,19 +357,19 @@ impl std::fmt::Debug for ConversationStoreBinding {
 impl ConversationStoreBinding {
     /// Binds one full durable authority for composition.
     #[must_use]
-    pub fn new(store: Arc<dyn ConversationStore>) -> Self {
+    pub fn new(store: Arc<crate::sqlite::SqliteConversationStore>) -> Self {
         Self { store }
     }
 
     /// The conversation identity enforced by the bound store.
     #[must_use]
     pub fn conversation_id(&self) -> &ConversationId {
-        self.store.conversation_id()
+        ConversationStore::conversation_id(self.store.as_ref())
     }
 
     /// Returns the full authority to the owning conversation runtime.
     #[must_use]
-    pub fn full_store(&self) -> Arc<dyn ConversationStore> {
+    pub fn full_store(&self) -> Arc<crate::sqlite::SqliteConversationStore> {
         Arc::clone(&self.store)
     }
 
@@ -374,7 +377,7 @@ impl ConversationStoreBinding {
     #[must_use]
     pub fn inbound_capability(&self) -> Arc<dyn ConversationInboundCapability> {
         Arc::new(StoreInboundCapability {
-            store: Arc::clone(&self.store),
+            store: self.store.clone(),
         })
     }
 }

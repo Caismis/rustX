@@ -398,7 +398,7 @@ async fn run_approval(
         SqliteConversationStore::in_memory(ConversationId::new(conversation)).expect("store"),
     );
     let erased: Arc<dyn ConversationStore> = store.clone();
-    let fixture = common::tool_runtime_with_store(conversation, Some(erased.clone()));
+    let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
 
     let mut tools = ToolRegistry::new();
@@ -762,7 +762,7 @@ async fn a_headless_attempt_records_no_interaction_audit_and_fails_closed() {
         SqliteConversationStore::in_memory(ConversationId::new(conversation)).expect("store"),
     );
     let erased: Arc<dyn ConversationStore> = store.clone();
-    let fixture = common::tool_runtime_with_store(conversation, Some(erased.clone()));
+    let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
     let mut tools = ToolRegistry::new();
     let invocations = SpyTool::register(&mut tools, "alpha", "tool-alpha");

@@ -582,8 +582,6 @@ async fn a_batch_that_cannot_hold_the_list_publishes_none() {
 /// conclusion drawn from two modules, so it is pinned end to end instead.
 #[tokio::test]
 async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
-    use rustx::durable::ConversationStore;
-
     let fixture = common::native_fixture();
     let audit = run(&fixture, &[create("call-todo-a", "Write the parser")]).await;
     assert!(matches!(audit.outcome, AttemptOutcome::Completed { .. }));
@@ -649,8 +647,7 @@ async fn a_committed_list_survives_the_compaction_that_retires_its_result() {
             extensions: rustx::extensions::NativeAgentExtensions::with_todo(),
             durable_binding: Some(rustx::durable::ConversationStoreBinding::new(Arc::clone(
                 &fixture.store,
-            )
-                as Arc<dyn ConversationStore>)),
+            ))),
             ..rustx::tools::runtime::ConversationRuntimeConfig::new(&workspace, artifacts)
         },
     )

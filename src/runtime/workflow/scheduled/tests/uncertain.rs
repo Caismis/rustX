@@ -1,7 +1,6 @@
 //! Real scheduled Tool dispatch and SQLite ownership with controlled response loss.
 #![allow(clippy::too_many_lines)]
 use super::*;
-use crate::durable::{ScheduleStore, ScheduledWorkflowStore};
 use crate::runtime::workflow::scheduled::lifecycle::*;
 use crate::scheduler::*;
 use tokio::sync::{Mutex, oneshot, watch};
@@ -195,9 +194,10 @@ async fn assert_uncertain_capacity(guard_expiry: bool) {
     );
     let mut started = probe.started.subscribe();
     let mut cancelled = probe.cancelled.subscribe();
+    let task_store = store.clone();
     let task = tokio::spawn(async move {
         runtime
-            .run_scheduled(claim, prepared, context, cancellation)
+            .run_scheduled(task_store, claim, prepared, context, cancellation)
             .await
     });
     started.wait_for(|started| *started).await.unwrap();

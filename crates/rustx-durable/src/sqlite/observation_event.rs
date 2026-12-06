@@ -5,7 +5,7 @@ use crate::observation::{
 };
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::RuntimeEventEnvelope;
-mod inline;
+pub(super) mod inline;
 mod storage;
 pub fn encode_witness(value: &ObservationEventWitness) -> Result<Vec<u8>, ConversationStoreError> {
     storage::encode(value)

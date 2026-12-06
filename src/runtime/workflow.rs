@@ -734,6 +734,7 @@ impl WorkflowRuntime {
 
     pub(crate) async fn run_scheduled(
         &self,
+        store: Arc<crate::durable::SqliteConversationStore>,
         claim: scheduled::lifecycle::ClaimedScheduledWorkflow,
         prepared: scheduled::PreparedScheduledWorkflow,
         context: crate::runtime::subagent::NativeExecutionContext,
@@ -751,10 +752,7 @@ impl WorkflowRuntime {
                 WorkflowRunError::InvalidInput("scheduled arguments missing".into())
             })?;
         let run_id = claim.start.head.run_id.clone();
-        let tracker = std::sync::Arc::new(scheduled::effects::ScheduledEffects::new(
-            self.event_store.clone(),
-            claim,
-        ));
+        let tracker = std::sync::Arc::new(scheduled::effects::ScheduledEffects::new(store, claim));
         self.run_native(
             prepared.program().clone(),
             run_id,

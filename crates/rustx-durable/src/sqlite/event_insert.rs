@@ -5,8 +5,8 @@ use super::{
     PublicationFrame, PublicationSettlement, PublicationStreamId, RequestSnapshot, RuntimeEvent,
     RuntimeEventEnvelope, Transaction, TranscriptCursor, append_facts, content, observation,
     observation_event, observation_execution, observation_members, observation_occupancy,
-    observation_receipt, observation_request, observation_state, observation_statistics,
-    observation_trace, observation_turn, optional_display_layout, params,
+    observation_receipt, observation_request, observation_statistics, observation_trace,
+    observation_turn, optional_display_layout, params,
 };
 use crate::sqlite::canonical::ledger::append_transcript_reference;
 use crate::sqlite::statements::FixedStatements;
@@ -24,6 +24,7 @@ pub struct Guard {
 }
 impl Guard {
     #[must_use]
+    #[cfg(test)]
     pub fn uninstalled() -> Self {
         Self {
             installed: None,
@@ -341,19 +342,6 @@ fn prepare(
         .flatten()
         .flatten();
     available &= !execution_required || execution.is_some();
-    let state_required = matches!(
-        event.event,
-        RuntimeEvent::CompactionStarted { .. }
-            | RuntimeEvent::CompactionChunkAccepted { .. }
-            | RuntimeEvent::CompactionOperationUpdated { .. }
-            | RuntimeEvent::CompactionCancelled { .. }
-            | RuntimeEvent::CompactionSkipped { .. }
-            | RuntimeEvent::CompactionFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-    );
-    available &= !state_required
-        || optional_display_layout(transaction, || observation_state::event(transaction, event))?
-            .is_some();
     let request_required = matches!(
         event.event,
         RuntimeEvent::ModelRequestCompleted { .. }

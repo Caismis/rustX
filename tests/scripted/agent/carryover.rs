@@ -17,7 +17,7 @@ use rustx::context::{
     AgentStatusEngine, CompactionBudgets, ContextConfig, ContextEngine, ContextRuntime,
 };
 use rustx::conversation::ConversationState;
-use rustx::durable::{ConversationStore, SqliteConversationStore};
+use rustx::durable::SqliteConversationStore;
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
@@ -503,10 +503,7 @@ async fn live_producer_terminal_and_carryover_pointer_are_one_durable_transition
             FakeStep::Emit(completed()),
         ],
     ]);
-    let tool_runtime = common::tool_runtime_with_store(
-        CONVERSATION,
-        Some(store.clone() as Arc<dyn ConversationStore>),
-    );
+    let tool_runtime = common::tool_runtime_with_store(CONVERSATION, Some(store.clone()));
     store.arm_fail_next_terminal_event();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let failed = execution(

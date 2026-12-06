@@ -952,7 +952,7 @@ impl std::ops::Deref for ToolRuntimeFixture {
 #[must_use]
 pub fn tool_runtime_with_store(
     conversation_id: &str,
-    store: Option<Arc<dyn ConversationStore>>,
+    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> ToolRuntimeFixture {
     let temp = tempfile::tempdir().expect("tool runtime temp dir");
     let dir = temp.path();
@@ -998,7 +998,7 @@ pub fn tool_runtime_with_execution(conversation_id: &str) -> ToolRuntimeFixture 
 #[must_use]
 pub fn tool_runtime_with_store_and_execution(
     conversation_id: &str,
-    store: Option<Arc<dyn ConversationStore>>,
+    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> ToolRuntimeFixture {
     let mut fixture = tool_runtime_with_store(conversation_id, store.clone());
     let workspace = fixture

@@ -1,7 +1,7 @@
 //! Scheduler commands exercise the real native manager, writer and retirement gates.
 #![allow(clippy::too_many_lines, clippy::large_futures)]
 use super::*;
-use crate::durable::{InboxStore, JournalStore, ScheduleStore};
+use crate::durable::{InboxStore, JournalStore};
 use crate::runtime::types::RuntimeClock;
 use crate::scheduler::*;
 use chrono::{DateTime, Duration, Utc};

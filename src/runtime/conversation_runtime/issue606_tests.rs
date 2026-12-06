@@ -1295,7 +1295,7 @@ struct ScheduledFixture {
     _dir: tempfile::TempDir,
     runtime: ConversationRuntime,
     _model: Arc<test_support::FakeModel>,
-    store: Arc<dyn crate::durable::ConversationStore>,
+    store: Arc<SqliteConversationStore>,
     _workflow_id: crate::runtime::workflow::WorkflowId,
     _binding: crate::scheduler::ScheduleBinding,
     contract: crate::runtime::workflow::scheduled::PinnedScheduledWorkflow,
@@ -1419,7 +1419,7 @@ async fn scheduled_fixture_with(
         );
     }
     runtime.activate();
-    let store = runtime.tool_runtime().durable_store();
+    let store = runtime.tool_runtime().sqlite_store();
     let binding = ScheduleBinding {
         session_id: crate::runtime::identity::SessionId::new(
             "ses_01900000-0000-7000-8000-000000000001",
@@ -1505,7 +1505,7 @@ async fn scheduled_fixture_with(
 }
 
 async fn scheduled_settled(
-    store: &dyn crate::durable::ConversationStore,
+    store: &SqliteConversationStore,
     id: &ScheduledWorkflowStartId,
 ) -> crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowOutcome {
     use crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowState;

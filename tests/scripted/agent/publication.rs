@@ -28,7 +28,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::durable::ConversationStore;
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
@@ -109,9 +108,7 @@ async fn run_with(
     policy: CoalescePolicy,
     store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> Run {
-    let erased: Option<Arc<dyn ConversationStore>> =
-        store.map(|store| store as Arc<dyn ConversationStore>);
-    let fixture = common::tool_runtime_with_store(conversation, erased);
+    let fixture = common::tool_runtime_with_store(conversation, store);
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
     let durable = tool_runtime.durable_store();
     let capability = common::capability_lease(tools, &tool_runtime).await;

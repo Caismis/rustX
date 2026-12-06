@@ -1,5 +1,6 @@
 //! Workflow receipts share the target conversation's native writer and SQLite transaction.
 use super::{SqliteConversationStore, decode, encode, storage};
+use crate::ConversationStoreError;
 use crate::scheduler::{ScheduleBinding, ScheduleTriggerId};
 use crate::workflow::scheduled::{
     PinnedScheduledWorkflow,
@@ -11,7 +12,6 @@ use crate::workflow::scheduled::{
         ScheduledWorkflowState, bounded_reason,
     },
 };
-use crate::{ConversationStoreError, ScheduledWorkflowStore};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use rustx_types::events::types::RuntimeEvent;
@@ -223,6 +223,7 @@ pub fn accept_tx(
         PAYLOAD_KIND,
         h.id.as_str(),
         None,
+        None,
         &encode(&payload, "scheduled payload")?,
     )?;
     Ok(h)
@@ -384,8 +385,9 @@ fn node_key(node: &WorkflowNodeInstance) -> String {
     )
 }
 
-impl ScheduledWorkflowStore for SqliteConversationStore {
-    fn scheduled_workflow_get(
+#[allow(clippy::missing_errors_doc)]
+impl SqliteConversationStore {
+    pub fn scheduled_workflow_get(
         &self,
         id: &ScheduledWorkflowStartId,
     ) -> Result<Option<ScheduledWorkflowStart>, ConversationStoreError> {
@@ -416,7 +418,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         })
     }
 
-    fn scheduled_workflow_pending(
+    pub fn scheduled_workflow_pending(
         &self,
         limit: u32,
     ) -> Result<Vec<ScheduledWorkflowHead>, ConversationStoreError> {
@@ -432,7 +434,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             .collect()
     }
 
-    fn scheduled_workflow_claim(
+    pub fn scheduled_workflow_claim(
         &self,
         id: &ScheduledWorkflowStartId,
         expected: &PinnedScheduledWorkflow,
@@ -497,7 +499,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         }))
     }
 
-    fn scheduled_workflow_wait(
+    pub fn scheduled_workflow_wait(
         &self,
         id: &ScheduledWorkflowStartId,
         reason: &str,
@@ -518,7 +520,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         }
         tx.commit().map_err(sql)
     }
-    fn scheduled_workflow_reject(
+    pub fn scheduled_workflow_reject(
         &self,
         id: &ScheduledWorkflowStartId,
         reason: &str,
@@ -545,7 +547,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         tx.commit().map_err(sql)?;
         Ok(true)
     }
-    fn scheduled_workflow_cancel(
+    pub fn scheduled_workflow_cancel(
         &self,
         id: &ScheduledWorkflowStartId,
         now: DateTime<Utc>,
@@ -571,7 +573,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         tx.commit().map_err(sql)?;
         Ok(Some(h))
     }
-    fn scheduled_workflow_begin_effect(
+    pub fn scheduled_workflow_begin_effect(
         &self,
         claim: &ClaimedScheduledWorkflow,
         node: &WorkflowNodeInstance,
@@ -646,7 +648,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         tx.commit().map_err(sql)
     }
 
-    fn scheduled_workflow_effect_owner(
+    pub fn scheduled_workflow_effect_owner(
         &self,
         claim: &ClaimedScheduledWorkflow,
         node: &WorkflowNodeInstance,
@@ -656,7 +658,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             effect.owner = owner;
         })
     }
-    fn scheduled_workflow_effect_settled(
+    pub fn scheduled_workflow_effect_settled(
         &self,
         claim: &ClaimedScheduledWorkflow,
         node: &WorkflowNodeInstance,
@@ -668,7 +670,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             effect.diagnostic = diagnostic.map(bounded_reason);
         })
     }
-    fn scheduled_workflow_recovery(
+    pub fn scheduled_workflow_recovery(
         &self,
         id: &ScheduledWorkflowStartId,
         after: u64,
@@ -721,7 +723,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
     }
 
     #[allow(clippy::too_many_lines)] // One recovery transaction: head, effects, and proofs at one cut.
-    fn scheduled_workflow_recover_effects(
+    pub fn scheduled_workflow_recover_effects(
         &self,
         id: &ScheduledWorkflowStartId,
         after: u64,
@@ -843,7 +845,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         }
         Ok(())
     }
-    fn scheduled_workflow_blocked(
+    pub fn scheduled_workflow_blocked(
         &self,
         id: &ScheduledWorkflowStartId,
         reason: &str,
@@ -863,7 +865,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
         }
         tx.commit().map_err(sql)
     }
-    fn scheduled_workflow_settle(
+    pub fn scheduled_workflow_settle(
         &self,
         id: &ScheduledWorkflowStartId,
         outcome: ScheduledWorkflowOutcome,
@@ -893,7 +895,8 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
                 |r| r.get(0),
             )
             .map_err(sql)?;
-        match proof.source {
+        let ScheduledWorkflowQuiescence { source } = proof;
+        match source {
             QuiescenceSource::RecoveredNoEffects if effects_started => {
                 return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
             }
@@ -907,7 +910,7 @@ impl ScheduledWorkflowStore for SqliteConversationStore {
             return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
         }
         if matches!(outcome, ScheduledWorkflowOutcome::Completed) {
-            if !matches!(proof.source, QuiescenceSource::NativeExecutor) {
+            if !matches!(source, QuiescenceSource::NativeExecutor) {
                 return Err(storage(
                     "recovery cannot manufacture successful Workflow output",
                 ));

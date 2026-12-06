@@ -564,7 +564,7 @@ pub(super) async fn headless_runtime_with_options(
 pub(super) async fn headless_runtime_over_store(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
 ) -> (ConversationRuntime, Arc<FakeModel>) {
     headless_runtime_over_store_with(dir, conversation_id, store, vec![one_turn_script()], None)
         .await
@@ -575,7 +575,7 @@ pub(super) async fn headless_runtime_over_store(
 pub(super) async fn headless_runtime_over_store_with(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     scripts: Vec<Vec<FakeStep>>,
     probe: Option<CoordinatorProbe>,
 ) -> (ConversationRuntime, Arc<FakeModel>) {
@@ -596,7 +596,7 @@ pub(super) async fn headless_runtime_over_store_with(
 pub(super) async fn headless_runtime_over_store_with_policy(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     scripts: Vec<Vec<FakeStep>>,
     probe: Option<CoordinatorProbe>,
     model_timeout_policy: crate::model::ModelTimeoutPolicy,
@@ -674,7 +674,7 @@ pub(super) async fn headless_runtime_over_store_with_policy(
 pub(super) async fn headless_runtime_over_store_with_subagents(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     admission_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
 ) -> (
     ConversationRuntime,
@@ -715,7 +715,7 @@ pub(super) async fn headless_runtime_over_store_with_subagents(
 pub(super) async fn subagent_runtime_config_with_registry(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     registry_conversation: &ConversationId,
     registry_agent: &AgentId,
     runtime_agent: &AgentId,
