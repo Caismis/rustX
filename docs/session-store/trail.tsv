@@ -21,3 +21,7 @@ time	unit	decision_or_result	evidence
 2026-12-05T23:15	strategy	stop deleting old machinery item by item; fold (a) publication, (c) content, (d) cuts into L4 domain slices that move each domain onto the generic tables and delete its old tables in the same unit	chat
 2026-12-05T23:40	plan	40 domain slices L4-01..L6-40, each <=6k lines; /context-model stays per trajectory parity	docs/session-store/slices.md
 2026-12-06T00:40	review-fix	review follow-ups 1,3,4,5,6 fixed with failing-then-passing tests; lib 5332 pass	dc80abe41
+2026-12-06T05:45	L4-01..03	committed 4927b6dca 10fe96f5f 0f969503b; held unpushed: review blocking (ms timestamp truncation in schedule paging/prune), 2 deletion regressions, slices kept old code (+942 net vs planned -3800)	docs/session-store/review-l4-01-03.md
+2026-12-06T08:00	models	operator: if group/pro is unsatisfactory, switch implementation to GPT-family models	chat
+2026-12-06T08:10	L4-01..04	fixes 012331182 239769bb9 + L4-04 6a07d428a; full suite green (one flaky process test passed on rerun); net +2444 lines since dc80abe41, residual old scheduler/preview code remains	6a07d428a
+2026-12-06T08:10	models	switch implementation to magpie/auto/gpt-6.2-sol (group/pro exited mid-verification repeatedly and ported instead of deleting)	chat
