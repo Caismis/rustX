@@ -861,6 +861,8 @@ pub(crate) struct ForegroundState {
     /// Latest settlement handoff; child turn permits prevent admission past
     /// an unconsumed receipt.
     latest_settlement: Option<NativeAttemptSettlement>,
+    /// Inbox frontier and revision that already failed request preparation.
+    retained_inbox: Option<(u64, u64)>,
     /// The committed one-shot cancellation intent (Issue #60 child side):
     /// armed before any attempt exists, consumed by the next admission so
     /// the admitted attempt starts already-cancelled and its first

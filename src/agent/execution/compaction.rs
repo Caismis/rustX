@@ -260,13 +260,38 @@ impl AgentExecution<'_> {
                     ContextError::new(ContextErrorKind::CannotFit, error.to_string())
                 })?;
         }
-        let staged = self.stage_accepted_context(&mut context).map_err(|error| {
+        let context_blocks = self.stage_accepted_context(&mut context).map_err(|error| {
             ContextError::new(
                 ContextErrorKind::Internal,
                 format!("staged context cannot be committed: {error}"),
             )
         })?;
+        let staged = self.staged_inbound_blocks().chain(context_blocks).collect();
         Ok((context, staged))
+    }
+
+    fn compaction_fresh_inbound(&self) -> Option<&FreshInboundTurn> {
+        // Queued input lives in the request overlay, outside the retirable history.
+        if self.staged_inbound.is_some() {
+            return None;
+        }
+        self.pending_fresh_inbound.as_ref()
+    }
+
+    fn compaction_attempt(&self) -> Option<&crate::runtime::identity::AttemptId> {
+        self.staged_inbound
+            .is_none()
+            .then_some(&self.request.attempt_id)
+    }
+
+    fn emit_compaction(&mut self, event: RuntimeEvent) {
+        let mut envelope = self.event_envelope(event);
+        // Before admission, the rewrite belongs to committed conversation history.
+        if self.compaction_attempt().is_none() {
+            envelope.attempt_id = None;
+            envelope.turn_id = None;
+        }
+        self.emit_envelope(envelope);
     }
 
     fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
@@ -316,7 +341,7 @@ impl AgentExecution<'_> {
         };
         let observed = self.reusable_observation().cloned();
         let must_cover = self.continuation_owner.clone();
-        let fresh = self.pending_fresh_inbound.clone();
+        let fresh = self.compaction_fresh_inbound().cloned();
         let captured = crate::context::compaction::capture_compaction(
             &self.context_runtime,
             self.conversation.revision(),
@@ -475,7 +500,7 @@ impl AgentExecution<'_> {
             }
         };
         let must_cover = self.continuation_owner.clone();
-        let fresh = self.pending_fresh_inbound.clone();
+        let fresh = self.compaction_fresh_inbound().cloned();
         let constraints = CompactionConstraints {
             must_cover_through: must_cover.as_ref(),
             fresh_inbound: fresh.as_ref(),
@@ -485,12 +510,15 @@ impl AgentExecution<'_> {
             ..CompactionConstraints::default()
         };
         let signal = self.cancellation.signal();
+        let compaction_attempt = self.compaction_attempt().cloned();
         let current = CurrentInstallation {
             context: &self.context_runtime,
             request: input.request,
             constraints: &constraints,
-            attempt_id: Some(&self.request.attempt_id),
-            turn_id: Some(TurnId::new(self.turn.to_string())),
+            attempt_id: compaction_attempt.as_ref(),
+            turn_id: compaction_attempt
+                .as_ref()
+                .map(|_| TurnId::new(self.turn.to_string())),
             installer_cancellation: Some(&signal),
         };
         let result = activate_generated(
@@ -632,7 +660,7 @@ impl AgentExecution<'_> {
         };
         let constraints = CompactionConstraints {
             must_cover_through: self.continuation_owner.as_ref(),
-            fresh_inbound: self.pending_fresh_inbound.as_ref(),
+            fresh_inbound: self.compaction_fresh_inbound(),
             protected_context_ids: &self.logical_step.context_ids,
             staged_request_context: &staged_request_context,
             estimate_correction: correction,
@@ -738,7 +766,12 @@ impl AgentExecution<'_> {
             return Err(self.cancelled_terminal());
         }
         self.logical_step.compaction_budget = Some(budget.clone());
-        self.emit(RuntimeEvent::CompactionStarted {
+        let fresh_inbound = if self.staged_inbound.is_none() {
+            fresh_inbound
+        } else {
+            None
+        };
+        self.emit_compaction(RuntimeEvent::CompactionStarted {
             operation_id: operation_id.clone(),
             mode: if overflow.is_some() {
                 crate::context::operation::CompactionMode::Overflow
@@ -833,7 +866,7 @@ impl AgentExecution<'_> {
         match result {
             Ok(BlockingRun::Interrupted(terminal)) => {
                 if self.durable_failure_terminal_from_state().is_none() {
-                    self.emit(RuntimeEvent::CompactionCancelled { operation_id });
+                    self.emit_compaction(RuntimeEvent::CompactionCancelled { operation_id });
                 }
                 Err(self
                     .durable_failure_terminal_from_state()
@@ -909,6 +942,10 @@ impl AgentExecution<'_> {
                 );
             }
         };
+        let compaction_attempt = self.compaction_attempt().cloned();
+        let compaction_turn = compaction_attempt
+            .as_ref()
+            .map(|_| TurnId::new(self.turn.to_string()));
         let result = execute_compaction_in_operation(
             &mut self.conversation,
             &self.context_runtime,
@@ -928,8 +965,8 @@ impl AgentExecution<'_> {
             &cancellation,
             CompactionAttribution {
                 operation_id: operation_id.clone(),
-                attempt_id: Some(self.request.attempt_id.clone()),
-                turn_id: Some(TurnId::new(self.turn.to_string())),
+                attempt_id: compaction_attempt,
+                turn_id: compaction_turn,
             },
             operation,
             Some(&progress),
@@ -987,7 +1024,11 @@ impl AgentExecution<'_> {
         let attempt_id = self.request.attempt_id.clone();
         let attempt_signal = self.cancellation.signal();
         let store = self.store.clone();
-        let owner = match store.projection_owner(Some(&attempt_id)) {
+        let compaction_attempt = self.compaction_attempt().cloned();
+        let compaction_turn = compaction_attempt
+            .as_ref()
+            .map(|_| TurnId::new(self.turn.to_string()));
+        let owner = match store.projection_owner(compaction_attempt.as_ref()) {
             Ok(owner) => owner,
             Err(error) => {
                 return self
@@ -1020,8 +1061,8 @@ impl AgentExecution<'_> {
             blocking_cancellation,
             CompactionAttribution {
                 operation_id: operation_id.clone(),
-                attempt_id: Some(attempt_id.clone()),
-                turn_id: Some(TurnId::new(self.turn.to_string())),
+                attempt_id: compaction_attempt.clone(),
+                turn_id: compaction_turn.clone(),
             },
             operation,
         )
@@ -1077,8 +1118,8 @@ impl AgentExecution<'_> {
                     context: &self.context_runtime,
                     request: input.request,
                     constraints: &constraints,
-                    attempt_id: Some(&attempt_id),
-                    turn_id: Some(TurnId::new(self.turn.to_string())),
+                    attempt_id: compaction_attempt.as_ref(),
+                    turn_id: compaction_turn.clone(),
                     installer_cancellation: Some(&attempt_signal),
                 };
                 let disposition =
@@ -1089,7 +1130,9 @@ impl AgentExecution<'_> {
                             blocking_cancellation.cancel();
                             drop(generation);
                             operation.close().await;
-                            self.emit(RuntimeEvent::CompactionCancelled { operation_id });
+                            self.emit_compaction(RuntimeEvent::CompactionCancelled {
+                                operation_id,
+                            });
                             if let Some(terminal) = self.durable_failure_terminal_from_state() {
                                 let _ = self.settle_background(
                                     coordinator.as_ref(),
@@ -1249,7 +1292,7 @@ impl AgentExecution<'_> {
             && overflow.is_none()
             && deferrable_proactive_failure(error.kind);
         if eligible && error.kind == ContextErrorKind::NoEligibleHistory {
-            self.emit(RuntimeEvent::CompactionSkipped {
+            self.emit_compaction(RuntimeEvent::CompactionSkipped {
                 operation_id: operation_id.clone(),
             });
             if let Some(terminal) = self.durable_failure_terminal_from_state() {
@@ -1286,7 +1329,7 @@ impl AgentExecution<'_> {
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return terminal;
         }
-        self.emit(RuntimeEvent::CompactionCancelled {
+        self.emit_compaction(RuntimeEvent::CompactionCancelled {
             operation_id: operation_id.clone(),
         });
         self.durable_failure_terminal_from_state()
@@ -1307,7 +1350,7 @@ impl AgentExecution<'_> {
             return terminal;
         }
 
-        self.emit(RuntimeEvent::CompactionFailed {
+        self.emit_compaction(RuntimeEvent::CompactionFailed {
             operation_id: operation_id.clone(),
             error: error.message.clone(),
         });

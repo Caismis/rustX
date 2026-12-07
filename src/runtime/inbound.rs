@@ -857,6 +857,7 @@ impl ConversationInboundMailbox {
             {
                 observer.on_pending(pending_observation.as_ref(), read_cut);
             }
+            self.wake.notify_one();
             Ok::<_, MailboxError>(outcome)
         })?
     }

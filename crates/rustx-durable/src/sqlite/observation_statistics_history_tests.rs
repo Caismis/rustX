@@ -8,7 +8,7 @@ fn statistics_match_the_native_fold_at_every_cut_and_after_reopen() {
     let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let attempt = response_start(&store, "contribution-owner");
-    for i in 0..40 {
+    for i in 0..80 {
         response_message(&store, &attempt, &format!("contribution-message-{i}"));
     }
     response_complete(&store, &attempt);
@@ -29,6 +29,56 @@ fn statistics_match_the_native_fold_at_every_cut_and_after_reopen() {
             StatisticsFold::reference_events(&events[..cut])
         );
     }
+}
+
+#[test]
+fn statistics_anchor_reads_constant_sql_work() {
+    use super::observation_statistics::{CHECKPOINT_INTERVAL, STATISTICS_AT_CUT_SQL, STATISTICS_TAIL_SQL};
+    use rusqlite::StatementStatus;
+    const PREVIOUS: &str = "SELECT wire_sequence,event_json,event_json_digest FROM entries WHERE wire_sequence<=?1 AND attempt_id IS NOT NULL AND event_kind IN (
+        'attempt_started','turn_started','assistant_message_committed','attempt_completed',
+        'attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded',
+        'tool_execution_completed','tool_execution_failed','compaction_started','compaction_completed',
+        'tool_execution_started','model_request_started','model_request_completed','model_request_failed') ORDER BY wire_sequence";
+    let store = store();
+    let connection = store.lock().unwrap();
+    let inserted = connection.execute(
+        r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+         INSERT INTO entries(position,conversation_id,context,kind,at,wire_sequence,event_id,attempt_id,event_timestamp,event_json,event_json_digest,record)
+         SELECT i,?1,0,'turn_started',0,i,?1||'-event-'||i,'fixture','1970-01-01T00:00:00Z',
+                ' {"event":{"type":"turn_started"}}',zeroblob(32),'{"statistics":[]}' FROM n"#,
+        [store.conversation_id().as_str()],
+    ).unwrap();
+    assert_eq!(inserted, 100_000);
+    let mut samples = Vec::new();
+    for rows in [10_000, 100_000] {
+        let mut before = connection.prepare(PREVIOUS).unwrap();
+        let mut actual = before.query([rows]).unwrap();
+        let mut count = 0;
+        while actual.next().unwrap().is_some() {
+            count += 1;
+        }
+        drop(actual);
+        assert_eq!(count, rows);
+        let checkpoint = rows - rows % CHECKPOINT_INTERVAL;
+        let mut after = connection.prepare(STATISTICS_AT_CUT_SQL).unwrap();
+        assert_eq!(after.query_row([checkpoint], |row| row.get::<_, String>(0)).unwrap(), "[]");
+        let mut tail = connection.prepare(STATISTICS_TAIL_SQL).unwrap();
+        let mut actual = tail.query([checkpoint, rows]).unwrap();
+        let mut count = 0;
+        while actual.next().unwrap().is_some() {
+            count += 1;
+        }
+        drop(actual);
+        assert_eq!(count, rows % CHECKPOINT_INTERVAL);
+        samples.push((
+            before.get_status(StatementStatus::VmStep),
+            after.get_status(StatementStatus::VmStep) + tail.get_status(StatementStatus::VmStep),
+        ));
+    }
+    eprintln!("statistics query VM steps (10k, 100k), before/after: {samples:?}");
+    assert!(samples.iter().all(|sample| sample.1 < 2_000));
+    assert!(samples[1].0 >= 9 * samples[0].0);
 }
 
 #[test]

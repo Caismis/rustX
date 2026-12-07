@@ -247,14 +247,19 @@ pub trait RequestStore: Send + Sync + 'static {
         admission: Option<StagedModelAdmission<'_>>,
     ) -> Result<Option<ModelStartCommit>, ConversationStoreError>;
 
-    /// Places the surviving selected input and records the reached lifecycle facts on a pre-dispatch exit.
+    /// Records the reached lifecycle facts and captures the unchanged inbox on a pre-dispatch exit.
     fn settle_model_admission(
         &self,
-        watermark: crate::inbound::InboundSequence,
         attempt: RuntimeEventEnvelope,
         turn: Option<RuntimeEventEnvelope>,
         terminal: RuntimeEventEnvelope,
-    ) -> Result<ModelAdmissionCommit, ConversationStoreError>;
+    ) -> Result<
+        (
+            Vec<RuntimeEventEnvelope>,
+            crate::reading::ConversationReadCut,
+        ),
+        ConversationStoreError,
+    >;
 
     /// Reads the most recent journal emission for the producer and semantic key.
     fn latest_contribution_emission(

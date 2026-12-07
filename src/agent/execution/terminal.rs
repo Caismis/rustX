@@ -208,7 +208,7 @@ impl AgentExecution<'_> {
         ));
     }
 
-    pub(super) fn emit_terminal(&mut self, terminal: &Terminal) {
+    pub(super) fn emit_terminal(&mut self, terminal: &Terminal) -> Option<(u64, u64)> {
         let event = match terminal {
             Terminal::Completed { finish_reason } => RuntimeEvent::AttemptCompleted {
                 attempt_id: self.request.attempt_id.clone(),
@@ -232,7 +232,7 @@ impl AgentExecution<'_> {
                 self.terminal_emitted,
                 "committed terminal published under mailbox ownership"
             );
-            return;
+            return None;
         }
         debug_assert!(!self.terminal_emitted, "exactly one terminal event");
         if matches!(
@@ -243,33 +243,30 @@ impl AgentExecution<'_> {
             // producer boundary. Leaving the attempt terminal event absent is
             // deliberate: recovery must finish the same semantic transition
             // from the durable prefix.
-            return;
+            return None;
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
-        if let Some(batch) = self.staged_inbound.take() {
+        if self.staged_inbound.take().is_some() {
             if self.durable_failure.is_some() {
-                return;
+                return None;
             }
-            let mailbox = self.tool_runtime.mailbox();
-            let publication = mailbox.pending_publication();
             let attempt = self.event_envelope(RuntimeEvent::AttemptStarted {
                 attempt_id: self.request.attempt_id.clone(),
             });
             let turn = (self.turn != 0).then(|| self.event_envelope(RuntimeEvent::TurnStarted));
-            match self
-                .store
-                .settle_model_admission(batch.watermark(), attempt, turn, envelope)
-            {
-                Ok(commit) => {
-                    self.install_adopted_boundary(publication.publish_adoption(commit.adopted));
-                    for event in commit.events {
+            return match self.store.settle_model_admission(attempt, turn, envelope) {
+                Ok((events, cut)) => {
+                    for event in events {
                         self.record_persisted_event(event);
                     }
+                    (cut.pending_total > 0).then_some((cut.pending_through, cut.mutation_revision))
                 }
-                Err(error) => self.record_event_failure(&error),
-            }
-            return;
+                Err(error) => {
+                    self.record_event_failure(&error);
+                    None
+                }
+            };
         }
         match self.store.append_event(envelope) {
             Ok(envelope) => self.record_persisted_event(envelope),
@@ -283,6 +280,7 @@ impl AgentExecution<'_> {
                 ));
             }
         }
+        None
     }
 }
 

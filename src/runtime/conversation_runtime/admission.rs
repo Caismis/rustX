@@ -561,6 +561,20 @@ impl RuntimeInner {
         if !self.ready_for_attempt(&mut state) {
             return;
         }
+        if let Some(retained) = state.foreground.retained_inbox {
+            match self.store.conversation_read_cut() {
+                Ok(cut) if retained == (cut.pending_through, cut.mutation_revision) => return,
+                Ok(_) => state.foreground.retained_inbox = None,
+                Err(error) => {
+                    self.record_durability_failure(
+                        &mut state,
+                        DurableOperation::SelectPendingBatch,
+                        error.to_string(),
+                    );
+                    return;
+                }
+            }
+        }
         if matches!(
             state.foreground.recovered_continuation,
             Some(AttemptProvenance::RecoveredStop(_))
@@ -1302,6 +1316,7 @@ impl ConversationRuntime {
         let admission_parked = false;
         let permission = self.allow_inbound(&state, class, &content)?;
         if admission_parked
+            || state.foreground.retained_inbox.is_some()
             || state.config.staged_configuration.is_some()
             || state.config.pending_runtime_catalog.is_some()
             || state.foreground.recovered_continuation.is_some()

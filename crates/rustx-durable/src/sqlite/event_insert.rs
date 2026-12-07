@@ -326,6 +326,12 @@ fn insert(
     #[cfg(any(test, feature = "test-hooks"))]
     let _probe = row
         .map(|_| super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson));
+    let checkpoint = super::observation_statistics::checkpoint_record(
+        connection,
+        event,
+        entry.record.as_deref(),
+    )?;
+    let record = checkpoint.as_deref().or(entry.record.as_deref());
     let mut terminal_keys = super::journal::terminal_keys(event);
     let terminal_key = terminal_keys.next();
     let related_terminal_key = terminal_keys.next();
@@ -343,7 +349,7 @@ fn insert(
                  ELSE ?6 END,?7,?32,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
                ?23,?24,?25,?26,?27,?28,?29,?30,?33,
                CASE WHEN ?27 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?34)",
-        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),entry.record,event.timestamp.to_rfc3339(),
+        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),record,event.timestamp.to_rfc3339(),
             kind,observation_turn::required(event),
             assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),
             source.map(|value|&value.witness.bytes),

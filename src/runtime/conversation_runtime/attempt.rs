@@ -311,6 +311,7 @@ impl RuntimeInner {
                 attempt_id: attempt_id.clone(),
                 outcome: NativeAttemptOutcome::from_execution(&result.outcome),
             });
+            state.foreground.retained_inbox = result.retained_inbox;
             if let Some(fanout) = self.pending.get() {
                 fanout.child_settled();
             }

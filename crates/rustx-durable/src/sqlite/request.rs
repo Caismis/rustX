@@ -217,18 +217,20 @@ impl RequestStore for SqliteConversationStore {
 
     fn settle_model_admission(
         &self,
-        watermark: crate::inbound::InboundSequence,
         attempt: RuntimeEventEnvelope,
         turn: Option<RuntimeEventEnvelope>,
         terminal: RuntimeEventEnvelope,
-    ) -> Result<ModelAdmissionCommit, ConversationStoreError> {
+    ) -> Result<
+        (
+            Vec<RuntimeEventEnvelope>,
+            crate::reading::ConversationReadCut,
+        ),
+        ConversationStoreError,
+    > {
         let mut connection = self.lock()?;
-        let mut validation = super::append_validation::Batch::begin(&self.conn.append_validation);
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| super::sqlite_error(&e, "staged admission settlement transaction"))?;
-        let mut adopted = self.adopt_pending_tx(&transaction, &mut validation, watermark, None)?;
-        self.observe_idle_adoption(&transaction, &mut adopted);
         let mut events = if let Some(turn) = turn {
             super::attempt_start::insert(self, &transaction, attempt, turn)?.to_vec()
         } else {
@@ -252,16 +254,14 @@ impl RequestStore for SqliteConversationStore {
             )?
             .event,
         );
-        process_death::reach("before:adopt_pending_batch");
+        let cut = super::reading::cut(&transaction, &self.conversation_id)?;
         transaction
             .commit()
             .map_err(|e| super::sqlite_error(&e, "staged admission settlement commit"))?;
-        validation.committed(&connection);
-        process_death::reach("after:adopt_pending_batch");
         for event in &events {
             process_death::reach_event("after:event", &event.event);
         }
-        Ok(ModelAdmissionCommit { adopted, events })
+        Ok((events, cut))
     }
     fn latest_contribution_emission(
         &self,

@@ -37,6 +37,49 @@ pub fn located(store: &SqliteConversationStore, turn: &ConversationTurn) -> crat
 }
 
 #[test]
+fn historical_seed_cut_reads_constant_sql_work() {
+    use rusqlite::StatementStatus;
+    const PREVIOUS: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM entries WHERE position=?1),
+        coalesce((SELECT wire_sequence FROM entries WHERE position<=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+        coalesce((SELECT message_ordinal FROM entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+        coalesce((SELECT position FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+        coalesce((SELECT transcript_rank FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)";
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let connection = store.lock().unwrap();
+    connection.execute(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100001)
+         INSERT INTO entries(position,conversation_id,context,kind,at,record,transcript_kind,transcript_rank)
+         SELECT i,?1,1,'message',0,json_object('message_ordinal',i),'message',i FROM n",
+        [store.conversation_id().as_str()],
+    ).unwrap();
+    connection.execute("UPDATE conversations SET record=json_set(record,'$.seed',json_object('entry_start',0,'entry_end',100001,'wire',0)) WHERE rowid=1", []).unwrap();
+    let mut samples = Vec::new();
+    for position in [10_000, 100_000] {
+        let mut steps = Vec::new();
+        for sql in [PREVIOUS, super::ENTRY_CUT_SQL] {
+            let mut statement = connection.prepare(sql).unwrap();
+            let cut = statement
+                .query_row([position], |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(cut, (true, 0, position, position, position));
+            steps.push(statement.get_status(StatementStatus::VmStep));
+        }
+        samples.push((steps[0], steps[1]));
+    }
+    eprintln!("historical seed cut query VM steps (10k, 100k), before/after: {samples:?}");
+    assert_eq!(samples[0].1, samples[1].1);
+    assert!(samples[1].0 >= 9 * samples[0].0);
+}
+
+#[test]
 fn inherited_boundary_includes_terminal_only_turns_and_survives_local_appends() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     assert_eq!(

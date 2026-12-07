@@ -325,6 +325,11 @@ impl CanonicalStore for SqliteConversationStore {
                     "canonical Ledger exists without bootstrap identity",
                 ));
             }
+            let seed_start: u64 = transaction
+                .query_row("SELECT coalesce(max(position),0) FROM entries", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| crate::sqlite::sqlite_error(&error, "read seed entry boundary"))?;
             ensure_surface_head(&transaction)?;
             let append_terminals =
                 |predecessor: Option<&MessageId>| -> Result<(), ConversationStoreError> {
@@ -426,8 +431,10 @@ impl CanonicalStore for SqliteConversationStore {
                 && seed.projections().is_empty();
             transaction
                 .execute(
-                    "UPDATE conversations SET record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE record->'$.seed' END),'$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=1",
-                    params![empty_seed, EMPTY_SEED],
+                    "UPDATE conversations SET record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE json_set(record->'$.seed',
+                        '$.entry_start',?3,'$.entry_end',(SELECT coalesce(max(position),0) FROM entries),'$.wire',record->>'$.event_seq') END),
+                        '$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=1",
+                    params![empty_seed, EMPTY_SEED, seed_start],
                 )
                 .map_err(|error| {
                     crate::sqlite::sqlite_error(&error, format!("mark lineage bootstrap: {error}"))

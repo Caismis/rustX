@@ -89,7 +89,7 @@ pub(crate) struct SettledExecution<'a> {
 
 impl SettledExecution<'_> {
     pub(crate) fn publish(mut self) -> AgentExecutionResult {
-        self.execution.emit_terminal(&self.terminal);
+        let retained_inbox = self.execution.emit_terminal(&self.terminal);
         AgentExecutionResult {
             attempt_id: self.execution.request.attempt_id,
             outcome: self.terminal.outcome(),
@@ -99,6 +99,7 @@ impl SettledExecution<'_> {
             durable_failure_kind: self.execution.durable_failure_kind,
             permission_reminder_consumed: self.execution.permission_reminder.consumed_mode(),
             permission_task_message: self.execution.committed_permission_task_message,
+            retained_inbox,
         }
     }
 }

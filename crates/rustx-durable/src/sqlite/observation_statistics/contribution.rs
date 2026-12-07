@@ -59,15 +59,12 @@ impl Contribution {
                 same |= 2;
             }
         }
-        if kind != START
-            && let Some(start) = state.local.active_start
-        {
-            let matches: bool = connection
-                .prepare_cached("SELECT attempt_id=?2 FROM entries WHERE wire_sequence=?1")
-                .and_then(|mut statement| {
-                    statement.query_row(params![start, attempt.as_str()], |row| row.get(0))
-                })
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        if kind != START && state.local.view.duration.active.is_some() {
+            let matches = if matches!(kind, COMPLETE | TERMINAL) {
+                same & 2 != 0
+            } else {
+                clock_matches(connection, &state.local.view.statistics, attempt)?
+            };
             if matches {
                 same |= 4;
             }
@@ -168,11 +165,7 @@ impl Contribution {
         fold.record(activity);
         Ok(())
     }
-    pub fn apply(
-        &self,
-        sequence: u64,
-        state: &mut StatisticsLayout,
-    ) -> Result<(), ConversationStoreError> {
+    pub fn apply(&self, state: &mut StatisticsLayout) -> Result<(), ConversationStoreError> {
         let was_shared = shared(state);
         self.totals(&mut state.statistics, &mut state.activity, 1)?;
         if was_shared && self.same & 1 == (self.same & 2) >> 1 {
@@ -196,7 +189,6 @@ impl Contribution {
             {
                 settle_duration(&mut state.local, at);
             }
-            state.local.active_start = Some(sequence);
             state.local.view.duration.active =
                 Some(crate::observation::statistics::AgentActiveInterval {
                     started_at: self.at,

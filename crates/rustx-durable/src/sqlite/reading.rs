@@ -105,6 +105,19 @@ fn read_cut(
     ))
 }
 
+const ENTRY_CUT_SQL: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM entries WHERE position=?1),
+    CASE WHEN ?1>coalesce(record->>'$.seed.entry_start',0) AND ?1<=record->>'$.seed.entry_end'
+      THEN record->>'$.seed.wire'
+      ELSE coalesce((SELECT wire_sequence FROM entries WHERE position<=?1 AND wire_sequence IS NOT NULL
+                       AND position>CASE WHEN ?1>record->>'$.seed.entry_end' THEN record->>'$.seed.entry_end' ELSE 0 END
+                     ORDER BY position DESC LIMIT 1),
+                    CASE WHEN ?1>record->>'$.seed.entry_end' THEN record->>'$.seed.wire' ELSE 0 END)
+    END,
+    coalesce((SELECT message_ordinal FROM entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT position FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT transcript_rank FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)
+    FROM conversations WHERE rowid=1";
+
 pub(super) fn at_entry(
     connection: &Connection,
     actual: &ConversationReadCut,
@@ -124,15 +137,15 @@ pub(super) fn at_entry(
     }
     let through = seq_to_i64(requested.through)?;
     let (exists, journal, ledger, transcript, total): (bool, u64, u64, u64, u64) = connection
-        .query_row_cached(
-            "SELECT ?1=0 OR EXISTS(SELECT 1 FROM entries WHERE position=?1),
-                    coalesce((SELECT wire_sequence FROM entries WHERE position<=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0),
-                    coalesce((SELECT message_ordinal FROM entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
-                    coalesce((SELECT position FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
-                    coalesce((SELECT transcript_rank FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
-            [through],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        )
+        .query_row_cached(ENTRY_CUT_SQL, [through], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
         .map_err(|error| super::sqlite_error(&error, "read entry cut"))?;
     if !exists || super::canonical::whole_ledger_prefix(connection, ledger)? != ledger {
         return Err(expired);

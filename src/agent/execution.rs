@@ -277,6 +277,8 @@ pub struct AgentExecutionResult {
     pub permission_reminder_consumed: Option<crate::runtime::types::ApprovalMode>,
     /// Native task identity of the last successful primary request start.
     pub permission_task_message: Option<MessageId>,
+    /// Inbox frontier and mutation revision left pending by a pre-dispatch exit.
+    pub(crate) retained_inbox: Option<(u64, u64)>,
 }
 
 impl AgentExecutionResult {

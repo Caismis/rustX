@@ -1020,6 +1020,7 @@ impl ConversationRuntime {
                 },
                 admitted_attempts: 0,
                 latest_settlement: None,
+                retained_inbox: None,
                 one_shot_cancel: None,
             },
             config: super::ConfigurationState {

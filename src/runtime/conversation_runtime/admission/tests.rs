@@ -3,6 +3,190 @@ use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
 use crate::runtime::conversation_runtime::test_support::*;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_follow_up_preparation_leaves_edited_input_pending() {
+    use crate::context::{ContextAssembly, ContextAssemblyError, ContributorInputSnapshot};
+    use crate::durable::{PendingInboundRef, PendingMutationOutcome, SqliteConversationStore};
+    use crate::runtime::conversation_runtime::{Gate, NativeAttemptOutcome};
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = "conv_e80836f4-9cfc-7703-834b-1d9831f9f8e5";
+    let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::new(id)).unwrap());
+    let (release_model, model_gate) = model_release();
+    let mut busy = one_turn_script();
+    busy.insert(1, FakeStep::ParkUntilReleased(model_gate));
+    let (runtime, model) =
+        headless_runtime_over_store_with(&dir, id, store.clone(), vec![busy], None).await;
+    let preparation = Arc::new(Gate::default());
+    let _release = preparation.arm_scoped();
+    let mut assembly = ContextAssembly::new();
+    assembly
+        .register_extension(
+            "test.follow-up",
+            None,
+            Arc::new({
+                let preparation = preparation.clone();
+                move |input: &ContributorInputSnapshot| {
+                    if input.claimed_inbound.iter().any(|message| {
+                        matches!(message, MessageBlock::User(user) if user.content == text_content("edit-me"))
+                    }) {
+                        tokio::task::block_in_place(|| preparation.enter());
+                        return Err(ContextAssemblyError::ContributorFailed("fixture failure".into()));
+                    }
+                    Ok(Vec::new())
+                }
+            }),
+        )
+        .unwrap();
+    {
+        let mut state = runtime.inner.lock_state();
+        let resources = &state.config.resources;
+        state.config.resources = Arc::new(crate::runtime::RuntimeResourceSnapshot::new(
+            resources.revision(),
+            Vec::new(),
+            None,
+            assembly,
+            Arc::clone(resources.capability()),
+        ));
+    }
+    runtime.activate();
+    runtime
+        .submit_inbound(text_content("initial"))
+        .await
+        .unwrap();
+    within_liveness_guard("initial provider request", async {
+        model.parked().wait_for(|parked| *parked).await.unwrap();
+    })
+    .await;
+    let queue = |text| PendingInboundRef {
+        sequence: runtime
+            .queue_inbound(text_content(text), text)
+            .unwrap()
+            .inbound_sequence,
+        revision: 0,
+    };
+    let edit = queue("edit-me");
+    let remove = queue("remove-me");
+    release_model.send_replace(true);
+    within_liveness_guard("follow-up preparation", preparation.wait_entered_async()).await;
+    let mailbox = runtime.tool_runtime().mailbox();
+    assert!(matches!(
+        mailbox
+            .edit_pending(&edit, "edited follow-up", None)
+            .unwrap(),
+        PendingMutationOutcome::Applied { .. }
+    ));
+    assert!(matches!(
+        mailbox.remove_pending(&remove).unwrap(),
+        PendingMutationOutcome::Applied { .. }
+    ));
+    preparation.release();
+
+    let failed = within_liveness_guard("failed follow-up", runtime.attempt_settlement(1)).await;
+    assert!(matches!(
+        failed.outcome,
+        NativeAttemptOutcome::RuntimeFailed
+    ));
+    assert_eq!(model.requests().len(), 1);
+    let pending = store.load_pending().unwrap();
+    assert_eq!(pending.len(), 1, "edited input must stay pending");
+    assert_eq!(pending[0].sequence, edit.sequence);
+    assert_eq!(pending[0].message.content, text_content("edited follow-up"));
+}
+
+/// A queued prompt that crosses the hard limit needs a Summary of committed
+/// history while the prompt itself stays private until request start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_follow_up_can_trigger_blocking_compaction() {
+    use crate::model::types::ModelProtocol;
+    use crate::runtime::conversation_runtime::NativeAttemptOutcome;
+    use crate::scripted_suites::support::model::{
+        FixtureModel, ScriptedAdapterFactory, fixture_session_model,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (release, gate) = model_release();
+    let mut busy = one_turn_script();
+    busy.insert(1, FakeStep::ParkUntilReleased(gate));
+    let (runtime, model) = headless_runtime_with_options(
+        &dir,
+        vec![
+            busy,
+            summary_turn_script("previous context"),
+            summary_turn_script("previous context"),
+            summary_turn_script("previous context"),
+            one_turn_script(),
+        ],
+        None,
+        None,
+        HeadlessRuntimeOptions::default(),
+    )
+    .await;
+    let adapter: Arc<dyn ModelAdapter> = model.clone();
+    let binding = |window| {
+        fixture_session_model(
+            &[
+                FixtureModel::text("scripted/scripted", ModelProtocol::OpenAiChatCompletions)
+                    .with_context_window(window)
+                    .with_max_output_tokens(512),
+            ],
+            "scripted/scripted",
+            &ScriptedAdapterFactory::new(adapter.clone()),
+        )
+    };
+    runtime.inner.lock_state().config.model = binding(16_384);
+    runtime.activate();
+    runtime
+        .submit_inbound(text_content(&"old ".repeat(3_000)))
+        .await
+        .unwrap();
+    within_liveness_guard("busy request", async {
+        tokio::select! {
+            parked = async { model.parked().wait_for(|parked| *parked).await.unwrap(); } => parked,
+            settled = runtime.attempt_settlement(0) => panic!("initial attempt settled before provider start: {settled:?}"),
+        }
+    })
+    .await;
+    runtime.inner.lock_state().config.model = binding(4_096);
+    let fresh = "new ".repeat(1_000);
+    let accepted = runtime
+        .queue_inbound(text_content(&fresh), "follow-up")
+        .unwrap();
+    release.send_replace(true);
+    let settled = within_liveness_guard("compacted follow-up", runtime.attempt_settlement(1)).await;
+    let store = runtime.inner.store.as_ref();
+    let events = store.read_events(None, 128).unwrap().events;
+    let compaction: Vec<_> = events
+        .iter()
+        .filter_map(|envelope| match &envelope.event {
+            event @ (RuntimeEvent::CompactionStarted { .. }
+            | RuntimeEvent::CompactionFailed { .. }
+            | RuntimeEvent::CompactionCompleted { .. }) => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(settled.outcome, NativeAttemptOutcome::Completed),
+        "{compaction:?}"
+    );
+    assert!(
+        compaction
+            .iter()
+            .any(|event| matches!(event, RuntimeEvent::CompactionCompleted { .. })),
+        "{compaction:?}"
+    );
+    let requests = model.requests();
+    assert!(requests.len() >= 3);
+    assert!(
+        requests
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|message| message.canonical_id() == Some(&accepted.message_id))
+    );
+}
+
 /// The headless full turn: a conversation runtime with zero Runtime
 /// Client attachments publishes ordinary inbound, runs a real
 /// `AgentExecution` through the real Context Assembly / provider path,
