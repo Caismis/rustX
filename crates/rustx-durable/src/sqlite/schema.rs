@@ -682,17 +682,25 @@ impl SqliteConversationStore {
         if !path.is_file() {
             return Ok(());
         }
-        let connection =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-                .map_err(|error| {
-                    super::sqlite_error(&error, format!("open Session store for rollback: {error}"))
-                })?;
-        writer_busy_policy(&connection).map_err(|error| storage(error.to_string()))?;
-        connection.execute(
-            "UPDATE conversations SET retired_at=unixepoch() WHERE key=?1 AND owner_conversation_id IS NULL AND retired_at IS NULL",
-            [conversation.as_str()],
-        ).map_err(|error| super::sqlite_error(&error, format!("retire private Conversation: {error}")))?;
-        Ok(())
+        let store = match Self::open_bound_existing(
+            conversation.clone(),
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        ) {
+            Ok(store) => store,
+            Err(ConversationStoreError::InvalidReference(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        store.write_batch_without_prefix(|transaction| {
+            transaction
+                .execute(
+                    "UPDATE conversations SET retired_at=unixepoch()
+                     WHERE id=rustx_conversation_row() AND owner_conversation_id IS NULL AND retired_at IS NULL",
+                    [],
+                )
+                .map_err(|error| super::sqlite_error(&error, format!("retire private Conversation: {error}")))?;
+            Ok(())
+        })
     }
 
     /// Retires the reserved Conversation of an abandoned child spawn. The

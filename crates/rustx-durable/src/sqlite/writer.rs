@@ -15,26 +15,11 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-#[derive(Clone, Debug)]
-enum Failure {
-    Cancelled,
-    Storage(Arc<str>),
-}
-impl Failure {
-    fn into_error(self) -> ConversationStoreError {
-        match self {
-            Self::Cancelled => ConversationStoreError::OperationCancelled,
-            Self::Storage(detail) => storage(detail.as_ref()),
-        }
-    }
-}
-
-type Reply = Box<dyn FnOnce(Result<bool, Failure>) + Send>;
+type Reply = Box<dyn FnOnce(Result<bool, ConversationStoreError>) + Send>;
 enum Decision {
     Accept,
     Reject,
-    Cancel,
-    Poison,
+    Abort(ConversationStoreError),
 }
 
 type Work = Box<dyn FnOnce(&Transaction<'_>) -> (Decision, Reply) + Send>;
@@ -126,10 +111,10 @@ impl Writer {
     ) -> Result<(Option<T>, bool), ConversationStoreError> {
         let (send, receive) = mpsc::sync_channel(1);
         let failed = send.clone();
-        let abandoned = Box::new(move |durability: Result<bool, Failure>| {
+        let abandoned = Box::new(move |durability: Result<bool, ConversationStoreError>| {
             let detail = durability.expect_err("a skipped batch must have failed");
             let _ = failed.send(BatchOutcome {
-                result: Err(detail.into_error()),
+                result: Err(detail),
                 #[cfg(any(test, feature = "test-hooks"))]
                 append_work: (0, 0),
             });
@@ -139,16 +124,19 @@ impl Writer {
             #[cfg(any(test, feature = "test-hooks"))]
             let append_work = super::append_validation::take_work();
             let decision = match &result {
-                Err(ConversationStoreError::OperationCancelled) => Decision::Cancel,
-                _ if transaction.is_autocommit() => Decision::Poison,
+                Err(error) if transaction.is_autocommit() => Decision::Abort(error.clone()),
+                _ if transaction.is_autocommit() => {
+                    Decision::Abort(storage("a write batch lost its owning transaction"))
+                }
+                Err(
+                    error @ (ConversationStoreError::OperationCancelled
+                    | ConversationStoreError::TransactionInvalid(_)),
+                ) => Decision::Abort(error.clone()),
                 Ok(Some(_)) => Decision::Accept,
-                Err(ConversationStoreError::TransactionInvalid(_)) => Decision::Poison,
                 Ok(None) | Err(_) => Decision::Reject,
             };
             let reply: Reply = Box::new(move |durability| {
-                let result = durability
-                    .map_err(Failure::into_error)
-                    .and_then(|primary| result.map(|result| (result, primary)));
+                let result = durability.and_then(|primary| result.map(|result| (result, primary)));
                 let _ = send.send(BatchOutcome {
                     result,
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -201,14 +189,14 @@ fn run(queue: &mpsc::Receiver<Batch>) {
                 batches.push(batch);
             }
         }
-        if matches!(transact(&mut batches), Err(Failure::Storage(_))) {
-            return;
-        }
+        // transact reports a rollback to every caller in the group. The
+        // queue remains available for subsequent groups on the Session file.
+        let _ = transact(&mut batches);
     }
 }
 
 #[allow(clippy::too_many_lines)] // One transaction owns scope changes, savepoints and batch replies.
-fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
+fn transact(batches: &mut Vec<Batch>) -> Result<(), ConversationStoreError> {
     // Reuse the first batch's connection so ordinary turns retain prepared
     // plans and native validation evidence across writes and request reads.
     let primary = batches[0].store.clone();
@@ -234,6 +222,8 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
         }
         let result = (|| {
             let mut forked = *primary_forked;
+            // The connection busy handler retries SQLite lock contention for
+            // a bounded budget. Acquire the write lock before invoking any batch.
             let transaction = rusqlite::Connection::transaction_with_behavior(
                 &mut connection,
                 TransactionBehavior::Immediate,
@@ -273,10 +263,7 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
                     Decision::Reject => transaction
                         .execute_batch("ROLLBACK TO batch")
                         .map_err(|error| sql(&error))?,
-                    Decision::Cancel => return Err(ConversationStoreError::OperationCancelled),
-                    Decision::Poison => {
-                        return Err(storage("a write batch lost its owning transaction"));
-                    }
+                    Decision::Abort(error) => return Err(error),
                 }
                 transaction
                     .execute_batch("RELEASE batch")
@@ -300,11 +287,7 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
             super::query_work::WriterTrace::select(None);
         }
         result
-    })()
-    .map_err(|error| match error {
-        ConversationStoreError::OperationCancelled => Failure::Cancelled,
-        error => Failure::Storage(Arc::from(error.to_string())),
-    });
+    })();
     for (reply, primary) in replies
         .into_iter()
         .chain(pending.map(|batch| (batch.abandoned, false)))
@@ -406,12 +389,19 @@ mod tests {
     }
 
     #[test]
-    fn poisoned_batch_rolls_back_preceding_batches() {
+    fn invalid_transaction_rolls_back_preceding_batches_and_rejects_the_group() {
         let (_directory, [first, second]) = fixture();
         let (send, receive) = mpsc::channel();
         let mut batches = vec![
             batch(&first, 1, Decision::Accept, &send),
-            batch(&second, 2, Decision::Poison, &send),
+            batch(
+                &second,
+                2,
+                Decision::Abort(ConversationStoreError::TransactionInvalid(
+                    "invalid batch".into(),
+                )),
+                &send,
+            ),
             batch(&first, 3, Decision::Accept, &send),
         ];
         assert!(transact(&mut batches).is_err());

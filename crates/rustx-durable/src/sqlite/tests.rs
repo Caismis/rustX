@@ -22,6 +22,7 @@ mod auxiliary_writer;
 mod executor_wait;
 mod optional_layout;
 mod presentation_cancellation;
+mod writer_recovery;
 
 use crate::ConversationStore;
 use crate::model::snapshot::RequestSnapshot;
