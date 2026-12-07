@@ -428,14 +428,13 @@ impl PhysicalChildRuntimeRoot {
         std::fs::remove_dir_all(self.path)
     }
 
-    /// Removes the exact stable store owned by an uncommitted spawn. A
-    /// committed child never calls this method: its durable conversation is
-    /// retained after the physical execution root is settled.
+    /// Retires the durable Conversation reserved for a rolled-back spawn.
+    /// Successful handoff retains the Conversation for the Session.
     fn remove_durable_store(&self) -> std::io::Result<()> {
         let Some((conversation_id, database, allocation, product)) = &self.durable_store else {
             return Ok(());
         };
-        crate::durable::SqliteConversationStore::retire_unowned_conversation(
+        crate::durable::SqliteConversationStore::retire_abandoned_child_conversation(
             database,
             conversation_id,
         )
@@ -830,7 +829,7 @@ fn discard_unstaged_resources(
 ) -> SpawnError {
     let path = runtime_root.path().display().to_string();
     let durable_error = runtime_root.remove_durable_store().err().map(|cleanup| {
-        format!("could not remove unowned durable child conversation store for {path}: {cleanup}")
+        format!("could not retire abandoned child conversation for {path}: {cleanup}")
     });
     let root_error = runtime_root.remove().err().map(|cleanup| {
         format!("could not remove unowned physical child runtime root {path}: {cleanup}")
@@ -1165,9 +1164,10 @@ impl StagedChild {
                 .err()
                 .map(|error| format!("publish staged physical settlement proof: {error}"));
             let path = runtime_root.path().display().to_string();
-            let durable_error = runtime_root.remove_durable_store().err().map(|error| {
-                format!("remove uncommitted durable child conversation store for {path}: {error}")
-            });
+            let durable_error = runtime_root
+                .remove_durable_store()
+                .err()
+                .map(|error| format!("retire rolled-back child conversation for {path}: {error}"));
             let root_error = runtime_root
                 .remove()
                 .err()

@@ -348,6 +348,69 @@ fn production_allocation_peer(
 }
 
 #[tokio::test]
+async fn rolled_back_owned_child_is_retired_from_the_session() {
+    let fixture = ArchivePlane::new();
+    let (_allocation_reached, _child) = production_allocation_peer(&fixture);
+    let registry = &fixture.plane.registry;
+    let prepared = registry
+        .prepare(
+            &start_spec("rollback owned child"),
+            &CancellationSignal::new(),
+        )
+        .await
+        .unwrap();
+    let child_id = prepared.child_conversation_id.clone();
+    let parent_id = &fixture.plane.conversation_id;
+    let mut journal_fact = super::super::super::ownership_event(
+        &registry.config.agent_id,
+        parent_id,
+        &prepared.subagent_id,
+        &prepared.child_agent_id,
+        &child_id,
+        &prepared.origin,
+        &prepared.agent,
+        &prepared.definition_digest,
+        &prepared.profile_digest,
+        crate::events::types::SubagentOwnershipKind::Normal,
+        &prepared.workspace,
+        registry.config.clock.now(),
+    );
+    let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+        admitted_authority, ..
+    } = &mut journal_fact.event
+    else {
+        unreachable!()
+    };
+    *admitted_authority = Some(prepared.child_agent_id.clone());
+    {
+        let admission = registry
+            .config
+            .spawn
+            .product_root
+            .ownership_mutation()
+            .unwrap();
+        registry
+            .config
+            .mailbox
+            .commit_subagent_ownership(&admission, journal_fact, Some(&prepared.authority))
+            .unwrap();
+    }
+    let before = fixture.plane.store.session_conversations().unwrap();
+    assert!(before.iter().any(|row| row.id == child_id
+        && row.parent.as_ref() == Some(parent_id)
+        && row.agent.as_ref() == Some(&prepared.child_agent_id)));
+
+    prepared.staged.rollback().await.unwrap();
+
+    let after = fixture.plane.store.session_conversations().unwrap();
+    assert!(
+        after.iter().all(|row| row.id != child_id),
+        "rolled-back child is still live"
+    );
+    assert!(after.iter().any(|row| &row.id == parent_id));
+}
+
+#[tokio::test]
 async fn archive_wins_before_production_child_reservation() {
     let fixture = ArchivePlane::new();
     let (allocation_reached, child) = production_allocation_peer(&fixture);

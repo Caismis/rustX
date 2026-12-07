@@ -695,6 +695,51 @@ impl SqliteConversationStore {
         Ok(())
     }
 
+    /// Retires the reserved Conversation of an abandoned child spawn. The
+    /// child may have stopped before creating its durable row.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be opened or if a live row found
+    /// during open cannot be retired by the Session writer.
+    pub fn retire_abandoned_child_conversation(
+        path: &Path,
+        conversation: &ConversationId,
+    ) -> Result<(), ConversationStoreError> {
+        if !path
+            .try_exists()
+            .map_err(|error| storage(error.to_string()))?
+        {
+            return Ok(());
+        }
+        let store = match Self::open_bound_existing(
+            conversation.clone(),
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        ) {
+            Ok(store) => store,
+            Err(ConversationStoreError::InvalidReference(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let conversation = conversation.clone();
+        store.write_batch_without_prefix(move |transaction| {
+            let changed = transaction
+                .execute(
+                    "UPDATE conversations SET retired_at=unixepoch()
+                     WHERE id=rustx_conversation_row() AND retired_at IS NULL",
+                    [],
+                )
+                .map_err(|error| {
+                    super::sqlite_error(&error, "retire abandoned child Conversation")
+                })?;
+            if changed != 1 {
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "failed to retire live child Conversation {conversation}"
+                )));
+            }
+            Ok(())
+        })
+    }
+
     /// Opens a durable store at `path`, creating any missing schema objects.
     ///
     /// # Errors

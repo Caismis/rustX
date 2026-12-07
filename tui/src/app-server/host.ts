@@ -741,9 +741,6 @@ export class AppServerHost {
 
   /**
    * Copies a lineage at an exact revision into an independent Session.
-   *
-   * Without a boundary this clones the revision; with one it forks at that
-   * exact historical user message.
    */
   async forkSession(
     sessionId: SessionId,
