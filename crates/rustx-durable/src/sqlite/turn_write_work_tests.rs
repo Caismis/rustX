@@ -143,22 +143,24 @@ fn warmed_turn_write_work_is_fixed() {
     // The append reuses the trace total from the Journal tail, saving one seek.
     // The writer's savepoints add calls and prepares. Admission reuses the
     // reserved Journal tail and skips empty contribution lookups, so VM work falls.
+    // Request starts reuse the Journal and document keys. Removing unused
+    // indexes also saves WAL frames and skips Assistant index entries.
     let expected = [
         TurnWork {
             calls: 244,
-            prepares: 38,
-            steps: 11_709,
+            prepares: 37,
+            steps: 11_602,
             commits: 7,
-            wal_frames: 143,
-            event_index_entries: 32,
+            wal_frames: 141,
+            event_index_entries: 31,
         },
         TurnWork {
             calls: 617,
-            prepares: 73,
-            steps: 26_845,
+            prepares: 71,
+            steps: 26_662,
             commits: 13,
-            wal_frames: 320,
-            event_index_entries: 65,
+            wal_frames: 316,
+            event_index_entries: 63,
         },
     ];
     let actual = [false, true].map(|tool| {

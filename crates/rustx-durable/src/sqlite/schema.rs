@@ -492,8 +492,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         })?;
     connection
         .execute_batch(
-            "CREATE INDEX IF NOT EXISTS live_document_message_idx ON document_revisions(scope, json_extract(content,'$.start.message_id'), json_extract(content,'$.settlement'), key) WHERE kind='live' AND seq=1;
-             CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND seq=1 AND json_extract(content, '$.settlement') IS NULL;",
+            "CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND seq=1 AND json_extract(content, '$.settlement') IS NULL;",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     connection

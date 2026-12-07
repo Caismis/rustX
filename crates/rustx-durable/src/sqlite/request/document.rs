@@ -36,9 +36,11 @@ pub(crate) fn freeze(
     retry_message_id: Option<&MessageId>,
 ) -> Result<String, ConversationStoreError> {
     let predecessor = transaction
-        .query_row(
-            "SELECT key FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='request' ORDER BY position DESC LIMIT 1",
-            [conversation.as_str()],
+        .query_row_cached(
+            "SELECT event_request_id FROM entries INDEXED BY entries_journal_primary_request_kind_idx
+             WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent'
+               AND event_kind='model_request_started' ORDER BY wire_sequence DESC LIMIT 1",
+            [],
             |row| row.get(0),
         )
         .optional()

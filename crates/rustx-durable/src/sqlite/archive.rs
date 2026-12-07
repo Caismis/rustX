@@ -133,10 +133,9 @@ impl SqliteConversationStore {
                 journal: max("conversation_entries", "wire_sequence")?,
                 messages: max("ledger_entries", "message_ordinal")?,
                 surface: max("ledger_entries", "surface_revision")?,
-                // Request starts reserve both cursors together, so their position and wire order agree.
                 requests: conn.query_row(
                     "SELECT coalesce((SELECT wire_sequence FROM request_documents
-                     WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
+                     WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1),0)",
                     [self.conversation_id.as_str()], |row| row.get(0),
                 ).map_err(error)?,
                 projections: max("checkpoint_heads", "activation")?,

@@ -444,6 +444,18 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
             "SELECT header_json FROM conversation_entries WHERE position=7",
             "INTEGER PRIMARY KEY",
         ),
+        (
+            "SELECT content FROM request_documents WHERE kind='request' AND key='request-id' AND wire_sequence<=9",
+            "event_request_id=? AND event_kind=? AND wire_sequence<?",
+        ),
+        (
+            "SELECT key FROM request_documents WHERE kind='request' AND wire_sequence=7",
+            "wire_sequence=?",
+        ),
+        (
+            "SELECT wire_sequence FROM request_documents WHERE wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1",
+            "entries_journal_primary_request_kind_idx",
+        ),
     ] {
         let plan = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

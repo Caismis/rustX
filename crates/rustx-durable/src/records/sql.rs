@@ -21,9 +21,6 @@ CREATE TABLE IF NOT EXISTS conversations (
     CHECK(parent_id IS NULL OR parent_id < id),
     UNIQUE(id,key)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS conversations_by_owner_conversation ON conversations(owner_conversation_id,id);
-CREATE INDEX IF NOT EXISTS conversations_by_owner_task ON conversations(owner_task_id,id);
-CREATE INDEX IF NOT EXISTS conversations_by_parent ON conversations(parent_id) WHERE parent_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS entries (
     id               INTEGER PRIMARY KEY CHECK(id > 0),
@@ -76,7 +73,6 @@ CREATE TABLE IF NOT EXISTS entries (
     FOREIGN KEY(conversation_id,wire_conversation_id) REFERENCES conversations(id,key)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS entries_by_conversation ON entries(conversation_id,id DESC);
-CREATE INDEX IF NOT EXISTS entry_heads_by_conversation ON entries(conversation_id,id DESC) WHERE head IS NOT NULL;
 CREATE VIEW IF NOT EXISTS conversation_entries AS
     SELECT id AS position, coalesce(wire_conversation_id,rustx_conversation()) AS wire_conversation_id, entries.*
     FROM entries WHERE conversation_id=rustx_conversation_row();
@@ -168,9 +164,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS submissions_queued
 CREATE UNIQUE INDEX IF NOT EXISTS inbound_submission_message
     ON submissions(conversation_id, json_extract(record, '$.id'))
     WHERE channel = 'inbound' AND (status = 'queued' OR correlation IS NOT NULL);
-CREATE INDEX IF NOT EXISTS queued_scheduled_inbound
-    ON submissions(conversation_id, correlation)
-    WHERE channel = 'inbound' AND status = 'queued' AND correlation GLOB 'scheduler:*';
 
 CREATE TABLE IF NOT EXISTS tasks (
     id              INTEGER PRIMARY KEY,
@@ -182,7 +175,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     record          TEXT NOT NULL CHECK(json_valid(record)),
     UNIQUE(conversation_id, kind, task_key)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS tasks_by_conversation ON tasks(conversation_id,id);
 CREATE INDEX IF NOT EXISTS tasks_due ON tasks(conversation_id, kind, status, due_at, task_key);
 CREATE INDEX IF NOT EXISTS tasks_open ON tasks(conversation_id, kind, due_at, task_key) WHERE status <> 'terminal';
 
@@ -206,7 +198,6 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     scope    INTEGER NOT NULL,
     kind     TEXT    NOT NULL,
     key      TEXT    NOT NULL,
-    revision INTEGER GENERATED ALWAYS AS (seq) VIRTUAL,
     form     TEXT    NOT NULL CHECK(form IN ('base', 'delta')),
     position INTEGER,
     due_at   TEXT,
@@ -226,18 +217,20 @@ CREATE VIEW IF NOT EXISTS addressed_revisions AS
     SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content
     FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id
     WHERE d.scope_kind='conversation' AND d.family=0;
-CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
-    ON document_revisions(scope, position) WHERE kind='request';
 CREATE VIEW IF NOT EXISTS checkpoint_documents AS
     SELECT scope, position, key AS checkpoint_id, content->'$.candidate' AS candidate_json,
            content->>'$.fingerprint' AS candidate_fingerprint, content->'$.occupancy' AS occupancy_json
     FROM addressed_revisions WHERE scope=rustx_conversation_row() AND kind='checkpoint' AND seq=1;
+-- Start from the journal key so both request ID and wire sequence lookups can seek.
 CREATE VIEW IF NOT EXISTS request_documents AS
-    SELECT h.key_value AS key,r.scope,r.kind,r.content,r.position,e.wire_sequence
-    FROM entries e JOIN document_revisions r ON r.scope=e.conversation_id AND r.position=e.id
-    JOIN documents h ON h.id=r.document_id AND h.kind='request' AND h.scope_kind='conversation'
-       AND h.owner_id=e.conversation_id AND h.family=0
-    WHERE e.conversation_id=rustx_conversation_row() AND r.kind='request';
+    SELECT e.event_request_id AS key,e.conversation_id AS scope,r.kind,r.content,r.position,e.wire_sequence
+    FROM entries e
+    CROSS JOIN documents h ON h.kind='request' AND h.scope_kind='conversation'
+       AND h.owner_id=e.conversation_id AND h.family=0 AND h.key_value=e.event_request_id
+    CROSS JOIN document_revisions r ON r.document_id=h.id AND r.seq=1
+       AND r.scope=e.conversation_id AND r.position=e.id
+    WHERE e.conversation_id=rustx_conversation_row() AND e.event_kind='model_request_started'
+      AND e.event_owner_kind='agent' AND r.kind='request';
 CREATE INDEX IF NOT EXISTS documents_schedule_due
     ON document_revisions(scope, json_extract(content, '$.state'), due_at, key)
     WHERE kind='schedule' AND due_at IS NOT NULL;

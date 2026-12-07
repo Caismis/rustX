@@ -1105,8 +1105,10 @@ pub fn producing_request(
     connection.query_row_cached(
         concat!(
             "SELECT CASE WHEN count(*)=1 THEN min(r.key) END FROM entries e INDEXED BY entries_journal_step_kind_idx ",
-            "JOIN document_revisions r ON r.kind='request' AND r.position=e.id AND r.scope=e.conversation_id ",
-            "AND r.scope=rustx_conversation_row() ",
+            "CROSS JOIN documents h ON h.kind='request' AND h.scope_kind='conversation' ",
+            "AND h.owner_id=e.conversation_id AND h.family=0 AND h.key_value=e.event_request_id ",
+            "CROSS JOIN document_revisions r ON r.document_id=h.id AND r.seq=1 ",
+            "AND r.kind='request' AND r.position=e.id AND r.scope=e.conversation_id ",
             "WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_key = ",
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
             " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),

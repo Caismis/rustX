@@ -374,7 +374,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
         let request: Option<String> = connection.query_row_cached(
-            "SELECT key FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND wire_sequence<=?2",
+            "SELECT key FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND ?1<=?2",
             params![sequence,through], |row| row.get(0),
         ).optional().map_err(|error| storage(error.to_string()))?;
         Ok(request.map(RequestId::new))

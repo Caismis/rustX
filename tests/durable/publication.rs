@@ -2739,7 +2739,7 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
         .unwrap();
 
     // The admission row itself is authenticated after SQLite trigger effects.
-    raw.execute_batch("CREATE TRIGGER alter_first_generation AFTER INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='base' BEGIN UPDATE document_revisions SET content=json_set(content,'$.start.message_id','foreign-message') WHERE scope=NEW.scope AND kind=NEW.kind AND key=NEW.key AND revision=NEW.revision; END").unwrap();
+    raw.execute_batch("CREATE TRIGGER alter_first_generation AFTER INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='base' BEGIN UPDATE document_revisions SET content=json_set(content,'$.start.message_id','foreign-message') WHERE document_id=NEW.document_id AND seq=NEW.seq; END").unwrap();
     assert!(matches!(
         store.stage_publication_frames(&start, &frames),
         Err(ConversationStoreError::PublicationViolation(_))
