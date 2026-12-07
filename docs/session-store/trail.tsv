@@ -49,3 +49,4 @@ time	unit	decision_or_result	evidence
 2026-12-07T15:10	E4	events table gone, journal on entries (position = rowid, partial wire index); C8 text 11,737->11,733 tool 27,260->26,944 VM steps; text 3/61,672 tool 6/133,496; full matrix pending	d571fcfcf
 2026-12-07T17:00	E5/E6	compaction tables (4) -> checkpoint documents + activation entries; transcript_entries gone; full matrix green; text 3/57,384 tool 6/122,776 busy 8/128,136; C8 11,726/26,861	3b3815b21
 2026-12-07T17:00	E7 blocked	prefix cut by {through} cannot keep a shared adoption fact while excluding later batch members; proposal: write the adoption entry before its member message entries (members are not wire-visible, so wire order unchanged)	chat
+2026-12-07T17:30	E7 attempt 2	adoption-before-members works for prefixes but key-only pending entry costs +589 VM steps, 8 durable failures; parked. Order now E8, E9, then E7 via pi-style whole-entry fork boundaries	chat
