@@ -2463,8 +2463,9 @@ async fn death_before_projection_observation_leaves_none_and_repairs_exactly() {
 // P10 (b): the publisher itself is frozen inside its own catalog commit —
 // the `before:publish_display_preview` boundary brackets the atomic rename —
 // so the catalog plane is provably untouched while the canonical boundary is
-// durable. The publisher freeze pins only the catalog plane, so attempt-plane
-// facts are deliberately not asserted here. Repair publishes the same line.
+// durable. The first model request commits its own context before the
+// publisher reaches the catalog boundary, and the model emits no response.
+// Repair publishes the same opening line.
 #[tokio::test]
 async fn death_inside_the_projection_commit_is_atomic_and_repairs_exactly() {
     let lab = Lab::new();
@@ -2477,9 +2478,11 @@ async fn death_inside_the_projection_commit_is_atomic_and_repairs_exactly() {
 
     let (session, conversation) = lab.source_lineage();
     let durable = lab.lineage(&session, &conversation);
-    // ParkUntilCancelled: no assistant block can exist, and the publisher only
-    // runs after the user boundary committed.
-    assert_eq!(shapes(&durable.canonical()), vec!["user"]);
+    let canonical = shapes(&durable.canonical());
+    assert!(
+        matches!(canonical.as_slice(), ["user", "context", tail @ ..] if tail.iter().all(|kind| *kind == "context")),
+        "expected one opening user boundary followed only by request context, got {canonical:?}"
+    );
     assert_eq!(
         lab.catalog().summary(&session).unwrap().preview,
         None,

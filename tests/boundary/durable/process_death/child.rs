@@ -26,6 +26,7 @@ use super::super::super::support::fake::{
 use super::super::super::support::model::{FixtureModel, ScriptedAdapterFactory, fixture_registry};
 use crate::conversation::SurfaceRevision;
 use crate::events::types::RuntimeEvent;
+use crate::local_runtime::session_display_projection::publication_test_support;
 use crate::message::content::TextBlock;
 use crate::message::types::{ContentBlockIndex, UserContentBlock};
 use crate::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
@@ -1940,10 +1941,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
             park_owning(child).await;
         }
         SESSION_PROJECTION => {
-            // This catalog-atomicity fixture promises exactly one canonical
-            // user boundary. Disable the unrelated optional Agent Status
-            // contribution rather than racing its model-start commit against
-            // the independently frozen catalog publisher.
+            // Isolate the first request's permission reminder by disabling the
+            // optional Agent Status context contribution.
             let path = lab_paths(root).config;
             let mut document: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1952,18 +1951,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 &path,
                 &toml::to_string_pretty(&document).unwrap(),
             );
-            // The model parks forever, so the only durable facts this child
-            // can ever commit are the canonical first boundary and — through
-            // the armed one-shot publisher — the Session's display
-            // projection. The parent chooses the kill window by arming the
-            // gate: `after:adopt_pending_batch` freezes the admission worker
-            // before the commit is observable (the projection is provably
-            // still absent), `before:publish_display_preview` freezes the
-            // publisher inside its own atomic catalog commit.
+            // The parent may kill the child at admission or inside the catalog
+            // commit. In the catalog case, establish that the request's context
+            // has committed before the publisher can enter its own commit.
             let (child, supervisor) =
                 compose_session_child(root, 0, vec![vec![FakeStep::ParkUntilCancelled]], true)
                     .await;
+            let publication = (std::env::var(process_death::GATE_ENV).as_deref()
+                == Ok("before:publish_display_preview"))
+            .then(|| publication_test_support::arm(&supervisor.session_id));
             child.submit("the projection subject");
+            if let Some(publication) = publication {
+                child.wait_model_parked().await;
+                publication.release();
+            }
             park_owning((child, supervisor)).await;
         }
         WORKFLOW_RUN_START => {
