@@ -1,0 +1,27 @@
+mode=baseline sqlite=3.53.2 dropped=0 commits=7 cumulative_frames=[6, 35, 50, 83, 100, 126, 143] wal_bytes=76680 tables=[63, 11, 9]
+indexes=[]
+read=attempt-kind miss vm=15
+read=message-id miss vm=10
+mode=A sqlite=3.53.2 dropped=23 commits=7 cumulative_frames=[7, 35, 48, 76, 85, 109, 120] wal_bytes=64352 tables=[63, 11, 9]
+indexes=["entries_journal_auxiliary_submission_idx", "entries_journal_auxiliary_call_id_kind_idx", "entries_journal_auxiliary_audit_idx", "entries_journal_projection_completion_idx", "entries_journal_primary_request_kind_idx", "entries_journal_context_reading_idx", "entries_journal_message_id_kind_idx", "entries_journal_kind_idx", "entries_journal_attempt_kind_idx", "entries_journal_step_kind_idx", "entries_journal_compaction_operation_kind_idx", "entries_journal_compaction_generation_idx", "entries_journal_auxiliary_compaction_kind_idx", "entries_journal_request_id_kind_idx", "entries_journal_tool_call_scope_kind_idx", "entries_journal_execution_id_kind_idx", "entries_journal_subagent_id_kind_idx", "entries_journal_run_id_kind_idx", "entries_journal_workflow_coordinates_idx", "entries_journal_workflow_node_run_kind_idx", "entries_journal_workflow_node_instance_kind_idx", "entries_journal_workflow_agent_node_idx", "entries_journal_interaction_id_kind_idx"]
+read=attempt-kind miss vm=284
+read=message-id miss vm=10
+mode=B sqlite=3.53.2 dropped=16 commits=7 cumulative_frames=[7, 27, 42, 75, 92, 112, 129] wal_bytes=69176 tables=[63, 11, 9]
+indexes=["entries_message_ordinal", "entries_message_id", "entries_tool_owner", "entries_by_surface_revision", "entries_by_inherited_turn", "entries_inherited_membership", "entries_producing_request_idx", "entries_first_human_idx", "entries_visible_transcript", "entries_inherited_transcript", "entries_tool_result_idx", "entries_transcript_position_idx", "entries_todo_idx", "entries_todo_publication_idx", "entries_opening_idx", "entries_human_activity_idx"]
+read=attempt-kind miss vm=15
+read=message-id miss vm=324
+mode=AB sqlite=3.53.2 dropped=39 commits=7 cumulative_frames=[7, 25, 38, 66, 75, 93, 104] wal_bytes=55776 tables=[63, 11, 9]
+indexes=["entries_message_ordinal", "entries_message_id", "entries_tool_owner", "entries_by_surface_revision", "entries_by_inherited_turn", "entries_inherited_membership", "entries_producing_request_idx", "entries_first_human_idx", "entries_visible_transcript", "entries_inherited_transcript", "entries_tool_result_idx", "entries_transcript_position_idx", "entries_todo_idx", "entries_todo_publication_idx", "entries_opening_idx", "entries_human_activity_idx", "entries_journal_auxiliary_submission_idx", "entries_journal_auxiliary_call_id_kind_idx", "entries_journal_auxiliary_audit_idx", "entries_journal_projection_completion_idx", "entries_journal_primary_request_kind_idx", "entries_journal_context_reading_idx", "entries_journal_message_id_kind_idx", "entries_journal_kind_idx", "entries_journal_attempt_kind_idx", "entries_journal_step_kind_idx", "entries_journal_compaction_operation_kind_idx", "entries_journal_compaction_generation_idx", "entries_journal_auxiliary_compaction_kind_idx", "entries_journal_request_id_kind_idx", "entries_journal_tool_call_scope_kind_idx", "entries_journal_execution_id_kind_idx", "entries_journal_subagent_id_kind_idx", "entries_journal_run_id_kind_idx", "entries_journal_workflow_coordinates_idx", "entries_journal_workflow_node_run_kind_idx", "entries_journal_workflow_node_instance_kind_idx", "entries_journal_workflow_agent_node_idx", "entries_journal_interaction_id_kind_idx"]
+read=attempt-kind miss vm=284
+read=message-id miss vm=324
+baseline identical to native on all six tables
+A identical to native on all six tables
+B identical to native on all six tables
+AB identical to native on all six tables
+table / table_xinfo / index_list [('conversations', 6, 4), ('entries', 77, 57), ('submissions', 7, 5), ('tasks', 7, 4), ('documents', 9, 1), ('document_revisions', 20, 9)]
+sqlite_schema: [('index', 79), ('table', 6), ('view', 7)]
+mode=C sqlite=3.53.2 dropped=34 commits=7 cumulative_frames=[7, 32, 47, 77, 91, 114, 131] wal_bytes=70248 tables=[63, 11, 9]
+indexes=["entries_tool_owner", "entries_by_surface_revision", "entries_by_inherited_turn", "entries_inherited_membership", "entries_producing_request_idx", "entries_first_human_idx", "entries_inherited_transcript", "entries_tool_result_idx", "entries_transcript_position_idx", "entries_todo_idx", "entries_todo_publication_idx", "entries_opening_idx", "entries_human_activity_idx", "entries_journal_auxiliary_submission_idx", "entries_journal_auxiliary_call_id_kind_idx", "entries_journal_auxiliary_audit_idx", "entries_journal_projection_completion_idx", "entries_journal_primary_request_kind_idx", "entries_journal_context_reading_idx", "entries_journal_message_id_kind_idx", "entries_journal_step_kind_idx", "entries_journal_compaction_operation_kind_idx", "entries_journal_compaction_generation_idx", "entries_journal_auxiliary_compaction_kind_idx", "entries_journal_request_id_kind_idx", "entries_journal_tool_call_scope_kind_idx", "entries_journal_execution_id_kind_idx", "entries_journal_subagent_id_kind_idx", "entries_journal_run_id_kind_idx", "entries_journal_workflow_coordinates_idx", "entries_journal_workflow_node_run_kind_idx", "entries_journal_workflow_node_instance_kind_idx", "entries_journal_workflow_agent_node_idx", "entries_journal_interaction_id_kind_idx"]
+read=attempt-kind miss vm=15
+read=message-id miss vm=10
+C identical to native on all six tables
