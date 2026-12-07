@@ -1084,14 +1084,17 @@ pub(super) fn process_cpu_and_write_counters(process: &std::path::Path) -> (u64,
 #[cfg(feature = "mcp-fixture")]
 async fn http_mcp_output(case: HttpMcpOutput) {
     bounded(Box::pin(async {
+        use super::app_server_host::peer::settlement_outcome;
+        use app_server_conformance::AppServerConformanceDriver as _;
         use rmcp::transport::streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
         };
         use rustx::{
-            app_server::protocol::Method,
+            app_server::protocol::{Method, NotificationMethod},
             durable::SqliteConversationStore,
             events::types::{AttemptOutcome, RuntimeEvent},
             message::types::MessageBlock,
+            runtime_client::RuntimeClientOutcome,
             tools::{
                 limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
                 mcp::fixture::FixtureServer as McpFixture,
@@ -1216,9 +1219,25 @@ exec "$bin/client-real" "$@"
             let (cpu, writes) = process_cpu_and_write_counters(&process);
             (process, cpu, writes, std::time::Instant::now())
         });
-        start_turn(&client, &target, "overflow without execution binding").await;
-        let state = settled(&client, &target).await;
-        assert_eq!(state["attempt"]["phase"]["outcome"]["type"], "completed");
+        let attempt = start_turn(&client, &target, "overflow without execution binding").await;
+        // The attachment is already subscribed. Its settlement publication
+        // provides the outcome without reading a checkpoint during a mutation.
+        loop {
+            match client.next_notification().await.notification {
+                NotificationMethod::Event { target: owner, event, .. } if owner == target => {
+                    let outcome = event.facts().iter().find_map(|fact| settlement_outcome(fact, &attempt));
+                    if let Some(outcome) = outcome {
+                        assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }), "{outcome:?}");
+                        break;
+                    }
+                }
+                NotificationMethod::ObservationUnavailable { target: owner, message, .. }
+                    if owner == target => panic!("HTTP MCP settlement source is unavailable: {message}"),
+                NotificationMethod::ResyncRequired { target: owner, reason, .. }
+                    if owner == target => panic!("HTTP MCP settlement subscription requires recovery: {reason:?}"),
+                _ => {}
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some((process, start_cpu, start_writes, started)) = measurement {
             let (cpu, writes) = process_cpu_and_write_counters(&process);

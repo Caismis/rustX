@@ -17,7 +17,7 @@ use rustx::{
 use std::{path::Path, process::Stdio};
 use tokio::process::{Child, Command};
 #[path = "../support/app_server_peer.rs"]
-mod peer;
+pub(super) mod peer;
 use peer::Peer;
 
 #[cfg(target_os = "linux")]
