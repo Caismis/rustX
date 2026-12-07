@@ -303,28 +303,24 @@ impl AppServerConnection {
                 boundary,
                 side,
             } => {
-                let boundary = match boundary {
-                    Some(locator) => Some(
-                        self.sessions
-                            .resolve_boundary(
-                                &session_id,
-                                node_id.as_ref(),
-                                surface_revision,
-                                &locator,
-                                side,
-                            )
-                            .await
-                            .map_err(session_error)?,
-                    ),
-                    None => None,
-                };
+                let boundary = self
+                    .sessions
+                    .resolve_boundary(
+                        &session_id,
+                        node_id.as_ref(),
+                        surface_revision,
+                        &boundary,
+                        side,
+                    )
+                    .await
+                    .map_err(session_error)?;
                 let result = self
                     .sessions
                     .copy_lineage(
                         &session_id,
                         node_id.as_ref(),
                         surface_revision,
-                        boundary.as_ref(),
+                        &boundary,
                         false,
                         side,
                     )
@@ -356,7 +352,7 @@ impl AppServerConnection {
                         &session_id,
                         Some(&node_id),
                         surface_revision,
-                        Some(&boundary),
+                        &boundary,
                         true,
                         side,
                     )

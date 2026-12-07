@@ -371,7 +371,7 @@ completed-response tail, tied to the native destination `closing_message_id` and
 For local responses, the Runtime Client joins canonical acceptance with a successful Attempt terminal;
 provider completion and intermediate tool/model requests do not create tails.
 
-Branch/Fork/Clone preserve finalized historical responses through immutable native
+Branch and Fork preserve finalized historical responses through immutable native
 bootstrap provenance. `CompletedResponseProvenance` carries the destination
 closing/Retry addresses, original execution owner, completion time, and exact
 optional usage. The same identity map remaps messages, Surface operations, and

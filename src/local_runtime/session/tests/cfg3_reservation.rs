@@ -386,7 +386,6 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
     let store = store_for(&catalog, &session, &conversation);
     let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
 
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (forked, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -406,7 +405,7 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
         .unwrap();
     let fresh = catalog.prepare_session(&workspace_state(), &[]).unwrap();
 
-    for prepared in [&cloned, &forked, &branched, &fresh] {
+    for prepared in [&forked, &branched, &fresh] {
         assert!(
             marker(directory.path(), &prepared.conversation_id).is_file(),
             "allocation path did not reserve {}",
@@ -421,15 +420,14 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
         );
     }
     assert_eq!(branched.session_id, session);
-    assert_ne!(cloned.session_id, session);
     assert_ne!(forked.session_id, session);
 }
 
 /// R13: listing and searching still open zero conversation stores even after
 /// reservation markers and prepared allocations exist, and a prepared
-/// clone/fork publication carries its seed-derived preview.
+/// fork publication carries its seed-derived preview.
 #[test]
-fn r13_list_and_search_open_zero_stores_and_clone_keeps_preview() {
+fn r13_list_and_search_open_zero_stores_and_fork_keeps_preview() {
     let directory = tempfile::tempdir().unwrap();
     let controller = ProductController::acquire(directory.path()).unwrap();
     let mut catalog = SessionCatalog::empty(&controller).unwrap();
@@ -444,20 +442,20 @@ fn r13_list_and_search_open_zero_stores_and_clone_keeps_preview() {
     let (conversation, session, _) = append_history(&catalog, &history);
     let store = store_for(&catalog, &session, &conversation);
     let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let (forked, _) = catalog
+        .prepare_fork_session(
+            &state(),
+            &source,
+            &MessageId::new("r13-assistant-a"),
+            LineageSide::After,
+        )
+        .unwrap();
     assert_eq!(
-        cloned.display_preview.as_deref(),
+        forked.display_preview.as_deref(),
         Some("the seed subject line")
     );
     catalog
-        .publish_session(
-            &cloned,
-            SessionNodeOrigin::Clone {
-                source_session: session.clone(),
-                source_node: root.node_id.clone(),
-                source_surface_revision: source.surface_revision,
-            },
-        )
+        .publish_session(&forked, SessionNodeOrigin::New)
         .unwrap();
 
     let opens_before = conversation_store_opens_on_this_thread();

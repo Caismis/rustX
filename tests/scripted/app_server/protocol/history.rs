@@ -728,7 +728,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         drop(access);
         let connection = AppServerConnection::new(f.host.clone()); initialize(&connection).await;
         for (index, fork) in [false, true].into_iter().enumerate() {
-            let method = if fork { Method::SessionFork { session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision: revision, boundary: Some(CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}), side: LineageSide::After } }
+            let method = if fork { Method::SessionFork { session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } }
                 else { Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } };
             let MethodResult::SessionTransition { session, editor, .. } = call(&connection, 4000 + i64::try_from(index).unwrap(), method).await else { panic!("lineage transition") };
             assert_eq!(session.id == source.id, !fork);
@@ -762,7 +762,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             call(&connection, 4199, Method::SessionDetach { target: child_target }).await;
             // Both independent and in-Session children remain native anchors on another copy.
             for again_fork in [false, true] {
-                let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: Some(tail.closing_locator.clone()), side: LineageSide::After } }
+                let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } }
                     else { Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } };
                 let MethodResult::SessionTransition { session: grandchild, editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
                 assert!(editor.is_none());
@@ -1221,7 +1221,7 @@ async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity
         initialize(&connection).await;
         let receipt = call(&connection, 46_700, Method::SessionFork {
             session_id:source.id.clone(), node_id:None, surface_revision:revision,
-            boundary:Some(locator.clone()), side:LineageSide::Before,
+            boundary:locator.clone(), side:LineageSide::Before,
         }).await;
         assert!(serde_json::to_vec(&receipt).unwrap().len() < 8192);
         let MethodResult::SessionTransition { session, editor:Some(editor), .. } = receipt else { panic!("bounded fork receipt"); };

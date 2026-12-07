@@ -15,7 +15,7 @@ Issue #254 establishes authority, not a deletion operation.
 | Environments / capability resources / caches | Runtime resource composition, independent of node artifacts | No | No | Shared | Yes |
 | Config / credentials / source | User and project authority | No | No | External | Yes |
 
-`/tree` nodes are members of one Session. `/fork` and `/clone` materialize independent
+`/tree` nodes are members of one Session. `/fork` materializes independent
 Sessions; origin references never grant ownership. The existing durable child
 commit includes both parent (envelope) and child ConversationId. These typed
 native facts can be read without model-visible text searches or a live registry.
@@ -221,7 +221,7 @@ files.
 
 ## Deterministic regression map
 
-The original tree/fork/clone, nested restart ownership, unknown/missing lookup,
+The original tree/fork, nested restart ownership, unknown/missing lookup,
 malformed/cyclic metadata and stale-inspection regressions remain. The revised exclusion and semantic-token contracts are proved by:
 
 | Contract | Exact regression |
@@ -310,7 +310,7 @@ return existing cleanup-pending semantics. Open spill/background sinks keep the
 ConversationAccess pin even after external unlink. Process exit, runtime detach,
 Session switching and tool completion never clean published output.
 
-Fork/clone references and imported archive history do not transfer namespace
+Fork references and imported archive history do not transfer namespace
 ownership. Child Conversation bindings belong to the Session selected by native
 ownership commits. Temporary removal cannot corrupt required history or artifacts.
 See [the output contract](issue-520/README.md).

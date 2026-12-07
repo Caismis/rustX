@@ -2136,7 +2136,7 @@ mod tests {
     }
 
     /// The same trailing canonical shape with no adoption behind it — a
-    /// lineage's immutable bootstrap prefix, a fork/clone seed, a persona
+    /// lineage's immutable bootstrap prefix, a fork, a persona
     /// lineage — is supplied context, never work rustX accepted, and acquires
     /// no answer obligation.
     #[test]

@@ -28,7 +28,7 @@ not canonical history: canonical history is never reconstructed from it, and
 the catalog never re-derives it while listing. It reaches the catalog through
 exactly three seams — the one-shot publisher armed on the root runtime, which
 commits it after the first canonical root-lineage ordinary user commit; the
-frozen-seed derivation carried into a clone/fork visibility commit; and the
+frozen-seed derivation carried into a fork visibility commit; and the
 explicit, idempotent repair seam run at reopen/compose/recovery, which
 derives the line from the root conversation store and never manufactures a
 subject from a later message. Preview publication is a metadata-only commit:
@@ -138,7 +138,7 @@ compares and advances it in the same publication. A stale edit cannot overwrite 
 winner. A committed-but-uncertain write consumes the revision. Name and graph
 metadata do not consume settings revisions.
 
-Fork/clone captures canonical history and invocation-time execution provenance
+A fork captures canonical history and invocation-time execution provenance
 under one native read cut. Historical model context additionally selects a typed
 ProjectionActivationId independently of the canonical Ledger frontier. Two
 activations at the same frontier remain distinct through repeated copies. Source
@@ -194,7 +194,7 @@ Every allocation caller uses this same primitive:
 | Caller | Owner |
 | --- | --- |
 | new root Session | `SessionCatalog::allocate_ids` |
-| clone / independent fork | `SessionCatalog::allocate_ids` |
+| independent fork | `SessionCatalog::allocate_ids` |
 | branch/tree node | `SessionCatalog::prepare_tree_node` |
 | first Session | `SessionCatalog::create_unpublished_with_identities` |
 | child/subagent Conversation | `PhysicalChildRuntimeRoot::allocate` |
@@ -333,7 +333,7 @@ publication refuses it; renaming afterwards takes display precedence while
 retaining the generated provenance and recorded model costs.
 
 Switching nodes within one Session retains the single Root title owner and source
-eligibility. Independent Clone and Fork capture already-persisted manual/generated
+eligibility. Independent forks capture already-persisted manual/generated
 labels as a snapshot, including when the selected historical cut precedes the
 message that motivated the label. Inherited generated provenance names the source
 Session but carries no local source identity, in-flight task, output candidate or

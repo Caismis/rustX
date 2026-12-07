@@ -1590,7 +1590,7 @@ arena marker survives Session cleanup so process death after unlinking a slot's
 marker is recoverable. `<ProductRoot>/output-retirement/` retains directly
 addressed arena bindings and a publication lock, without an output index or
 scanning. Empty arenas remain shared product infrastructure outside the cascade.
-Forks/clones inherit source references without deletion authority. Archives omit
+Forks inherit source references without deletion authority. Archives omit
 auxiliary output. See [the complete storage contract](issue-520/README.md).
 
 ## Clients and format replacement

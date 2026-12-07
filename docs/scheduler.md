@@ -301,9 +301,8 @@ Enabled schedules and nonterminal Workflow starts block Session deletion, even
 when the schedule definition no longer exists. Fresh deletion preflight includes the
 Scheduler generation in its revision; retirement and the counted commit permit
 establish the trigger-versus-delete winner. Already accepted ordinary inbound
-follows the existing confirmed Session deletion policy. Fork and clone copy
-history without copying schedule definitions, command receipts, or temporal
-control authority.
+follows the existing confirmed Session deletion policy. A fork copies history
+without schedule definitions, command receipts, or temporal control authority.
 
 ## Discovery, activation, and shutdown
 

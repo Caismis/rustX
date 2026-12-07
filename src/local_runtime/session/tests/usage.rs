@@ -10,8 +10,8 @@ use crate::durable::ConversationInboundCapability;
 /// exactly one untouched `New` root node — no canonical history, no
 /// durable Pending Inbound — and `/resume` never lists it. Any committed
 /// message disqualifies the Session, and so does durable acceptance of a
-/// prompt that was never adopted, a branch node, or clone/fork
-/// provenance — even when the node's own conversation seed is empty.
+/// prompt that was never adopted, a branch node, or fork provenance,
+/// even when the node's own conversation history is empty.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn only_an_untouched_root_session_counts_as_unused() {

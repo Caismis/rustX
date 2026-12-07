@@ -1815,7 +1815,7 @@ not skipped.
 | T36 | Host broadcast/first-complete/domain-validation order kept | 1/3 |
 | T37 | Frame/result/concurrency/memory/model/save budgets enforced separately | 1/3 |
 | T38 | HTTP fixed on Server; no Client-side localhost proxying | 3 |
-| T39 | Spill ownership stable across fork/clone/restart/delete | 2 |
+| T39 | Spill ownership stable across fork, restart and deletion | 2 |
 | T40 | Watch overflow/reconnect repairs instead of faking history | 2/3 |
 | T41 | Local two-process and remote protocol env semantics identical | 1/4 |
 | T42 | Large file/spill read/grep never full-loads or full-pulls | 1/4 |

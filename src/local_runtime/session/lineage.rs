@@ -1,4 +1,4 @@
-//! Clone, fork and tree-node lineage: exact read cuts of a source conversation,
+//! Fork and tree-node lineage: exact read cuts of a source conversation,
 //! seed remapping under destination identities, inherited projections, and
 //! publication of the prepared destination.
 
@@ -130,17 +130,8 @@ impl SessionCatalog {
         )
     }
 
-    /// Prepares a clone from captured native authority (R, C). Structural
-    /// revision, message bodies and temporal provenance are immutable inputs
-    /// to this preparation; a later read of R may capture a different C.
-    ///
-    /// The clone preserves the canonical conversation/domain state in effect
-    /// at that cut and the Surface provenance needed for later lineage
-    /// operations. It creates a new `ConversationId` and therefore a fresh
-    /// execution epoch: attempt-, request-, Event-Journal-, and
-    /// execution-derived reminder/cooldown state are not inherited. See
-    /// [`LineageReadCut`] and [`lineage_cut`].
-    pub(crate) fn prepare_clone_session(
+    /// Prepares an independent fork at the captured projection activation.
+    pub(crate) fn prepare_projection_fork(
         &self,
         template: &SessionPersistentState,
         source: &LineageReadCut,
@@ -449,8 +440,8 @@ fn restorable_editor_content(
 ///
 /// The cut is the whole point, and it is taken over the source's *Surface
 /// operation history*, not over its final Surface projection. `boundary` is
-/// the message the destination stops before/after — `None` for a clone, which
-/// stops before nothing.
+/// the message the destination stops before or after. A projection cut already
+/// selects its full prefix.
 /// The resulting seed contains only canonical conversation/domain state and
 /// Surface and response provenance; the destination's new `ConversationId` starts a fresh
 /// execution epoch rather than inheriting source execution or reminder state.
@@ -501,8 +492,6 @@ pub(crate) fn lineage_cut(
                 ),
             })
     };
-    // A clone stops before nothing, so nothing is committed at or after its
-    // boundary.
     let cut_at = match boundary {
         Some(id) => source.whole_prefix(position(id)? + usize::from(side == LineageSide::After)),
         None => source.canonical.len(),

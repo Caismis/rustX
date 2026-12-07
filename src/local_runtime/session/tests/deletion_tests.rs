@@ -129,7 +129,7 @@ pub(crate) fn child(
 }
 
 #[test]
-fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources() {
+fn deletion_tree_membership_excludes_independent_forks_and_shared_resources() {
     let (directory, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &session, &conversation);
@@ -151,17 +151,6 @@ fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources
             .publish_node(&session, &prepared, node.clone(), SessionNodeOrigin::New)
             .unwrap();
     }
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
-    catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: session.clone(),
-                source_node: node.clone(),
-                source_surface_revision: revision,
-            },
-        )
-        .unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -622,8 +611,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
     let (root, mut catalog, _) = open_catalog();
     let (conversation, target, node) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let prepared = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let prepared = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&prepared, SessionNodeOrigin::New)
         .unwrap();
@@ -752,8 +740,7 @@ fn deletion_target_child_access_blocks_but_unrelated_child_access_does_not() {
     let (conversation, target, _) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
     let target_child = child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -791,14 +778,8 @@ fn deletion_target_child_access_blocks_but_unrelated_child_access_does_not() {
 fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() {
     use crate::runtime::local_storage::{ConversationAccess, ProductRoot};
     let (root, mut catalog, _) = open_catalog();
-    let (conversation, target, _) = append_history(&catalog, &source_history());
-    let source_store = store_for(&catalog, &target, &conversation);
-    let source = lineage_at(
-        &source_store,
-        &conversation,
-        source_store.load_head().unwrap().revision,
-    );
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let (_, target, _) = append_history(&catalog, &source_history());
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -858,8 +839,7 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
     let (conversation, target, _) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
     let owned_child = child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -970,8 +950,7 @@ fn deletion_cross_process_target_child_unrelated_child_and_destructive_conflict(
     let (conversation, target, _) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
     let target_child = child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();

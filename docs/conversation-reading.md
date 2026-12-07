@@ -211,21 +211,15 @@ failure/cancellation claim. Destination execution owns no inherited Attempt,
 request, Tool or settlement; each inherited turn only carries its origin Attempt's
 recorded execution totals for whole-conversation statistics and occupancy. Genuine terminal outcomes before C remain unchanged.
 
-Clone copies all selected structure through R and temporal evidence through C.
-A later clone of the same R may differ because it captures a newer C. Fork and
-same-Session tree branch additionally narrow that frozen structure at their
-message boundary; a turn must satisfy both temporal and structural membership.
-They cannot widen C. All three call `lineage_cut` / `remap_seed` and initialize
-one `LineageSeed`. Retained turns keep immutable origin identity in bootstrap
-array order; local destination Attempts follow every inherited turn in local
-`AttemptStarted` order. Retained members map to destination MessageIds and exact
-transcript positions. For a terminal-only turn, a native `inherited_turn` spine
-reference is inserted after its retained canonical predecessor (before all
-content if none). Clone retains all such native terminals; a prefix fork/branch
-retains one only when its predecessor belongs to that prefix. A fork before the
-first input retains no turns. References resolve the minimal bootstrap summary,
-never fabricated execution events or copied message bodies. Repeated lineage
-and reopen retain these same origins, ordering and destination mapping.
+Forks and same-Session tree nodes select a structural prefix at a message
+boundary. A turn must satisfy both temporal and structural membership. A fork
+writes the selected messages and their immutable origin facts into its own
+Session database. A tree node reads the ancestral prefix through its parent
+pointer in the shared Session database. Local Attempts follow the inherited
+turns in `AttemptStarted` order. A terminal-only turn remains visible when its
+terminal belongs to the captured cut and its canonical predecessor belongs to
+the retained prefix. A fork before the first input retains no turns. Repeated
+lineage and reopen preserve the selected origins and order.
 Compaction changes the canonical Surface, not these durable origins/order.
 `session/boundaries` stays specific to user-message lineage/fork/retry cuts.
 
@@ -562,12 +556,11 @@ is silently recaptured under an existing reference.
 Native Artifact settlement is independent of this optional display index.
 `ArtifactWriter::finish()` retains exclusive reservation ownership while it syncs
 the bytes and publishes the fixed-format integrity seal in the existing reserved
-file. An abandoned writer has no successful settlement seal. Fork, Clone and tree
-copy validate source segment evidence and write those same verified buffers to
-the destination; they never authenticate an unverified replacement by hashing it
-only after copying. A failed copy is discarded before catalog publication.
-Healthy copies remain possible after optional display-index rollback, and their
-owned bytes remain available after the original allocation is deleted. The copy
+file. A fork validates each referenced artifact against the source integrity
+seal and writes the verified bytes into the new Session. Tree nodes read the
+same Session-owned bytes. A failed fork is discarded before catalog
+publication. Healthy forks remain possible after optional display-index
+rollback, and their bytes remain available after the source Session is deleted. The copy
 keeps its existing 256-Artifact/64-MiB aggregate copied-payload budget. Destination
 finalization additionally rereads that payload to bind its seal to the source
 aggregate before publication. A canonical

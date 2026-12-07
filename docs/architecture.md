@@ -284,7 +284,7 @@ cut, cancellation and safety contracts in [Session archive export](session-archi
 ## Session ownership and local lifecycle exclusion (Issue #254)
 
 Session deletion cascades along durable ownership, never provenance. `/tree`
-nodes belong to the same Session; `/fork` and `/clone` materialize independent
+nodes belong to the same Session, and `/fork` materializes independent
 Sessions. Catalog membership and native typed child ownership commits establish
 the finite target. Agents and Workflows share the Session's frozen workspace
 binding and own no workspace resource, so deletion never removes, inspects or
@@ -626,7 +626,7 @@ Title uses ordinary capacity and freezes its independently configured model at
 admission. Its native lifecycle/resource owner survives execution settlement
 through a separate conditional, idempotent Session Catalog publication. That
 publication never invokes manual rename, changes model settings or advances
-Human activity. Clone/Fork copy saved manual/generated labels as independent
+Human activity. Forks copy saved manual/generated labels as independent
 metadata, without transferring source quota or execution.
 
 An admitted Call creates at most one native owner thread and one serialized
@@ -2606,7 +2606,7 @@ request-local Derived content, with pure structural validation before start.
 
 Canonical execution and historical projection timelines have separate native
 client contracts. Inherited activations preserve source origin and destination
-installation, even at the same Ledger frontier and through repeated clone/fork
+installation, even at the same Ledger frontier and through repeated forks
 operations. Exact retained snapshots reconstruct through immutable dependencies
 without rerunning contributors or media discovery. The deliberate inspection
 archive marks missing input bytes as non-reconstructible; this does not change an
@@ -2942,7 +2942,7 @@ taking the newest such snapshot from the canonical Ledger, and a rejected
 call publishes nothing because it mutated nothing. A list therefore
 survives a process restart, a Session resume, and a compaction exactly as
 far as the conversation history that carries it does — and survives a
-Session clone, fork, and tree branch because a lineage copy copies that
+Session fork and tree branch because that lineage retains the
 canonical history and the Surface operations that project it, not only
 the current projection (see *A lineage copy is a copy of the conversation,
 not of its Surface* in `docs/invariants.md`, and `durable::LineageSeed`).
@@ -7215,7 +7215,7 @@ that can strand a turn:
 
 Recovery resumes `ContinueAdoptedTurn` exactly when an obligation is open and
 no external outcome is indeterminate; indeterminacy dominates. Supplied
-bootstrap history — a fork or clone seed, a tree node, a persona lineage —
+bootstrap history — a fork seed, a tree node, a persona lineage —
 enters through `initialize`, which is not an adoption and commits no
 obligation, so a reopened seeded lineage answers nothing it never accepted.
 Recovery reads nothing but the obligation's own yes/no answer, so the evidence
@@ -7455,8 +7455,8 @@ MessageId atomically. The index is reproducible from canonical messages. No acti
 Surface search discovers result ownership. There is no migration, dual decoding,
 backfill or fallback JSON scanning.
 
-Clone, fork and tree copies remap canonical MessageIds and each result's
-`occurrence.assistant_message_id`, preserving block positions and provider IDs.
+A same-Session tree branch preserves its source MessageIds and each result’s
+`occurrence.assistant_message_id`. A fork copies the retained occurrences into its new Session.
 These IDs remain historical provider correlation values, not new invocations;
 rewriting them has no native ownership purpose. Reuse across Assistant messages is
 valid, including within the retained Surface. Fork cuts and compaction boundaries
@@ -7749,7 +7749,7 @@ is never added to read authorization or the Native mutation guard.
 
 Canonical History, Event Journal, Trace and clients retain the original locator
 and capture-time Complete/Partial facts. They neither own storage nor repair a
-missing file. Forks/clones copy references without acquiring cleanup authority;
+missing file. Forks copy references without acquiring cleanup authority;
 child Conversations allocate independently. Archives omit full auxiliary output.
 A later OS cleanup can make output unavailable without breaking Session recovery,
 history browsing, or continued conversation. Complete oversized output is not

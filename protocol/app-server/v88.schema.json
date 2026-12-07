@@ -27835,7 +27835,7 @@
             },
             "type": {
               "type": "string",
-              "const": "clone"
+              "const": "projection_fork"
             }
           },
           "required": [
@@ -40734,14 +40734,7 @@
                   "$ref": "#/$defs/SurfaceRevision"
                 },
                 "boundary": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/CanonicalContentLocator"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                  "$ref": "#/$defs/CanonicalContentLocator"
                 },
                 "side": {
                   "$ref": "#/$defs/LineageSide"
@@ -40751,6 +40744,7 @@
               "required": [
                 "session_id",
                 "surface_revision",
+                "boundary",
                 "side"
               ]
             }

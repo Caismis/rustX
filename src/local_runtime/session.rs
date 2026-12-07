@@ -92,9 +92,8 @@ pub use crate::runtime::identity::{SessionId, SessionNodeId};
 pub enum SessionNodeOrigin {
     /// A new empty conversation lineage.
     New,
-    /// A clone with structure selected at source Surface revision R.
-    /// Temporal provenance was frozen separately at invocation-time native cut C.
-    Clone {
+    /// A fork at an explicit source projection activation.
+    ProjectionFork {
         /// Source Session identity.
         source_session: SessionId,
         /// Source node identity.

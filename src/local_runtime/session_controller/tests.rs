@@ -264,7 +264,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
             &retry.id,
             Some(&retry.active_node),
             later.surface_revision,
-            None,
+            later.message_id.as_ref().unwrap(),
         )
         .await
         .unwrap()
@@ -903,7 +903,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
                 &id,
                 None,
                 revision,
-                Some(&crate::runtime::identity::MessageId::new("boundary")),
+                &crate::runtime::identity::MessageId::new("boundary"),
             )
             .await
     });
@@ -963,7 +963,14 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .await
         .unwrap();
     assert!(matches!(
-        controller.fork_session(&a.id, None, revision, None).await,
+        controller
+            .fork_session(
+                &a.id,
+                None,
+                revision,
+                &crate::runtime::identity::MessageId::new("boundary")
+            )
+            .await,
         Err(SessionError::UnknownSession { .. })
     ));
     assert_eq!(

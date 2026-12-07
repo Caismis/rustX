@@ -993,7 +993,7 @@ export type Request1 =
         session_id: SessionId;
         node_id?: SessionNodeId | null;
         surface_revision: SurfaceRevision;
-        boundary?: CanonicalContentLocator | null;
+        boundary: CanonicalContentLocator;
         side: LineageSide;
       };
     }
@@ -6659,7 +6659,7 @@ export type SessionNodeOriginObservation =
       source_session: SessionId;
       source_node: SessionNodeId;
       source_surface_revision: SurfaceRevision;
-      type: 'clone';
+      type: 'projection_fork';
     }
   | {
       source_session: SessionId;

@@ -222,7 +222,7 @@ export class ResumeSelector implements PopupContent {
         const view = new ConfirmationView({
           title: "Permanently delete Session?", confirmLabel: "Permanently delete",
           subject: label === preview.session_id ? label : `${label} · ${preview.session_id}`,
-          warning: `Deletes ${preview.owned_node_count} nodes, ${preview.owned_conversation_count} conversations, ${preview.owned_child_count} children. Independent fork/clone Sessions and project files are preserved.`,
+          warning: `Deletes ${preview.owned_node_count} nodes, ${preview.owned_conversation_count} conversations, ${preview.owned_child_count} children. Independent fork Sessions and project files are preserved.`,
           onCancel: () => { this.#state = { kind: "selector" }; },
           onConfirm: () => { this.#workflow.execute(preview, { ...this.#anchor, query: this.#query }); },
         });

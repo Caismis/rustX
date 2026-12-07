@@ -24,7 +24,7 @@ pub struct SessionNodeObservation {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionNodeOriginObservation {
     New,
-    Clone {
+    ProjectionFork {
         source_session: SessionId,
         source_node: SessionNodeId,
         source_surface_revision: SurfaceRevision,
@@ -182,11 +182,11 @@ impl SessionCatalog {
         let node = self.observation_node(session_id, node_id)?;
         let origin = match &node.origin {
             SessionNodeOrigin::New => SessionNodeOriginObservation::New,
-            SessionNodeOrigin::Clone {
+            SessionNodeOrigin::ProjectionFork {
                 source_session,
                 source_node,
                 source_surface_revision,
-            } => SessionNodeOriginObservation::Clone {
+            } => SessionNodeOriginObservation::ProjectionFork {
                 source_session: source_session.clone(),
                 source_node: source_node.clone(),
                 source_surface_revision: *source_surface_revision,

@@ -92,8 +92,8 @@ request replay does not consult changing workspace state.
 
 ## Fork, branch and cleanup
 
-Same-Session branches reuse the registry and perform no file copies. Independent
-fork/clone scans exactly the prepared canonical Ledger cut plus the selected User
+Same-Session branches reuse the registry and perform no file copies. An independent
+fork scans exactly the prepared canonical Ledger cut plus the selected User
 message restored into the editor. It copies only those required current file bytes
 into destination-owned allocations, preserving batch/basename identities. Copies
 and durability barriers complete before the existing catalog publication boundary.

@@ -231,9 +231,16 @@ fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
         summary_request.clone(),
         true,
     );
-    let clone = catalog.prepare_clone_session(&state(), &cut).unwrap();
+    let (fork, _) = catalog
+        .prepare_fork_session(
+            &state(),
+            &cut,
+            &MessageId::new("prompt-2"),
+            super::super::LineageSide::Before,
+        )
+        .unwrap();
     let destination =
-        SqliteConversationStore::open_existing(clone.conversation_id.clone(), &clone.database_path)
+        SqliteConversationStore::open_existing(fork.conversation_id.clone(), &fork.database_path)
             .unwrap();
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
@@ -278,7 +285,7 @@ fn summary_checkpoint_overlap_does_not_inherit_auxiliary_execution() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn clone_and_fork_do_not_inherit_overlapping_auxiliary_execution_after_source_deletion() {
+fn fork_does_not_inherit_overlapping_auxiliary_execution_after_source_deletion() {
     use crate::local_runtime::session::deletion::SessionDeleteResult;
 
     let (root, mut catalog, _config) = open_catalog();
@@ -321,7 +328,6 @@ fn clone_and_fork_do_not_inherit_overlapping_auxiliary_execution_after_source_de
         );
     }
 
-    let clone = catalog.prepare_clone_session(&state(), &cut).unwrap();
     let (fork, editor) = catalog
         .prepare_fork_session(
             &state(),
@@ -332,13 +338,10 @@ fn clone_and_fork_do_not_inherit_overlapping_auxiliary_execution_after_source_de
         .unwrap();
     assert_eq!(editor, vec![text("Second prompt")]);
     catalog
-        .publish_session(&clone, SessionNodeOrigin::New)
-        .unwrap();
-    catalog
         .publish_session(&fork, SessionNodeOrigin::New)
         .unwrap();
 
-    for (destination, expected_turns, expected_responses) in [(&clone, 2, 2), (&fork, 1, 1)] {
+    for (destination, expected_turns, expected_responses) in [(&fork, 1, 1)] {
         let target = store_for(
             &catalog,
             &destination.session_id,
@@ -407,7 +410,7 @@ fn clone_and_fork_do_not_inherit_overlapping_auxiliary_execution_after_source_de
     drop(catalog);
 
     let reopened = reopen_catalog(root.path());
-    for (destination, expected_turns, expected_responses) in [(&clone, 2, 2), (&fork, 1, 1)] {
+    for (destination, expected_turns, expected_responses) in [(&fork, 1, 1)] {
         assert!(reopened.snapshot(&destination.session_id).is_ok());
         let target = store_for(
             &reopened,
@@ -592,35 +595,31 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
     }
 }
 
-fn copy_history(fork: bool) {
+#[test]
+fn artifact_fork_preserves_only_selected_native_prefix_after_restart() {
     let mut comparable = Vec::new();
     for artifact in [false, true] {
         let (_root, mut catalog, _) = open_catalog();
         let (store, cut) = source(&catalog, artifact);
-        let (copy, selected) = if fork {
-            let (copy, draft) = catalog
-                .prepare_fork_session(
-                    &state(),
-                    &cut,
-                    &MessageId::new("prompt-2"),
-                    super::super::LineageSide::Before,
-                )
-                .unwrap();
-            assert_eq!(draft, vec![text("Second prompt")]);
-            let boundary = store
-                .load_user_message_boundaries(cut.surface_revision)
-                .unwrap()
-                .into_iter()
-                .find(|boundary| boundary.message.id == MessageId::new("prompt-2"))
-                .unwrap();
-            let selected = store
-                .read_lineage_cut(SurfaceRevision::new(boundary.surface_revision.get() - 1))
-                .unwrap();
-            (copy, selected)
-        } else {
-            (catalog.prepare_clone_session(&state(), &cut).unwrap(), cut)
-        };
-        let count = if fork { 1 } else { 2 };
+        let (copy, draft) = catalog
+            .prepare_fork_session(
+                &state(),
+                &cut,
+                &MessageId::new("prompt-2"),
+                super::super::LineageSide::Before,
+            )
+            .unwrap();
+        assert_eq!(draft, vec![text("Second prompt")]);
+        let boundary = store
+            .load_user_message_boundaries(cut.surface_revision)
+            .unwrap()
+            .into_iter()
+            .find(|boundary| boundary.message.id == MessageId::new("prompt-2"))
+            .unwrap();
+        let selected = store
+            .read_lineage_cut(SurfaceRevision::new(boundary.surface_revision.get() - 1))
+            .unwrap();
+        let count = 1;
         assert_eq!(selected.turns.len(), count);
         let expected = super::super::lineage_cut(
             &copy.conversation_id,
@@ -668,16 +667,6 @@ fn copy_history(fork: bool) {
         comparable[0], comparable[1],
         "Artifact presence cannot change inherited history semantics"
     );
-}
-
-#[test]
-fn artifact_clone_preserves_complete_native_provenance_after_restart() {
-    copy_history(false);
-}
-
-#[test]
-fn artifact_fork_preserves_only_selected_native_prefix_after_restart() {
-    copy_history(true);
 }
 
 #[test]

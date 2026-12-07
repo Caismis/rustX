@@ -275,128 +275,121 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
     assert!(controller.read_session(&b.id).await.is_ok());
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fork_and_clone_copy_current_cut_before_publication_and_survive_source_delete() {
-    for fork in [false, true] {
-        let root = tempdir().unwrap();
-        let workspace = tempdir().unwrap();
-        let controller = SessionController::open(root.path()).unwrap();
-        let source = controller
-            .create_session(settings(workspace.path()))
+async fn fork_copies_current_cut_before_publication_and_survive_source_delete() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let controller = SessionController::open(root.path()).unwrap();
+    let source = controller
+        .create_session(settings(workspace.path()))
+        .await
+        .unwrap()
+        .session;
+    let uploaded = controller
+        .upload(&source.id, None, vec![file("report.txt", b"initial")])
+        .await
+        .unwrap();
+    let orphan = controller
+        .upload(&source.id, None, vec![file("not-in-cut.txt", b"orphan")])
+        .await
+        .unwrap();
+    let access = controller.acquire_session(&source.id, None).await.unwrap();
+    let store =
+        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
+            .unwrap();
+    store.append_canonical(&user("first", &uploaded)).unwrap();
+    store.append_canonical(&user("boundary", &[])).unwrap();
+    store.append_canonical(&user("later", &orphan)).unwrap();
+    let full_revision = store.load_head().unwrap().revision;
+    drop(store);
+    drop(access);
+    std::fs::write(&uploaded[0].path, b"current mutable bytes").unwrap();
+    let gate = Arc::new(Gate::default());
+    let release = gate.arm_scoped();
+    *controller.copy_upload_gate.lock().unwrap() = Some(gate.clone());
+    let worker = controller.clone();
+    let id = source.id.clone();
+    let copy = tokio::spawn(async move {
+        worker
+            .fork_session(&id, None, full_revision, &MessageId::new("boundary"))
+            .await
+    });
+    tokio::task::spawn_blocking(move || gate.wait_entered())
+        .await
+        .unwrap();
+    assert!(!copy.is_finished());
+    assert_eq!(
+        controller
+            .list_sessions(None, 0, 20)
             .await
             .unwrap()
-            .session;
-        let uploaded = controller
-            .upload(&source.id, None, vec![file("report.txt", b"initial")])
-            .await
-            .unwrap();
-        let orphan = controller
-            .upload(&source.id, None, vec![file("not-in-cut.txt", b"orphan")])
-            .await
-            .unwrap();
-        let access = controller.acquire_session(&source.id, None).await.unwrap();
-        let store = SqliteConversationStore::open(
-            source.active_conversation_id.clone(),
-            &access.database_path,
-        )
-        .unwrap();
-        store.append_canonical(&user("first", &uploaded)).unwrap();
-        let revision = store.load_head().unwrap().revision;
-        store.append_canonical(&user("later", &orphan)).unwrap();
-        let full_revision = store.load_head().unwrap().revision;
-        drop(store);
-        drop(access);
-        std::fs::write(&uploaded[0].path, b"current mutable bytes").unwrap();
-        let gate = Arc::new(Gate::default());
-        let release = gate.arm_scoped();
-        *controller.copy_upload_gate.lock().unwrap() = Some(gate.clone());
-        let worker = controller.clone();
-        let id = source.id.clone();
-        let copy = tokio::spawn(async move {
-            if fork {
-                worker
-                    .fork_session(&id, None, full_revision, Some(&MessageId::new("later")))
-                    .await
-            } else {
-                worker.clone_session(&id, None, revision).await
-            }
-        });
-        tokio::task::spawn_blocking(move || gate.wait_entered())
-            .await
-            .unwrap();
-        assert!(!copy.is_finished());
-        assert_eq!(
-            controller
-                .list_sessions(None, 0, 20)
-                .await
-                .unwrap()
-                .sessions
-                .len(),
-            1
-        );
-        let pending = pending_destination(&controller).await;
-        let destination_path = file_path(
+            .sessions
+            .len(),
+        1
+    );
+    let pending = pending_destination(&controller).await;
+    let destination_path = file_path(
+        workspace.path(),
+        &pending,
+        &uploaded[0].file.batch_id,
+        &uploaded[0].file.name,
+    );
+    assert_eq!(
+        std::fs::read(&destination_path).unwrap(),
+        b"current mutable bytes"
+    );
+    assert!(
+        !file_path(
             workspace.path(),
             &pending,
-            &uploaded[0].file.batch_id,
-            &uploaded[0].file.name,
-        );
-        assert_eq!(
-            std::fs::read(&destination_path).unwrap(),
-            b"current mutable bytes"
-        );
-        assert_eq!(
-            file_path(
-                workspace.path(),
-                &pending,
-                &orphan[0].file.batch_id,
-                &orphan[0].file.name
-            )
-            .exists(),
-            fork
-        );
-        assert!(controller.catalog.try_lock().is_ok());
-        drop(release);
-        let destination = copy.await.unwrap().unwrap().session;
-        *controller.copy_upload_gate.lock().unwrap() = None;
-        delete(&controller, &source.id).await;
-        assert_eq!(
-            std::fs::read(&destination_path).unwrap(),
-            b"current mutable bytes"
-        );
-        let access = controller
-            .acquire_session(&destination.id, None)
-            .await
-            .unwrap();
-        let store = SqliteConversationStore::open_existing(
-            destination.active_conversation_id.clone(),
-            &access.database_path,
+            &orphan[0].file.batch_id,
+            &orphan[0].file.name
         )
+        .exists()
+    );
+    assert!(controller.catalog.try_lock().is_ok());
+    drop(release);
+    let destination = copy.await.unwrap().unwrap().session;
+    *controller.copy_upload_gate.lock().unwrap() = None;
+    delete(&controller, &source.id).await;
+    assert_eq!(
+        std::fs::read(&destination_path).unwrap(),
+        b"current mutable bytes"
+    );
+    let access = controller
+        .acquire_session(&destination.id, None)
+        .await
         .unwrap();
-        let messages = crate::model::input::canonical_input(&store.load_canonical().unwrap());
-        let projection =
-            SessionUploadResolver::new(root.path(), destination.active_conversation_id.clone())
-                .resolve(&messages)
-                .unwrap();
-        assert_eq!(projection.files[0].path, destination_path.to_str().unwrap());
-        drop(store);
-        drop(access);
-        std::fs::remove_file(destination_path).unwrap();
-        assert!(
-            controller
-                .clone_session(&destination.id, None, revision)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            controller
-                .list_sessions(None, 0, 20)
-                .await
-                .unwrap()
-                .sessions
-                .len(),
-            1
-        );
-    }
+    let store = SqliteConversationStore::open(
+        destination.active_conversation_id.clone(),
+        &access.database_path,
+    )
+    .unwrap();
+    let messages = crate::model::input::canonical_input(&store.load_canonical().unwrap());
+    let projection =
+        SessionUploadResolver::new(root.path(), destination.active_conversation_id.clone())
+            .resolve(&messages)
+            .unwrap();
+    assert_eq!(projection.files[0].path, destination_path.to_str().unwrap());
+    store.append_canonical(&user("next", &[])).unwrap();
+    let revision = store.load_head().unwrap().revision;
+    drop(store);
+    drop(access);
+    std::fs::remove_file(destination_path).unwrap();
+    assert!(
+        controller
+            .fork_session(&destination.id, None, revision, &MessageId::new("next"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        controller
+            .list_sessions(None, 0, 20)
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        1
+    );
 }
 #[tokio::test]
 async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
@@ -714,6 +707,7 @@ async fn copied_file_symlink_before_publication_rejects_and_cleans_private_desti
         SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
             .unwrap();
     store.append_canonical(&user("input", &files)).unwrap();
+    store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
@@ -722,7 +716,11 @@ async fn copied_file_symlink_before_publication_rejects_and_cleans_private_desti
     *controller.copy_upload_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
     let id = source.id.clone();
-    let copy = tokio::spawn(async move { worker.clone_session(&id, None, revision).await });
+    let copy = tokio::spawn(async move {
+        worker
+            .fork_session(&id, None, revision, &MessageId::new("next"))
+            .await
+    });
     tokio::task::spawn_blocking(move || gate.wait_entered())
         .await
         .unwrap();
@@ -840,6 +838,7 @@ async fn failed_copy_cleanup_retains_the_frozen_claim_until_recovery_finishes() 
         SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
             .unwrap();
     store.append_canonical(&user("input", &files)).unwrap();
+    store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);
     drop(access);
@@ -851,7 +850,7 @@ async fn failed_copy_cleanup_retains_the_frozen_claim_until_recovery_finishes() 
         .preparation_cleanup_fault
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let error = controller
-        .clone_session(&source.id, None, revision)
+        .fork_session(&source.id, None, revision, &MessageId::new("next"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1090,7 +1089,7 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
                     &id,
                     Some(&node),
                     revision,
-                    Some(&MessageId::new("boundary")),
+                    &MessageId::new("boundary"),
                     tree,
                     crate::local_runtime::session::LineageSide::Before,
                 )

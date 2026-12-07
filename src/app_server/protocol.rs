@@ -885,7 +885,7 @@ pub enum Method {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
         surface_revision: crate::conversation::SurfaceRevision,
-        boundary: Option<crate::observation::content::CanonicalContentLocator>,
+        boundary: crate::observation::content::CanonicalContentLocator,
         side: crate::local_runtime::session::LineageSide,
     },
     #[serde(rename = "session/branch")]

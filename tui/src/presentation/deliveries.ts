@@ -9,7 +9,7 @@
  *
  * A delivery's stable address is its committed Tool-result message id and
  * delivery index. The reference inside keeps its original Conversation and
- * root identity across clone/fork/history, so the address is all a client
+ * root identity across forks and history reads, so the address is all a client
  * holds; the native side resolves it again on every access.
  */
 

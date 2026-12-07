@@ -748,7 +748,7 @@ export class AppServerHost {
   async forkSession(
     sessionId: SessionId,
     surfaceRevision: SurfaceRevision,
-    boundary?: import("../../../protocol/app-server/v88.ts").CanonicalContentLocator,
+    boundary: import("../../../protocol/app-server/v88.ts").CanonicalContentLocator,
     nodeId?: SessionNodeId,
   ): Promise<SessionTransition> {
     return transitionOf(this.client,
@@ -759,7 +759,7 @@ export class AppServerHost {
           node_id: nodeId ?? null,
           surface_revision: surfaceRevision,
           side: "before",
-          boundary: boundary ?? null,
+          boundary,
         },
         "session_transition",
       ),

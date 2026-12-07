@@ -970,7 +970,7 @@ clears it. Superseded source completions cannot publish stale tools or failures.
 | `initialize`, `server/info` | Connection negotiation and server capabilities |
 | `session/list`, `session/read`, `session/summary`, `session/name`, `session/tree` | Durable controller; bounded pages / exact identity reads; no runtime composition |
 | `thread/start` | Durable creation from explicit Session selections |
-| `thread/fork`, `session/branch` | Selected SurfaceRevision R fixes structure; invocation-time native read cut C fixes temporal facts. A message boundary further narrows structure, with explicit `side`: `before` restores ordinary User input; `after` includes a durably completed Assistant response with an empty editor. Fork without a boundary clones structure through R into an independent Session |
+| `thread/fork`, `session/branch` | Selected SurfaceRevision R fixes structure; invocation-time native read cut C fixes temporal facts. A required message boundary narrows structure. `side: before` restores ordinary User input. `side: after` includes a durably completed Assistant response and leaves the editor empty. `thread/fork` creates an independent Session |
 | `session/deletePreview`, `session/delete`, `session/recoverDeletion` | Native revision-confirmed deletion/recovery; no client-supplied cleanup workset |
 | `session/submissionIntent` | Capture first native submission receipt for the Session/node before MCP-dependent attachment or loading; no inbound content or model request |
 | `thread/resume`, `session/detach` | Load/reuse a runtime and acquire/release its external control attachment |
@@ -1673,7 +1673,7 @@ native summary projection, projected from persisted catalog metadata only: neith
 `preview` is the persisted display projection — the whitespace-normalized,
 120-character-bounded first line of the root lineage's first ordinary user
 message — published after the first canonical root user commit, derived from
-the frozen seed at clone/fork publication, or backfilled by the explicit
+the frozen history at fork publication, or backfilled by the explicit
 idempotent repair seam at reopen/compose/recovery. Display precedence is
 manual name → generated title → preview → identity fallback.
 
@@ -2138,11 +2138,11 @@ MessageId atomically. The index is reproducible from canonical messages. No acti
 Surface search discovers result ownership. There is no migration, dual decoding,
 backfill or fallback JSON scanning.
 
-Clone, fork and tree copies remap canonical MessageIds and each result's
-`occurrence.assistant_message_id`, preserving block positions and provider IDs.
-These IDs remain historical provider correlation values, not new invocations;
-rewriting them has no native ownership purpose. Reuse across Assistant messages is
-valid, including within the retained Surface. Fork cuts and compaction boundaries
+A same-Session tree branch preserves its source MessageIds and each result’s
+`occurrence.assistant_message_id`. A fork assigns new MessageIds in the destination
+Session and updates result occurrences to match. Both preserve block positions and
+provider IDs. Provider IDs describe historical calls and may repeat across Assistant
+messages, including within the retained Surface. Fork cuts and compaction boundaries
 validate exact occurrence relationships and cannot retain only one side of a pair.
 
 Transcript reads perform one occurrence-index range seek per Assistant page row
@@ -2522,8 +2522,8 @@ ownership, live timer or destination settlement obligation. Bootstrap
 `(SurfaceRevision R, native read cut C)`. R selects Surface history and its canonical
 identity closure; C selects Attempt visibility/outcome, completed responses and
 terminal-only settlement. The first SELECT in `read_lineage_cut(R)`'s SQLite read
-transaction captures C. A clone repeated with the same R may inherit a different
-outcome at a newer C; R alone is not an execution timestamp. Once captured, later
+transaction captures C. A fork repeated at the same R can inherit a different
+outcome when C advances. Once captured, later
 activity cannot change `(R, C)`. Fork/tree message boundaries only narrow the
 structural prefix. Message-backed turns require members through C retained in
 that structure; terminal-only turns require a terminal through C AND a retained

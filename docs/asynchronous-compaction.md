@@ -37,7 +37,7 @@ root: either the conversation's original history or one exact opaque
 checkpoint. A prior authenticated summary represents its complete covered
 prefix. Its logical coordinate can advance across later summaries without
 comparing message counts from different projections. Different roots remain
-incomparable. Clone, Fork and artifact remapping start an owned opaque root;
+incomparable. A fork starts a destination-owned opaque root;
 imported coverage does not carry source installation authority.
 
 The validated ChunkPlan cursor mints an in-process complete-source witness

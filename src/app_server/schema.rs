@@ -500,7 +500,9 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             session_id: target.session_id.clone(),
             node_id: None,
             surface_revision: crate::conversation::surface::SurfaceRevision::new(EXACT),
-            boundary: None,
+            boundary: crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                position: 128,
+            },
             side: crate::local_runtime::session::LineageSide::Before,
         },
         Method::SessionMessageBoundary {

@@ -797,8 +797,7 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -1029,7 +1028,7 @@ async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() 
 #[tokio::test]
 async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
     let (directory, mut catalog, _) = open_catalog();
-    let (conversation, session, node) = append_history(&catalog, &[user("input", "authored")]);
+    let (conversation, session, _) = append_history(&catalog, &[user("input", "authored")]);
     let parent = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(directory.path(), &parent, 1, false);
     let agent = crate::runtime::identity::AgentId::new(format!("agent-{child}"));
@@ -1058,19 +1057,11 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
         );
         assert!(!name.contains("authority"));
     }
-    let source = lineage_at(&parent, &conversation, parent.load_head().unwrap().revision);
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let fork = prepare_archive_fixture_fork(&catalog, &parent);
     catalog
-        .publish_session(
-            &cloned,
-            SessionNodeOrigin::Clone {
-                source_session: session,
-                source_node: node,
-                source_surface_revision: source.surface_revision,
-            },
-        )
+        .publish_session(&fork, SessionNodeOrigin::New)
         .unwrap();
-    let copied = store_for(&catalog, &cloned.session_id, &cloned.conversation_id);
+    let copied = store_for(&catalog, &fork.session_id, &fork.conversation_id);
     assert!(
         copied.load_agent_authority(&agent).is_err(),
         "history copy grants no executable child authority"
@@ -1079,6 +1070,23 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
         copied.read_events(None, 256).unwrap().events,
         [] as [crate::events::types::RuntimeEventEnvelope; 0]
     );
+}
+
+fn prepare_archive_fixture_fork(
+    catalog: &SessionCatalog,
+    store: &SqliteConversationStore,
+) -> PreparedLineage {
+    let boundary = MessageId::new("archive-fork-boundary");
+    store
+        .append_canonical(&user(boundary.as_str(), "fork boundary"))
+        .unwrap();
+    let cut = store
+        .read_lineage_cut(store.load_head().unwrap().revision)
+        .unwrap();
+    catalog
+        .prepare_fork_session(&state(), &cut, &boundary, super::super::LineageSide::Before)
+        .unwrap()
+        .0
 }
 
 #[tokio::test]
@@ -1097,7 +1105,7 @@ async fn inherited_turn_archive(member: bool) {
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
     let (directory, mut catalog, _) = open_catalog();
-    let (conversation, session, node) = append_history(&catalog, &[user("input", "input")]);
+    let (conversation, session, _) = append_history(&catalog, &[user("input", "input")]);
     let store = store_for(&catalog, &session, &conversation);
     let origin = ConversationTurnId {
         conversation_id: conversation.clone(),
@@ -1158,25 +1166,14 @@ async fn inherited_turn_archive(member: bool) {
             ))
             .unwrap();
     }
-    let revision = store.load_head().unwrap().revision;
-    let source = store.read_lineage_cut(revision).unwrap();
-    assert_eq!(source.turns.len(), 1);
     let expected_outcome = if member {
         InheritedTurnOutcome::IncompleteAtCut
     } else {
         InheritedTurnOutcome::TimedOut
     };
-    assert_eq!(source.turns[0].outcome, expected_outcome);
-    let mut prepared = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let mut prepared = prepare_archive_fixture_fork(&catalog, &store);
     catalog
-        .publish_session(
-            &prepared,
-            SessionNodeOrigin::Clone {
-                source_session: session,
-                source_node: node,
-                source_surface_revision: revision,
-            },
-        )
+        .publish_session(&prepared, SessionNodeOrigin::New)
         .unwrap();
     // Destination exists before the source terminal commit. No timing race or sleep.
     if member {
@@ -1189,7 +1186,11 @@ async fn inherited_turn_archive(member: bool) {
             ))
             .unwrap();
         assert_eq!(
-            store.read_lineage_cut(revision).unwrap().turns[0].outcome,
+            store
+                .read_lineage_cut(store.load_head().unwrap().revision)
+                .unwrap()
+                .turns[0]
+                .outcome,
             InheritedTurnOutcome::TimedOut
         );
     }
@@ -1197,7 +1198,7 @@ async fn inherited_turn_archive(member: bool) {
     let source_events = store.read_events(None, 64).unwrap().events;
     for copy in 0..2 {
         // Opening the persisted destination proves provenance survives reopen.
-        let destination = SqliteConversationStore::open_existing(
+        let destination = SqliteConversationStore::open(
             prepared.conversation_id.clone(),
             &prepared.database_path,
         )
@@ -1276,16 +1277,9 @@ async fn inherited_turn_archive(member: bool) {
             [] as [crate::model::snapshot::RequestSnapshot; 0]
         );
         if copy == 0 {
-            let next = catalog.prepare_clone_session(&state(), &frozen).unwrap();
+            let next = prepare_archive_fixture_fork(&catalog, &destination);
             catalog
-                .publish_session(
-                    &next,
-                    SessionNodeOrigin::Clone {
-                        source_session: prepared.session_id,
-                        source_node: prepared.node_id,
-                        source_surface_revision: frozen.surface_revision,
-                    },
-                )
+                .publish_session(&next, SessionNodeOrigin::New)
                 .unwrap();
             prepared = next;
         }

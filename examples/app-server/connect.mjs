@@ -24,6 +24,8 @@ try {
   await call('initialize', { protocol_version:protocolVersion, client:{name:'standalone-example',version:'1'}, presentation:{images:false,questionnaires:false,reviews:false} });
   console.log(JSON.stringify(await call('server/info', {}), null, 2));
   if (sessionId) {
+    const { nodes } = await call('session/tree', { session_id: sessionId, offset: 0, limit: 16 });
+    console.log(JSON.stringify(nodes.map(({ id, parent, origin }) => ({ id, parent, origin: origin.type }))));
     const { page } = await call('session/traceHistory', { session_id: sessionId, limit: 16 });
     const source = page.read_cut.source_cut?.read;
     if (source) {

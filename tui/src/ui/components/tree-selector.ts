@@ -262,7 +262,9 @@ function preview(boundary: SessionUserMessageBoundaryObservation): string {
 }
 
 function originLabel(origin: string): string {
-  return origin === "new" ? "root" : origin;
+  if (origin === "new") return "root";
+  if (origin === "projection_fork") return "projection fork";
+  return origin;
 }
 
 function isPrintable(data: string): boolean {

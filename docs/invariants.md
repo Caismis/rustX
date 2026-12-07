@@ -343,8 +343,7 @@ native workspace managers derive storage from their composed Conversation access
 ## Session ownership and local lifecycle exclusion (Issue #254)
 
 Session deletion cascades along durable ownership, never provenance. `/tree`
-nodes belong to the same Session; `/fork` and `/clone` materialize independent
-Sessions. Catalog membership and native typed child ownership commits establish
+nodes belong to the same Session. `/fork` creates an independent Session. Catalog membership and native typed child ownership commits establish
 the finite target. Agents and Workflows share the Session's frozen workspace
 binding and own no workspace resource, so deletion never removes, inspects or
 blocks on project files. Each child still owns its Conversation/private runtime
@@ -474,7 +473,7 @@ cannot cause repeated source reads while that boundary remains occupied.
 Title retains native business ownership through the separate Catalog commit.
 Manual names and deletion win; an already-visible generated title survives a
 committed-error response and publishes summary invalidation. Catalog publication
-changes neither model revision nor latest-Human activity. Clone/Fork copy saved
+changes neither model revision nor latest-Human activity. Forks copy saved
 labels independently of the historical cut and never copy execution or quota.
 
 Native auxiliary acquisition and waits follow this graph:
@@ -5225,7 +5224,7 @@ coverage retains the active checkpoint, smaller coverage is superseded and
 incomparable coverage is refused. Installation preserves the exact current suffix
 and later appends, reprices the complete primary request and commits through
 current source/owner fences and Head CAS. Operation identity and admission
-generation fence all callbacks and progress. Clone/Fork/import does not transfer
+generation fence all callbacks and progress. Forking and importing never transfer
 native installation coverage authority.
 
 Asynchronous generation retains its original Auxiliary deadline, request/EOF
@@ -6809,7 +6808,7 @@ proposals retain complete/incomplete, unaccepted, and not-executed status;
 oversized arguments are omitted whole. Runtime-authored framing escapes
 untrusted payload data and uses non-closable records. Carryover never enters
 `ModelBackedSummarizer`, whose input is structurally canonical-only, and it is
-never placed in `LineageSeed`; every clone, fork, or tree destination starts
+never placed in `LineageSeed`; every fork or tree destination starts
 with no pending carryover. No carryover event, TUI row, Runtime Client field,
 or provider continuation is introduced.
 
@@ -6953,7 +6952,7 @@ runtime supervision/quiescence contract.
   same recovery still permitting the continuation: consuming it there would
   durably erase recovery's own permission and strand the turn on the next death
   in the attempt-start window. Supplied
-  bootstrap history (a fork or clone seed, a tree node, a persona lineage)
+  bootstrap history (a fork, a tree node, a persona lineage)
   enters through `initialize`, never through adoption, and therefore never
   acquires an obligation. Continuation follows from the obligation and the
   indeterminacy of the external plane alone — never from the attempt class,
@@ -7713,7 +7712,7 @@ An explicit `(L, A)` fork selects those historical semantics; a canonical messag
 cut excludes checkpoints whose actual activation Ledger lies beyond that cut.
 Later terminal facts cannot enter an earlier frozen execution read cut.
 
-> Copy/fork/clone-again remains closed over the historical boundaries the copy
+> Successive forks remain closed over the historical boundaries the copy
 > exposes, including two activations at one canonical frontier.
 
 Destination installation is distinct from source origin. Canonical message IDs,
@@ -7777,7 +7776,7 @@ search. Listing, pagination, and search therefore open zero conversation
 stores; the catalog is the only file read. A Session without a projection —
 no ordinary user message yet, or a first message with no renderable text —
 reads as `preview: None`, and listing never repairs the absence: derivation
-happens only at the first canonical commit, at clone/fork seed publication,
+happens only at the first canonical commit, at fork publication,
 or through the explicit repair seam at reopen/compose/recovery. The rendering
 contract is exact: text blocks only, whitespace-normalized to a single line,
 bounded at 120 *characters* including the ellipsis, counted in characters,
@@ -8291,7 +8290,7 @@ when required by lineage/dependency closure; no stronger global audit is implied
   is borrowed only from fresh native root request scope; Runtime input preserves
   that scope without replenishing its lifetime eight-mutation budget.
 - Enabled schedules and nonterminal Workflow starts block Session deletion, and
-  schedule generation participates in delete-preview authority. Fork/clone do
+  schedule generation participates in delete-preview authority. Forks do
   not copy definitions, starts, receipts or temporal control authority.
 - Drain closes the final Scheduler commit gate and joins driver/read/storage/load
   ownership before reporting quiescence. See [Scheduler](scheduler.md).
@@ -8477,7 +8476,7 @@ confirmed `CallStarted`, without waiting for inference or retirement.
   The arena retains its marker; confirmed private slots can finish after marker
   unlink and process death. Final removal never re-resolves the public locator.
   Shared arena bindings contain no output index and remain outside the Session
-  cascade. Fork/clone history grants no source deletion authority and archives
+  cascade. Forked history grants no source deletion authority and archives
   omit auxiliary files. No global sweep, spill registry,
   reference counting, compatibility path, or full-output reconstruction exists.
 

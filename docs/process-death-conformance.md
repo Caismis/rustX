@@ -34,8 +34,7 @@ unchanged.
 ## Session ownership and local lifecycle exclusion (Issue #254)
 
 Session deletion cascades along durable ownership, never provenance. `/tree`
-nodes belong to the same Session; `/fork` and `/clone` materialize independent
-Sessions. Catalog membership and native typed child ownership commits establish
+nodes belong to the same Session. `/fork` creates an independent Session. Catalog membership and native typed child ownership commits establish
 the finite target. Agents and Workflows share the Session workspace and own no
 workspace resource, so deletion never removes project files. Shared
 environments, capability resources, caches, config, credentials and project
@@ -565,8 +564,7 @@ The rows that prove it, all under a real `SIGKILL`:
 
 with the consumption rules, the cancelled-turn case, and indeterminacy
 dominance proven beside the abstraction in `src/runtime/recovery.rs`, and the
-seeded-lineage case (a fork/clone/tree seed owes nothing, but the same lineage's
-own adopted turn does) in
+lineage case (a fork or tree node owes an answer only for its own adopted turns) in
 `tests/durable/recovery.rs::a_seeded_lineage_owes_no_answer_for_its_bootstrap_prefix`
 — and its real-process-death counterpart in §7 below.
 

@@ -208,9 +208,9 @@ async fn restored_destination_receipts_admit_a_turn_after_source_deletion() {
                 session_id: source.id.clone(),
                 node_id: None,
                 surface_revision: revision,
-                boundary: Some(CanonicalContentLocator::ByMessageId {
+                boundary: CanonicalContentLocator::ByMessageId {
                     message_id: crate::runtime::identity::MessageId::new("boundary"),
-                }),
+                },
             },
         )
         .await

@@ -748,7 +748,7 @@ async fn exact_node_read_retains_origin_and_never_selects_or_composes() {
         assert_eq!(window.page.entries.len(), 1);
         let MethodResult::Boundaries { surface_revision, .. } = call(&connection, 8206, Method::SessionBoundaries { target: target.clone(), offset: 0, limit: 32 }).await else { panic!("cut") };
         let MethodResult::SessionTransition { session: inherited, .. } = call(&connection, 8207, Method::SessionFork {
-            session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision, boundary: Some(CanonicalContentLocator::ByMessageId {message_id:MessageId::new("ownership-seed")}), side: LineageSide::Before,
+            session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("ownership-seed")}, side: LineageSide::Before,
         }).await else { panic!("inherited lineage") };
         let MethodResult::SessionHistory { window, .. } = call(&connection, 8208, Method::SessionHistory {
             session_id: inherited.id, node_id: Some(inherited.active_node), at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,

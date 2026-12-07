@@ -1775,7 +1775,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                         &supervisor.session_id,
                         Some(&supervisor.node_id),
                         revision,
-                        Some(&boundary),
+                        &boundary,
                     )
                     .await
             } else {

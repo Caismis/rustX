@@ -245,7 +245,7 @@ impl SessionCatalog {
                 generated_title: prepared.generated_title.clone(),
                 // The projection of the frozen seed, persisted at the same
                 // visibility commit that publishes the lineage itself: a
-                // clone/fork destination is born listing its first retained
+                // fork destination lists its first retained
                 // user message without ever opening its store.
                 display_preview: prepared.display_preview.clone(),
                 created_at: now,

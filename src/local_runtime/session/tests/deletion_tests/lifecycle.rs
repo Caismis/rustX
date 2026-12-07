@@ -462,7 +462,7 @@ async fn deletion_recursive_worker_releases_controller_catalog_and_never_finishe
 
 #[test]
 #[allow(clippy::too_many_lines)] // One source/cascade/survivor end-to-end contract.
-fn deletion_tree_and_children_cascade_but_fork_clone_and_external_resources_survive() {
+fn deletion_tree_and_children_cascade_but_fork_and_external_resources_survive() {
     let (dir, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &session, &conversation);
@@ -480,17 +480,6 @@ fn deletion_tree_and_children_cascade_but_fork_clone_and_external_resources_surv
         .unwrap();
     catalog
         .publish_node(&session, &tree, node.clone(), SessionNodeOrigin::New)
-        .unwrap();
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
-    catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: session.clone(),
-                source_node: node.clone(),
-                source_surface_revision: revision,
-            },
-        )
         .unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
@@ -519,11 +508,9 @@ fn deletion_tree_and_children_cascade_but_fork_clone_and_external_resources_surv
         )
         .unwrap();
     drop(store);
-    let mut survivors = Vec::new();
-    for prepared in [&clone, &fork] {
-        let store = store_for(&catalog, &prepared.session_id, &prepared.conversation_id);
-        survivors.push(store.load_head().unwrap());
-    }
+    let fork_head = store_for(&catalog, &fork.session_id, &fork.conversation_id)
+        .load_head()
+        .unwrap();
     for class in [
         "environments",
         "cache",
@@ -547,35 +534,25 @@ fn deletion_tree_and_children_cascade_but_fork_clone_and_external_resources_surv
         catalog.finish_delete(&work.record, result),
         SessionDeleteResult::Deleted { .. }
     ));
-    for (prepared, before) in [&clone, &fork].into_iter().zip(survivors) {
-        catalog
-            .set_current_node(&prepared.session_id, None)
-            .unwrap();
-        let store = store_for(&catalog, &prepared.session_id, &prepared.conversation_id);
-        assert_eq!(store.load_head().unwrap(), before);
-        let message = UserMessageBlock {
-            id: MessageId::new(format!("later-user-{}", prepared.session_id)),
-            content: vec![text("work after source deletion")],
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            timestamp: None,
-        };
+    catalog.set_current_node(&fork.session_id, None).unwrap();
+    let store = store_for(&catalog, &fork.session_id, &fork.conversation_id);
+    assert_eq!(store.load_head().unwrap(), fork_head);
+    let message = UserMessageBlock {
+        id: MessageId::new(format!("later-user-{}", fork.session_id)),
+        content: vec![text("work after source deletion")],
+        source: UserSource::Human,
+        kind: InboundKind::Message,
+        timestamp: None,
+    };
+    store
+        .append_canonical(&MessageBlock::User(message.clone()))
+        .unwrap();
+    assert!(
         store
-            .append_canonical(&MessageBlock::User(message.clone()))
-            .unwrap();
-        assert!(
-            store
-                .load_canonical()
-                .unwrap()
-                .contains(&MessageBlock::User(message))
-        );
-        let head = store.load_head().unwrap();
-        let lineage = lineage_at(&store, &prepared.conversation_id, head.revision);
-        let later = catalog.prepare_clone_session(&state(), &lineage).unwrap();
-        catalog
-            .publish_session(&later, SessionNodeOrigin::New)
-            .unwrap();
-    }
+            .load_canonical()
+            .unwrap()
+            .contains(&MessageBlock::User(message))
+    );
     for class in [
         "environments",
         "cache",
@@ -1222,81 +1199,4 @@ fn temporary_cleanup_failure_stays_pending_and_missing_namespace_is_idempotent()
     ));
     assert!(arena.join(".owner").is_file());
     assert!(!private.exists());
-}
-
-#[test]
-fn cloned_history_keeps_source_locator_without_transferring_namespace_ownership() {
-    use crate::tools::managed_output::ManagedToolOutput;
-    use crate::tools::types::ManagedOutputContinuation;
-    let (dir, mut catalog, _) = open_catalog();
-    let source_session = first_session(&catalog);
-    let source_node = catalog.snapshot(&source_session).unwrap();
-    let conversation = source_node.active_conversation_id.clone();
-    let private = catalog.allocation_path(&source_session, &conversation);
-    let temporary = dir.path().join("temporary");
-    std::fs::create_dir(&temporary).unwrap();
-    let output =
-        ManagedToolOutput::new_in_temp_root(conversation.clone(), &private, &temporary).unwrap();
-    let mut spill = output.open_spill().unwrap();
-    spill.write_all("source full output").unwrap();
-    let locator = spill.path().to_owned();
-    let mut history = source_history();
-    let MessageBlock::Tool(tool) = &mut history[2] else {
-        panic!("tool");
-    };
-    std::sync::Arc::make_mut(&mut tool.result).managed_output =
-        Some(Box::new(ManagedOutputContinuation::Complete {
-            locator: locator.clone(),
-        }));
-    let (_, _, node) = append_history(&catalog, &history);
-    let source = store_for(&catalog, &source_session, &conversation);
-    let revision = source.load_head().unwrap().revision;
-    let lineage = lineage_at(&source, &conversation, revision);
-    let clone = catalog.prepare_clone_session(&state(), &lineage).unwrap();
-    catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: source_session.clone(),
-                source_node: node,
-                source_surface_revision: revision,
-            },
-        )
-        .unwrap();
-    let clone_id = clone.session_id.clone();
-    let cloned = catalog.snapshot(&clone_id).unwrap();
-    let cloned_private = catalog.allocation_path(&clone_id, &cloned.active_conversation_id);
-    assert!(!cloned_private.join("output-namespaces.json").exists());
-    drop((source, output, spill, catalog));
-    let mut catalog = reopen_catalog(dir.path());
-    assert_eq!(
-        std::fs::read_to_string(&locator).unwrap(),
-        "source full output"
-    );
-    let SessionDeleteResult::Preview { preview } = catalog.delete_preview(&clone_id) else {
-        panic!("clone preview");
-    };
-    let work = catalog
-        .commit_delete(&clone_id, &preview.target_revision)
-        .unwrap()
-        .unwrap();
-    let result = work.run();
-    assert!(matches!(
-        catalog.finish_delete(&work.record, result),
-        SessionDeleteResult::Deleted { .. }
-    ));
-    assert_eq!(
-        std::fs::read_to_string(&locator).unwrap(),
-        "source full output"
-    );
-    std::fs::remove_dir_all(locator.parent().unwrap()).unwrap();
-    drop(catalog);
-    let catalog = reopen_catalog(dir.path());
-    let recovered = store_for(&catalog, &source_session, &conversation)
-        .load_canonical()
-        .unwrap();
-    assert_eq!(recovered, history);
-    let resumed = ManagedToolOutput::new_in_temp_root(conversation, &private, &temporary).unwrap();
-    assert!(resumed.open_spill().is_ok());
-    assert!(!locator.exists());
 }

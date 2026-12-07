@@ -24,7 +24,7 @@ live Session
 and exact node `(SessionNodeId, ConversationId)` / child
 `(ConversationId, parent ConversationId)` scopes. Trusted ProductRoot and these
 identities derive private allocations and child routing sockets. Independent
-fork/clone provenance is not ownership. No workspace paths or conversation history
+fork provenance is not ownership. No workspace paths or conversation history
 are copied into the record.
 
 Every persisted deletion record is pending cleanup authority. There is no
@@ -193,7 +193,7 @@ recovers the same scopes even with unrelated storage deliberately corrupted.
 Another test holds conflicting root exclusion throughout cleanup; a gated real
 worker test acquires the SessionController catalog mutex with `try_lock` before releasing the
 worker. No sleeps establish these synchronization facts. Existing #254 blockers,
-stale preview, fork/clone survivors and provider-backed active-A/deleted-B
+stale preview, fork survivors and provider-backed active-A/deleted-B
 conformance remain part of validation.
 
 ## TUI entry point

@@ -190,7 +190,7 @@ fn generated_text_and_current_catalog_shape_are_bounded_and_strict() {
 }
 
 #[tokio::test]
-async fn native_clone_and_historical_fork_copy_saved_metadata_independently() {
+async fn historical_fork_copies_saved_metadata_independently() {
     use crate::durable::CanonicalStore;
     let (directory, mut catalog, id, conversation) = fixture();
     let path = catalog.database_path(&id);
@@ -217,17 +217,13 @@ async fn native_clone_and_historical_fork_copy_saved_metadata_independently() {
     let controller =
         crate::local_runtime::session_controller::SessionController::open(directory.path())
             .unwrap();
-    let clone = controller
-        .clone_session(&id, None, revision)
-        .await
-        .unwrap()
-        .session;
     let fork = controller
-        .fork_session(&id, None, revision, Some(&MessageId::new("first-human")))
+        .fork_session(&id, None, revision, &MessageId::new("first-human"))
         .await
         .unwrap()
         .session;
-    for target in [&clone, &fork] {
+    {
+        let target = &fork;
         assert_eq!(
             target.generated_title.as_ref().unwrap().text,
             "A bounded title"
@@ -258,14 +254,14 @@ async fn native_clone_and_historical_fork_copy_saved_metadata_independently() {
         .unwrap();
     assert_eq!(
         controller
-            .read_session_summary(&clone.id)
+            .read_session_summary(&fork.id)
             .await
             .unwrap()
             .generated_title,
-        clone.generated_title
+        fork.generated_title
     );
     let manual = controller
-        .clone_session(&id, None, revision)
+        .fork_session(&id, None, revision, &MessageId::new("first-human"))
         .await
         .unwrap()
         .session;

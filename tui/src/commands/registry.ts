@@ -64,7 +64,6 @@ export const COMMANDS: readonly CommandSpec[] = [
       "Show the active session's name, or give it one; a name is display metadata only.",
     argumentHint: "[text]",
   },
-  { name: "/clone", description: "Clone the committed conversation head into a new session." },
   {
     name: "/fork",
     description: "Select an earlier user message and open an editable fork.",

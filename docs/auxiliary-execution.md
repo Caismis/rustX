@@ -91,7 +91,7 @@ reproducible representative workload, not a maximum or a retention budget. Large
 bounded metadata, different page packing and inherited dependencies change the
 cost. These measurements are not a schema-75 cost baseline. No history is pruned to meet them.
 
-Clone/Fork canonical overlap never creates target-local auxiliary execution or reserves a local correlation. Only an explicitly retained Summary-generation dependency may carry source audit, with original source identity and the exact eligible prerequisite closure. Source audit remains distinct from target-local request ownership, quota and admission. Independent retained dependencies must survive source deletion.
+Canonical history copied by a fork never creates target-local auxiliary execution or reserves a local correlation. Only an explicitly retained Summary-generation dependency may carry source audit, with original source identity and the exact eligible prerequisite closure. Source audit remains distinct from target-local request ownership, quota and admission. Independent retained dependencies must survive source deletion.
 
 A new local checkpoint naming Summary-generation dependencies requires every accepted chunk to identify a successful physical request and completed local Call of the same operation and generation, with exact source ranges, visible at the declared Journal cut. The `preceding_call` and `previous_summary` links close the dependency chain, including failed calls when retained by a fork. A later settlement cannot authorize a dependency captured before that settlement. Historical inspection and inherited source audit preserve open or failed execution evidence at their captured cuts; that evidence grants no new checkpoint commit authority.
 

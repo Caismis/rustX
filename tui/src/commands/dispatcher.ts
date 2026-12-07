@@ -294,8 +294,6 @@ export class CommandDispatcher {
           return argument ? await this.#configuration(session, argument) : await this.#sessionInfo(session);
         case "/name":
           return await this.#name(session, argument);
-        case "/clone":
-          return await this.#clone(session);
         case "/fork":
           return await this.#fork(session);
         case "/tree":
@@ -499,24 +497,6 @@ export class CommandDispatcher {
     } catch (error) {
       return failure(error);
     }
-  }
-
-  /**
-   * Clones the exact committed current canonical head.
-   *
-   * The head revision is read authoritatively first, so the copy means one
-   * exact conversation cut even if the Session commits again immediately
-   * afterwards.
-   */
-  async #clone(session: AppServerSession): Promise<CommandOutcome> {
-    const head = await session.boundaries(0, 1);
-    const cloned = await this.#context.host.forkSession(
-      session.sessionId,
-      head.surfaceRevision,
-      undefined,
-      session.nodeId,
-    );
-    return focusTransition(cloned, "cloned");
   }
 
   async #resume(

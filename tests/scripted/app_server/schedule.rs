@@ -682,31 +682,54 @@ async fn activation_rechecks_adopted_native_target_before_composition() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fork_does_not_copy_schedules_command_receipts_or_temporal_identity() {
+    use crate::durable::{CanonicalStore, SqliteConversationStore};
+    use crate::message::types::{InboundKind, MessageBlock, UserMessageBlock, UserSource};
+
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         let original = receipt(start(&f, 0, "stable").await.unwrap().unwrap());
         let source = &f.sessions[0];
-        let cloned = f
+        let access = f
             .manager
             .sessions
-            .clone_session(
-                &source.id,
-                Some(&source.active_node),
-                crate::conversation::SurfaceRevision::new(0),
-            )
+            .acquire_session(&source.id, None)
+            .await
+            .unwrap();
+        let store = SqliteConversationStore::open(
+            access.node.conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        let boundary = crate::runtime::identity::MessageId::new("schedule-fork-boundary");
+        store
+            .append_canonical(&MessageBlock::User(UserMessageBlock {
+                id: boundary.clone(),
+                content: Vec::new(),
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                timestamp: None,
+            }))
+            .unwrap();
+        let revision = store.load_head().unwrap().revision;
+        drop(store);
+        drop(access);
+        let forked = f
+            .manager
+            .sessions
+            .fork_session(&source.id, Some(&source.active_node), revision, &boundary)
             .await
             .unwrap()
             .session;
         assert_eq!(
             f.manager
-                .schedule_list(&cloned.id, &cloned.active_node, 0, 100)
+                .schedule_list(&forked.id, &forked.active_node, 0, 100)
                 .await
                 .unwrap(),
             [] as [crate::scheduler::ScheduleSnapshot; 0]
         );
         let result = receipt(
             f.manager
-                .schedule_command(&cloned.id, &cloned.active_node, create("stable"))
+                .schedule_command(&forked.id, &forked.active_node, create("stable"))
                 .await
                 .unwrap(),
         );

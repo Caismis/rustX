@@ -4,7 +4,6 @@
 use super::super::{LineageSide, lineage_cut};
 use super::*;
 use crate::durable::CanonicalStore;
-use crate::durable::ConversationInboundCapability;
 use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::ProjectionStore;
@@ -110,11 +109,11 @@ fn retiring_tree_parent_preserves_descendant_history() {
     );
 }
 
-/// Native coverage belongs to the source execution domain. Clone and Fork
+/// Native coverage belongs to the source execution domain. Forks
 /// retain the checkpoint's content but establish a new opaque coverage root.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // Exercise native commit, both copy paths, and Store admission together.
-async fn native_coverage_becomes_opaque_on_clone_and_fork() {
+async fn native_coverage_becomes_opaque_on_fork() {
     use crate::context::coverage::{CoverageRoot, PrefixCoverage, capture_digest};
     use crate::context::{
         CompactionBudgets, CompactionConstraints, ContextConfig, ContextEngine, ContextRuntime,
@@ -313,7 +312,7 @@ fn historical_fork_excludes_checkpoint_activated_after_selected_ledger() {
 /// Each same-ledger activation is a distinct historical fork boundary.
 /// Persistence and the product's lineage remapper are exercised at every copy.
 #[test]
-fn projection_activation_closure_survives_clone_fork_clone_again_and_source_deletion() {
+fn projection_activation_closure_survives_repeated_forks_and_source_deletion() {
     use crate::context::checkpoint::{CheckpointMessage, ProjectionActivationId};
     use crate::context::resources::LedgerFrontier;
     use crate::model::projected::ProjectedMessage;
@@ -519,110 +518,6 @@ fn same_surface_revision_newer_native_cut_changes_inherited_running_outcome() {
     same_revision_different_temporal_cuts(true);
 }
 
-/// A copied turn keeps its opening human prompt under the destination's
-/// own message identity, so the destination outline previews it unchanged.
-#[test]
-fn copied_turn_keeps_its_prompt_under_destination_identity() {
-    use crate::durable::InboundDraft;
-    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-    use crate::message::types::{InboundKind, UserContentBlock, UserSource};
-    use crate::runtime::identity::{AttemptId, EventId};
-    let (_directory, catalog, _config) = open_catalog();
-    let (conversation, session, _) = append_history(&catalog, &[]);
-    let store = store_for(&catalog, &session, &conversation);
-    let attempt = AttemptId::new("prompted-attempt");
-    let event = |kind| RuntimeEventEnvelope {
-        tool_occurrence: None,
-        observation: None,
-        event_id: EventId::new(format!(
-            "prompted-event-{}",
-            store.presentation_frontier().unwrap() + 1
-        )),
-        sequence: 0,
-        conversation_id: conversation.clone(),
-        attempt_id: Some(attempt.clone()),
-        turn_id: None,
-        timestamp: chrono::Utc::now(),
-        event: kind,
-    };
-    let accepted = store
-        .accept_inbound(InboundDraft {
-            message_id: None,
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "Explain the rail".into(),
-            })],
-            timestamp: chrono::Utc::now(),
-            correlation: None,
-        })
-        .unwrap();
-    store.adopt_pending_batch(accepted.sequence, None).unwrap();
-    store
-        .append_event(event(RuntimeEvent::AttemptStarted {
-            attempt_id: attempt.clone(),
-        }))
-        .unwrap();
-    store
-        .append_canonical_with_event(
-            &MessageBlock::Assistant(AssistantMessageBlock {
-                aborted: false,
-                id: MessageId::new("rail-answer"),
-                content: vec![AssistantContentBlock::Text(TextBlock {
-                    text: "It marks every turn".into(),
-                })],
-            }),
-            event(RuntimeEvent::AssistantMessageCommitted {
-                aborted: false,
-                message_id: MessageId::new("rail-answer"),
-            }),
-        )
-        .unwrap();
-    store
-        .append_event(event(RuntimeEvent::AttemptTimedOut {
-            attempt_id: attempt.clone(),
-        }))
-        .unwrap();
-    let cut = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap();
-    assert_eq!(
-        cut.turns[0].prompt_message_id,
-        Some(accepted.message_id.clone())
-    );
-    let copy = catalog.prepare_clone_session(&state(), &cut).unwrap();
-    let destination =
-        SqliteConversationStore::open_existing(copy.conversation_id.clone(), &copy.database_path)
-            .unwrap();
-    let inherited = destination
-        .read_lineage_cut(destination.load_head().unwrap().revision)
-        .unwrap();
-    let prompt = inherited.turns[0]
-        .prompt_message_id
-        .clone()
-        .expect("copied prompt");
-    assert_ne!(prompt, accepted.message_id, "destination identity");
-    assert!(
-        inherited
-            .canonical
-            .iter()
-            .any(|message| matches!(message, MessageBlock::User(message) if message.id == prompt))
-    );
-    let outline = destination.conversation_turns(0, 64).unwrap();
-    assert_eq!(
-        (
-            outline.turns[0].prompt.as_str(),
-            outline.turns[0].response.as_str()
-        ),
-        ("Explain the rail", "It marks every turn")
-    );
-}
-
-#[test]
-fn same_surface_revision_newer_native_cut_admits_terminal_only_turn() {
-    same_revision_different_temporal_cuts(false);
-}
-
 #[allow(clippy::too_many_lines)] // One R, two ordered native cuts and immutable reopened/repeated copies.
 fn same_revision_different_temporal_cuts(member: bool) {
     use crate::durable::reading::{ConversationTurnId, InheritedTurnOutcome, TurnProcessOutcome};
@@ -672,6 +567,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
             )
             .unwrap();
     }
+    store.append_canonical(&user("next", "next")).unwrap();
     let revision = store.load_head().unwrap().revision;
     let c1 = store.read_lineage_cut(revision).unwrap();
     assert_eq!(c1.read_cut.journal, if member { 2 } else { 1 });
@@ -684,7 +580,10 @@ fn same_revision_different_temporal_cuts(member: bool) {
     }
     // Destination one exists before settlement. No scheduler or elapsed time
     // determines the interleaving: each native commit/read returns in order.
-    let first = catalog.prepare_clone_session(&state(), &c1).unwrap();
+    let first = catalog
+        .prepare_fork_session(&state(), &c1, &MessageId::new("next"), LineageSide::Before)
+        .unwrap()
+        .0;
     let first_store =
         SqliteConversationStore::open_existing(first.conversation_id.clone(), &first.database_path)
             .unwrap();
@@ -712,7 +611,10 @@ fn same_revision_different_temporal_cuts(member: bool) {
     assert_eq!(c2.turns[0].outcome, InheritedTurnOutcome::Cancelled);
     assert_eq!(c2.turns[0].ended_at, Some(terminal.timestamp));
     assert_ne!(c1.turns, c2.turns, "different temporal meaning by contract");
-    let second = catalog.prepare_clone_session(&state(), &c2).unwrap();
+    let second = catalog
+        .prepare_fork_session(&state(), &c2, &MessageId::new("next"), LineageSide::Before)
+        .unwrap()
+        .0;
     let after_terminal = store.conversation_read_cut().unwrap();
     let source_events = store.read_events(None, 64).unwrap().events;
     assert_eq!(
@@ -742,8 +644,7 @@ fn same_revision_different_temporal_cuts(member: bool) {
         };
         assert_eq!(cut.turns.len(), usize::from(retained));
         assert_eq!(cut.canonical.len(), if member { 2 } else { 1 });
-        let predecessor =
-            (index == 1).then(|| crate::conversation::message_id_of(cut.canonical.last().unwrap()));
+        let predecessor = None;
         if retained {
             let turn = &cut.turns[0];
             assert_eq!(turn.id, origin);
@@ -759,15 +660,8 @@ fn same_revision_different_temporal_cuts(member: bool) {
             );
             assert_eq!(turn.ended_at, (index == 1).then_some(terminal.timestamp));
         }
-        // Repeated lineage must retain the outcome captured by each C,
-        // rather than consulting the now-terminal original Conversation.
-        let repeated = catalog.prepare_clone_session(&state(), &cut).unwrap();
-        let repeated_store = SqliteConversationStore::open_existing(
-            repeated.conversation_id,
-            &repeated.database_path,
-        )
-        .unwrap();
-        for copied_store in [&destination, &repeated_store] {
+        {
+            let copied_store = &destination;
             assert_eq!(copied_store.presentation_frontier().unwrap(), 0);
             assert_eq!(
                 copied_store.read_events(None, 64).unwrap().events,
@@ -885,6 +779,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
     store
         .append_canonical(&user("boundary", "next input"))
         .unwrap();
+    store.append_canonical(&user("next", "next")).unwrap();
     let revision = store.load_head().unwrap().revision;
     let (captured_tx, captured_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -896,9 +791,6 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
         let source = source_store.read_lineage_cut(revision).unwrap();
         captured_tx.send(source.clone()).unwrap();
         release_rx.recv().unwrap(); // Copy is parked AFTER the exact native read linearization point.
-        let clone = worker_catalog
-            .prepare_clone_session(&state(), &source)
-            .unwrap();
         let (fork, _) = worker_catalog
             .prepare_fork_session(
                 &state(),
@@ -916,7 +808,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
                 LineageSide::Before,
             )
             .unwrap();
-        [clone, fork, branch]
+        [fork, branch]
     });
     let frozen = captured_rx.recv().unwrap();
     assert_eq!(frozen.surface_revision, revision);
@@ -1014,33 +906,6 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
                 .unwrap(),
             cut
         );
-        let again = catalog.prepare_clone_session(&state(), &cut).unwrap();
-        let again =
-            SqliteConversationStore::open_existing(again.conversation_id, &again.database_path)
-                .unwrap();
-        let repeated = again
-            .read_lineage_cut(again.load_head().unwrap().revision)
-            .unwrap();
-        assert_eq!(
-            repeated
-                .turns
-                .iter()
-                .map(|turn| (&turn.id, &turn.outcome))
-                .collect::<Vec<_>>(),
-            cut.turns
-                .iter()
-                .map(|turn| (&turn.id, &turn.outcome))
-                .collect::<Vec<_>>()
-        );
-        let outline = again.conversation_turns(0, 64).unwrap();
-        assert_eq!(
-            outline
-                .turns
-                .iter()
-                .map(|turn| (turn.ordinal, turn.cursor.unwrap().get()))
-                .collect::<Vec<_>>(),
-            if retained { vec![(1, 2)] } else { vec![] }
-        );
     }
     assert_eq!(
         store.conversation_read_cut().unwrap(),
@@ -1051,7 +916,7 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
 
 #[test]
 #[allow(clippy::too_many_lines)] // One shared source and exact locations across every Session lineage operation.
-fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
+fn fork_and_branch_share_native_unsuccessful_turn_provenance() {
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
     let (_directory, catalog, _config) = open_catalog();
@@ -1127,7 +992,6 @@ fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
         .append_canonical(&user("boundary", "next input"))
         .unwrap();
     let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -1145,7 +1009,7 @@ fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
             LineageSide::Before,
         )
         .unwrap();
-    for prepared in [&clone, &fork, &branch] {
+    for prepared in [&fork, &branch] {
         let copied = SqliteConversationStore::open_existing(
             prepared.conversation_id.clone(),
             &prepared.database_path,

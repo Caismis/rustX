@@ -1,24 +1,15 @@
-//! Clone, fork and tree-node publication: identity domains, retained surface
-//! revisions, todo state, failed publication invisibility, and node switching.
+//! Fork and tree-node publication, including failed publication and node switching.
 
 use super::super::{SESSION_LIST_PAGE_LIMIT, SESSION_TREE_PAGE_LIMIT};
-use super::compaction_lineage::todo_call;
-use super::compaction_lineage::todo_list_of;
-use super::compaction_lineage::todo_result;
 use super::*;
 use crate::durable::CanonicalStore;
-use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
-use crate::durable::RequestStore;
 
-/// Provenance is user work even when the destination conversation is
-/// legitimately empty. A fork at the very first user message cuts to the
-/// empty lineage, and a clone of an untouched lineage carries nothing —
-/// yet both are used and resume-visible, because the unused
-/// classification only ever fits the untouched root-`New` shell.
+/// An empty fork at the first user message remains visible in the resume list.
+/// The unused classification only applies to the untouched root-`New` shell.
 #[test]
-#[allow(clippy::too_many_lines)] // One empty Clone/Fork provenance and exact list-order scenario.
-fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
+#[allow(clippy::too_many_lines)] // Empty fork provenance and exact list-order scenario.
+fn fork_at_first_prompt_is_still_resume_visible() {
     let (_directory, mut catalog, _config) = open_catalog();
     let visible = |catalog: &SessionCatalog| {
         catalog
@@ -27,8 +18,6 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
             .sessions
     };
 
-    // Clone the still-unused root lineage: an empty copy of an empty
-    // conversation, but an explicit user lineage operation.
     let (root_session, root_node, _) = catalog
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
@@ -43,52 +32,11 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
         .unwrap()
         .created_at = created_at;
     let root_store = store_for(&catalog, &root_session, &root_node.conversation_id);
-    let root_revision = root_store.load_head().expect("root head").revision;
-    let source = lineage_at(&root_store, &root_node.conversation_id, root_revision);
-    let clone = catalog
-        .prepare_clone_session(&state(), &source)
-        .expect("prepare empty clone");
-    let clone_id = clone.session_id.clone();
-    catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: root_session,
-                source_node: root_node.id.clone(),
-                source_surface_revision: root_revision,
-            },
-        )
-        .expect("publish empty clone");
-    catalog
-        .document
-        .sessions
-        .get_mut(&clone_id)
-        .unwrap()
-        .created_at = created_at + chrono::Duration::seconds(1);
-    assert!(
-        !catalog.is_session_unused(&clone_id).expect("empty clone"),
-        "an empty clone destination is used by provenance"
-    );
-    let page = visible(&catalog);
-    assert_eq!(page.len(), 2, "both Sessions are visible");
-    assert_eq!(page[0].id, clone_id);
-    assert_eq!(
-        page[0].preview, None,
-        "an empty destination has no first-message line, yet the row exists"
-    );
-
-    // Fork the clone at its very first user message: the destination
-    // seed is the empty prefix before that boundary.
-    let (clone_session, clone_node, _) = catalog
-        .lineage(&clone_id, None)
-        .map(|(node, state)| (clone_id.clone(), node, state))
-        .expect("clone lineage");
-    let clone_store = store_for(&catalog, &clone_session, &clone_node.conversation_id);
-    clone_store
+    root_store
         .append_canonical(&user("only-prompt", "the first prompt"))
         .unwrap();
-    let revision = clone_store.load_head().expect("clone head").revision;
-    let source = lineage_at(&clone_store, &clone_node.conversation_id, revision);
+    let revision = root_store.load_head().expect("root head").revision;
+    let source = lineage_at(&root_store, &root_node.conversation_id, revision);
     let (fork, _editor) = catalog
         .prepare_fork_session(
             &state(),
@@ -104,14 +52,14 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
             &fork,
             SessionNodeOrigin::Fork {
                 source_journal_through: 0,
-                source_session: clone_session,
-                source_node: clone_node.id.clone(),
+                source_session: root_session,
+                source_node: root_node.id.clone(),
                 source_surface_revision: revision,
                 source_message: MessageId::new("only-prompt"),
-                source_locator: fixture_source_locator(&clone_store, "only-prompt"),
+                source_locator: fixture_source_locator(&root_store, "only-prompt"),
                 side: crate::local_runtime::session::LineageSide::Before,
                 source_retained: crate::local_runtime::session::tests::fixture_source_position(
-                    &clone_store,
+                    &root_store,
                     "only-prompt",
                 ) - 1,
             },
@@ -122,7 +70,7 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
         .sessions
         .get_mut(&fork_id)
         .unwrap()
-        .created_at = created_at + chrono::Duration::seconds(2);
+        .created_at = created_at + chrono::Duration::seconds(1);
 
     // The fork destination is genuinely empty — initial Surface, no
     // canonical message, no Pending Inbound — and used anyway.
@@ -145,8 +93,8 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
         .collect::<Vec<_>>();
     assert_eq!(
         ids,
-        vec![fork_id, clone_id, first_session(&catalog)],
-        "empty clone and empty fork are both resume-visible; the root shell is not"
+        vec![fork_id, first_session(&catalog)],
+        "an empty fork is visible because of its origin"
     );
 }
 
@@ -221,7 +169,6 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             .all(|op| matches!(op, crate::conversation::SurfaceOp::Append { .. }))
     );
     source_store.projected_history().unwrap();
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (early, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -247,7 +194,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             crate::local_runtime::session::LineageSide::Before,
         )
         .unwrap();
-    for (destination, expected) in [(&clone, 2), (&early, 1), (&late, 2), (&tree, 2)] {
+    for (destination, expected) in [(&early, 1), (&late, 2), (&tree, 2)] {
         let store = store_for(
             &catalog,
             &destination.session_id,
@@ -330,16 +277,6 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
         assert_eq!(observed, expected);
     }
     catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: source_session.clone(),
-                source_node: source_node.clone(),
-                source_surface_revision: revision,
-            },
-        )
-        .unwrap();
-    catalog
         .publish_node(
             &source_session,
             &tree,
@@ -362,218 +299,13 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
 }
 
 #[test]
-fn clone_uses_exact_revision_and_isolates_execution_identity_domains() {
-    let (_directory, mut catalog, _config) = open_catalog();
-    let history = source_history();
-    let (source_conversation, source_session, source_node) = append_history(&catalog, &history);
-    let source_store = store_for(&catalog, &source_session, &source_conversation);
-    let selected_revision = source_store.load_head().expect("source head").revision;
-    let source_snapshot = lineage_at(&source_store, &source_conversation, selected_revision);
-
-    let prepared = catalog
-        .prepare_clone_session(&state(), &source_snapshot)
-        .expect("prepare exact clone");
-    let destination_session = prepared.session_id.clone();
-    let destination_conversation = prepared.conversation_id.clone();
-    let destination_store = store_for(&catalog, &destination_session, &destination_conversation);
-    let cloned_before_source_mutation = destination_store
-        .load_canonical()
-        .expect("clone canonical history");
-
-    source_store
-        .append_canonical(&user("source-late", "later source work"))
-        .expect("mutate source after selected revision");
-    assert_eq!(
-        destination_store
-            .load_canonical()
-            .expect("clone remains independent"),
-        cloned_before_source_mutation
-    );
-
-    let assistant = cloned_before_source_mutation
-        .iter()
-        .find_map(|message| match message {
-            MessageBlock::Assistant(message) => Some(message),
-            _ => None,
-        })
-        .expect("cloned assistant");
-    let call = assistant
-        .content
-        .iter()
-        .find_map(|content| match content {
-            AssistantContentBlock::ToolCall(call) => Some(call),
-            _ => None,
-        })
-        .expect("cloned tool call");
-    assert_ne!(assistant.id, MessageId::new("source-assistant"));
-    assert_eq!(call.id, ToolCallId::new("source-call"));
-    let result = cloned_before_source_mutation
-        .iter()
-        .find_map(|message| match message {
-            MessageBlock::Tool(message) => Some(message),
-            _ => None,
-        })
-        .expect("cloned tool result");
-    assert_eq!(result.tool_call_id, call.id);
-
-    assert_eq!(
-        destination_store
-            .read_events(None, 64)
-            .expect("destination events")
-            .events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
-    );
-    assert_eq!(
-        destination_store
-            .read_request_snapshots(None, 64)
-            .expect("destination request snapshots")
-            .snapshots,
-        [] as [crate::model::snapshot::RequestSnapshot; 0]
-    );
-
-    let destination = catalog
-        .publish_session(
-            &prepared,
-            SessionNodeOrigin::Clone {
-                source_session: source_session.clone(),
-                source_node: source_node.clone(),
-                source_surface_revision: selected_revision,
-            },
-        )
-        .expect("publish clone");
-    assert_eq!(destination.id, destination_session);
-    assert_eq!(destination.active_conversation_id, destination_conversation);
-    assert_ne!(source_conversation, destination.active_conversation_id);
-    assert_eq!(
-        catalog
-            .summary(&destination_session)
-            .expect("clone summary")
-            .preview
-            .as_deref(),
-        Some("A"),
-        "the clone is born with the projection derived from its frozen seed, \
-             without opening its store"
-    );
-}
-
-#[test]
-fn clone_preserves_todo_state_but_starts_a_fresh_execution_epoch() {
-    let (_directory, catalog, _config) = open_catalog();
-    let history = vec![
-        user("source-user-a", "A"),
-        todo_call("source-todo-call", "call-todo"),
-        todo_result("source-todo-result", "call-todo", "Write the parser"),
-    ];
-    let (source_conversation, source_session, _source_node) = append_history(&catalog, &history);
-    let source_store = store_for(&catalog, &source_session, &source_conversation);
-    let expected_todo = todo_list_of(&source_store);
-    let status_id = MessageId::new("source-todo-status");
-    let status = todo_status(status_id.as_str());
-    let emission = ContributionEmission {
-        key: "active_actionable".to_owned(),
-        fingerprint: "source-todo-fingerprint".to_owned(),
-    };
-    let mut snapshot = todo_status_start_snapshot(
-        source_store
-            .load_head()
-            .expect("source head")
-            .revision
-            .next(),
-        status_id.clone(),
-        emission,
-    );
-    freeze_session_test_input(&source_store, &mut snapshot, std::slice::from_ref(&status));
-    source_store
-        .commit_model_turn_start(
-            &[status],
-            &snapshot,
-            Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
-        )
-        .expect("source status start");
-    assert_eq!(source_store.current_logical_step_progress().unwrap(), 1);
-    assert!(
-        source_store
-            .latest_contribution_emission(
-                &crate::runtime::identity::ContextContributorIdentity::Native(
-                    crate::runtime::identity::NativeContextContributor::AgentStatus
-                ),
-                "active_actionable"
-            )
-            .unwrap()
-            .is_some()
-    );
-
-    let source_revision = source_store.load_head().expect("source head").revision;
-    let source = lineage_at(&source_store, &source_conversation, source_revision);
-    let prepared = catalog
-        .prepare_clone_session(&state(), &source)
-        .expect("prepare clone");
-    let destination_store = store_for(&catalog, &prepared.session_id, &prepared.conversation_id);
-
-    assert_eq!(todo_list_of(&destination_store), expected_todo);
-    assert_eq!(
-        destination_store.current_logical_step_progress().unwrap(),
-        0
-    );
-    assert!(
-        destination_store
-            .latest_contribution_emission(
-                &crate::runtime::identity::ContextContributorIdentity::Native(
-                    crate::runtime::identity::NativeContextContributor::AgentStatus
-                ),
-                "active_actionable"
-            )
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        destination_store.read_events(None, 64).unwrap().events,
-        [] as [crate::events::types::RuntimeEventEnvelope; 0]
-    );
-    assert_eq!(
-        destination_store
-            .read_request_snapshots(None, 64)
-            .unwrap()
-            .snapshots,
-        [] as [crate::model::snapshot::RequestSnapshot; 0]
-    );
-}
-
-#[test]
-fn failed_clone_and_fork_publication_is_not_visible() {
+fn failed_fork_publication_is_not_visible() {
     let (_directory, mut catalog, _config) = open_catalog();
     let history = source_history();
     let (source_conversation, source_session, source_node) = append_history(&catalog, &history);
     let source_store = store_for(&catalog, &source_session, &source_conversation);
     let revision = source_store.load_head().expect("source head").revision;
     let source = lineage_at(&source_store, &source_conversation, revision);
-
-    let clone = catalog
-        .prepare_clone_session(&state(), &source)
-        .expect("prepare clone");
-    catalog.arm_write_fault_before_rename();
-    assert!(matches!(
-        catalog.publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: source_session.clone(),
-                source_node: source_node.clone(),
-                source_surface_revision: revision,
-            },
-        ),
-        Err(SessionError::CatalogCommit {
-            error: CatalogCommitError::NotCommitted { .. }
-        })
-    ));
-    assert_eq!(
-        catalog
-            .list_page(None, 0, SESSION_LIST_PAGE_LIMIT)
-            .expect("visible Session page")
-            .sessions
-            .len(),
-        1,
-        "failed clone publication does not expose a half-created Session"
-    );
 
     let (fork, _) = catalog
         .prepare_fork_session(
@@ -616,7 +348,7 @@ fn failed_clone_and_fork_publication_is_not_visible() {
 }
 
 #[test]
-fn clone_and_fork_use_retained_surface_revision_after_real_compaction() {
+fn fork_uses_retained_surface_revision_after_real_compaction() {
     let (_directory, catalog, _config) = open_catalog();
     let history = source_history();
     let (source_conversation, source_session, _source_node) = append_history(&catalog, &history);
@@ -638,25 +370,6 @@ fn clone_and_fork_use_retained_surface_revision_after_real_compaction() {
         .expect("real compaction commit");
     let retained = lineage_at(&source_store, &source_conversation, retained_revision);
     assert_eq!(retained.messages.len(), history.len());
-
-    let prepared_clone = catalog
-        .prepare_clone_session(&state(), &retained)
-        .expect("clone retained revision");
-    assert_eq!(
-        prepared_clone.display_preview.as_deref(),
-        Some("A"),
-        "the retained pre-compaction seed still opens with the first user message"
-    );
-    let clone_store = store_for(
-        &catalog,
-        &prepared_clone.session_id,
-        &prepared_clone.conversation_id,
-    );
-    assert_eq!(
-        clone_store.load_canonical().expect("clone history").len(),
-        history.len(),
-        "clone reads the retained pre-compaction revision rather than the compacted head"
-    );
 
     let (prepared_fork, editor_content) = catalog
         .prepare_fork_session(
@@ -681,21 +394,6 @@ fn clone_and_fork_use_retained_surface_revision_after_real_compaction() {
         fork_store.load_canonical().expect("fork history").len(),
         history.len() - 1,
         "fork stops immediately before the selected retained user boundary"
-    );
-
-    // Compaction changes typed model input but never rewrites the canonical append
-    // log: a seed taken from after the compaction still opens with the
-    // lineage's first ordinary user append, so the projection subject is
-    // stable across compaction.
-    let compacted_revision = source_store.load_head().expect("compacted head").revision;
-    let compacted = lineage_at(&source_store, &source_conversation, compacted_revision);
-    let post_compaction_clone = catalog
-        .prepare_clone_session(&state(), &compacted)
-        .expect("clone compacted head");
-    assert_eq!(
-        post_compaction_clone.display_preview.as_deref(),
-        Some("A"),
-        "the retained operation history still opens with the first user message"
     );
 }
 
