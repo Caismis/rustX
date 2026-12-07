@@ -72,7 +72,7 @@ fn append_frontier_retains_exact_working_set_boundary() {
     store.initialize(&[]).unwrap();
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT s.id,n,1,'message',0,json_object('id',printf('id-%d',n),'message_ordinal',n,'surface_revision',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET record=json_set(record,'$.surface_revision',8192) WHERE rowid=1").unwrap();
+        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(wire_conversation_id,id,context,kind,at,record) SELECT s.key,n,1,'message',0,json_object('id',printf('id-%d',n),'message_ordinal',n,'surface_revision',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET record=json_set(record,'$.surface_revision',8192) WHERE rowid=1").unwrap();
         assert_eq!(
             load_head(&connection).unwrap().active_message_ids.len(),
             8192
@@ -474,7 +474,7 @@ fn append_certificate_does_not_certify_trigger_replacement() {
     store.initialize(&[]).unwrap();
     store.append_canonical(&user_message("a", "A")).unwrap();
     let mut connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; CREATE TEMP TRIGGER replace_certificate_identity BEFORE INSERT ON main.entries WHEN new.message_id='b' BEGIN UPDATE entries SET record=json_set(record,'$.id',CAST(x'ff' AS TEXT)) WHERE message_id='a'; INSERT INTO entries(conversation_id,position,context,kind,at,record) VALUES(new.conversation_id,new.position,new.context,new.kind,new.at,new.record); SELECT RAISE(IGNORE); END").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; CREATE TEMP TRIGGER replace_certificate_identity BEFORE INSERT ON main.entries WHEN new.message_id='b' BEGIN UPDATE entries SET record=json_set(record,'$.id',CAST(x'ff' AS TEXT)) WHERE message_id='a'; INSERT INTO entries(wire_conversation_id,id,context,kind,at,record) VALUES(new.wire_conversation_id,new.position,new.context,new.kind,new.at,new.record); SELECT RAISE(IGNORE); END").unwrap();
     append_validation::take_work();
     let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
     let transaction = connection

@@ -223,7 +223,7 @@ fn committed_prefix_retirement_failure_poisons_the_store() {
     let connection = fixture.store.lock().unwrap();
     connection
         .execute(
-            "INSERT INTO submissions(conversation_id,channel,id,correlation,status,record)
+            "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
              SELECT id,'inbound',99,'force-retirement','adopted',json_object('id','force-retirement-message') FROM conversations WHERE rowid=1",
             [],
         )
@@ -304,7 +304,7 @@ fn staging_an_already_held_frame_commits_it_only_once() {
     assert_eq!(
         connection
             .query_row(
-                "SELECT count(*) FROM document_revisions WHERE kind='live' AND form='append' AND key=?1",
+                "SELECT count(*) FROM document_revisions WHERE kind='live' AND form='delta' AND key=?1",
                 [fixture.start.stream_id.as_str()],
                 |row| row.get::<_, u64>(0),
             )
@@ -315,7 +315,7 @@ fn staging_an_already_held_frame_commits_it_only_once() {
 
 fn forbid_final_staging(fixture: &FinalFixture) {
     fixture.store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER reject_final_staging BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' BEGIN SELECT RAISE(FAIL,'final staging must not be retained'); END;",
+        "CREATE TRIGGER reject_final_staging BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' BEGIN SELECT RAISE(FAIL,'final staging must not be retained'); END;",
     ).unwrap();
 }
 
@@ -363,7 +363,7 @@ fn final_model_text_reopens_without_transient_frame_or_live_content_writes() {
         let connection = reopened.lock().unwrap();
         assert_eq!(
             connection
-                .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
+                .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='delta'", [], |row| row
                     .get::<_, u64>(0))
                 .unwrap(),
             0
@@ -451,7 +451,7 @@ fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
             let connection = fixture.store.lock().unwrap();
             assert_eq!(
                 connection
-                    .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
+                    .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='delta'", [], |row| row
                         .get::<_, u64>(0))
                     .unwrap(),
                 u64::from(prefix)
@@ -478,7 +478,7 @@ fn final_model_tool_raw_suffixes_reopen_with_or_without_a_checkpoint() {
         assert_eq!(raw[0].bytes, "{ \"z\": 2, \"a\": \"水\" }".as_bytes());
         assert_eq!(
             connection
-                .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
+                .query_row("SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='delta'", [], |row| row
                     .get::<_, u64>(0))
                 .unwrap(),
             0
@@ -581,7 +581,7 @@ fn final_model_faults_roll_back_provider_frames_canonical_and_terminal_together(
         let connection = fixture.store.lock().unwrap();
         assert_eq!(
             connection
-                .query_row("SELECT count(*) FROM document_revisions WHERE kind='live' AND form='append'", [], |row| row
+                .query_row("SELECT count(*) FROM document_revisions WHERE kind='live' AND form='delta'", [], |row| row
                     .get::<_, u64>(0))
                 .unwrap(),
             0

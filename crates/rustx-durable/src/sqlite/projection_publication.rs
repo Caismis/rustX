@@ -47,7 +47,7 @@ pub fn index(
             .ok_or_else(|| storage("compaction publication exceeds bound"))?;
         let witness = digest(fingerprint, sequence, &bytes);
         let json = std::str::from_utf8(&bytes).expect("serialized JSON is UTF-8");
-        transaction.execute("UPDATE entries SET record=json_set(record,'$.publication',json(?1),'$.publication_digest',?2) WHERE wire_sequence=?3 AND context=3",params![json,witness,sequence]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        transaction.execute("UPDATE entries SET record=json_set(record,'$.publication',json(?1),'$.publication_digest',?2) WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?3 AND context=3",params![json,witness,sequence]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(())
     })?;
     Ok(())
@@ -58,7 +58,7 @@ pub fn read(
     original: &rustx_types::events::types::RuntimeEventEnvelope,
 ) -> Result<Option<std::sync::Arc<NativeObservationBatch>>, ConversationStoreError> {
     type Row = (Option<String>, Option<String>);
-    let row:Option<Row>=connection.query_row("SELECT CASE WHEN octet_length(record->'$.publication')<=65536 THEN record->'$.publication' END, CASE WHEN octet_length(record->>'$.publication_digest')=64 THEN record->>'$.publication_digest' END FROM entries WHERE conversation_id=?1 AND wire_sequence=?2 AND context=3",params![original.conversation_id.as_str(),original.sequence],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let row:Option<Row>=connection.query_row("SELECT CASE WHEN octet_length(record->'$.publication')<=65536 THEN record->'$.publication' END, CASE WHEN octet_length(record->>'$.publication_digest')=64 THEN record->>'$.publication_digest' END FROM conversation_entries WHERE wire_conversation_id=?1 AND wire_sequence=?2 AND context=3",params![original.conversation_id.as_str(),original.sequence],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some((Some(json), Some(witness))) = row else {
         return Err(storage("original compaction publication unavailable"));
     };

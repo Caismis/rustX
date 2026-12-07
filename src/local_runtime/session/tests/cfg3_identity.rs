@@ -1,4 +1,4 @@
-use super::super::creation::conversation_database_path;
+use super::super::creation::conversation_allocation_path;
 use super::super::*;
 use super::{identities, uuid, workspace_state};
 use std::sync::Barrier;
@@ -66,14 +66,11 @@ fn same_conversation_uuid_in_different_sessions_has_exactly_one_reservation_winn
                 let conversation = &conversation;
                 scope.spawn(move || {
                     let session = SessionId::from_uuid(uuid(value)).unwrap();
-                    let allocation = conversation_database_path(
+                    let allocation = conversation_allocation_path(
                         &product.root().join("sessions"),
                         &session,
                         conversation,
-                    )
-                    .parent()
-                    .unwrap()
-                    .to_owned();
+                    );
                     barrier.wait();
                     // Mirrors production: reserve the identity first, then
                     // materialize the allocation directory only for the winner.

@@ -35,7 +35,6 @@ use super::SessionNode;
 use super::SessionNodeOrigin;
 use super::SessionPersistentState;
 use super::SessionSnapshot;
-use super::creation::conversation_database_path;
 use super::creation::initialize_database;
 use super::projection::seed_preview;
 use super::uploads;
@@ -78,6 +77,7 @@ pub(crate) struct PreparedLineage {
     /// because the projection is Session-level root-lineage metadata.
     pub(crate) display_preview: Option<String>,
     pub(crate) database_path: PathBuf,
+    pub(crate) allocation_path: PathBuf,
 }
 
 /// Resolve an explicit routing node without consulting the graph default.
@@ -241,23 +241,19 @@ impl SessionCatalog {
             }
             let conversation_id = ConversationId::from_uuid(uuid)
                 .map_err(|detail| SessionError::Catalog { detail })?;
-            let database_path =
-                conversation_database_path(&self.root, session_id, &conversation_id);
+            let allocation_path = self.allocation_path(session_id, &conversation_id);
             if self
                 .validate_new_node_identity(&node_id, &conversation_id)
                 .is_ok()
                 && self
                     .reject_pending_identity(session_id, &node_id, &conversation_id)
                     .is_ok()
-                && !database_path
-                    .parent()
-                    .expect("conversation directory")
-                    .exists()
+                && !allocation_path.exists()
             {
                 let reservation = self.product.reserve_conversation(&conversation_id);
                 match reservation {
                     Ok(_reservation) => {
-                        chosen = Some((node_id, conversation_id, database_path));
+                        chosen = Some((node_id, conversation_id, allocation_path));
                         break;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -270,7 +266,7 @@ impl SessionCatalog {
                 }
             }
         }
-        let (node_id, conversation_id, database_path) =
+        let (node_id, conversation_id, allocation_path) =
             chosen.ok_or_else(|| SessionError::Catalog {
                 detail: "identity reservation exhausted".into(),
             })?;
@@ -289,11 +285,13 @@ impl SessionCatalog {
             // A branch node never re-projects its Session's root-lineage
             // display preview; `build_node_document` ignores this field.
             display_preview: None,
-            database_path,
+            database_path: self.database_path(session_id),
+            allocation_path,
         };
         if let Err(error) = initialize_database(
             &self.product,
             &prepared.database_path,
+            &prepared.allocation_path,
             &prepared.conversation_id,
             &seed,
             source_artifacts.as_ref(),
@@ -321,7 +319,8 @@ impl SessionCatalog {
                 detail: format!("cannot reserve Session identity: {error}"),
             }
         })?;
-        let database_path = conversation_database_path(&self.root, &session_id, &conversation_id);
+        let database_path = self.database_path(&session_id);
+        let allocation_path = self.allocation_path(&session_id, &conversation_id);
         let prepared = PreparedLineage {
             start_hooks: false,
             dynamic_tools: Vec::new(),
@@ -334,10 +333,12 @@ impl SessionCatalog {
             generated_title: None,
             display_preview: seed_preview(seed),
             database_path,
+            allocation_path,
         };
         if let Err(error) = initialize_database(
             &self.product,
             &prepared.database_path,
+            &prepared.allocation_path,
             &prepared.conversation_id,
             seed,
             source_artifacts,

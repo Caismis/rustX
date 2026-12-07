@@ -7,7 +7,7 @@ const HAS_HOLE: &str = "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_j
 
 fn insert(connection: &Connection, sequence: u64, required: bool, present: bool) {
     connection.execute_cached(
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,observation_turn_required,observation_turn_header,position,context,kind,at) VALUES(?1,?2,(SELECT id FROM conversations WHERE rowid=1),'time','{}',?3,CASE WHEN ?4 THEN x'00' END,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,observation_turn_required,observation_turn_header,id,context,kind,at) VALUES(?1,?2,rustx_conversation(),'time','{}',?3,CASE WHEN ?4 THEN x'00' END,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
         params![sequence, format!("event-{sequence}"), required, present],
     ).unwrap();
 }

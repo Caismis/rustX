@@ -14,7 +14,7 @@ use super::SessionNodePage;
 use super::SessionPersistentState;
 use super::SessionSnapshot;
 use super::SessionSummary;
-use super::creation::conversation_database_path;
+use super::creation::{conversation_allocation_path, session_database_path};
 use crate::conversation::SurfaceOp;
 use crate::conversation::SurfaceRevision;
 use crate::conversation::message_id_of;
@@ -223,9 +223,8 @@ impl SessionCatalog {
         if node.parent.is_some() || node.origin != SessionNodeOrigin::New {
             return Ok(false);
         }
-        let path = self.database_path(&session.id, &node.conversation_id);
         let store = self
-            .inspect_store(node.conversation_id.clone(), &path)
+            .inspect_store(&session.id, node.conversation_id.clone())
             .map_err(SessionError::Store)?;
         let head = store.load_head().map_err(SessionError::Store)?;
         if head.revision != SurfaceRevision::INITIAL || !head.active_message_ids.is_empty() {
@@ -412,13 +411,16 @@ impl SessionCatalog {
             .any(|node| node.conversation_id == *conversation)
     }
 
-    /// Returns the private database path for a known node.
-    pub(crate) fn database_path(
+    pub(crate) fn database_path(&self, session_id: &SessionId) -> PathBuf {
+        session_database_path(&self.root, session_id)
+    }
+
+    pub(crate) fn allocation_path(
         &self,
         session_id: &SessionId,
         conversation_id: &ConversationId,
     ) -> PathBuf {
-        conversation_database_path(&self.root, session_id, conversation_id)
+        conversation_allocation_path(&self.root, session_id, conversation_id)
     }
 }
 

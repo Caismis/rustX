@@ -416,6 +416,10 @@ fn replace_configuration_tx(
     let input_digest = stored_input_digest(transaction, &snapshot.request_id);
     let manifest = stored_snapshot_digest(&metadata, &input_digest);
     transaction.execute(
+        "UPDATE documents SET key_value=?1 WHERE kind='system-prompt' AND key_value=?2",
+        params![digest,old],
+    ).unwrap();
+    transaction.execute(
         "UPDATE document_revisions SET key=?1,content=?2 WHERE kind='system-prompt' AND key=?3",
         params![digest,payload,old],
     ).unwrap();

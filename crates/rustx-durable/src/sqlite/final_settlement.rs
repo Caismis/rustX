@@ -273,7 +273,7 @@ impl SqliteConversationStore {
         let adopted_count = transaction
             .execute_cached(
                 concat!("UPDATE submissions SET status='adopted', record=json_object('id',json_extract(record,'$.id'))
-                         WHERE ", queued!(), " AND id<=?1
+                         WHERE ", queued!(), " AND inbound_sequence<=?1
                          AND (NOT ?2 OR json_extract(record,'$.kind') IS NOT 'queued_message')"),
                 params![seq_to_i64(watermark.get())?, steering_only],
             )
@@ -286,7 +286,7 @@ impl SqliteConversationStore {
             ));
         }
         if !items.is_empty() {
-            transaction.execute_cached("UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-?1,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1",[items.len() as u64]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            transaction.execute_cached("UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-?1,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",[items.len() as u64]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         }
         let mut adoption = None;
         if !items.is_empty() {

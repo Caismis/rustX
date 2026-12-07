@@ -41,11 +41,8 @@ async fn compose_admitted_with_controller(
         launch.config().clone(),
         SessionPersistentState::from_input(&launch.input),
         access.node.conversation_id.clone(),
-        access
-            .database_path
-            .parent()
-            .expect("allocation path")
-            .to_path_buf(),
+        access.allocation_path,
+        &access.database_path,
         access.allocation,
         super::composition::McpInitialSubmission::default(),
         &crate::runtime::cancellation::CancellationSignal::new(),

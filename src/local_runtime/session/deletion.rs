@@ -200,6 +200,23 @@ impl CleanupWork {
             #[cfg(test)]
             process_gate("cleanup_item");
         }
+        let session = self.root.confined(
+            &self
+                .root
+                .root()
+                .join("sessions")
+                .join(self.record.session_id.as_str()),
+        )?;
+        for name in ["store.sqlite-wal", "store.sqlite-shm", "store.sqlite"] {
+            match fs::remove_file(self.root.confined(&session.join(name))?) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if session.exists() {
+            File::open(session)?.sync_all()?;
+        }
         for workspace in &self.record.upload_workspaces {
             super::uploads::cleanup(workspace, &self.record.session_id)?;
         }

@@ -35,6 +35,7 @@ pub struct SessionAccess {
     pub settings_revision: u64,
     /// Identity-derived database path, valid while allocation access is retained.
     pub database_path: std::path::PathBuf,
+    pub allocation_path: std::path::PathBuf,
     pub allocation: Arc<ConversationAccess>,
 }
 
@@ -45,13 +46,14 @@ pub(crate) struct ScheduleReadPlan {
     pub(crate) node: SessionNodeId,
     pub(crate) conversation_id: crate::runtime::identity::ConversationId,
     pub(crate) database_path: std::path::PathBuf,
+    pub(crate) allocation_path: std::path::PathBuf,
     pub(crate) controller: Arc<ProductController>,
 }
 impl ScheduleReadPlan {
     pub(crate) fn open(self) -> Result<SessionReadAccess, SessionError> {
         let allocation = ConversationAccess::existing_for_catalog_read(
             self.controller,
-            self.database_path.parent().expect("allocation"),
+            &self.allocation_path,
             || {
                 self.catalog
                     .blocking_lock()

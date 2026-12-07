@@ -417,7 +417,7 @@ pub fn validate_agent_admission_reference(
     }
     let admitted: bool = transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM documents WHERE scope=?1 AND kind=?2 AND key=?3 AND retired=0)",
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE kind=?2 AND scope_kind='conversation' AND owner_id=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND family=0 AND key_value=?3 AND retired_at IS NULL)",
             params![
                 envelope.conversation_id.as_str(),
                 AUTHORITY_KIND,

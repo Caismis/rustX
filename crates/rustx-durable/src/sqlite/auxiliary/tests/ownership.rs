@@ -2241,7 +2241,7 @@ mod call_request_lookup {
         let bounded = selected_steps(crate::sqlite::auxiliary::read::AUXILIARY_CALL_REQUESTS_SQL);
         let unbounded = selected_steps(
             "SELECT wire_sequence FROM entries INDEXED BY entries_wire
-             WHERE event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3 AND event_kind='model_request_started'
+             WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3 AND event_kind='model_request_started'
              ORDER BY wire_sequence LIMIT ?4",
         );
         assert!(

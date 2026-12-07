@@ -37,7 +37,7 @@ pub(crate) fn freeze(
 ) -> Result<String, ConversationStoreError> {
     let predecessor = transaction
         .query_row(
-            "SELECT key FROM document_revisions WHERE scope=?1 AND kind='request' ORDER BY position DESC LIMIT 1",
+            "SELECT key FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='request' ORDER BY position DESC LIMIT 1",
             [conversation.as_str()],
             |row| row.get(0),
         )
@@ -98,8 +98,8 @@ pub(super) fn load_input(
                                AND json_type(content,'$.input')='array'
                                AND json_array_length(content,'$.input')<=?3
                          THEN content->'$.input' END
-             FROM document_revisions WHERE kind='request' AND key=?1
-               AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+             FROM addressed_revisions WHERE kind='request' AND key=?1
+               AND scope=rustx_conversation_row()",
             params![request.as_str(), max_bytes, MAX_INPUT_ITEMS],
             |row| row.get(0),
         )
@@ -125,8 +125,8 @@ pub(crate) fn position(
 ) -> Result<Option<u64>, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT position FROM document_revisions WHERE kind='request' AND key=?1
-             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+            "SELECT position FROM addressed_revisions WHERE kind='request' AND key=?1
+             AND scope=rustx_conversation_row()",
             [request.as_str()],
             |row| row.get(0),
         )
@@ -140,8 +140,9 @@ pub(crate) fn wire_sequence(
 ) -> Result<Option<u64>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT wire_sequence FROM request_documents WHERE key=?1
-             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+            "SELECT e.wire_sequence FROM addressed_revisions r CROSS JOIN entries e
+              ON e.id=r.position AND e.conversation_id=r.scope
+             WHERE r.kind='request' AND r.key=?1 AND r.scope=rustx_conversation_row()",
             [request.as_str()],
             |row| row.get(0),
         )
@@ -157,8 +158,8 @@ pub(crate) fn matches(
 ) -> Result<bool, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT content=?2 FROM document_revisions WHERE kind='request' AND key=?1
-             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+            "SELECT content=?2 FROM addressed_revisions WHERE kind='request' AND key=?1
+             AND scope=rustx_conversation_row()",
             params![request.as_str(), content],
             |row| row.get(0),
         )

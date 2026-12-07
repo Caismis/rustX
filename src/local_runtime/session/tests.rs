@@ -342,7 +342,7 @@ fn append_history(
         .id
         .clone();
     let (node, _) = catalog.lineage(&session_id, None).expect("root lineage");
-    let path = catalog.database_path(&session_id, &node.conversation_id);
+    let path = catalog.database_path(&session_id);
     let store =
         SqliteConversationStore::open(node.conversation_id.clone(), &path).expect("root store");
     for message in history {
@@ -358,11 +358,8 @@ fn store_for(
     session_id: &crate::local_runtime::SessionId,
     conversation_id: &ConversationId,
 ) -> SqliteConversationStore {
-    SqliteConversationStore::open(
-        conversation_id.clone(),
-        &catalog.database_path(session_id, conversation_id),
-    )
-    .expect("conversation store")
+    SqliteConversationStore::open(conversation_id.clone(), &catalog.database_path(session_id))
+        .expect("conversation store")
 }
 
 /// Native lineage authority: structural Surface/history at R and temporal

@@ -243,7 +243,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
             .execute("UPDATE entries SET header_json=zeroblob(16385)", [])
             .is_err()
     );
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT m.header_json FROM entries m WHERE m.message_ordinal>41 AND m.message_ordinal<=73 AND m.header_json IS NOT NULL ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT m.header_json FROM entries m WHERE m.conversation_id=1 AND m.message_ordinal>41 AND m.message_ordinal<=73 AND m.header_json IS NOT NULL ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
     assert!(
         plan.contains("SEARCH m USING INDEX entries_message_ordinal"),
         "{plan}"
@@ -2534,7 +2534,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     }
     let counts: (u64, u64) = connection
         .query_row(
-            "SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT COUNT(*) FROM visible_transcript)",
+            "SELECT COUNT(message_ordinal), COUNT(transcript_kind) FROM entries WHERE conversation_id=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -2545,7 +2545,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
         "optional layout corruption cannot remove native C or T"
     );
     assert_eq!(store.observation_read_cut().unwrap(), cut);
-    let plan: String = connection.query_row(
+    let plan: String = store.lock().unwrap().query_row(
         "EXPLAIN QUERY PLAN SELECT t.position,t.header_json FROM visible_transcript t WHERE t.position<4 ORDER BY t.position DESC LIMIT 33",
         [], |row| row.get(3),
     ).unwrap();

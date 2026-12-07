@@ -20,7 +20,7 @@ fn captured(message: &MessageBlock) -> (SqliteConversationStore, PublicationHead
         let connection = store.lock().unwrap();
         connection
             .execute(
-                "INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT id,1,1,'message',0,json_object('id',?1,'message_ordinal',1,'surface_revision',1,'message',json(?2)) FROM conversations WHERE rowid=1",
+                "INSERT INTO entries(wire_conversation_id,id,context,kind,at,record) SELECT key,1,1,'message',0,json_object('id',?1,'message_ordinal',1,'surface_revision',1,'message',json(?2)) FROM conversations WHERE rowid=1",
                 params![
                     message.id().as_str(),
                     serde_json::to_string(message).unwrap()
@@ -52,7 +52,7 @@ fn publication_header_reuse_bounds_a_wide_entry_cursor() {
     let transaction = connection.unchecked_transaction().unwrap();
     let cursor = crate::TranscriptCursor::new(9_007_199_254_740_991);
     transaction.execute(
-        "UPDATE entries SET position=?1,transcript_kind='message',transcript_rank=1 WHERE message_ordinal=1",
+        "UPDATE entries SET id=?1,transcript_kind='message',transcript_rank=1 WHERE message_ordinal=1",
         [cursor.get()],
     ).unwrap();
     transaction.execute(
@@ -101,7 +101,7 @@ fn publication_header_recapture_admits_the_permanent_transcript_cursor_before_re
     let transaction = connection.unchecked_transaction().unwrap();
     let cursor = crate::TranscriptCursor::new(9_007_199_254_740_991);
     transaction.execute(
-        "UPDATE entries SET position=?1,transcript_kind='message',transcript_rank=1 WHERE message_ordinal=1",
+        "UPDATE entries SET id=?1,transcript_kind='message',transcript_rank=1 WHERE message_ordinal=1",
         [cursor.get()],
     ).unwrap();
     let prepared = index_message_capture(

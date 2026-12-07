@@ -197,7 +197,7 @@ pub(super) fn started(
     request: &RequestId,
     through: u64,
 ) -> Result<u64, ConversationStoreError> {
-    let sequence:Option<u64>=connection.query_row_cached("SELECT wire_sequence FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2 AND scope=(SELECT id FROM conversations WHERE rowid=1)",params![request.as_str(),through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let sequence:Option<u64>=connection.query_row_cached("SELECT wire_sequence FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2 AND scope=rustx_conversation_row()",params![request.as_str(),through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     sequence.ok_or_else(|| {
         ConversationStoreError::InvalidReference("request is outside native read cut".into())
     })
@@ -223,7 +223,7 @@ pub fn validate_start(
 ) -> Result<(), ConversationStoreError> {
     let agent: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE wire_sequence=?1 AND wire_sequence<=?2 AND event_owner_kind='agent' AND event_kind='model_request_started')",
+            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE wire_sequence=?1 AND wire_sequence<=?2 AND event_owner_kind='agent' AND event_kind='model_request_started')",
             params![sequence, through],
             |row| row.get(0),
         )
@@ -314,11 +314,11 @@ fn terminal_at(
     let terminal: Option<Option<u64>> = connection
         .query_row_cached(
             "SELECT min(wire_sequence) FROM (
-           SELECT min(e.wire_sequence) AS wire_sequence FROM entries e JOIN request_documents d
+           SELECT min(e.wire_sequence) AS wire_sequence FROM conversation_entries e JOIN request_documents d
              ON d.scope=e.conversation_id AND d.key=e.event_request_id
              WHERE d.kind='request' AND d.wire_sequence=?1 AND e.event_kind='model_request_completed'
            UNION ALL
-           SELECT min(e.wire_sequence) AS wire_sequence FROM entries e JOIN request_documents d
+           SELECT min(e.wire_sequence) AS wire_sequence FROM conversation_entries e JOIN request_documents d
              ON d.scope=e.conversation_id AND d.key=e.event_request_id
              WHERE d.kind='request' AND d.wire_sequence=?1 AND e.event_kind='model_request_failed'
          )",

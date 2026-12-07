@@ -56,13 +56,13 @@ pub fn event(
     let prepared = prepare(connection, event, None)?;
     if let Some(bytes) = prepared.header {
         if let Some(ordinal) = prepared.ordinal {
-            connection.execute_cached("UPDATE entries SET observation_turn_header=?2,observation_turn_anchor=?3,observation_turn_ordinal=?4 WHERE wire_sequence=?1",params![event.sequence,bytes,prepared.anchor,ordinal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            connection.execute_cached("UPDATE entries SET observation_turn_header=?2,observation_turn_anchor=?3,observation_turn_ordinal=?4 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",params![event.sequence,bytes,prepared.anchor,ordinal]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         } else if prepared.anchor.is_some() {
-            connection.execute_cached("UPDATE entries SET observation_turn_header=?2,observation_turn_anchor=?3 WHERE wire_sequence=?1",params![event.sequence,bytes,prepared.anchor]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            connection.execute_cached("UPDATE entries SET observation_turn_header=?2,observation_turn_anchor=?3 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",params![event.sequence,bytes,prepared.anchor]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         } else {
             connection
                 .execute(
-                    "UPDATE entries SET observation_turn_header=?2 WHERE wire_sequence=?1",
+                    "UPDATE entries SET observation_turn_header=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
                     params![event.sequence, bytes],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -80,7 +80,7 @@ pub fn prepare(
     if let RuntimeEvent::InboundTurnAdopted { message_ids, .. } = &event.event {
         let prompt = adoption_prompt(connection, message_ids)?;
         if pending.is_none() {
-            connection.execute_cached("UPDATE entries SET observation_turn_prompt=?2,observation_turn_prompt_positive=?3 WHERE wire_sequence=?1",params![event.sequence,prompt.as_bytes(),!prompt.is_empty()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            connection.execute_cached("UPDATE entries SET observation_turn_prompt=?2,observation_turn_prompt_positive=?3 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",params![event.sequence,prompt.as_bytes(),!prompt.is_empty()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         }
         prepared.prompt = Some(prompt.into_bytes());
     }
@@ -94,7 +94,7 @@ pub fn prepare(
     let start = if pending.is_some() && matches!(event.event, RuntimeEvent::AttemptStarted { .. }) {
         Some(event.sequence)
     } else {
-        connection.query_row_cached(concat!("SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind='attempt_started' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"),params![attempt.as_str(),event.sequence],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+        connection.query_row_cached(concat!("SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key=x'0002' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"),params![attempt.as_str(),event.sequence],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
     };
     let Some(start) = start else {
         prepared.header = Some(b"null".to_vec());
@@ -129,14 +129,14 @@ pub fn prepare(
         } else {
             let position: u64 = connection
                 .query_row_cached(
-                    "SELECT observation_assistant_ledger FROM entries WHERE wire_sequence=?1",
+                    "SELECT observation_assistant_ledger FROM conversation_entries WHERE wire_sequence=?1",
                     [event.sequence],
                     |row| row.get(0),
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             let cursor = connection
                 .query_row_cached(
-                    "SELECT CASE WHEN transcript_kind='message' THEN position END FROM entries WHERE message_ordinal=?1",
+                    "SELECT CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_ordinal=?1",
                     [position],
                     |row| row.get(0),
                 )
@@ -172,7 +172,7 @@ pub fn prepare(
             } else {
                 connection
                     .query_row(
-                        "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM entries WHERE wire_sequence=?1",
+                        "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM conversation_entries WHERE wire_sequence=?1",
                         [event.sequence],
                         |row| row.get(0),
                     )
@@ -196,7 +196,7 @@ fn start_layout(
     attempt: &AttemptId,
 ) -> Result<Layout, ConversationStoreError> {
     let ordinal = connection.query_row_cached(
-        "SELECT COALESCE((SELECT max(observation_turn_ordinal) FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE observation_turn_ordinal IS NOT NULL AND wire_sequence<?1),(SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL),0)+1",
+        "SELECT COALESCE((SELECT max(observation_turn_ordinal) FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_ordinal IS NOT NULL AND wire_sequence<?1),(SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL),0)+1",
         [event.sequence], |row| row.get(0),
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     if ordinal == 0 || ordinal > SAFE {
@@ -223,7 +223,7 @@ fn layout(
     start: u64,
     through: u64,
 ) -> Result<Layout, ConversationStoreError> {
-    let bytes:Option<Vec<u8>>=connection.query_row_cached("SELECT observation_turn_header FROM entries INDEXED BY entries_journal_observation_turn_anchor_idx WHERE observation_turn_anchor=?1 AND observation_turn_header IS NOT NULL AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",params![start,through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Option<Vec<u8>>=connection.query_row_cached("SELECT observation_turn_header FROM entries INDEXED BY entries_journal_observation_turn_anchor_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_anchor=?1 AND observation_turn_header IS NOT NULL AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",params![start,through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     serde_json::from_slice(&bytes.ok_or_else(|| storage("turn display header unavailable"))?)
         .map_err(|_| storage("turn display header corrupt"))
 }
@@ -250,14 +250,14 @@ fn adoption_prompt(
 
 // Each owner contributes only its earliest positive prompt. A missing owner
 // sorts after every representable wire sequence.
-pub const TURN_PROMPT_SQL: &str = concat!("SELECT observation_turn_prompt FROM entries WHERE wire_sequence=min(
-    coalesce((SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx WHERE observation_turn_prompt_positive=1 AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1),9223372036854775808),
-    coalesce((SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx WHERE observation_turn_prompt_positive=1 AND attempt_key IS NULL AND wire_sequence>?3 AND wire_sequence<?4 ORDER BY wire_sequence LIMIT 1),9223372036854775808))");
+pub const TURN_PROMPT_SQL: &str = concat!("SELECT observation_turn_prompt FROM entries WHERE conversation_id=rustx_conversation_row() AND wire_sequence=min(
+    coalesce((SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_prompt_positive=1 AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1),9223372036854775808),
+    coalesce((SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_prompt_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_prompt_positive=1 AND attempt_key IS NULL AND wire_sequence>?3 AND wire_sequence<?4 ORDER BY wire_sequence LIMIT 1),9223372036854775808))");
 
 pub const TURN_PROMPT_HOLES_SQL: &str = concat!(
-    "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_turn_prompt_holes_idx WHERE observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL AND attempt_key = ",
+    "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_turn_prompt_holes_idx WHERE conversation_id=rustx_conversation_row() AND observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?2"),
-    " AND wire_sequence<=?1) OR EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_turn_prompt_holes_idx WHERE observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL AND attempt_key IS NULL AND wire_sequence>?3 AND wire_sequence<?4 AND wire_sequence<=?1)"
+    " AND wire_sequence<=?1) OR EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_turn_prompt_holes_idx WHERE conversation_id=rustx_conversation_row() AND observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL AND attempt_key IS NULL AND wire_sequence>?3 AND wire_sequence<?4 AND wire_sequence<=?1)"
 );
 
 fn prompt(
@@ -271,8 +271,8 @@ fn prompt(
     let previous: u64 = connection
         .query_row_cached(
             concat!(
-                "SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
-                crate::sql!("event_kind"),
+                "SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
+                "event_kind_key",
                 "=x'0002'",
                 " AND wire_sequence<?1"
             ),
@@ -390,7 +390,7 @@ pub fn seed(
         let cursor = if let Some(cursor) = members.first_cursor {
             Some(cursor)
         } else {
-            connection.query_row("SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",[ordinal.to_string()],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.map(crate::TranscriptCursor::new)
+            connection.query_row("SELECT position FROM entries WHERE conversation_id=rustx_conversation_row() AND transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",[ordinal.to_string()],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.map(crate::TranscriptCursor::new)
         };
         let mut prompt = String::new();
         let inputs = turn.prompt_message_id.iter().chain(
@@ -455,7 +455,7 @@ fn canonical_position(
 ) -> Result<u64, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT message_ordinal FROM entries WHERE message_id=?1",
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
             [id.as_str()],
             |row| row.get(0),
         )
@@ -482,10 +482,10 @@ fn turn_total(connection: &Connection, through: u64) -> Result<u64, Conversation
     connection
         .query_row_cached(
             concat!(
-                "SELECT COALESCE((SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
-                crate::sql!("event_kind"),
+                "SELECT COALESCE((SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
+                "event_kind_key",
                 "=x'0002' AND observation_turn_required=1 AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1),
-                (SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL),0)"
+                (SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL),0)"
             ),
             [through],
             |row| row.get(0),
@@ -515,7 +515,7 @@ pub fn selected(
     if ordinal == 0 || ordinal > SAFE {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_owner_holes_idx WHERE observation_owner_holes>0 AND wire_sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_owner_holes_idx WHERE conversation_id=rustx_conversation_row() AND observation_owner_holes>0 AND wire_sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if missing {
         return Err(storage("native turn display source unavailable"));
     }
@@ -525,7 +525,7 @@ pub fn selected(
             "turn ordinal beyond captured outline".into(),
         ));
     }
-    let (initialized,base):(bool,Option<u64>)=connection.query_row("SELECT (record->>'$.initialized'),(record->>'$.seed.turns') FROM conversations WHERE rowid=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let (initialized,base):(bool,Option<u64>)=connection.query_row("SELECT (record->>'$.initialized'),(record->>'$.seed.turns') FROM conversations WHERE rowid=rustx_conversation_row()",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let base = base
         .or((!initialized).then_some(0))
         .ok_or_else(|| storage("native turn bootstrap evidence unavailable"))?;
@@ -540,7 +540,7 @@ pub fn selected(
     let mut header = if ordinal <= base {
         inherited(connection, ordinal - 1)?
     } else {
-        let start:u64=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE observation_turn_ordinal=?1 AND observation_turn_ordinal IS NOT NULL AND observation_kind='attempt_started' AND wire_sequence<=?2",params![ordinal,cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native turn ordinal source unavailable"))?;
+        let start:u64=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_ordinal=?1 AND observation_turn_ordinal IS NOT NULL AND observation_kind='attempt_started' AND wire_sequence<=?2",params![ordinal,cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native turn ordinal source unavailable"))?;
         layout(connection, start, cut.journal)?.turn
     };
     validate_header(&header)?;
@@ -565,7 +565,7 @@ pub fn page(
         return Err(ConversationStoreError::InvalidContentRange);
     }
     let cut = super::reading::cut(connection, conversation)?;
-    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_owner_holes_idx WHERE observation_owner_holes>0 AND wire_sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_owner_holes_idx WHERE conversation_id=rustx_conversation_row() AND observation_owner_holes>0 AND wire_sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if missing {
         return Err(storage("native turn display source unavailable"));
     }
@@ -600,11 +600,11 @@ pub fn by_identity(
     cut: &crate::reading::ConversationReadCut,
     id: &crate::reading::ConversationTurnId,
 ) -> Result<ObservedTurn, ConversationStoreError> {
-    let local:Option<u64>=connection.query_row(concat!("SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND conversation_id=?2 AND event_kind='attempt_started' AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),id.conversation_id.as_str(),cut.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+    let local:Option<u64>=connection.query_row(concat!("SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_conversation_id=?2 AND event_kind_key=x'0002' AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),id.conversation_id.as_str(),cut.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
     let ordinal = if let Some(ordinal) = local {
         ordinal
     } else {
-        let inherited:u64=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",params![id.conversation_id.as_str(),id.attempt_id.as_str()],|row|row.get(0)).map_err(|_|ConversationStoreError::InvalidReference("turn absent from this conversation".into()))?;
+        let inherited:u64=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",params![id.conversation_id.as_str(),id.attempt_id.as_str()],|row|row.get(0)).map_err(|_|ConversationStoreError::InvalidReference("turn absent from this conversation".into()))?;
         inherited
             .checked_add(1)
             .ok_or(ConversationStoreError::InvalidContentRange)?

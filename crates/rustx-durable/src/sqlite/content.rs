@@ -66,7 +66,7 @@ pub fn canonical_position(
     let position = match locator {
         CanonicalContentLocator::ByMessageId { message_id } => connection
             .query_row_cached(
-                "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get::<_, u64>(0),
             )
@@ -79,7 +79,7 @@ pub fn canonical_position(
             }
             let exists: bool = connection
                 .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM entries WHERE message_ordinal=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal=?1)",
                     [*position],
                     |row| row.get(0),
                 )
@@ -559,7 +559,7 @@ fn representation_value(
                 "$.catalog"
             };
             let text: Option<String> = connection.query_row_cached(
-                "SELECT json_extract(content,?2) FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='configuration_change' AND key=?1 AND revision=1",
+                "SELECT json_extract(content,?2) FROM addressed_revisions WHERE scope=rustx_conversation_row() AND kind='configuration_change' AND key=?1 AND seq=1",
                 params![journal_sequence.to_string(), field], |row| row.get(0),
             ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
             let Some(text) = text else { return Ok(None) };
@@ -648,7 +648,7 @@ fn raw_at(
 ) -> Result<BTreeMap<u32, String>, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT raw_tool_arguments FROM entries WHERE message_ordinal=?1",
+            "SELECT raw_tool_arguments FROM conversation_entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -726,7 +726,7 @@ pub fn store_raw_arguments(
 ) -> Result<(), ConversationStoreError> {
     let raw = std::str::from_utf8(&item.bytes).map_err(|_| invalid())?;
     connection.execute_cached(
-        "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,?2,?3)) WHERE message_id=?1",
+        "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,?2,?3)) WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
         params![item.message_id.as_str(), format!("$.\"{}\"", item.block_index.get()), raw],
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     Ok(())
@@ -749,7 +749,7 @@ pub fn validate_source_cut(
     let allowed = match &reference.source {
         Source::CanonicalMessageBlock { locator, .. } => {
             let position = canonical_position(connection, locator)?;
-            position<=cut.ledger_through && connection.query_row("SELECT header_journal<=?2 AND (transcript_kind IS NULL OR position<=?3) FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
+            position<=cut.ledger_through && connection.query_row("SELECT header_journal<=?2 AND (transcript_kind IS NULL OR position<=?3) FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
         }
         Source::LivePublicationPrefix { .. } => true,
         Source::ConfigurationInstructions { journal_sequence }

@@ -166,7 +166,7 @@ fn list(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT content FROM document_revisions WHERE scope=?1 AND kind=?2 AND key>?3 ORDER BY key LIMIT ?4",
+            "SELECT content FROM addressed_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind=?2 AND key>?3 ORDER BY key LIMIT ?4",
         )
         .map_err(sql)?;
     statement
@@ -191,7 +191,7 @@ fn first_date(
 ) -> Result<Option<String>, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT due_at FROM document_revisions WHERE scope=?1 AND kind='schedule'
+            "SELECT due_at FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule'
          AND json_extract(content,'$.state')=?2 AND due_at IS NOT NULL ORDER BY due_at,key LIMIT 1",
             params![conversation.as_str(), state],
             |row| row.get(0),
@@ -212,9 +212,9 @@ pub fn prune(
             .unwrap_or(DateTime::<Utc>::MIN_UTC),
     );
     let mut statement = tx.prepare_cached(
-        "SELECT key FROM document_revisions WHERE scope=?1 AND kind='schedule' AND due_at IS NOT NULL
+        "SELECT key FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule' AND due_at IS NOT NULL
          AND json_extract(content,'$.state')='completed'
-         AND (due_at<?2 OR key IN (SELECT key FROM document_revisions WHERE scope=?1 AND kind='schedule'
+         AND (due_at<?2 OR key IN (SELECT key FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule'
              AND due_at IS NOT NULL AND json_extract(content,'$.state')='completed'
              ORDER BY due_at DESC,key DESC LIMIT -1 OFFSET 200))"
     ).map_err(sql)?;
@@ -228,9 +228,9 @@ pub fn prune(
     for key in &keys {
         crate::records::documents::delete_document(tx, conversation.as_str(), SCHEDULE_KIND, key)?;
     }
-    let expired = "SELECT id FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL AND (due_at<?3 OR id IN (SELECT id FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status='terminal' AND due_at IS NOT NULL ORDER BY due_at DESC,id DESC LIMIT -1 OFFSET 200))";
+    let expired = "SELECT task_key FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status='terminal' AND due_at IS NOT NULL AND (due_at<?3 OR task_key IN (SELECT task_key FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status='terminal' AND due_at IS NOT NULL ORDER BY due_at DESC,task_key DESC LIMIT -1 OFFSET 200))";
     let mut statement = tx
-        .prepare_cached(&format!("SELECT id FROM ({expired})"))
+        .prepare_cached(&format!("SELECT task_key FROM ({expired})"))
         .map_err(sql)?;
     let starts: Vec<String> = statement
         .query_map(
@@ -461,7 +461,7 @@ impl SqliteConversationStore {
         let mut statement = tx
             .prepare_cached(
                 "SELECT key, json_extract(content,'$.revision'), due_at FROM document_revisions
-                 WHERE scope=?1 AND kind='schedule' AND json_extract(content,'$.state')='enabled'
+                 WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule' AND json_extract(content,'$.state')='enabled'
                    AND due_at<=?2 AND (due_at,key)>(?3,?4)
                  ORDER BY due_at,key LIMIT 64",
             )
@@ -532,7 +532,7 @@ impl SqliteConversationStore {
         let next_due = first_date(&tx, &self.conversation_id, "enabled")?;
         let enabled = tx
             .query_row(
-                "SELECT count(*) FROM document_revisions WHERE scope=?1 AND kind='schedule'
+                "SELECT count(*) FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule'
              AND json_extract(content,'$.state')='enabled' AND due_at IS NOT NULL",
                 [self.conversation_id.as_str()],
                 |row| row.get(0),
@@ -554,7 +554,7 @@ impl SqliteConversationStore {
         .map(|instant| crate::records::tasks::instant_at(&instant))
         .transpose()?;
         let mut pending = Vec::new();
-        let mut statement=tx.prepare("SELECT correlation,record FROM submissions WHERE conversation_id=?1 AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' ORDER BY correlation LIMIT 256").map_err(sql)?;
+        let mut statement=tx.prepare("SELECT correlation,record FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' ORDER BY correlation LIMIT 256").map_err(sql)?;
         let rows = statement
             .query_map([self.conversation_id.as_str()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -663,8 +663,8 @@ impl SqliteConversationStore {
         let prefix = format!("scheduler:{}:*", id.ordinal);
         let outstanding: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=?2 AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
-                    OR EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?2 AND kind=?3 AND status<>'terminal'
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?2) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
+                    OR EXISTS(SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?2) AND kind=?3 AND status<>'terminal'
                               AND json_extract(record,'$.trigger_id.schedule_id.ordinal')=?4)",
                 params![prefix, self.conversation_id.as_str(), super::scheduled_workflow::START_KIND, id.ordinal],
                 |row| row.get(0),
@@ -675,8 +675,8 @@ impl SqliteConversationStore {
         }
         let count: u64 = tx
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM submissions WHERE conversation_id=?1 AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' LIMIT 256))
-                      + (SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE conversation_id=?1 AND kind=?2 AND status<>'terminal' LIMIT 256))",
+                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' LIMIT 256))
+                      + (SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status<>'terminal' LIMIT 256))",
                 params![self.conversation_id.as_str(), super::scheduled_workflow::START_KIND],
                 |row| row.get(0),
             )
@@ -814,7 +814,7 @@ fn create_schedule(
     };
     let live: u64 = tx
         .query_row(
-            "SELECT count(*) FROM document_revisions WHERE scope=?1 AND kind='schedule'
+            "SELECT count(*) FROM document_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='schedule'
          AND json_extract(content,'$.state')<>'completed'",
             [conversation.as_str()],
             |row| row.get(0),

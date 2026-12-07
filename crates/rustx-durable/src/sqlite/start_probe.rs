@@ -96,7 +96,7 @@ impl super::SqliteConversationStore {
     /// Journal head and physical event/Call/Request/owner/audit row counts.
     pub fn auxiliary_integrity_counts_for_test(&self) -> (u64, [u64; 5]) {
         self.lock().unwrap().query_row(
-            "SELECT (record->>'$.event_seq'),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE event_kind='auxiliary_call_started'),(SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'),(SELECT count(*) FROM entries WHERE event_kind='model_request_started'),(SELECT count(*) FROM entries WHERE event_kind IN ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled') OR (event_owner_kind='auxiliary' AND event_kind IN ('model_request_started','model_request_completed','model_request_failed'))) FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.event_seq'),(SELECT count(*) FROM conversation_entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM conversation_entries WHERE event_kind='auxiliary_call_started'),(SELECT count(*) FROM conversation_entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'),(SELECT count(*) FROM conversation_entries WHERE event_kind='model_request_started'),(SELECT count(*) FROM conversation_entries WHERE event_kind IN ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled') OR (event_owner_kind='auxiliary' AND event_kind IN ('model_request_started','model_request_completed','model_request_failed'))) FROM conversations WHERE rowid=rustx_conversation_row()",
             [], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?])),
         ).unwrap()
     }

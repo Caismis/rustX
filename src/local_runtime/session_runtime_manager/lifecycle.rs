@@ -744,11 +744,8 @@ impl SessionRuntimeManager {
             paths.config().clone(),
             super::super::session::SessionPersistentState::from_input(&paths.input),
             access.node.conversation_id.clone(),
-            access
-                .database_path
-                .parent()
-                .expect("allocation path")
-                .to_path_buf(),
+            access.allocation_path,
+            &access.database_path,
             access.allocation,
             startup,
             &initialization.cancellation,

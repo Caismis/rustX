@@ -18,7 +18,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     use std::sync::Arc;
     let (_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
-    let database = catalog.database_path(&session, &conversation);
+    let database = catalog.database_path(&session);
     let artifacts = ArtifactStore::new(conversation.clone(), database.parent().unwrap()).unwrap();
     artifacts.put_bounded(b"irrelevant").unwrap();
     // Native Read dispatches only through the Session's admitted
@@ -135,7 +135,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     );
     assert!(catalog.snapshot(&rejected.session_id).is_err());
     catalog.discard_prepared_session(&rejected).unwrap();
-    assert!(!rejected.database_path.parent().unwrap().exists());
+    assert!(!rejected.allocation_path.exists());
     let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
@@ -163,7 +163,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         )
         .unwrap();
     assert!(
-        ArtifactStore::archive_lengths(empty.database_path.parent().unwrap(), || Ok(()))
+        ArtifactStore::archive_lengths(&empty.allocation_path, || Ok(()))
             .unwrap()
             .is_empty()
     );
@@ -188,7 +188,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         crate::model::images::project(&mut messages, true);
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
-            destination.database_path.parent().unwrap(),
+            &destination.allocation_path,
         )
         .unwrap();
         let resolved = crate::model::images::resolve(&messages, |id| {
@@ -226,7 +226,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     for destination in [&clone, &fork] {
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
-            destination.database_path.parent().unwrap(),
+            &destination.allocation_path,
         )
         .unwrap();
         assert_eq!(
@@ -310,12 +310,9 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         assert_eq!(deliveries, vec![&reference]);
         assert_ne!(destination.conversation_id, reference.scope.conversation_id);
         assert!(
-            crate::tools::ArtifactStore::archive_lengths(
-                destination.database_path.parent().unwrap(),
-                || Ok(())
-            )
-            .unwrap()
-            .is_empty()
+            crate::tools::ArtifactStore::archive_lengths(&destination.allocation_path, || Ok(()))
+                .unwrap()
+                .is_empty()
         );
     }
     assert_eq!(

@@ -1,21 +1,22 @@
 //! Lossless numeric keys for the runtime's existing owner spelling.
 //! Exact round trips alone become integers. Other producer identities keep
 //! their original SQLite type in generated columns without affinity, so text
-//! aliases cannot collide with an encoded integer. No mutable dictionary or
-//! connection-specific SQL function is needed.
+//! aliases cannot collide with an encoded integer.
 
 macro_rules! attempt {
     ($value:literal, $conversation:literal) => {
         concat!(
             "CASE WHEN ",
             $value,
+            " IS NULL THEN NULL WHEN ",
+            $value,
             "=",
             $conversation,
-            "||'-attempt-'||CAST(CAST(substr(",
+            "||'-attempt-'||CAST(substr(",
             $value,
             ",length(",
             $conversation,
-            ")+10) AS INTEGER) AS TEXT) THEN CAST(substr(",
+            ")+10) AS INTEGER) THEN CAST(substr(",
             $value,
             ",length(",
             $conversation,
@@ -46,11 +47,7 @@ pub(crate) use turn;
 
 macro_rules! attempt_parameter {
     ($value:literal) => {
-        concat!(
-            "(SELECT ",
-            crate::sqlite::event_owner_key::attempt!($value, "id"),
-            " FROM conversations WHERE rowid=1)"
-        )
+        concat!("rustx_attempt_key(", $value, ")")
     };
 }
 pub(crate) use attempt_parameter;

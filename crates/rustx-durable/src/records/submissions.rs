@@ -1,9 +1,7 @@
 //! `submissions`: externally correlated input waiting for its owner.
 //!
-//! One channel per producer (`inbound`, `schedule`, `hook`). A channel's `id`
-//! is that channel's own order: the inbound sequence for `inbound`, and a
-//! per-channel ordinal allocated here for the others. A correlation, when the
-//! producer has one, is unique inside its channel.
+//! One channel per producer. The database id orders submissions in each
+//! channel. A producer correlation is unique inside its channel.
 
 use super::{encode, sql_error};
 use crate::ConversationStoreError;
@@ -12,7 +10,6 @@ use rustx_types::runtime::identity::ConversationId;
 
 pub const QUEUED: &str = "queued";
 pub const ADOPTED: &str = "adopted";
-pub const REMOVED: &str = "removed";
 pub const DONE: &str = "done";
 
 /// One stored submission.
@@ -27,8 +24,7 @@ pub struct Submission {
 
 /// Store one submission under its channel and return its id.
 ///
-/// A submission with no `correlation` takes the next id of its channel. A
-/// submission with a `correlation` already stored in that channel is returned
+/// A submission with a `correlation` already stored in that channel is returned
 /// unchanged, so a producer retry is exact; a different record under the same
 /// correlation is a conflict.
 pub fn put_submission(
@@ -51,24 +47,14 @@ pub fn put_submission(
         }
         return Ok(existing.id);
     }
-    // The id is only the channel order; the correlation, when present, is the
-    // producer's identity.
-    let id = next_id(transaction, conversation, channel)?;
     transaction
-        .execute(
-            "INSERT INTO submissions(conversation_id, id, channel, correlation, status, record)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                conversation.as_str(),
-                sequence(id)?,
-                channel,
-                correlation,
-                status,
-                record
-            ],
+        .query_row(
+            "INSERT INTO submissions(conversation_id, channel, correlation, status, record)
+             VALUES((CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END), ?2, ?3, ?4, ?5) RETURNING id",
+            rusqlite::params![conversation.as_str(), channel, correlation, status, record],
+            |row| row.get(0),
         )
-        .map_err(|error| sql_error("store submission", &error))?;
-    Ok(id)
+        .map_err(|error| sql_error("store submission", &error))
 }
 
 /// Move one submission to `status`. A missing submission is an error: the
@@ -83,7 +69,7 @@ pub fn set_submission_status(
     let changed = connection
         .execute(
             "UPDATE submissions SET status = ?5
-             WHERE conversation_id = ?1 AND channel = ?2 AND id = ?3 AND status <> ?4",
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND id = ?3 AND status <> ?4",
             rusqlite::params![
                 conversation.as_str(),
                 channel,
@@ -102,7 +88,7 @@ pub fn set_submission_status(
 }
 
 /// Replace one submission's status and record in place. The correlation and
-/// channel id are its identity; they never change.
+/// database id are its identity; they never change.
 pub fn update_submission(
     connection: &rusqlite::Connection,
     conversation: &ConversationId,
@@ -115,7 +101,7 @@ pub fn update_submission(
     connection
         .execute(
             "UPDATE submissions SET status = ?4, record = ?5
-             WHERE conversation_id = ?1 AND channel = ?2 AND id = ?3",
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND id = ?3",
             rusqlite::params![
                 conversation.as_str(),
                 channel,
@@ -128,7 +114,7 @@ pub fn update_submission(
     Ok(())
 }
 
-/// Read one submission by its channel id.
+/// Read one submission by id in its conversation and channel.
 pub fn read_submission(
     connection: &rusqlite::Connection,
     conversation: &ConversationId,
@@ -138,7 +124,7 @@ pub fn read_submission(
     connection
         .query_row(
             "SELECT id, channel, correlation, status, record FROM submissions
-             WHERE conversation_id = ?1 AND channel = ?2 AND id = ?3",
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND id = ?3",
             rusqlite::params![conversation.as_str(), channel, sequence(id)?],
             submission_row,
         )
@@ -158,7 +144,7 @@ pub fn read_by_correlation(
     connection
         .query_row(
             "SELECT id, channel, correlation, status, record FROM submissions
-             WHERE conversation_id = ?1 AND channel = ?2 AND correlation = ?3",
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND correlation = ?3",
             rusqlite::params![conversation.as_str(), channel, correlation],
             submission_row,
         )
@@ -179,7 +165,7 @@ pub fn read_submissions(
     let mut statement = connection
         .prepare_cached(
             "SELECT id, channel, correlation, status, record FROM submissions
-             WHERE conversation_id = ?1 AND channel = ?2 AND (?3 IS NULL OR status = ?3)
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND (?3 IS NULL OR status = ?3)
              ORDER BY id LIMIT ?4",
         )
         .map_err(|error| sql_error("prepare submission read", &error))?;
@@ -220,25 +206,6 @@ fn decode_submission(row: Row) -> Result<Submission, ConversationStoreError> {
         status,
         record,
     })
-}
-
-fn next_id(
-    connection: &rusqlite::Connection,
-    conversation: &ConversationId,
-    channel: &str,
-) -> Result<u64, ConversationStoreError> {
-    let highest: i64 = connection
-        .query_row(
-            "SELECT COALESCE(MAX(id), 0) FROM submissions
-             WHERE conversation_id = ?1 AND channel = ?2",
-            rusqlite::params![conversation.as_str(), channel],
-            |row| row.get(0),
-        )
-        .map_err(|error| sql_error("read submission order", &error))?;
-    let next = highest
-        .checked_add(1)
-        .ok_or(ConversationStoreError::SequenceExhausted)?;
-    u64::try_from(next).map_err(|_| ConversationStoreError::SequenceExhausted)
 }
 
 fn sequence(value: u64) -> Result<i64, ConversationStoreError> {
@@ -299,13 +266,13 @@ mod tests {
             put_submission(
                 &connection,
                 &conversation,
-                "inbound",
+                "schedule",
                 Some("hook-edit:1"),
                 QUEUED,
                 &"one"
             )
             .expect("other channel"),
-            1
+            2
         );
     }
 

@@ -2498,7 +2498,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
                 std::sync::Arc::new(
                     crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                         controller.clone(),
-                        access.database_path.parent().unwrap(),
+                        &access.allocation_path,
                     )
                     .unwrap(),
                 ),

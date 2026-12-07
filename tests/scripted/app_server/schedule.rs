@@ -1128,7 +1128,7 @@ async fn live_read_retention_excludes_destructive_allocation_and_allows_metadata
                 f.manager.sessions.catalog.clone(),
             )
             .unwrap();
-        let allocation = plan.database_path.parent().unwrap().to_owned();
+        let allocation = plan.allocation_path.clone();
         f.manager
             .sessions
             .rename_session(&session.id, "New display name")

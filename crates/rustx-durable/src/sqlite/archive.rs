@@ -86,16 +86,16 @@ impl SqliteConversationStore {
             super::compaction_resources::cut(&conn, &self.conversation_id).map_err(error)?;
         Ok((
             ConversationArchiveFrontiers {
-                journal: max("entries", "wire_sequence")?,
-                messages: max("entries", "message_ordinal")?,
+                journal: max("conversation_entries", "wire_sequence")?,
+                messages: max("conversation_entries", "message_ordinal")?,
                 surface: conn.query_row(
-                    "SELECT coalesce(max(surface_revision),0) FROM entries WHERE conversation_id=?1",
+                    "SELECT coalesce(max(surface_revision),0) FROM conversation_entries WHERE wire_conversation_id=?1",
                     [self.conversation_id.as_str()], |row| row.get(0),
                 ).map_err(error)?,
                 // Request starts reserve both cursors together, so their position and wire order agree.
                 requests: conn.query_row(
                     "SELECT coalesce((SELECT wire_sequence FROM request_documents
-                     WHERE scope=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
+                     WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
                     [self.conversation_id.as_str()], |row| row.get(0),
                 ).map_err(error)?,
                 projections: max("checkpoint_heads", "activation")?,
@@ -119,7 +119,7 @@ impl SqliteConversationStore {
             let selected: Option<(i64, String, Option<String>)> = connection
                 .query_row(
                     "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
-                 FROM entries WHERE conversation_id=?1
+                 FROM conversation_entries WHERE wire_conversation_id=?1
                  AND surface_revision>?2 AND surface_revision<=?3 ORDER BY surface_revision LIMIT 1",
                     params![self.conversation_id.as_str(), after, through],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

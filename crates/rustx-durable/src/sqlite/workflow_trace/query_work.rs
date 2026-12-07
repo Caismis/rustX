@@ -21,7 +21,7 @@ fn append(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeIn
     // bypass unrelated append projections; ordinary Store/cut behavior is tested
     // in the parent module with the native append API.
     connection.execute(
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,position,context,kind,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.timestamp.to_rfc3339(),serde_json::to_string(&event).unwrap()],
     ).unwrap();
 }
@@ -454,7 +454,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
     let insert = |sequence: i64, event_id: &str, event_json: &str| {
         connection
             .execute(
-                "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,position,context,kind,at) VALUES(?1,?2,?3,'2026-01-01T00:00:00Z',?4,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,'2026-01-01T00:00:00Z',?4,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
                 params![sequence, event_id, conversation, event_json],
             )
             .unwrap();

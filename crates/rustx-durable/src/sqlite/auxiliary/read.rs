@@ -26,7 +26,7 @@ pub fn has_call_journal_fact_through_tx(
         .query_row(
             "SELECT EXISTS(
                SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-               WHERE event_call_id=?1
+               WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
                  AND event_kind IN
                      ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled')
                  AND wire_sequence<=?2
@@ -53,7 +53,7 @@ pub fn has_request_journal_fact_through_tx(
         .query_row(
             "SELECT EXISTS(
                SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-               WHERE event_request_id=?1
+               WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
                  AND wire_sequence<=?2
              )",
             params![request_id.as_str(), seq_to_i64(through)?],
@@ -70,7 +70,7 @@ pub fn has_request_terminal_journal_tx(
         .query_row(
             "SELECT EXISTS(
                SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-               WHERE event_request_id=?1
+               WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
                  AND event_kind IN
                      ('model_request_completed','model_request_failed')
              )",
@@ -88,7 +88,7 @@ pub fn has_call_settlement_journal_tx(
         .query_row(
             "SELECT EXISTS(
                SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-               WHERE event_call_id=?1
+               WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
                  AND event_kind='auxiliary_call_settled'
              )",
             [call_id.as_str()],
@@ -178,7 +178,7 @@ pub fn call_audit_at_tx(
     let settlement_facts = connection
         .prepare_cached(
             "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-         WHERE event_call_id=?1
+         WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
            AND event_kind='auxiliary_call_settled'
            AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 2",
         )
@@ -629,7 +629,7 @@ macro_rules! audit_events {
 pub const AUXILIARY_CALL_REQUESTS_SQL: &str =
     "SELECT wire_sequence,event_request_id,event_json->>'$.event.owner.ordinal' FROM entries
      INDEXED BY entries_journal_auxiliary_call_id_kind_idx
-     WHERE event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3
+     WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3
        AND event_kind='model_request_started' AND event_owner_kind='auxiliary'
      ORDER BY wire_sequence LIMIT ?4";
 
@@ -646,7 +646,7 @@ pub fn audit_total_at_connection(
         .query_row(
             concat!(
                 "SELECT count(*) FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
-                 WHERE wire_sequence<=?1 AND ",
+                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
                 audit_events!()
             ),
             [seq_to_i64(cut.journal)?],
@@ -718,7 +718,7 @@ impl SqliteConversationStore {
         let mut statement = transaction
             .prepare_cached(concat!(
                 "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
-             WHERE wire_sequence<=?1 AND ",
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
                 audit_events!(),
                 " ORDER BY wire_sequence LIMIT ?2 OFFSET ?3",
             ))
@@ -831,7 +831,7 @@ impl SqliteConversationStore {
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let call: Option<String> = transaction.query_row(
-            "SELECT event_call_id FROM entries INDEXED BY entries_journal_auxiliary_submission_idx WHERE event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
+            "SELECT event_call_id FROM entries INDEXED BY entries_journal_auxiliary_submission_idx WHERE conversation_id=rustx_conversation_row() AND event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
             [correlation], |row| row.get(0),
         ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(call) = call else {
@@ -1023,7 +1023,7 @@ impl SqliteConversationStore {
         {
             let indexed_start: Option<i64> = transaction
                 .query_row(
-                    "SELECT wire_sequence FROM entries WHERE event_call_id=?1 AND event_kind='model_request_started'
+                    "SELECT wire_sequence FROM conversation_entries WHERE event_call_id=?1 AND event_kind='model_request_started'
                        AND event_owner_kind='auxiliary' AND event_json->>'$.event.owner.ordinal'=?2
                      ORDER BY 1 LIMIT 1",
                     params![call_id.as_str(), ordinal],

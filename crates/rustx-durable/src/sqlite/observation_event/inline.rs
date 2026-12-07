@@ -41,7 +41,7 @@ impl Source {
 
         let row: Option<(String, Vec<u8>, String)> = connection
             .query_row_cached(
-                "SELECT event_json,event_json_digest,observation_kind FROM entries WHERE wire_sequence=?1",
+                "SELECT event_json,event_json_digest,observation_kind FROM conversation_entries WHERE wire_sequence=?1",
                 [sequence],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )

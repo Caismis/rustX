@@ -420,11 +420,7 @@ fn deletion_process_death_after_commit_and_mid_cleanup_converges_without_discove
                     .clone(),
             )
             .unwrap();
-        fs::write(
-            catalog.database_path(&active.id, &active.active_conversation_id),
-            b"not sqlite",
-        )
-        .unwrap();
+        fs::write(catalog.database_path(&active.id), b"not sqlite").unwrap();
         assert!(matches!(
             catalog.recover_deletions().as_slice(),
             [SessionDeleteResult::Deleted { .. }]
@@ -656,7 +652,7 @@ fn deletion_cleanup_path_failure_preserves_external_data_and_retries_same_work()
                 .clone(),
         )
         .unwrap();
-    let active_path = catalog.database_path(&active.id, &active.active_conversation_id);
+    let active_path = catalog.database_path(&active.id);
     let root = ProductRoot::existing(dir.path()).unwrap();
     assert!(ConversationAccess::existing(&root, active_path.parent().unwrap()).is_ok());
     assert_eq!(fs::read(external.path().join("keep")).unwrap(), b"safe");
@@ -716,16 +712,7 @@ fn deletion_never_removes_the_shared_session_workspace() {
 #[test]
 fn deletion_preview_blockers_are_typed() {
     let (_dir, catalog, preview) = fixture();
-    let node = catalog.document.sessions[&preview.session_id]
-        .nodes
-        .values()
-        .next()
-        .unwrap();
-    fs::write(
-        catalog.database_path(&preview.session_id, &node.conversation_id),
-        b"corrupt",
-    )
-    .unwrap();
+    fs::write(catalog.database_path(&preview.session_id), b"corrupt").unwrap();
     assert!(matches!(
         catalog.delete_preview(&preview.session_id),
         SessionDeleteResult::Blocked {
@@ -763,7 +750,7 @@ fn deletion_retired_native_domains_reject_stale_allocation_access() {
             } => conversation_id,
         };
         let alternate = catalog
-            .database_path(&survivor, conversation)
+            .database_path(&survivor)
             .parent()
             .unwrap()
             .to_path_buf();
@@ -983,7 +970,7 @@ fn deletion_allocator_watermarks_advance_past_skipped_orphan_ids() {
         .unwrap();
     // An orphan has no published identity and may be discarded, but its gap
     // must never let the allocator rewind past the later published identity.
-    fs::remove_dir_all(orphan.database_path.parent().unwrap()).unwrap();
+    fs::remove_dir_all(&orphan.allocation_path).unwrap();
     let survivor = catalog.prepare_session(&state(), &[]).unwrap();
     assert_ne!(survivor.session_id, target.session_id);
     assert_ne!(survivor.session_id, orphan.session_id);
@@ -1112,7 +1099,7 @@ fn temporary_outputs_keep_writer_exclusion_and_cleanup_only_the_owned_session() 
     std::fs::create_dir(&temporary).unwrap();
     let conversation = preview.scopes[0].conversation().clone();
     let private = catalog
-        .database_path(&preview.session_id, &conversation)
+        .database_path(&preview.session_id)
         .parent()
         .unwrap()
         .to_owned();
@@ -1130,7 +1117,7 @@ fn temporary_outputs_keep_writer_exclusion_and_cleanup_only_the_owned_session() 
         .unwrap();
     let other = catalog.snapshot(&other_session).unwrap();
     let other_private = catalog
-        .database_path(&other_session, &other.active_conversation_id)
+        .database_path(&other_session)
         .parent()
         .unwrap()
         .to_owned();
@@ -1209,7 +1196,7 @@ fn temporary_cleanup_failure_stays_pending_and_missing_namespace_is_idempotent()
     std::fs::create_dir(&temporary).unwrap();
     let conversation = preview.scopes[0].conversation().clone();
     let private = catalog
-        .database_path(&preview.session_id, &conversation)
+        .database_path(&preview.session_id)
         .parent()
         .unwrap()
         .to_owned();
@@ -1265,7 +1252,7 @@ fn cloned_history_keeps_source_locator_without_transferring_namespace_ownership(
     let source_node = catalog.snapshot(&source_session).unwrap();
     let conversation = source_node.active_conversation_id.clone();
     let private = catalog
-        .database_path(&source_session, &conversation)
+        .database_path(&source_session)
         .parent()
         .unwrap()
         .to_owned();
@@ -1301,11 +1288,7 @@ fn cloned_history_keeps_source_locator_without_transferring_namespace_ownership(
         .unwrap();
     let clone_id = clone.session_id.clone();
     let cloned = catalog.snapshot(&clone_id).unwrap();
-    let cloned_private = catalog
-        .database_path(&clone_id, &cloned.active_conversation_id)
-        .parent()
-        .unwrap()
-        .to_owned();
+    let cloned_private = catalog.allocation_path(&clone_id, &cloned.active_conversation_id);
     assert!(!cloned_private.join("output-namespaces.json").exists());
     drop((source, output, spill, catalog));
     let mut catalog = reopen_catalog(dir.path());

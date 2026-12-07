@@ -116,7 +116,7 @@ fn historical_surface_rejects_deleted_ledger_row() {
 #[test]
 fn historical_surface_rejects_recreated_ledger_row() {
     check_damage_before_and_after_reopen(
-        "DELETE FROM entries WHERE message_ordinal=1; INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT conversation_id,1,1,'message',0,json_object('id','replacement','message_ordinal',1,'surface_revision',1,'message',json(message_json)) FROM entries WHERE message_ordinal=2",
+        "DELETE FROM entries WHERE message_ordinal=1; INSERT INTO entries(conversation_id,wire_conversation_id,id,context,kind,at,record) SELECT conversation_id,wire_conversation_id,1,1,'message',0,json_object('id','replacement','message_ordinal',1,'surface_revision',1,'message',json(message_json)) FROM entries WHERE message_ordinal=2",
     );
 }
 

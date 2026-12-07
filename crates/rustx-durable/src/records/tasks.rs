@@ -68,9 +68,9 @@ pub fn put_task(
     let record = encode(record, "task")?;
     connection
         .execute(
-            "INSERT INTO tasks(conversation_id, id, kind, status, due_at, record)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(conversation_id, kind, id) DO UPDATE SET
+            "INSERT INTO tasks(conversation_id, task_key, kind, status, due_at, record)
+             VALUES((CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END), ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(conversation_id, kind, task_key) DO UPDATE SET
                  status = excluded.status, due_at = excluded.due_at, record = excluded.record",
             rusqlite::params![conversation.as_str(), id, kind, status, due_at, record],
         )
@@ -87,8 +87,8 @@ pub fn read_task(
 ) -> Result<Option<Task>, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT id, kind, status, due_at, record FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND id = ?3",
+            "SELECT task_key, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND task_key = ?3",
             rusqlite::params![conversation.as_str(), kind, id],
             task_row,
         )
@@ -106,9 +106,9 @@ pub fn read_open_tasks(
 ) -> Result<Vec<Task>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT id, kind, status, due_at, record FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND status <> 'terminal'
-             ORDER BY due_at, id LIMIT ?3",
+            "SELECT task_key, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND status <> 'terminal'
+             ORDER BY due_at, task_key LIMIT ?3",
         )
         .map_err(|error| sql_error("prepare open task read", &error))?;
     let rows = statement
@@ -135,8 +135,8 @@ pub fn create_task(
     let record = encode(record, "task")?;
     connection
         .execute(
-            "INSERT INTO tasks(conversation_id, id, kind, status, due_at, record)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO tasks(conversation_id, task_key, kind, status, due_at, record)
+             VALUES((CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END), ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![conversation.as_str(), id, kind, status, due_at, record],
         )
         .map_err(|error| sql_error("create task", &error))?;
@@ -152,7 +152,7 @@ pub fn delete_task(
 ) -> Result<(), ConversationStoreError> {
     connection
         .execute(
-            "DELETE FROM tasks WHERE conversation_id = ?1 AND kind = ?2 AND id = ?3",
+            "DELETE FROM tasks WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND task_key = ?3",
             rusqlite::params![conversation.as_str(), kind, id],
         )
         .map_err(|error| sql_error("delete task", &error))?;
@@ -170,7 +170,7 @@ pub fn delete_tasks_between(
 ) -> Result<usize, ConversationStoreError> {
     connection
         .execute(
-            "DELETE FROM tasks WHERE conversation_id = ?1 AND kind = ?2 AND id >= ?3 AND id < ?4",
+            "DELETE FROM tasks WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND task_key >= ?3 AND task_key < ?4",
             rusqlite::params![conversation.as_str(), kind, from, before],
         )
         .map_err(|error| sql_error("delete task range", &error))
@@ -186,7 +186,7 @@ pub fn count_tasks(
     let count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND (?3 IS NULL OR status = ?3)",
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND (?3 IS NULL OR status = ?3)",
             rusqlite::params![conversation.as_str(), kind, status],
             |row| row.get(0),
         )
@@ -207,9 +207,9 @@ pub fn read_tasks_between(
 ) -> Result<Vec<Task>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT id, kind, status, due_at, record FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND id >= ?3 AND id < ?4
-             ORDER BY id LIMIT ?5",
+            "SELECT task_key, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND task_key >= ?3 AND task_key < ?4
+             ORDER BY task_key LIMIT ?5",
         )
         .map_err(|error| sql_error("prepare task range read", &error))?;
     let rows = statement
@@ -241,10 +241,10 @@ pub fn read_tasks_after_due(
 ) -> Result<Vec<Task>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT id, kind, status, due_at, record FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND status = ?3
-               AND id >= ?4 AND id < ?5 AND due_at > ?6
-             ORDER BY due_at, id LIMIT ?7",
+            "SELECT task_key, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND status = ?3
+               AND task_key >= ?4 AND task_key < ?5 AND due_at > ?6
+             ORDER BY due_at, task_key LIMIT ?7",
         )
         .map_err(|error| sql_error("prepare due task range read", &error))?;
     let rows = statement
@@ -277,7 +277,7 @@ pub fn read_last_due_between(
     connection
         .query_row(
             "SELECT MAX(due_at) FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND id >= ?3 AND id < ?4",
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND task_key >= ?3 AND task_key < ?4",
             rusqlite::params![conversation.as_str(), kind, from, before],
             |row| row.get::<_, Option<String>>(0),
         )
@@ -294,7 +294,7 @@ pub fn set_task_due(
 ) -> Result<(), ConversationStoreError> {
     connection
         .execute(
-            "UPDATE tasks SET due_at = ?4 WHERE conversation_id = ?1 AND kind = ?2 AND id = ?3",
+            "UPDATE tasks SET due_at = ?4 WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND task_key = ?3",
             rusqlite::params![conversation.as_str(), kind, id, due_at],
         )
         .map_err(|error| sql_error("set task due", &error))?;
@@ -310,9 +310,9 @@ pub fn read_earliest_task(
 ) -> Result<Option<Task>, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT id, kind, status, due_at, record FROM tasks
-             WHERE conversation_id = ?1 AND kind = ?2 AND status = ?3 AND due_at IS NOT NULL
-             ORDER BY due_at, id LIMIT 1",
+            "SELECT task_key, kind, status, due_at, record FROM tasks
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind = ?2 AND status = ?3 AND due_at IS NOT NULL
+             ORDER BY due_at, task_key LIMIT 1",
             rusqlite::params![conversation.as_str(), kind, status],
             task_row,
         )

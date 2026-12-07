@@ -132,8 +132,8 @@ fn load_snapshot_start(
     })?;
     let (sequence, event_json): (i64, String) = connection
         .query_row_cached(
-            "SELECT wire_sequence,event_json FROM entries WHERE position=?1 AND wire_sequence IS NOT NULL
-             AND conversation_id=(SELECT id FROM conversations WHERE rowid=1)",
+            "SELECT wire_sequence,event_json FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL
+             AND wire_conversation_id=rustx_conversation()",
             [started_position],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -172,8 +172,8 @@ pub fn load_request_snapshot_bounded(
                      THEN input_digest ELSE '' END
           FROM (SELECT content->'$.snapshot' AS snapshot_json, position,
                        content->>'$.manifest_digest' AS digest, content->>'$.input_digest' AS input_digest
-                FROM document_revisions WHERE kind='request' AND key=?1
-                  AND scope=(SELECT id FROM conversations WHERE rowid=1))"
+                FROM addressed_revisions WHERE kind='request' AND key=?1
+                  AND scope=rustx_conversation_row())"
     );
     let (json, started_sequence, digest, native_oversized, input_digest): (
         Option<String>,
@@ -268,21 +268,21 @@ pub fn load_request_snapshot_bounded(
 // than optional observation headers. Two starts retain duplicate detection;
 // one winner per terminal kind retains earliest native sequence ordering.
 pub const REQUEST_START_PROBE_SQL: &str =
-    "SELECT wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json
+    "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
     FROM entries INDEXED BY entries_journal_request_id_kind_idx
-    WHERE event_request_id=?1
+    WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
       AND event_kind='model_request_started'
     ORDER BY wire_sequence LIMIT 2";
 
 pub const REQUEST_OUTCOME_PROBE_SQL: &str =
-    "SELECT event_json FROM entries WHERE wire_sequence=(SELECT min(wire_sequence) FROM (
+    "SELECT event_json FROM conversation_entries WHERE wire_sequence=(SELECT min(wire_sequence) FROM (
     SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
-        WHERE event_request_id=?1
+        WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
           AND event_kind='model_request_completed'
         ORDER BY wire_sequence LIMIT 1) AS wire_sequence
     UNION ALL
     SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
-        WHERE event_request_id=?1
+        WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
           AND event_kind='model_request_failed'
         ORDER BY wire_sequence LIMIT 1)))";
 
@@ -312,7 +312,7 @@ pub fn has_request_journal_fact_tx(
     transaction
         .query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
-             WHERE event_request_id=?1 LIMIT 1)",
+             WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1 LIMIT 1)",
             [request_id.as_str()],
             |row| row.get(0),
         )
@@ -439,11 +439,11 @@ pub fn read_request_snapshot_with_validation(
     let row: Option<StoredSnapshotRow> = transaction
         .query_row_cached(
             "SELECT CASE WHEN octet_length(content->'$.snapshot')<=67125850 THEN content->'$.snapshot' END, started.wire_sequence,
-                    (SELECT wire_sequence FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY wire_sequence LIMIT 1),
+                    (SELECT wire_sequence FROM conversation_entries WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY wire_sequence LIMIT 1),
                     CASE WHEN octet_length(content->>'$.manifest_digest')=64 THEN content->>'$.manifest_digest' ELSE '' END,
                     CASE WHEN octet_length(content->>'$.input_digest')=64 THEN content->>'$.input_digest' ELSE '' END
-             FROM document_revisions d LEFT JOIN entries started ON started.position=d.position AND started.conversation_id=d.scope
-             WHERE d.kind='request' AND key=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+             FROM addressed_revisions d LEFT JOIN conversation_entries started ON started.position=d.position AND started.conversation_id=d.scope
+             WHERE d.kind='request' AND key=?1 AND scope=rustx_conversation_row()",
             [request_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_manifest_digest(row, 3)?, row.get(4)?)),
         )

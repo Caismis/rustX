@@ -9,25 +9,21 @@ pub(crate) mod journal;
 
 pub const SCHEMA: &str = concat!("
 CREATE TABLE IF NOT EXISTS conversations (
-    id             TEXT PRIMARY KEY,
-    parent_id      TEXT REFERENCES conversations(id),
-    parent_through INTEGER,
-    owner_id       TEXT REFERENCES conversations(id),
-    owner_agent    TEXT,
-    created_at     INTEGER NOT NULL,
-    retired_at     INTEGER,
-    record         TEXT NOT NULL CHECK(json_valid(record)),
-    CHECK((parent_id IS NULL) = (parent_through IS NULL)),
-    CHECK((owner_id IS NULL) = (owner_agent IS NULL)),
-    CHECK(parent_id IS NULL OR owner_id IS NULL)
+    id                    INTEGER PRIMARY KEY,
+    owner_conversation_id INTEGER REFERENCES conversations(id),
+    owner_task_id         INTEGER,
+    record                TEXT NOT NULL CHECK(json_valid(record)),
+    key                   TEXT NOT NULL UNIQUE,
+    UNIQUE(id,key)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS conversations_by_parent ON conversations(parent_id) WHERE parent_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS conversations_by_owner ON conversations(owner_id) WHERE owner_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS conversations_by_owner_conversation ON conversations(owner_conversation_id,id);
+CREATE INDEX IF NOT EXISTS conversations_by_owner_task ON conversations(owner_task_id,id);
 
--- A store file is bound to one Conversation, so its position is the rowid.
 CREATE TABLE IF NOT EXISTS entries (
-    conversation_id TEXT    NOT NULL REFERENCES conversations(id),
-    position        INTEGER PRIMARY KEY CHECK(position > 0),
+    id               INTEGER PRIMARY KEY CHECK(id > 0),
+    conversation_id INTEGER NOT NULL DEFAULT (rustx_conversation_row()),
+    wire_conversation_id TEXT,
+    position         INTEGER GENERATED ALWAYS AS (id) VIRTUAL,
     context         INTEGER NOT NULL CHECK(context BETWEEN 0 AND 3),
     kind            TEXT    NOT NULL,
     head            INTEGER,
@@ -67,13 +63,21 @@ CREATE TABLE IF NOT EXISTS entries (
     todo_publication INTEGER NOT NULL DEFAULT 0 CHECK(todo_publication BETWEEN 0 AND 1),
     CHECK((context = 3) = (head IS NOT NULL)),
     CHECK((wire_sequence IS NULL) = (event_json IS NULL)),
+    CHECK(wire_sequence IS NULL OR wire_conversation_id IS NOT NULL),
     CHECK(record IS NOT NULL OR event_json IS NOT NULL),
-    ", journal::constraint!(), "
+    ", journal::constraint!(), ",
+    FOREIGN KEY(conversation_id) REFERENCES conversations(id),
+    FOREIGN KEY(conversation_id,wire_conversation_id) REFERENCES conversations(id,key)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS entries_by_conversation ON entries(conversation_id,id DESC);
+CREATE INDEX IF NOT EXISTS entry_heads_by_conversation ON entries(conversation_id,id DESC) WHERE head IS NOT NULL;
+CREATE VIEW IF NOT EXISTS conversation_entries AS
+    SELECT id AS position, coalesce(wire_conversation_id,rustx_conversation()) AS wire_conversation_id, entries.*
+    FROM entries WHERE conversation_id=rustx_conversation_row();
 CREATE UNIQUE INDEX IF NOT EXISTS entries_checkpoint_activation
-    ON entries(CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
+    ON entries(conversation_id,CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
 CREATE INDEX IF NOT EXISTS entries_checkpoint_ledger
-    ON entries(CAST(record->>'$.activation.ledger' AS INTEGER), CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
+    ON entries(conversation_id,CAST(record->>'$.activation.ledger' AS INTEGER), CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
 CREATE VIEW IF NOT EXISTS checkpoint_heads AS
     SELECT conversation_id, position, head, wire_sequence,
            CAST(record->>'$.activation.activation' AS INTEGER) AS activation,
@@ -86,66 +90,71 @@ CREATE VIEW IF NOT EXISTS checkpoint_heads AS
            record->>'$.header_digest' AS header_digest,
            record->'$.observation_header' AS observation_header,
            record->>'$.observation_header_witness' AS observation_header_witness
-    FROM entries WHERE context=3;
-CREATE INDEX IF NOT EXISTS entries_terminal ON entries(terminal_key) WHERE terminal_key IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_related_terminal ON entries(related_terminal_key) WHERE related_terminal_key IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_wire ON entries(wire_sequence)
+    FROM conversation_entries WHERE context=3;
+CREATE INDEX IF NOT EXISTS entries_terminal ON entries(conversation_id,terminal_key) WHERE terminal_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_related_terminal ON entries(conversation_id,related_terminal_key) WHERE related_terminal_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_wire ON entries(conversation_id,wire_sequence)
     WHERE wire_sequence IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_message_ordinal ON entries(message_ordinal)
+CREATE UNIQUE INDEX IF NOT EXISTS entries_message_ordinal ON entries(conversation_id,message_ordinal)
     WHERE message_ordinal IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_message_id ON entries(message_id)
+CREATE UNIQUE INDEX IF NOT EXISTS entries_message_id ON entries(conversation_id,message_id)
     WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_tool_owner ON entries(conversation_id,message_ordinal)
+    WHERE record->>'$.message.role'='assistant' AND NOT coalesce(record->>'$.message.aborted',0);
 CREATE UNIQUE INDEX IF NOT EXISTS entries_by_surface_revision ON entries(conversation_id,surface_revision)
     WHERE surface_revision IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_by_inherited_turn ON entries(turn_ordinal,message_id)
+CREATE INDEX IF NOT EXISTS entries_by_inherited_turn ON entries(conversation_id,turn_ordinal,message_id)
     WHERE turn_ordinal IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_inherited_membership ON entries(conversation_id, message_id)
     WHERE membership_digest IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_producing_request_idx ON entries(conversation_id,producing_request_id) WHERE producing_request_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_first_human_idx ON entries(message_ordinal) WHERE ordinary_human=1;
-CREATE INDEX IF NOT EXISTS entries_visible_transcript ON entries(position) WHERE transcript_kind IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_inherited_transcript ON entries(CAST(record->>'$.provenance_id' AS TEXT)) WHERE transcript_kind='inherited_turn';
+CREATE INDEX IF NOT EXISTS entries_first_human_idx ON entries(conversation_id,message_ordinal) WHERE ordinary_human=1;
+CREATE INDEX IF NOT EXISTS entries_visible_transcript ON entries(conversation_id,id) WHERE transcript_kind IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_inherited_transcript ON entries(conversation_id,CAST(record->>'$.provenance_id' AS TEXT)) WHERE transcript_kind='inherited_turn';
 CREATE VIEW IF NOT EXISTS visible_transcript AS
-    SELECT position, message_ordinal AS ledger_position, header_json,
+    SELECT id AS position, message_ordinal AS ledger_position, header_json,
            CASE WHEN message_ordinal IS NOT NULL THEN header_journal ELSE coalesce(wire_sequence,0) END AS journal_position,
            transcript_kind AS native_reference_kind,
            coalesce(message_id,event_id,record->>'$.provenance_id') AS native_reference_id,
            transcript_rank
-    FROM entries INDEXED BY entries_visible_transcript WHERE transcript_kind IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS entries_tool_result_idx ON entries(
+    FROM entries INDEXED BY entries_visible_transcript
+    WHERE conversation_id=rustx_conversation_row() AND transcript_kind IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_tool_result_idx ON entries(conversation_id,
                 json_extract(message_json,'$.occurrence.assistant_message_id'),
                 json_extract(message_json,'$.occurrence.block_index')
             ) WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool';
-CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(message_ordinal) WHERE transcript_kind='message';
-CREATE INDEX IF NOT EXISTS entries_todo_idx ON entries(message_ordinal) WHERE native_todo=1;
-CREATE INDEX IF NOT EXISTS entries_todo_publication_idx ON entries(message_ordinal) WHERE todo_publication=1;
-CREATE INDEX IF NOT EXISTS entries_opening_idx ON entries(message_ordinal) WHERE ordinary_user=1;
-CREATE INDEX IF NOT EXISTS entries_human_activity_idx ON entries(message_ordinal) WHERE human_activity_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_transcript_position_idx ON entries(conversation_id,message_ordinal) WHERE transcript_kind='message';
+CREATE INDEX IF NOT EXISTS entries_todo_idx ON entries(conversation_id,message_ordinal) WHERE native_todo=1;
+CREATE INDEX IF NOT EXISTS entries_todo_publication_idx ON entries(conversation_id,message_ordinal) WHERE todo_publication=1;
+CREATE INDEX IF NOT EXISTS entries_opening_idx ON entries(conversation_id,message_ordinal) WHERE ordinary_user=1;
+CREATE INDEX IF NOT EXISTS entries_human_activity_idx ON entries(conversation_id,message_ordinal) WHERE human_activity_at IS NOT NULL;
 CREATE VIEW IF NOT EXISTS canonical_messages AS
     SELECT m.*,
         CASE WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
             SELECT json_set(m.message_json,'$.result',e.event_json->'$.event.result')
             FROM entries e
-            WHERE e.conversation_id=m.conversation_id AND e.position=m.tool_result_position
+            WHERE e.conversation_id=m.conversation_id AND e.id=m.tool_result_position
               AND e.event_kind='tool_execution_completed'
               AND json_type(e.event_json,'$.event.result')='object'
               AND rustx_content_digest(e.event_json->'$.event.result')=m.record->>'$.tool_result.digest'
         ) END AS resolved_message_json
-    FROM entries m WHERE m.message_ordinal IS NOT NULL;
+    FROM conversation_entries m WHERE m.message_ordinal IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS submissions (
-    conversation_id TEXT    NOT NULL REFERENCES conversations(id),
-    id              INTEGER NOT NULL CHECK(id > 0),
+    id              INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+    inbound_sequence INTEGER CHECK(inbound_sequence > 0),
     channel         TEXT    NOT NULL,
     correlation     TEXT,
     status          TEXT    NOT NULL CHECK(status IN ('queued', 'adopted', 'removed', 'done')),
     record          TEXT    NOT NULL CHECK(json_valid(record)),
-    PRIMARY KEY(conversation_id, channel, id)
-) STRICT, WITHOUT ROWID;
+    CHECK((channel = 'inbound') = (inbound_sequence IS NOT NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS submissions_by_channel ON submissions(conversation_id,channel,id) WHERE channel<>'inbound';
 CREATE UNIQUE INDEX IF NOT EXISTS submissions_by_correlation
     ON submissions(conversation_id, channel, correlation) WHERE correlation IS NOT NULL;
-CREATE INDEX IF NOT EXISTS submissions_queued
-    ON submissions(conversation_id, channel, id) WHERE status = 'queued';
+CREATE UNIQUE INDEX IF NOT EXISTS submissions_queued
+    ON submissions(conversation_id, inbound_sequence) WHERE channel = 'inbound' AND status = 'queued';
 CREATE UNIQUE INDEX IF NOT EXISTS inbound_submission_message
     ON submissions(conversation_id, json_extract(record, '$.id'))
     WHERE channel = 'inbound' AND (status = 'queued' OR correlation IS NOT NULL);
@@ -154,32 +163,41 @@ CREATE INDEX IF NOT EXISTS queued_scheduled_inbound
     WHERE channel = 'inbound' AND status = 'queued' AND correlation GLOB 'scheduler:*';
 
 CREATE TABLE IF NOT EXISTS tasks (
-    conversation_id TEXT NOT NULL REFERENCES conversations(id),
-    id              TEXT NOT NULL,
+    id              INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id),
     kind            TEXT NOT NULL,
     status          TEXT NOT NULL CHECK(status IN ('pending', 'running', 'waiting', 'terminal')),
+    task_key        TEXT NOT NULL,
     due_at          TEXT,
     record          TEXT NOT NULL CHECK(json_valid(record)),
-    PRIMARY KEY(conversation_id, kind, id)
-) STRICT, WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS tasks_due ON tasks(conversation_id, kind, status, due_at, id);
-CREATE INDEX IF NOT EXISTS tasks_open ON tasks(conversation_id, kind, due_at, id) WHERE status <> 'terminal';
+    UNIQUE(conversation_id, kind, task_key)
+) STRICT;
+CREATE INDEX IF NOT EXISTS tasks_by_conversation ON tasks(conversation_id,id);
+CREATE INDEX IF NOT EXISTS tasks_due ON tasks(conversation_id, kind, status, due_at, task_key);
+CREATE INDEX IF NOT EXISTS tasks_open ON tasks(conversation_id, kind, due_at, task_key) WHERE status <> 'terminal';
 
 CREATE TABLE IF NOT EXISTS documents (
-    scope    TEXT    NOT NULL,
-    kind     TEXT    NOT NULL,
-    key      TEXT    NOT NULL DEFAULT '',
-    revision INTEGER NOT NULL,
-    retired  INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0, 1)),
-    PRIMARY KEY(scope, kind, key)
-) STRICT, WITHOUT ROWID;
+    id         INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    scope_kind TEXT NOT NULL CHECK(scope_kind IN ('session', 'conversation', 'task')),
+    owner_id   INTEGER NOT NULL,
+    family     INTEGER NOT NULL CHECK(family IN (0, 1)),
+    key_value  TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    retired_at INTEGER,
+    record     TEXT NOT NULL CHECK(json_valid(record)),
+    UNIQUE(kind, scope_kind, owner_id, family, key_value)
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS document_revisions (
-    scope    TEXT    NOT NULL,
+    document_id INTEGER NOT NULL REFERENCES documents(id),
+    seq      INTEGER NOT NULL,
+    version  INTEGER NOT NULL,
+    scope    INTEGER NOT NULL,
     kind     TEXT    NOT NULL,
     key      TEXT    NOT NULL,
-    revision INTEGER NOT NULL,
-    form     TEXT    NOT NULL CHECK(form IN ('base', 'append')),
+    revision INTEGER GENERATED ALWAYS AS (seq) VIRTUAL,
+    form     TEXT    NOT NULL CHECK(form IN ('base', 'delta')),
     position INTEGER,
     due_at   TEXT,
     content  TEXT    NOT NULL CHECK(json_valid(content)),
@@ -192,23 +210,29 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     observation_turn_display BLOB CHECK(observation_turn_display IS NULL OR length(observation_turn_display)<=16384),
     display_provenance BLOB CHECK(display_provenance IS NULL OR length(display_provenance)<=16384),
     observation_json BLOB CHECK(observation_json IS NULL OR length(observation_json)<=16384),
-    PRIMARY KEY(scope, kind, key, revision)
+    PRIMARY KEY(document_id, seq)
 ) STRICT, WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS addressed_revisions AS
+    SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content
+    FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id
+    WHERE d.scope_kind='conversation' AND d.family=0;
 CREATE UNIQUE INDEX IF NOT EXISTS documents_request_position
     ON document_revisions(scope, position) WHERE kind='request';
 CREATE VIEW IF NOT EXISTS checkpoint_documents AS
     SELECT scope, position, key AS checkpoint_id, content->'$.candidate' AS candidate_json,
            content->>'$.fingerprint' AS candidate_fingerprint, content->'$.occupancy' AS occupancy_json
-    FROM document_revisions WHERE kind='checkpoint' AND revision=1;
+    FROM addressed_revisions WHERE scope=rustx_conversation_row() AND kind='checkpoint' AND seq=1;
 CREATE VIEW IF NOT EXISTS request_documents AS
-    SELECT d.*, e.wire_sequence FROM document_revisions d
-    JOIN entries e ON e.conversation_id=d.scope AND e.position=d.position
-    WHERE d.kind='request';
+    SELECT h.key_value AS key,r.scope,r.kind,r.content,r.position,e.wire_sequence
+    FROM entries e JOIN document_revisions r ON r.scope=e.conversation_id AND r.position=e.id
+    JOIN documents h ON h.id=r.document_id AND h.kind='request' AND h.scope_kind='conversation'
+       AND h.owner_id=e.conversation_id AND h.family=0
+    WHERE e.conversation_id=rustx_conversation_row() AND r.kind='request';
 CREATE INDEX IF NOT EXISTS documents_schedule_due
     ON document_revisions(scope, json_extract(content, '$.state'), due_at, key)
     WHERE kind='schedule' AND due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS documents_provenance_by_ordinal
-    ON document_revisions(kind,provenance_ordinal) WHERE kind IN ('turn_provenance','response_provenance');
+    ON document_revisions(scope,kind,provenance_ordinal) WHERE kind IN ('turn_provenance','response_provenance');
 CREATE UNIQUE INDEX IF NOT EXISTS documents_inherited_turn_identity
     ON document_revisions(scope,json_extract(provenance_payload,'$.id.conversation_id'),json_extract(provenance_payload,'$.id.attempt_id'))
     WHERE kind='turn_provenance';

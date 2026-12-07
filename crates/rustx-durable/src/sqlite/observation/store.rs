@@ -142,8 +142,8 @@ impl ObservationStore for SqliteConversationStore {
             let position: Option<u64> = transaction
                 .query_row(
                     "SELECT m.message_ordinal FROM request_documents r
-                       JOIN entries m ON m.conversation_id=r.scope AND m.producing_request_id=r.key
-                       JOIN entries e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
+                       JOIN conversation_entries m ON m.conversation_id=r.scope AND m.producing_request_id=r.key
+                       JOIN conversation_entries e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
                      WHERE r.kind='request' AND r.wire_sequence=?1 AND e.wire_sequence>?1 AND e.wire_sequence<=?2",
                     params![source_sequence, cut.read.journal],
                     |row| row.get(0),
@@ -331,7 +331,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let predecessor: Option<String> = connection.query_row_cached(
             "SELECT content->>'$.predecessor' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
-             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+             AND scope=rustx_conversation_row()",
             params![request.as_str(), through], |row| row.get(0),
         ).optional().map_err(|error| storage(error.to_string()))?
             .ok_or_else(|| ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
@@ -536,9 +536,9 @@ impl ObservationStore for SqliteConversationStore {
                 "response source beyond native transcript cut".into(),
             ));
         }
-        let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
-            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
@@ -554,7 +554,7 @@ impl ObservationStore for SqliteConversationStore {
                 sequence,
             }));
         }
-        let ordinal:Option<u64>=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal:Option<u64>=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(
             ordinal
                 .map(|ordinal| crate::observation::ResponseIdentitySource::Inherited { ordinal }),
@@ -567,7 +567,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::observation::InheritedResponseHeader>, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()
@@ -791,7 +791,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -811,7 +811,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -819,7 +819,7 @@ impl ObservationStore for SqliteConversationStore {
         let Some(position) = position else {
             return Ok(None);
         };
-        let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
+        let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
         let header: crate::observation::MessageHeader = serde_json::from_slice(&bytes)
             .map_err(|_| storage("native retry message header corrupt"))?;
         Ok(header.identity)
@@ -834,7 +834,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=(SELECT id FROM conversations WHERE rowid=1)",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM addressed_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=rustx_conversation_row()",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -852,7 +852,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
+                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM addressed_revisions WHERE kind='request' AND key=?1 AND scope=rustx_conversation_row()",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -991,7 +991,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let cursor: Option<u64> = connection
             .query_row(
-                "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM entries WHERE wire_sequence=?1",
+                "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM conversation_entries WHERE wire_sequence=?1",
                 [sequence],
                 |row| row.get(0),
             )
@@ -1160,7 +1160,7 @@ impl ObservationStore for SqliteConversationStore {
                 position,
             } => connection
                 .query_row(
-                    "SELECT ordinary_user FROM entries WHERE message_ordinal=?1",
+                    "SELECT ordinary_user FROM conversation_entries WHERE message_ordinal=?1",
                     [position],
                     |row| row.get(0),
                 )
@@ -1208,7 +1208,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -1278,7 +1278,7 @@ impl ObservationStore for SqliteConversationStore {
         }
         // A call's opening phases share this finite occurrence index. The
         // request is the stable Trace identity even after execution starts.
-        connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND wire_sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
+        connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND wire_sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
     }
     fn observation_workflow_trace_sequence(
         &self,
@@ -1615,7 +1615,7 @@ fn response_identity_text(
                     .last_request_sequence
                     .ok_or_else(|| storage("response request identity unavailable"))?;
                 connection.query_row_cached(
-                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
+                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=rustx_conversation_row() AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
                 ).optional().map(Option::flatten).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
             } else {
                 let sequence = summary
@@ -1634,7 +1634,7 @@ fn response_identity_text(
         crate::observation::ResponseIdentitySource::Inherited { ordinal } => {
             let exists: bool = connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
                     params![ordinal,cut.ledger_through],
                     |row| row.get(0),
                 )
@@ -1650,7 +1650,7 @@ fn response_identity_text(
                 _ => "$.origin.closing_message_id",
             };
             connection.query_row_cached(
-                "SELECT json_extract(provenance_payload,?2) FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1", params![ordinal, path], |row| row.get(0),
+                "SELECT json_extract(provenance_payload,?2) FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1", params![ordinal, path], |row| row.get(0),
             ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
         }
     }

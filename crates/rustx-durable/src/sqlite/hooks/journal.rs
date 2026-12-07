@@ -73,7 +73,7 @@ impl HookJournal<'_> {
             .as_ref()
             .map(|id| {
                 tx.query_row(
-                    "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                    "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
                     [id.as_str()],
                     |row| row.get::<_, u64>(0),
                 )
@@ -317,11 +317,11 @@ impl HookJournal<'_> {
         let conversation = self.conversation_id.clone();
         let mut statement = tx
             .prepare_cached(
-                "SELECT id, record FROM tasks
-                 WHERE conversation_id=?1 AND kind=?2 AND status<>'terminal'
+                "SELECT task_key, record FROM tasks
+                 WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status<>'terminal'
                    AND json_extract(record,'$.plan.attempt_id')=?3
                    AND json_extract(record,'$.plan.phase') IN (?4,?5)
-                 ORDER BY id",
+                 ORDER BY task_key",
             )
             .map_err(super::sql)?;
         let rows = statement

@@ -5199,8 +5199,7 @@ pub(super) fn seed_sealed_archive_image(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=").unwrap();
     let conversation = access.node.conversation_id.clone();
-    let artifacts =
-        ArtifactStore::new(conversation.clone(), access.database_path.parent().unwrap()).unwrap();
+    let artifacts = ArtifactStore::new(conversation.clone(), &access.allocation_path).unwrap();
     let artifact = artifacts.create_artifact().unwrap();
     let mut writer = artifacts.open_writer(&artifact).unwrap();
     writer.write_all(&bytes).unwrap();

@@ -32,7 +32,7 @@ impl Fixture {
             .id
             .clone();
         let (node, _) = catalog.lineage(&session, None).unwrap();
-        let database = catalog.database_path(&session, &node.conversation_id);
+        let database = catalog.database_path(&session);
         let store = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
         // macOS temporary roots can be /var aliases of canonical /private/var.
         let canonical_root = root.path().canonicalize().unwrap();
@@ -176,7 +176,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
         .id
         .clone();
     let (node, state) = catalog.lineage(&session, None).unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     let store = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
     let before = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("fork-before"),
@@ -254,7 +254,6 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
     raw.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
     drop(raw);
     assert!(SqliteConversationStore::open_existing(id.clone(), &path).is_err());
-    assert!(SqliteConversationStore::open(ConversationId::generate(), &path).is_err());
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[1, 1]);
     let controller = std::sync::Arc::new(
         crate::runtime::local_storage::ProductController::acquire(root.path()).unwrap(),
@@ -264,9 +263,17 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
         path.parent().unwrap(),
     )
     .unwrap();
-    let writer =
-        SqliteConversationStore::recover_existing(id.clone(), &path, std::sync::Arc::new(access))
-            .unwrap();
+    let access = std::sync::Arc::new(access);
+    assert!(
+        SqliteConversationStore::recover_existing(
+            ConversationId::generate(),
+            &path,
+            access.clone(),
+        )
+        .is_err()
+    );
+    assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[1, 1]);
+    let writer = SqliteConversationStore::recover_existing(id.clone(), &path, access).unwrap();
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[2, 2]);
     writer
         .append_canonical(&message("recovered-writer"))

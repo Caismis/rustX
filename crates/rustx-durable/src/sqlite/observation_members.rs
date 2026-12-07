@@ -58,7 +58,7 @@ fn process_event(
         previous
     } else {
         let started: Option<(u64, String)> = connection.query_row_cached(
-            concat!("SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind='attempt_started' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"),
+            concat!("SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key=x'0002' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"),
             params![attempt.as_str(), event.sequence], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         crate::observation::MemberProcessHeader {
@@ -123,7 +123,7 @@ fn member_identity(
     } else {
         connection
             .query_row_cached(
-                "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
                 [message.as_str()],
                 |row| row.get(0),
             )
@@ -236,7 +236,7 @@ fn apply(
     } else {
         connection
             .query_row_cached(
-                "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+                "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message'",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -305,7 +305,7 @@ pub fn inherited_members(
             .ok_or_else(|| storage("native member Tool count exhausted"))?;
         let cursor: Option<u64> = connection
             .query_row_cached(
-                "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+                "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message'",
                 [id.as_str()],
                 |row| row.get(0),
             )
@@ -322,7 +322,7 @@ pub fn inherited_members(
         }
     }
     let closing: Option<(String, String)> = connection.query_row_cached(
-            "SELECT scope,provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
+            "SELECT rustx_conversation(),provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
             params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
@@ -345,7 +345,7 @@ fn attempt_for_message(
     through: u64,
 ) -> Result<Option<String>, ConversationStoreError> {
     connection.query_row_cached(
-        "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
         params![message, through], |row| row.get(0),
     ).optional().map(Option::flatten).map_err(|error| super::sqlite_error(&error, error.to_string()))
 }
@@ -357,7 +357,7 @@ pub fn latest_for_ledger(
 ) -> Result<Option<u64>, ConversationStoreError> {
     let message: String = connection
         .query_row_cached(
-            "SELECT message_id FROM entries WHERE message_ordinal=?1",
+            "SELECT message_id FROM conversation_entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -366,7 +366,7 @@ pub fn latest_for_ledger(
         return Ok(None);
     };
     connection.query_row_cached(
-        concat!("SELECT max(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key=", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind IN ('assistant_message_committed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND wire_sequence<=?2"),
+        concat!("SELECT max(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key=", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key IN (x'0006',x'0008','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND wire_sequence<=?2"),
         params![attempt, through], |row| row.get(0),
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))
 }
@@ -378,7 +378,7 @@ pub fn message_members(
 ) -> Result<Option<Captured>, ConversationStoreError> {
     let ordinal: Option<u64> = connection
         .query_row_cached(
-            "SELECT turn_ordinal FROM entries WHERE message_id=?1 AND turn_ordinal IS NOT NULL",
+            "SELECT turn_ordinal FROM conversation_entries WHERE message_id=?1 AND turn_ordinal IS NOT NULL",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -451,14 +451,14 @@ pub fn transcript_process(
         ));
     }
     let position: Option<u64> = connection.query_row(
-        "SELECT message_ordinal FROM entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",
+        "SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",
         params![transcript, cut.ledger_through], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some(mut position) = position else {
         if let Some(process) = inherited_terminal_at(connection, cut, transcript)? {
             return Ok(Some(process));
         }
-        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND observation_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND observation_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         return sequence
             .map(|sequence| {
                 process_view(
@@ -472,7 +472,7 @@ pub fn transcript_process(
             .map(Option::flatten);
     };
     let role: Option<String> = connection.query_row(
-        "SELECT json_extract(header_json,'$.role') FROM entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3",
+        "SELECT json_extract(header_json,'$.role') FROM conversation_entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3",
         params![position, transcript, cut.read.journal], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let role = role.ok_or_else(|| storage("native member message header unavailable"))?;
@@ -487,7 +487,7 @@ pub fn transcript_process(
         return Ok(None);
     }
     let inherited: Option<Option<u64>> = connection.query_row(
-        "SELECT turn_ordinal FROM entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL",
+        "SELECT turn_ordinal FROM conversation_entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL",
         [position], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if transcript <= cut.inherited_through.get() && inherited.is_none() {

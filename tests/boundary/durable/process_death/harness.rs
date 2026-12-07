@@ -56,6 +56,10 @@ pub(crate) const LIVENESS: std::time::Duration = std::time::Duration::from_mins(
 /// The conversation lineage every child of this suite composes.
 pub(crate) const CONVERSATION: &str = "conv_0199c989-03a0-7000-8000-000000000001";
 
+pub(super) fn lab_database(runtime_root: &Path) -> PathBuf {
+    runtime_root.join("sessions/ses_0199c989-03a0-7000-8000-000000000001/store.sqlite")
+}
+
 /// The one fixture model reference of this suite.
 pub(crate) const MODEL: &str = "fixture/fnd06";
 
@@ -203,7 +207,7 @@ impl Lab {
 
     /// The durable conversation database of every child of this lab.
     pub(crate) fn database(&self) -> PathBuf {
-        self.root().join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/conversations/conv_0199c989-03a0-7000-8000-000000000001/conversation.sqlite")
+        lab_database(&self.root().join("private"))
     }
 
     /// When `force_ask` is true, Plan mode is used so elevating tool calls with
@@ -356,17 +360,22 @@ impl Lab {
             .unwrap()
             .flatten()
         {
-            let conversations = session.path().join("conversations");
-            let Ok(entries) = std::fs::read_dir(conversations) else {
+            let database = session.path().join("store.sqlite");
+            if !database.is_file() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(session.path().join("conversations")) else {
                 continue;
             };
             for conversation in entries.flatten() {
-                let database = conversation.path().join("conversation.sqlite");
-                if !database.is_file() {
-                    continue;
-                }
                 let id = ConversationId::new(conversation.file_name().to_str().unwrap());
-                let durable = Self::durable_at(&id, &database);
+                let Ok(store) = SqliteConversationStore::open_existing(id.clone(), &database)
+                else {
+                    continue;
+                };
+                let durable = Durable {
+                    store: Arc::new(store),
+                };
                 if durable.canonical().len() == 14 && durable.journal().is_empty() {
                     seeds.push((SessionId::new(session.file_name().to_str().unwrap()), id));
                 }
@@ -378,7 +387,7 @@ impl Lab {
 
     /// The durable authority of one catalog lineage.
     pub(crate) fn lineage(&self, session: &SessionId, conversation: &ConversationId) -> Durable {
-        let path = self.catalog().database_path(session, conversation);
+        let path = self.catalog().database_path(session);
         Self::durable_at(conversation, &path)
     }
 

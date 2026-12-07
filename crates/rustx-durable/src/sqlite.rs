@@ -623,7 +623,7 @@ impl std::ops::DerefMut for StoreGuard<'_> {
 }
 pub fn journal_prefix(connection: &Connection) -> Result<u64, ConversationStoreError> {
     let through: i64 = connection
-        .prepare_cached("SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1")
+        .prepare_cached("SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()")
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
     sequence_from_i64(through)
@@ -1018,7 +1018,7 @@ impl SqliteConversationStore {
             .lock()
             .expect("connection")
             .execute(
-                "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1) WHERE rowid=1",
+                "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1) WHERE rowid=rustx_conversation_row()",
                 [value],
             )
             .expect("force sequence");

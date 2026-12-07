@@ -529,7 +529,7 @@ fn identity_triggers_cannot_escape_via_conversation_rewrites() {
             store.lock().unwrap().execute_batch(&format!(
                 "CREATE TEMP TRIGGER move_conversation {timing} INSERT ON entries
                  WHEN NEW.wire_sequence=2 BEGIN
-                   UPDATE entries SET conversation_id='foreign',event_id=NEW.event_id WHERE wire_sequence={target};
+                   UPDATE entries SET wire_conversation_id='foreign',event_id=NEW.event_id WHERE wire_sequence={target};
                  END;"
             )).unwrap();
             if timing == "BEFORE" && target == "NEW.wire_sequence" {

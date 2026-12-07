@@ -343,7 +343,7 @@ pub fn read_logical_step_progress_tx(
 ) -> Result<u64, ConversationStoreError> {
     let value: i64 = transaction
         .query_row_cached(
-            "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -363,7 +363,7 @@ pub fn read_contribution_head(
 ) -> Result<Option<ContributionEmissionRecord>, ConversationStoreError> {
     let json: Option<String> = connection
         .query_row_cached(
-            "SELECT event_json FROM entries
+            "SELECT event_json FROM conversation_entries
              WHERE event_kind='context_contribution_emitted'
                AND json_extract(event_json,'$.event.producer')=?1
                AND json_extract(event_json,'$.event.emission.key')=?2

@@ -173,7 +173,7 @@ pub fn load_transcript_page(
     })
 }
 
-pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str = "SELECT COALESCE((SELECT (record->>'$.seed.transcript') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL),0)";
+pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str = "SELECT COALESCE((SELECT (record->>'$.seed.transcript') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL),0)";
 
 /// The seed owns canonical Ledger positions, not remapped message spelling or
 /// origin Conversation IDs. Context messages have no transcript row, while
@@ -370,4 +370,4 @@ pub fn load_user_message_boundaries_page(
     load_user_message_boundaries_page_internal(connection, through, Some((offset, limit)))
 }
 
-pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2";
+pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2";

@@ -5085,7 +5085,8 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     phased.register(&mut tools);
     let (answer_release, answer_released) = support::fake::model_release();
     let child_artifacts = catalog
-        .database_path(&session, &child_conversation_id)
+        .allocation_path(&session, &child_conversation_id)
+        .join("conversation.sqlite")
         .parent()
         .unwrap()
         .to_path_buf();

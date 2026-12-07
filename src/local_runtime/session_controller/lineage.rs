@@ -202,11 +202,9 @@ impl SessionController {
     ) -> Result<SessionTransitionResult, SessionError> {
         let _preparation = self.preparation.lock().await;
         let access = self.acquire_session(id, node).await?;
-        let snapshot = self.catalog.lock().await.clone();
-        let path = snapshot.database_path(id, &access.node.conversation_id);
         let store = crate::durable::SqliteConversationStore::open_existing(
             access.node.conversation_id.clone(),
-            &path,
+            &access.database_path,
         )
         .map_err(SessionError::Store)?;
         let source = store
@@ -235,11 +233,9 @@ impl SessionController {
     ) -> Result<SessionTransitionResult, SessionError> {
         let _preparation = self.preparation.lock().await;
         let access = self.acquire_session(id, node).await?;
-        let snapshot = self.catalog.lock().await.clone();
-        let path = snapshot.database_path(id, &access.node.conversation_id);
         let store = crate::durable::SqliteConversationStore::open_existing(
             access.node.conversation_id.clone(),
-            &path,
+            &access.database_path,
         )
         .map_err(SessionError::Store)?;
         if side == super::super::session::LineageSide::After {
@@ -316,7 +312,7 @@ impl SessionController {
             // mutation boundary. Display reads never bind a giant original ID.
             let store = crate::durable::SqliteConversationStore::open_existing(
                 node.conversation_id.clone(),
-                &snapshot.database_path(id, &node.conversation_id),
+                &snapshot.database_path(id),
             )
             .map_err(SessionError::Store)?;
             let position = store

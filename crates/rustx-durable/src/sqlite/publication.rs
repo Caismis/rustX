@@ -496,7 +496,7 @@ pub fn request_outcome_is_durable(
     };
     let event_json: String = transaction
         .query_row_cached(
-            "SELECT event_json FROM entries WHERE wire_sequence=?1",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
             [seq_to_i64(completed_sequence)?],
             |row| row.get(0),
         )

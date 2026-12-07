@@ -126,7 +126,7 @@ pub fn head_of(
 /// The conversation whose store owns this connection.
 fn conversation_of(c: &Connection) -> Result<ConversationId, ConversationStoreError> {
     Ok(ConversationId::new(
-        c.query_row("SELECT id FROM conversations WHERE rowid=1", [], |row| {
+        c.query_row("SELECT rustx_conversation()", [], |row| {
             row.get::<_, String>(0)
         })
         .map_err(sql)?,
@@ -887,7 +887,7 @@ impl SqliteConversationStore {
         let (from, before) = effect_range(id);
         let unproven: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=?1 AND kind=?2 AND id>=?3 AND id<?4
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND task_key>=?3 AND task_key<?4
                               AND coalesce(json_extract(record,'$.physical_settlement_proven'),0)!=1)",
                 params![self.conversation_id.as_str(), EFFECT_KIND, from, before],
                 |r| r.get(0),
@@ -903,7 +903,7 @@ impl SqliteConversationStore {
             }
             _ => {}
         }
-        let pending_interactions:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.event_id != r.conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.event_id != s.conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')))",[format!("interaction-requested-event:scheduled:{id}:*")],|r|r.get(0)).map_err(sql)?;
+        let pending_interactions:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.conversation_id=rustx_conversation_row() AND r.event_id != r.wire_conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.conversation_id=rustx_conversation_row() AND s.event_id != s.wire_conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')))",[format!("interaction-requested-event:scheduled:{id}:*")],|r|r.get(0)).map_err(sql)?;
         if pending_interactions {
             return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
         }
@@ -1062,7 +1062,7 @@ impl SqliteConversationStore {
         use crate::ConversationInteractionAudit;
         let requests = {
             let c = self.lock()?;
-            let mut query=c.prepare("SELECT r.event_json FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.event_id != r.conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.event_id != s.conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')) ORDER BY r.wire_sequence LIMIT 100").map_err(sql)?;
+            let mut query=c.prepare("SELECT r.event_json FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.conversation_id=rustx_conversation_row() AND r.event_id != r.wire_conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.conversation_id=rustx_conversation_row() AND s.event_id != s.wire_conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')) ORDER BY r.wire_sequence LIMIT 100").map_err(sql)?;
             query
                 .query_map(
                     [format!("interaction-requested-event:scheduled:{id}:*")],

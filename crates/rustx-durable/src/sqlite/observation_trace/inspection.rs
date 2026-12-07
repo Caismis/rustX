@@ -23,7 +23,7 @@ pub fn tool_definition(
         .map(|event| event.sequence);
     let start: Option<u64> = connection
         .query_row_cached(
-            "SELECT r.wire_sequence FROM entries m LEFT JOIN request_documents r ON r.scope=m.conversation_id AND r.kind='request' AND r.key=m.producing_request_id WHERE m.message_ordinal=?1",
+            "SELECT r.wire_sequence FROM conversation_entries m LEFT JOIN request_documents r ON r.scope=m.conversation_id AND r.kind='request' AND r.key=m.producing_request_id WHERE m.message_ordinal=?1",
             [occurrence.ledger_position],
             |row| row.get(0),
         )
@@ -106,7 +106,7 @@ pub fn adoption_page(
     let (total, first): (u64, Option<u64>) = connection
         .query_row_cached(
             "SELECT json_array_length(e.event_json,'$.event.message_ids'), l.message_ordinal
-             FROM entries e LEFT JOIN entries l
+             FROM conversation_entries e LEFT JOIN conversation_entries l
                ON l.message_id=json_extract(e.event_json,'$.event.message_ids[0]')
              WHERE e.wire_sequence=?1 AND e.event_kind='inbound_turn_adopted'",
             [sequence],
@@ -137,7 +137,7 @@ pub fn adoption_page(
     let mut member = connection
         .prepare_cached(
             "SELECT l.message_id = json_extract(e.event_json,'$.event.message_ids[' || ?2 || ']')
-         FROM entries e JOIN entries l ON l.message_ordinal = ?3 WHERE e.wire_sequence = ?1",
+         FROM conversation_entries e JOIN conversation_entries l ON l.message_ordinal = ?3 WHERE e.wire_sequence = ?1",
         )
         .map_err(|error| storage(error.to_string()))?;
     let mut verify = |ordinal| {

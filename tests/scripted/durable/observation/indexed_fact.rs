@@ -264,11 +264,11 @@ mod scale {
         assert_eq!(execution_cost(&connection, &message(cut)).0, 1);
         for predicate in [
             concat!(
-                rustx_durable::sql!("event_kind"),
+                "event_kind_key",
                 " = x'0005' AND json_type(event_json, '$.event.usage') = 'object'"
             ),
             concat!(
-                rustx_durable::sql!("event_kind"),
+                "event_kind_key",
                 " = x'0006' AND event_message_id = 'target'"
             ),
         ] {
@@ -1169,7 +1169,7 @@ fn inherited_provenance_corruption_and_mismatched_reinitialization_fail_closed()
     }
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
-    assert!(store.lock().unwrap().execute("INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT conversation_id,position+100,context,kind,at,record FROM entries WHERE message_id='inherited-0'",[]).is_err());
+    assert!(store.lock().unwrap().execute("INSERT INTO entries(conversation_id,id,context,kind,at,record) SELECT conversation_id,position+100,context,kind,at,record FROM entries WHERE message_id='inherited-0'",[]).is_err());
     let mut turns = seed.turns().to_vec();
     turns[0].started_at = chrono::DateTime::from_timestamp(1_700_000_002, 0);
     let different =

@@ -4,16 +4,16 @@ use super::{Connection, ConversationStoreError};
 
 pub const AUXILIARY_SCHEMA: &str = r"
 CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_auxiliary_submission_idx
-    ON entries(json_extract(event_json,'$.event.business_source.identity.correlation'))
+    ON entries(conversation_id,json_extract(event_json,'$.event.business_source.identity.correlation'))
     WHERE event_kind='auxiliary_call_started'
       AND json_extract(event_json,'$.event.business_source.kind')='submission';
 
 CREATE INDEX IF NOT EXISTS entries_journal_auxiliary_call_id_kind_idx
-    ON entries(event_call_id,
+    ON entries(conversation_id,event_call_id,
               event_kind, wire_sequence)
     WHERE event_call_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_journal_auxiliary_audit_idx
-    ON entries(wire_sequence)
+    ON entries(conversation_id,wire_sequence)
     WHERE (
         event_kind IN
             ('model_request_started','model_request_completed','model_request_failed')

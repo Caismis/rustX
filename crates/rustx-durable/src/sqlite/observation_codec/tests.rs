@@ -233,7 +233,15 @@ fn compact_observation_writers_keep_original_json_admission_at_exact_boundaries(
 #[test]
 fn compact_witness_transcript_patch_preserves_native_terminal_when_derived_update_fails() {
     let connection = rusqlite::Connection::open_in_memory().unwrap();
-    connection.execute_batch("CREATE TABLE entries(wire_sequence INTEGER PRIMARY KEY,event_json TEXT NOT NULL,observation_witness BLOB); INSERT INTO entries VALUES(1,'native-terminal',NULL);").unwrap();
+    connection
+        .create_scalar_function(
+            "rustx_conversation_row",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |_| Ok(1_i64),
+        )
+        .unwrap();
+    connection.execute_batch("CREATE TABLE entries(wire_sequence INTEGER PRIMARY KEY,event_json TEXT NOT NULL,observation_witness BLOB,conversation_id INTEGER); CREATE VIEW conversation_entries AS SELECT * FROM entries; INSERT INTO entries VALUES(1,'native-terminal',NULL,1);").unwrap();
     let bytes = observation_event::encode_witness(&witness()).unwrap();
     connection
         .execute("UPDATE entries SET observation_witness=?1", [&bytes])

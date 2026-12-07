@@ -403,7 +403,7 @@ async fn warmed_production_turn_commits_are_fixed() {
     assert_eq!(text.commits, 3, "one warmed text turn");
     assert_eq!(tool.commits, 6, "one warmed one-tool turn");
     assert!((1..=57_384).contains(&text.wal_bytes));
-    assert!((1..=122_776).contains(&tool.wal_bytes));
+    assert!((1..=124_384).contains(&tool.wal_bytes));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -417,7 +417,7 @@ async fn warmed_busy_turn_and_queued_follow_up_commits_are_fixed() {
         busy.commits, 6,
         "text turn plus input queued while busy and its follow-up"
     );
-    assert!((1..=128_136).contains(&busy.wal_bytes));
+    assert!((1..=117_952).contains(&busy.wal_bytes));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

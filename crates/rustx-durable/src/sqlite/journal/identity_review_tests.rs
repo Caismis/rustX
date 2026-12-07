@@ -7,10 +7,10 @@ use crate::sqlite::test_support::store;
 fn identity_review_conflict_modes_preserve_constraints() {
     for policy in ["ABORT", "FAIL", "ROLLBACK", "IGNORE", "REPLACE"] {
         for action in [
-            "INSERT OR {policy} INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,position,context,kind,at,event_json) SELECT 3,event_id,conversation_id,'time',3,0,'test',0,'{}' FROM entries WHERE wire_sequence=1",
+            "INSERT OR {policy} INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,id,context,kind,at,event_json) SELECT 3,event_id,wire_conversation_id,'time',3,0,'test',0,'{}' FROM entries WHERE wire_sequence=1",
             "UPDATE OR {policy} entries SET event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=2",
             "UPDATE OR {policy} entries SET wire_sequence=3 WHERE wire_sequence=1",
-            "UPDATE OR {policy} entries SET conversation_id='foreign' WHERE wire_sequence=1",
+            "UPDATE OR {policy} entries SET wire_conversation_id='foreign' WHERE wire_sequence=1",
         ] {
             let store = store();
             let first = append(&store, "").unwrap();
@@ -44,7 +44,7 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
                 for action in [
                     "UPDATE OR {policy} entries SET event_id=NEW.event_id WHERE wire_sequence=1;",
                     "UPDATE OR {policy} entries SET wire_sequence=3 WHERE wire_sequence=NEW.wire_sequence;",
-                    "INSERT OR {policy} INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,position,context,kind,at,event_json) VALUES(3,NEW.event_id,NEW.conversation_id,'time',3,0,'test',0,'{}');",
+                    "INSERT OR {policy} INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,id,context,kind,at,event_json) VALUES(3,NEW.event_id,NEW.wire_conversation_id,'time',3,0,'test',0,'{}');",
                 ] {
                     if timing == "BEFORE" && action.contains("SET wire_sequence=3") {
                         continue;

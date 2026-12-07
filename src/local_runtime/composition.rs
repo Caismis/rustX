@@ -105,7 +105,7 @@
 //! *attachments* remain fully dynamic after activation.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::capabilities::{AgentActivation, CapabilityCoordinator, CapabilityCoordinatorConfig};
@@ -464,11 +464,8 @@ impl LocalConversationCore {
         let manager = super::configuration::UserConfigManager::new(paths.sources.clone())
             .map_err(|detail| LocalRuntimeError::Capability { detail })?;
         let input = intent.input();
-        let database = catalog.database_path(&session_id, &node.conversation_id);
-        let allocation = database
-            .parent()
-            .expect("Conversation database has an allocation")
-            .to_path_buf();
+        let database = catalog.database_path(&session_id);
+        let allocation = catalog.allocation_path(&session_id, &node.conversation_id);
         let budget_origin = chrono::Utc::now();
         if node.start_hooks {
             Self::start_hook_clock(&node.conversation_id, &database, budget_origin)?;
@@ -522,6 +519,7 @@ impl LocalConversationCore {
             node.conversation_id,
             node.dynamic_tools,
             allocation,
+            database,
             lifecycle,
             startup,
             Some(execution.scope()),
@@ -683,6 +681,7 @@ impl LocalConversationCore {
         session_state: SessionPersistentState,
         conversation_id: ConversationId,
         artifacts_root: PathBuf,
+        database: PathBuf,
         lifecycle: Arc<crate::runtime::local_storage::ProductController>,
     ) -> Result<Self, LocalRuntimeError> {
         Self::compose_from_config_started(
@@ -694,6 +693,7 @@ impl LocalConversationCore {
             conversation_id,
             Vec::new(),
             artifacts_root,
+            database,
             lifecycle,
             McpInitialSubmission::default(),
             None,
@@ -711,6 +711,7 @@ impl LocalConversationCore {
         conversation_id: ConversationId,
         dynamic_tools: Vec<crate::tools::host::HostToolDefinition>,
         artifacts_root: PathBuf,
+        database: PathBuf,
         lifecycle: Arc<crate::runtime::local_storage::ProductController>,
         startup: McpInitialSubmission,
         execution_scope: Option<super::session_runtime_manager::SessionExecutionScope>,
@@ -734,6 +735,7 @@ impl LocalConversationCore {
             session_state,
             conversation_id,
             artifacts_root,
+            &database,
             access,
             startup,
             &crate::runtime::cancellation::CancellationSignal::new(),
@@ -756,6 +758,7 @@ impl LocalConversationCore {
         session_state: SessionPersistentState,
         conversation_id: ConversationId,
         artifacts_root: PathBuf,
+        database: &Path,
         conversation_access: Arc<crate::runtime::local_storage::ConversationAccess>,
         startup: McpInitialSubmission,
         cancellation: &crate::runtime::cancellation::CancellationSignal,
@@ -830,20 +833,21 @@ impl LocalConversationCore {
             }
             tool_runtime_config.execution_scope = execution_scope;
             tool_runtime_config.clock = Some(clock.clone());
-            if lineage_request.is_some() {
-                let store = crate::durable::SqliteConversationStore::open(
-                    conversation_id.clone(),
-                    &artifacts_root.join("conversation.sqlite"),
-                )
-                .map_err(|error| LocalRuntimeError::ToolRuntime {
+            let database = conversation_access.confined(database).map_err(|error| {
+                LocalRuntimeError::ToolRuntime {
                     detail: error.to_string(),
-                })?
-                .with_lifecycle(conversation_access.clone())
-                .with_lineage_request(lineage_request);
-                tool_runtime_config.durable_binding = Some(
-                    crate::durable::ConversationStoreBinding::new(Arc::new(store)),
-                );
-            }
+                }
+            })?;
+            let store =
+                crate::durable::SqliteConversationStore::open(conversation_id.clone(), &database)
+                    .map_err(|error| LocalRuntimeError::ToolRuntime {
+                        detail: error.to_string(),
+                    })?
+                    .with_lifecycle(conversation_access.clone())
+                    .with_lineage_request(lineage_request);
+            tool_runtime_config.durable_binding = Some(
+                crate::durable::ConversationStoreBinding::new(Arc::new(store)),
+            );
             let mut tool_runtime =
                 ConversationToolRuntime::from_config(conversation_id.clone(), tool_runtime_config)
                     .map_err(|error| LocalRuntimeError::ToolRuntime {

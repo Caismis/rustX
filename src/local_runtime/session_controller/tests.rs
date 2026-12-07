@@ -122,11 +122,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
         session: &SessionSnapshot,
         message: MessageBlock,
     ) {
-        let path = controller
-            .catalog
-            .lock()
-            .await
-            .database_path(&session.id, &session.active_conversation_id);
+        let path = controller.catalog.lock().await.database_path(&session.id);
         crate::durable::SqliteConversationStore::open(
             session.active_conversation_id.clone(),
             &path,
@@ -889,11 +885,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .await
         .unwrap()
         .session;
-    let path = controller
-        .catalog
-        .lock()
-        .await
-        .database_path(&a.id, &a.active_conversation_id);
+    let path = controller.catalog.lock().await.database_path(&a.id);
     let store =
         crate::durable::SqliteConversationStore::open(a.active_conversation_id.clone(), &path)
             .unwrap();
@@ -942,7 +934,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .catalog
         .lock()
         .await
-        .database_path(&copied.session.id, &copied.session.active_conversation_id);
+        .database_path(&copied.session.id);
     let destination = crate::durable::SqliteConversationStore::open_existing(
         copied.session.active_conversation_id.clone(),
         &path,
@@ -994,11 +986,7 @@ async fn append_root_history(
         .unwrap()
         .node
         .conversation_id;
-    let path = controller
-        .catalog
-        .lock()
-        .await
-        .database_path(id, &conversation);
+    let path = controller.catalog.lock().await.database_path(id);
     let store = crate::durable::SqliteConversationStore::open(conversation, &path).unwrap();
     store.append_canonical(&message).unwrap();
 }

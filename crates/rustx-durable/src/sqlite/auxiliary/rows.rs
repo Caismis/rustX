@@ -288,8 +288,8 @@ pub fn event_at_connection(
     let row: Option<EventHeaderTupleRow> = connection
         .query_row(
             "SELECT length(CAST(event_json AS BLOB)),
-                    event_id,conversation_id,attempt_id,turn_id
-             FROM entries WHERE wire_sequence=?1",
+                    event_id,wire_conversation_id,attempt_id,turn_id
+             FROM conversation_entries WHERE wire_sequence=?1",
             [seq_to_i64(sequence)?],
             |row| {
                 Ok((
@@ -323,7 +323,7 @@ pub fn event_at_connection(
     }
     let json: String = connection
         .query_row(
-            "SELECT event_json FROM entries WHERE wire_sequence=?1",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
             [seq_to_i64(sequence)?],
             |row| row.get(0),
         )

@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
     let (has_revision, has_generation): (bool, bool) = transaction
         .query_row_cached(
-            "SELECT (record->>'$.surface_revision') IS NOT NULL,(record->>'$.surface_generation') IS NOT NULL FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.surface_revision') IS NOT NULL,(record->>'$.surface_generation') IS NOT NULL FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -33,7 +33,7 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     }
     let ledger: i64 = transaction
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -45,7 +45,7 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     }
     transaction
         .execute(
-            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0,'$.surface_generation',0) WHERE rowid=1",
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0,'$.surface_generation',0) WHERE rowid=rustx_conversation_row()",
             [],
         )
         .map_err(|e| storage(e.to_string()))?;
@@ -57,7 +57,7 @@ pub fn read_surface_head(
 ) -> Result<Option<(i64, i64)>, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=1 AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
+            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=rustx_conversation_row() AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -72,14 +72,14 @@ pub fn head_frontier(
 ) -> Result<(i64, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
         .map_err(|e| storage(e.to_string()))?;
     let revision: Option<i64> = connection
         .query_row_cached(
-            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=1 AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
+            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=rustx_conversation_row() AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
             [],
             |row| {
                 let _: i64 = row.get(1)?;
@@ -112,7 +112,7 @@ pub fn load_head(
     materialize_head(connection, ledger, checkpoint)
 }
 
-pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
+pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM conversation_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
 
 pub fn materialize_head(
     connection: &Connection,
@@ -220,7 +220,7 @@ pub fn record_identity_frontier(
 ) -> Result<(), ConversationStoreError> {
     connection
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.identity_through',?1,'$.identity_count',?2) WHERE rowid=1 AND ((record->>'$.identity_through')!=?1 OR (record->>'$.identity_count')!=?2)",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',?1,'$.identity_count',?2) WHERE rowid=rustx_conversation_row() AND ((record->>'$.identity_through')!=?1 OR (record->>'$.identity_count')!=?2)",
             params![ledger, i64::try_from(count).map_err(|_| storage("canonical identity count"))?],
         )
         .map_err(|error| {
@@ -250,7 +250,7 @@ pub fn validate_append_identities(
     } else {
         connection
         .query_row_cached(
-            "SELECT (record->>'$.identity_through'),(record->>'$.identity_count') FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.identity_through'),(record->>'$.identity_count') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -298,7 +298,7 @@ fn ledger_position_exists(
 ) -> Result<bool, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM entries WHERE message_ordinal=?1)",
+            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal=?1)",
             [position],
             |row| row.get(0),
         )
@@ -319,7 +319,7 @@ fn advance_identity_frontier(
     }
     transaction
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.identity_through',?2,'$.identity_count',(record->>'$.identity_count')+1) WHERE rowid=1 AND (record->>'$.identity_through')=?1",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',?2,'$.identity_count',(record->>'$.identity_count')+1) WHERE rowid=rustx_conversation_row() AND (record->>'$.identity_through')=?1",
             params![seq_to_i64(previous.get())?, seq_to_i64(appended.get())?],
         )
         .map_err(|error| {
@@ -339,7 +339,7 @@ pub fn update_surface_head(
 ) -> Result<(), ConversationStoreError> {
     transaction
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.surface_revision',?1,'$.surface_generation',?2,'$.transcript',max((record->>'$.transcript'),coalesce(?3,0)),'$.transcript_count',(record->>'$.transcript_count')+coalesce(?3>(record->>'$.transcript'),0)) WHERE rowid=1 AND (record->>'$.surface_revision') IS NOT NULL",
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',?1,'$.surface_generation',?2,'$.transcript',max((record->>'$.transcript'),coalesce(?3,0)),'$.transcript_count',(record->>'$.transcript_count')+coalesce(?3>(record->>'$.transcript'),0)) WHERE rowid=rustx_conversation_row() AND (record->>'$.surface_revision') IS NOT NULL",
             params![seq_to_i64(revision.get())?, seq_to_i64(generation)?, transcript.map(TranscriptCursor::get)],
         )
         .map_err(|error| {
@@ -401,12 +401,12 @@ fn seeded_surface_tool_id(
     call_id: &ToolCallId,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
     let exists = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM entries m
-         CROSS JOIN json_each(m.message_json,'$.content') b
-         WHERE json_extract(m.message_json,'$.role')='assistant'
-         AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
+        "SELECT EXISTS(SELECT 1 FROM entries m INDEXED BY entries_tool_owner
+         CROSS JOIN json_each(m.record,'$.message.content') b
+         WHERE m.conversation_id=rustx_conversation_row() AND m.record->>'$.message.role'='assistant'
+         AND NOT coalesce(m.record->>'$.message.aborted',0)
          AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
-         AND NOT EXISTS(SELECT 1 FROM entries WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
+         AND NOT EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
         [call_id.as_str()],
         |row| row.get(0),
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -459,9 +459,10 @@ pub fn canonical_surface_tool_id(
 }
 
 pub const CANONICAL_SURFACE_TOOL_SQL: &str =
-    "SELECT m.message_id FROM entries m CROSS JOIN json_each(m.message_json,'$.content') b
-     WHERE m.message_ordinal>?2 AND m.message_ordinal<=?3 AND json_extract(m.message_json,'$.role')='assistant'
-     AND NOT coalesce(json_extract(m.message_json,'$.aborted'),0)
+    "SELECT m.message_id FROM entries m INDEXED BY entries_tool_owner
+     CROSS JOIN json_each(m.record,'$.message.content') b
+     WHERE m.conversation_id=rustx_conversation_row() AND m.message_ordinal>?2 AND m.message_ordinal<=?3
+     AND m.record->>'$.message.role'='assistant' AND NOT coalesce(m.record->>'$.message.aborted',0)
      AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
      ORDER BY m.message_ordinal LIMIT 1";
 
@@ -609,12 +610,11 @@ impl PendingMessage<'_> {
         transaction: &Transaction<'_>,
         inherited_adoption: Option<usize>,
     ) -> Result<(), ConversationStoreError> {
-        transaction.execute_cached("INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,transcript_kind,transcript_rank,observation_identity_digest)
-             SELECT s.id,?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
+        transaction.execute_cached("INSERT INTO entries(id,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,transcript_kind,transcript_rank,observation_identity_digest)
+             VALUES(?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
                     CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
                     ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,
-                    CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14
-             FROM conversations s WHERE s.rowid=1",
+                    CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM conversation_entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14)",
             params![self.context,self.record(None, None, inherited_adoption)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
         ).map_err(|error| map_insert_error(&error, self.message.id()))?;
         Ok(())
@@ -640,7 +640,7 @@ pub(super) fn append_message_entry<T>(
     super::tools::validate_message(transaction, message)?;
     let (position, ordinal): (u64, i64) = transaction
         .query_row_cached(
-            "SELECT coalesce(max(position),0)+1, (SELECT coalesce(max(message_ordinal),0)+1 FROM entries WHERE message_ordinal IS NOT NULL) FROM entries",
+            "SELECT (SELECT coalesce(max(id),0)+1 FROM entries), (SELECT coalesce(max(message_ordinal),0)+1 FROM conversation_entries WHERE message_ordinal IS NOT NULL)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -724,7 +724,7 @@ fn record_pending_change(
     if change != 0 {
         transaction
             .execute_cached(
-                "UPDATE conversations SET record=json_set(record,'$.open_tools',(record->>'$.open_tools')+?1) WHERE rowid=1",
+                "UPDATE conversations SET record=json_set(record,'$.open_tools',(record->>'$.open_tools')+?1) WHERE rowid=rustx_conversation_row()",
                 [change],
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -753,12 +753,12 @@ pub fn load_transcript_reference(
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
     let position = match reference_kind {
         "message" => connection.query_row_cached(
-            "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+            "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message'",
             [reference_id],
             |row| row.get(0),
         ).optional(),
         "inherited_turn" => connection.query_row_cached(
-            "SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",
+            "SELECT position FROM conversation_entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",
             [reference_id],
             |row| row.get(0),
         ).optional(),
@@ -767,7 +767,7 @@ pub fn load_transcript_reference(
                 return Ok(None);
             };
             connection.query_row_cached(
-                "SELECT position FROM entries WHERE wire_sequence=?1 AND transcript_kind=?2",
+                "SELECT position FROM conversation_entries WHERE wire_sequence=?1 AND transcript_kind=?2",
                 params![sequence, reference_kind],
                 |row| row.get(0),
             ).optional()
@@ -882,7 +882,7 @@ pub fn load_surface_history(
     let mut statement = connection
         .prepare_cached(
             "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
-             FROM entries WHERE conversation_id=(SELECT id FROM conversations WHERE rowid=1)
+             FROM conversation_entries WHERE wire_conversation_id=rustx_conversation()
              AND surface_revision<=?1 ORDER BY surface_revision",
         )
         .map_err(|error| {
@@ -928,7 +928,7 @@ pub fn validate_canonical_frontier(
 ) -> Result<(), ConversationStoreError> {
     let head: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -946,7 +946,7 @@ pub fn ledger_message_exists(
     message_id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM entries WHERE message_id=?1)")
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_id=?1)")
         .and_then(|mut statement| statement.query_row([message_id.as_str()], |row| row.get(0)))
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event Ledger reference: {error}"))

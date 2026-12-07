@@ -190,7 +190,7 @@ fn result_position(
     };
     connection
         .query_row_cached(
-            "SELECT message_ordinal FROM entries WHERE message_id=?1",
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -415,7 +415,7 @@ fn mandatory_witness(
 ) -> Result<(bool, Captured), ConversationStoreError> {
     let (available, witness) = mandatory_capture(connection, event, execution, None)?;
     connection
-        .prepare_cached("UPDATE entries SET observation_witness=?2 WHERE wire_sequence=?1")
+        .prepare_cached("UPDATE entries SET observation_witness=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1")
         .and_then(|mut statement| statement.execute(params![event.sequence, witness.bytes]))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok((available, witness))
@@ -459,7 +459,7 @@ pub fn attach_transcript(
 ) -> Result<(), ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT observation_witness FROM entries WHERE wire_sequence=?1 AND length(observation_witness)<=49152",
+            "SELECT observation_witness FROM conversation_entries WHERE wire_sequence=?1 AND length(observation_witness)<=49152",
             [sequence],
             |row| row.get(0),
         )
@@ -471,7 +471,7 @@ pub fn attach_transcript(
     let updated = storage::attach(&mut witness, cursor)?;
     let rows = connection
         .execute_cached(
-            "UPDATE entries SET observation_witness=?1 WHERE wire_sequence=?2 AND observation_witness=?3",
+            "UPDATE entries SET observation_witness=?1 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?2 AND observation_witness=?3",
             params![updated, sequence, bytes],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -539,7 +539,7 @@ fn index_with_paths(
     let _probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson);
     connection
         .execute_cached(
-            "UPDATE entries SET observation_witness=?2 WHERE wire_sequence=?1",
+            "UPDATE entries SET observation_witness=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
             params![event.sequence, capture.witness.bytes],
         )
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -705,7 +705,7 @@ pub fn kind(
     }
     let kind: Option<Option<String>> = connection
         .query_row_cached(
-            "SELECT observation_kind FROM entries WHERE wire_sequence=?1",
+            "SELECT observation_kind FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get(0),
         )
@@ -736,7 +736,7 @@ pub fn witness_prepared(
         ));
     }
     let row: Option<(Option<Vec<u8>>, bool)> = connection
-        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM entries e WHERE e.wire_sequence=?1")
+        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM entries e WHERE e.conversation_id=rustx_conversation_row() AND e.wire_sequence=?1")
         .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?))))
         .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some((Some(bytes), missing)) = row else {

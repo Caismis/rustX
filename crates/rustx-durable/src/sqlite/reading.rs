@@ -17,8 +17,8 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 pub(super) mod attempt_facts;
 
 pub const CUT_SQL: &str = "SELECT record,
-    (SELECT position FROM entries ORDER BY position DESC)
-    FROM conversations WHERE rowid=1";
+    (SELECT id FROM entries WHERE conversation_id=rustx_conversation_row() ORDER BY id DESC)
+    FROM conversations WHERE rowid=rustx_conversation_row()";
 
 #[derive(serde::Deserialize)]
 struct ConversationCoordinates {
@@ -105,18 +105,18 @@ fn read_cut(
     ))
 }
 
-const ENTRY_CUT_SQL: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM entries WHERE position=?1),
+const ENTRY_CUT_SQL: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM conversation_entries WHERE position=?1),
     CASE WHEN ?1>coalesce(record->>'$.seed.entry_start',0) AND ?1<=record->>'$.seed.entry_end'
       THEN record->>'$.seed.wire'
-      ELSE coalesce((SELECT wire_sequence FROM entries WHERE position<=?1 AND wire_sequence IS NOT NULL
+      ELSE coalesce((SELECT wire_sequence FROM conversation_entries WHERE position<=?1 AND wire_sequence IS NOT NULL
                        AND position>CASE WHEN ?1>record->>'$.seed.entry_end' THEN record->>'$.seed.entry_end' ELSE 0 END
                      ORDER BY position DESC LIMIT 1),
                     CASE WHEN ?1>record->>'$.seed.entry_end' THEN record->>'$.seed.wire' ELSE 0 END)
     END,
-    coalesce((SELECT message_ordinal FROM entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
-    coalesce((SELECT position FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
-    coalesce((SELECT transcript_rank FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)
-    FROM conversations WHERE rowid=1";
+    coalesce((SELECT message_ordinal FROM conversation_entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT position FROM conversation_entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT transcript_rank FROM conversation_entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)
+    FROM conversations WHERE rowid=rustx_conversation_row()";
 
 pub(super) fn at_entry(
     connection: &Connection,
@@ -151,7 +151,7 @@ pub(super) fn at_entry(
         return Err(expired);
     }
     let placed: bool = connection.query_row_cached(
-        "SELECT NOT EXISTS(SELECT 1 FROM entries WHERE message_ordinal=?1 AND header_journal>?2)",
+        "SELECT NOT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal=?1 AND header_journal>?2)",
         params![ledger, journal],
         |row| row.get(0),
     ).map_err(|error| super::sqlite_error(&error, "read entry placement"))?;
@@ -200,8 +200,8 @@ const OWNERS: &str = concat!(
     UNION ALL
     SELECT 1,wire_sequence
     FROM entries INDEXED BY entries_journal_kind_idx
-    WHERE wire_sequence<=?1 AND ",
-    crate::sql!("event_kind"),
+    WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
+    "event_kind_key",
     "=x'0002'",
     "
 ) "
@@ -217,9 +217,9 @@ fn location(
         // Used only while the immutable seed transaction prepares its native
         // finite reading header, never by a later observation request.
         if turn.process_message_ids.is_empty() {
-            connection.query_row("SELECT t.position FROM document_revisions p JOIN entries t ON t.transcript_kind='inherited_turn' AND CAST(t.record->>'$.provenance_id' AS TEXT)=CAST(p.provenance_ordinal AS TEXT) WHERE p.kind='turn_provenance' AND p.scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(p.provenance_payload,'$.id.conversation_id')=?1 AND json_extract(p.provenance_payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+            connection.query_row("SELECT t.position FROM document_revisions p JOIN conversation_entries t ON t.transcript_kind='inherited_turn' AND CAST(t.record->>'$.provenance_id' AS TEXT)=CAST(p.provenance_ordinal AS TEXT) WHERE p.kind='turn_provenance' AND p.scope=rustx_conversation_row() AND json_extract(p.provenance_payload,'$.id.conversation_id')=?1 AND json_extract(p.provenance_payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         } else {
-            connection.query_row("SELECT MIN(t.position) FROM json_each(?1) m JOIN entries t ON t.transcript_kind='message' AND t.message_id=m.value WHERE t.position<=?2",params![super::encode(&turn.process_message_ids,"turn members")?,cut.transcript],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+            connection.query_row("SELECT MIN(t.position) FROM json_each(?1) m JOIN conversation_entries t ON t.transcript_kind='message' AND t.message_id=m.value WHERE t.position<=?2",params![super::encode(&turn.process_message_ids,"turn members")?,cut.transcript],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         }
     } else {
         let mut earliest = None;
@@ -231,7 +231,7 @@ fn location(
             "attempt_timed_out",
             "attempt_limit_exceeded",
         ] {
-            let fact:Option<(String,Option<String>)>=connection.query_row(concat!("SELECT event_id,event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),kind,cut.journal],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let fact:Option<(String,Option<String>)>=connection.query_row(concat!("SELECT event_id,event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND event_kind_key=?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"),params![id.attempt_id.as_str(),super::event_kind_key::parameter(kind),cut.journal],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if let Some((event_id, message_id)) = fact {
                 let (reference_kind, reference_id) = message_id
                     .as_deref()
@@ -269,7 +269,7 @@ fn message_preview(
 ) -> Result<String, ConversationStoreError> {
     let position: u64 = connection
         .query_row_cached(
-            "SELECT message_ordinal FROM entries WHERE message_id=?1",
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -294,21 +294,21 @@ fn adoption_prompt_sql(eligible: &str) -> String {
             concat!(
                 "WITH adoptions AS MATERIALIZED (
          SELECT wire_sequence,event_json FROM entries INDEXED BY entries_journal_attempt_kind_idx
-         WHERE attempt_key = ",
+         WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND event_kind='inbound_turn_adopted' AND wire_sequence<=?3
+                " AND event_kind_key=x'0001' AND wire_sequence<=?3
          UNION ALL
          SELECT wire_sequence,event_json FROM entries INDEXED BY entries_journal_attempt_kind_idx
-         WHERE attempt_key IS NULL AND event_kind='inbound_turn_adopted' AND wire_sequence<?2
+         WHERE conversation_id=rustx_conversation_row() AND attempt_key IS NULL AND event_kind_key=x'0001' AND wire_sequence<?2
            AND wire_sequence>(SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx
-             WHERE wire_sequence<?2 AND "
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence<?2 AND "
             ),
-            crate::sql!("event_kind"),
+            "event_kind_key",
             "=x'0002'",
             ")
         )
         SELECT m.value FROM adoptions e CROSS JOIN json_each(e.event_json,'$.event.message_ids') m
-        CROSS JOIN entries l ON l.message_id=m.value
+        CROSS JOIN conversation_entries l ON l.message_id=m.value
         WHERE {eligible}
         ORDER BY e.wire_sequence,CAST(m.key AS INTEGER) LIMIT 1"
         ),
@@ -321,7 +321,7 @@ pub fn attempt_prompt(
     attempt: &AttemptId,
     through: u64,
 ) -> Result<Option<MessageId>, ConversationStoreError> {
-    let started:Option<i64>=connection.query_row_cached(concat!("SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind='attempt_started' ORDER BY wire_sequence LIMIT 1"),params![attempt.as_str(),seq_to_i64(through)?],|row|row.get(0)).optional().map_err(|e|storage(e.to_string()))?;
+    let started:Option<i64>=connection.query_row_cached(concat!("SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind_key=x'0002' ORDER BY wire_sequence LIMIT 1"),params![attempt.as_str(),seq_to_i64(through)?],|row|row.get(0)).optional().map_err(|e|storage(e.to_string()))?;
     let Some(sequence) = started else {
         return Ok(None);
     };
@@ -390,8 +390,8 @@ fn local_previews(
         .map_or_default(|(_, preview)| preview);
     let settled: bool = connection
         .query_row(
-            concat!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2
-             AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded'))"),
+            concat!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2
+             AND event_kind_key IN (x'0008','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded'))"),
             params![attempt.as_str(), seq_to_i64(cut.journal)?],
             |row| row.get(0),
         )
@@ -402,8 +402,8 @@ fn local_previews(
     let mut statement = connection
         .prepare_cached(
             concat!("SELECT event_message_id FROM entries INDEXED BY entries_journal_attempt_kind_idx
-             WHERE attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind='assistant_message_committed'
-             AND EXISTS(SELECT 1 FROM entries h WHERE h.message_id=event_message_id AND json_extract(h.header_json,'$.has_text_preview')=1)
+             WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind_key=x'0006'
+             AND EXISTS(SELECT 1 FROM conversation_entries h WHERE h.message_id=event_message_id AND json_extract(h.header_json,'$.has_text_preview')=1)
              ORDER BY wire_sequence DESC LIMIT 1"),
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("turn response: {error}")))?;
@@ -447,7 +447,7 @@ fn inherited_previews(
     // Never scan the normalized inherited response directory for a preview.
     let mut statement = connection
         .prepare_cached(&format!(
-            "SELECT l.message_id FROM json_each(?1) i JOIN entries l ON l.message_id=i.value
+            "SELECT l.message_id FROM json_each(?1) i JOIN conversation_entries l ON l.message_id=i.value
              WHERE {OPENING_PROMPT_FILTER} ORDER BY l.message_ordinal"
         ))
         .map_err(|error| {
@@ -573,7 +573,7 @@ pub fn turns(
         } else {
             connection
                 .query_row(
-                    "SELECT conversation_id,attempt_id FROM entries WHERE wire_sequence=?1",
+                    "SELECT wire_conversation_id,attempt_id FROM conversation_entries WHERE wire_sequence=?1",
                     [start],
                     |row| {
                         Ok(ConversationTurnId {
@@ -611,7 +611,7 @@ fn message_location(
     cut: &ConversationReadCut,
 ) -> Result<u64, ConversationStoreError> {
     let cursor: Option<i64> = connection.query_row(
-        "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2",
+        "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2",
         params![id.as_str(),seq_to_i64(cut.transcript)?], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let cursor = cursor.ok_or_else(|| {
@@ -678,7 +678,7 @@ pub fn select_window(
                     "canonical locator is outside native cut".into(),
                 ));
             }
-            let cursor:Option<u64>=connection.query_row("SELECT CASE WHEN transcript_kind='message' THEN position END FROM entries WHERE message_ordinal=?1 AND transcript_kind='message' AND position<=?2",params![ledger,cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+            let cursor:Option<u64>=connection.query_row("SELECT CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_ordinal=?1 AND transcript_kind='message' AND position<=?2",params![ledger,cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
             let cursor = cursor.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
                     "canonical locator has no visible native position".into(),
@@ -945,7 +945,7 @@ pub fn lineage_turns(
 ) -> Result<Vec<crate::reading::TurnReadingProvenance>, ConversationStoreError> {
     use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     let mut turns = inherited_turns(connection)?;
-    let mut statement = connection.prepare("SELECT event_json,wire_sequence FROM entries WHERE wire_sequence<=?1 AND event_kind='attempt_started' ORDER BY wire_sequence").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement = connection.prepare("SELECT event_json,wire_sequence FROM conversation_entries WHERE wire_sequence<=?1 AND event_kind='attempt_started' ORDER BY wire_sequence").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let starts = statement
         .query_map([seq_to_i64(through)?], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -1005,7 +1005,7 @@ pub fn lineage_turns(
             }
             if !matches!(turn.outcome, InheritedTurnOutcome::IncompleteAtCut) {
                 turn.ended_at = Some(event.timestamp);
-                turn.preceding_message_id = connection.query_row("SELECT message_id FROM entries WHERE transcript_kind='message' AND position<(SELECT position FROM entries WHERE wire_sequence=?1) ORDER BY position DESC LIMIT 1", [event.sequence], |row| row.get::<_,String>(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(MessageId::new);
+                turn.preceding_message_id = connection.query_row("SELECT message_id FROM conversation_entries WHERE transcript_kind='message' AND position<(SELECT position FROM conversation_entries WHERE wire_sequence=?1) ORDER BY position DESC LIMIT 1", [event.sequence], |row| row.get::<_,String>(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(MessageId::new);
             }
         }
         if !turn.process_message_ids.is_empty()

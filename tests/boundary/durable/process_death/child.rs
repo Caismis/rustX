@@ -500,6 +500,7 @@ struct Child {
 struct RuntimeLineage {
     conversation: ConversationId,
     artifacts_root: PathBuf,
+    database_path: PathBuf,
     access: Arc<crate::runtime::local_storage::ConversationAccess>,
     controller: SessionController,
     session: SessionId,
@@ -592,7 +593,10 @@ impl Child {
                 std::path::PathBuf::from("/"),
             ))
         };
-        let (conversation_id, artifacts_root, access, execution) = if let Some(lineage) = lineage {
+        let (conversation_id, artifacts_root, database_path, access, execution) = if let Some(
+            lineage,
+        ) = lineage
+        {
             let execution = ExecutionFixture::for_session(
                 &paths.workspace,
                 lineage.controller,
@@ -601,6 +605,7 @@ impl Child {
             (
                 lineage.conversation,
                 lineage.artifacts_root,
+                lineage.database_path,
                 lineage.access,
                 execution,
             )
@@ -615,9 +620,11 @@ impl Child {
                 &artifacts_root,
             )
             .map_err(|error| error.to_string())?;
+            let database_path = super::harness::lab_database(access.root());
             (
                 ConversationId::new(CONVERSATION),
                 artifacts_root,
+                database_path,
                 Arc::new(access),
                 ExecutionFixture::new(&paths.workspace),
             )
@@ -631,6 +638,7 @@ impl Child {
             state,
             conversation_id,
             artifacts_root,
+            &database_path,
             access,
             crate::local_runtime::composition::McpInitialSubmission::default(),
             &crate::runtime::cancellation::CancellationSignal::new(),
@@ -777,11 +785,7 @@ async fn compose_session_child(
         .await
         .expect("an active Session lineage");
     let node = access.node.clone();
-    let artifacts_root = access
-        .database_path
-        .parent()
-        .expect("the active conversation database has a parent")
-        .to_path_buf();
+    let artifacts_root = access.allocation_path.clone();
     let projection_session = arm_projection.then(|| session_id.clone());
     // Arm exactly the way production composition does (Issue #386): the
     // catalog held weakly through the controller, the subscription taken
@@ -837,6 +841,7 @@ async fn compose_session_child(
         Some(RuntimeLineage {
             conversation: node.conversation_id.clone(),
             artifacts_root,
+            database_path: access.database_path.clone(),
             access: access.allocation.clone(),
             controller: controller.clone(),
             session: session_id.clone(),
@@ -1544,6 +1549,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 },
                 ConversationId::new(CONVERSATION),
                 artifacts_root,
+                super::harness::lab_database(controller.root()),
                 controller,
             )
             .await
@@ -2041,6 +2047,7 @@ async fn compose_workflow_emulator_child(
         state,
         ConversationId::new(CONVERSATION),
         artifacts_root,
+        super::harness::lab_database(controller.root()),
         controller,
     )
     .await
@@ -2326,7 +2333,8 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         // The child is held after its real provider request. A real SQLite
         // trigger now rejects only this parent's terminal publication event;
         // no receipt or terminal fact is supplied by this fixture.
-        let database = root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/conversations/conv_0199c989-03a0-7000-8000-000000000001/conversation.sqlite");
+        let database =
+            root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/store.sqlite");
         let database = rusqlite::Connection::open(database).unwrap();
         database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON entries WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
         answer_gate.release();

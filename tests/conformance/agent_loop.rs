@@ -563,7 +563,7 @@ impl Driver {
     fn artifacts(&self) -> rustx::tools::artifacts::ArtifactStore {
         rustx::tools::artifacts::ArtifactStore::new(
             self.access.node.conversation_id.clone(),
-            self.access.database_path.parent().unwrap(),
+            &self.access.allocation_path,
         )
         .expect("artifact read handle")
     }

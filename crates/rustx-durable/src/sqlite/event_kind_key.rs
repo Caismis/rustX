@@ -16,6 +16,10 @@ macro_rules! sql {
             " WHEN 'assistant_message_committed' THEN x'0006'",
             " WHEN 'turn_completed' THEN x'0007'",
             " WHEN 'attempt_completed' THEN x'0008'",
+            " WHEN 'tool_call_requested' THEN x'0009'",
+            " WHEN 'tool_execution_started' THEN x'000a'",
+            " WHEN 'tool_execution_completed' THEN x'000b'",
+            " WHEN 'tool_execution_failed' THEN x'000c'",
             // Arbitrary corrupt BLOBs must never alias an encoded text kind.
             " ELSE CASE WHEN typeof(",
             $value,
@@ -41,6 +45,10 @@ pub fn parameter(kind: &str) -> Value {
         "assistant_message_committed" => 6,
         "turn_completed" => 7,
         "attempt_completed" => 8,
+        "tool_call_requested" => 9,
+        "tool_execution_started" => 10,
+        "tool_execution_completed" => 11,
+        "tool_execution_failed" => 12,
         _ => return Value::Text(kind.into()),
     };
     Value::Blob(vec![0, code])

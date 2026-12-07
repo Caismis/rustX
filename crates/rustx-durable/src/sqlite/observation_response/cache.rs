@@ -91,7 +91,7 @@ impl Owner {
                     ("wire_sequence", Domain::Journal),
                     ("observation_assistant_ledger", Domain::Ledger),
                     ("message_ordinal", Domain::Ledger),
-                    ("position", Domain::Transcript),
+                    ("id", Domain::Transcript),
                 ],
             ),
             ("document_revisions", vec![("position", Domain::Journal)]),

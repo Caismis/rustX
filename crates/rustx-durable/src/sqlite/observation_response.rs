@@ -248,7 +248,7 @@ impl Reader<'_> {
         if let Some(header) = self.inherited.get(&ordinal) {
             return Ok(header.clone());
         }
-        let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let header: Option<InheritedResponseHeader> = bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()?;
@@ -269,7 +269,7 @@ impl Reader<'_> {
             self.journal(sequence);
             return Ok(Some(ResponseIdentitySource::Attempt { sequence }));
         }
-        let ordinal: Option<u64> = self.connection.prepare_cached("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND closing_ledger_position=?1").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal: Option<u64> = self.connection.prepare_cached("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND closing_ledger_position=?1").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(ordinal.map(|ordinal| ResponseIdentitySource::Inherited { ordinal }))
     }
 
@@ -288,7 +288,7 @@ impl Reader<'_> {
         let mut deps = self.dependencies.get();
         deps.transcript = deps.transcript.max(cursor);
         self.dependencies.set(deps);
-        let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(position) = position else {
             // This delegated reader does not return its native-terminal
             // dependencies. Preserve its full validation without certifying it.
@@ -297,7 +297,7 @@ impl Reader<'_> {
             // their own validation; they are not ordinary assistant members.
             let process =
                 super::observation_members::transcript_process(self.connection, self.cut, cursor)?;
-            let sequence: Option<u64> = self.connection.prepare_cached("SELECT wire_sequence FROM entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence: Option<u64> = self.connection.prepare_cached("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')").and_then(|mut statement| statement.query_row(params![cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
             if let Some(sequence) = sequence {
                 self.journal(sequence);
             }
@@ -307,7 +307,7 @@ impl Reader<'_> {
             ));
         };
         self.ledger(position);
-        let role: Option<String> = self.connection.prepare_cached("SELECT json_extract(header_json,'$.role') FROM entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3").and_then(|mut statement| statement.query_row(params![position,cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let role: Option<String> = self.connection.prepare_cached("SELECT json_extract(header_json,'$.role') FROM conversation_entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3").and_then(|mut statement| statement.query_row(params![position,cursor,self.cut.read.journal], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let role = role.ok_or_else(|| storage("native member message header unavailable"))?;
         let proposal =
             crate::sqlite::canonical::tools::result_assistant_position(self.connection, position)?;
@@ -325,7 +325,7 @@ impl Reader<'_> {
             self.native_user_without_response = role == "user" && source.is_none();
             return Ok((None, source));
         }
-        let inherited: Option<Option<u64>> = self.connection.prepare_cached("SELECT turn_ordinal FROM entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL").and_then(|mut statement| statement.query_row([process_position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let inherited: Option<Option<u64>> = self.connection.prepare_cached("SELECT turn_ordinal FROM conversation_entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL").and_then(|mut statement| statement.query_row([process_position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if cursor <= self.cut.inherited_through.get() && inherited.is_none() {
             return Err(storage("inherited native member relationship absent"));
         }
@@ -372,7 +372,7 @@ impl Reader<'_> {
         )?;
         let revision: Option<u64> = self
             .connection
-            .prepare_cached("SELECT message_ordinal FROM entries WHERE surface_revision=?1 AND conversation_id=(SELECT id FROM conversations WHERE rowid=1)")
+            .prepare_cached("SELECT message_ordinal FROM conversation_entries WHERE surface_revision=?1 AND wire_conversation_id=rustx_conversation()")
             .and_then(|mut statement| statement.query_row([position], |row| row.get(0)))
             .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -395,7 +395,7 @@ impl Reader<'_> {
         let position: Option<u64> = self
             .connection
             .prepare_cached(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
             )
             .and_then(|mut statement| statement.query_row([request], |row| row.get(0)))
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -403,7 +403,7 @@ impl Reader<'_> {
             return Ok((None, None));
         };
         self.ledger(position);
-        let bytes: Vec<u8> = self.connection.prepare_cached("SELECT header_json FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
+        let bytes: Vec<u8> = self.connection.prepare_cached("SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).map_err(|error| crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
         let header: crate::observation::MessageHeader = serde_json::from_slice(&bytes)
             .map_err(|_| storage("native retry message header corrupt"))?;
         Ok((
@@ -618,7 +618,9 @@ impl Reader<'_> {
                 ResponsePageSelectionKind::Message(id) => {
                     let position: u64 = self
                         .connection
-                        .prepare_cached("SELECT message_ordinal FROM entries WHERE message_id=?1")
+                        .prepare_cached(
+                            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                        )
                         .and_then(|mut statement| {
                             statement.query_row([id.as_str()], |row| row.get(0))
                         })

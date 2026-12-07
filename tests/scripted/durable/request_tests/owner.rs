@@ -152,7 +152,7 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
     assert!(!plans.contains("TEMP B-TREE"), "{plans}");
     // An unrelated, undecodable envelope would fail a full-Journal scan.
     connection.execute(
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_json,event_timestamp,position,context,kind,at) VALUES(2,'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
+        "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_json,event_timestamp,id,context,kind,at) VALUES(2,'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         [store.conversation_id().as_str()],
     ).unwrap();
     drop(connection);
@@ -316,7 +316,7 @@ fn request_owner_rejects_duplicate_start_in_transaction_and_corrupt_duplicate_fa
     duplicate.sequence = 2;
     duplicate.event_id = EventId::new("duplicate");
     store.conn.lock().unwrap().execute(
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,position,context,kind,at) VALUES(2,'duplicate',?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
+        "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(2,'duplicate',?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         params![store.conversation_id().as_str(), snapshot.identity.attempt_id.as_str(), snapshot.identity.turn.as_str(), serde_json::to_string(&duplicate).unwrap(), duplicate.timestamp.to_rfc3339()],
     ).unwrap();
     assert!(

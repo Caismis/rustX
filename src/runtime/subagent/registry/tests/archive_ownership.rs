@@ -26,7 +26,7 @@ impl ArchivePlane {
         plane.store = Arc::new(
             crate::durable::SqliteConversationStore::open(
                 conversation.clone(),
-                &catalog.database_path(&session, &conversation),
+                &catalog.database_path(&session),
             )
             .unwrap(),
         );
@@ -47,6 +47,14 @@ impl ArchivePlane {
         }
     }
 
+    fn child_path(&self, conversation: &ConversationId) -> std::path::PathBuf {
+        crate::runtime::subagent::child_conversation_store_path(
+            self.root.path(),
+            &self.session,
+            conversation,
+        )
+    }
+
     async fn prepare(&self) -> (PreparedSubagent, ScriptedChild) {
         self.prepare_spec(&start_spec("archive ownership ordering"))
             .await
@@ -63,9 +71,7 @@ impl ArchivePlane {
         // The scripted staged process stands in for Ready; materialize the
         // durable child store that real child startup creates before Ready.
         // No ownership event is forged: only registry.commit can publish it.
-        let path = self
-            .catalog
-            .database_path(&self.session, &prepared.child_conversation_id);
+        let path = self.child_path(&prepared.child_conversation_id);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         crate::durable::SqliteConversationStore::open(
             prepared.child_conversation_id.clone(),
@@ -383,7 +389,7 @@ async fn archive_wins_before_production_child_reservation() {
         .await
         .expect("inspection cannot fail runtime reservation");
     let child_id = prepared.child_conversation_id.clone();
-    let path = fixture.catalog.database_path(&fixture.session, &child_id);
+    let path = fixture.child_path(&child_id);
     assert!(path.parent().unwrap().is_dir());
     assert!(
         !path.exists(),
@@ -458,9 +464,7 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
     let (prepared, child) = fixture.prepare().await;
     let id = prepared.subagent_id.clone();
     let conversation = prepared.child_conversation_id.clone();
-    let path = fixture
-        .catalog
-        .database_path(&fixture.session, &conversation);
+    let path = fixture.child_path(&conversation);
     let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     for index in 0..5 {
         store
@@ -563,9 +567,7 @@ async fn failed_and_cancelled_children_keep_exact_transcript_authority() {
         let spec = start_spec("retained history");
         let (prepared, child) = fixture.prepare_spec(&spec).await;
         let id = prepared.subagent_id.clone();
-        let path = fixture
-            .catalog
-            .database_path(&fixture.session, &prepared.child_conversation_id);
+        let path = fixture.child_path(&prepared.child_conversation_id);
         let store = crate::durable::SqliteConversationStore::open(
             prepared.child_conversation_id.clone(),
             &path,

@@ -13,19 +13,19 @@ mod query_work;
 // Journal cut. In particular, missing I/O and terminal facts do not scan
 // later visits or unrelated runs to prove absence.
 pub const TOOL_START_SQL: &str = concat!(
-    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_idx WHERE event_tool_call_id=?1 AND attempt_key = ",
+    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_idx WHERE conversation_id=rustx_conversation_row() AND event_tool_call_id=?1 AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?2"),
-    " AND event_kind='tool_execution_started' AND wire_sequence<=?3 LIMIT 2"
+    " AND event_kind_key=x'000a' AND wire_sequence<=?3 LIMIT 2"
 );
 
-const RUN_END_SQL: &str = "SELECT min(wire_sequence) FROM entries INDEXED BY entries_journal_run_id_kind_idx WHERE event_run_id=?1 AND event_kind IN ('workflow_completed','workflow_failed','workflow_cancelled') AND wire_sequence>?2 AND wire_sequence<=?3";
-const RUN_TOTAL_SQL: &str = "SELECT count(*) FROM entries INDEXED BY entries_journal_workflow_node_run_kind_idx WHERE event_instance_run=?3 AND event_kind='workflow_node_started' AND wire_sequence>?1 AND wire_sequence<=?2";
-const RUN_REVISION_SQL: &str = "SELECT max(wire_sequence) FROM entries INDEXED BY entries_journal_workflow_node_run_kind_idx WHERE event_instance_run=?3 AND event_kind IN ('workflow_node_started','workflow_node_waiting','workflow_node_settled') AND wire_sequence>?1 AND wire_sequence<=?2";
-const RUN_NODES_SQL: &str = "SELECT wire_sequence,event_timestamp,CASE WHEN octet_length(event_instance)<=8192 THEN event_instance END FROM entries INDEXED BY entries_journal_workflow_node_run_kind_idx WHERE event_instance_run=?3 AND event_kind='workflow_node_started' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4 OFFSET ?5";
-const NODE_VISIT_SQL: &str = "SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_workflow_node_instance_kind_idx WHERE event_instance=?3 AND event_kind='workflow_node_started' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
-const NODE_TERMINAL_SQL: &str = "SELECT event_timestamp,json_extract(event_json,'$.event.outcome') FROM entries INDEXED BY entries_journal_workflow_node_instance_kind_idx WHERE event_instance=?3 AND event_kind='workflow_node_settled' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1";
-const NODE_IO_SQL: &str = "SELECT wire_sequence,json_extract(event_json,'$.event.kind'),substr(json_extract(event_json,'$.event.value'),1,192),CASE WHEN json_type(event_json,'$.event.value')='text' THEN octet_length(json_quote(json_extract(event_json,'$.event.value'))) END FROM entries INDEXED BY entries_journal_workflow_node_instance_kind_idx WHERE event_instance=?4 AND event_kind=?1 AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1";
-pub const RUN_START_SQL: &str = "SELECT wire_sequence FROM entries INDEXED BY entries_journal_run_id_kind_idx WHERE event_run_id=?1 AND event_kind='workflow_started' AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
+const RUN_END_SQL: &str = "SELECT min(wire_sequence) FROM entries INDEXED BY entries_journal_run_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_run_id=?1 AND event_kind IN ('workflow_completed','workflow_failed','workflow_cancelled') AND wire_sequence>?2 AND wire_sequence<=?3";
+const RUN_TOTAL_SQL: &str = "SELECT count(*) FROM entries INDEXED BY entries_journal_workflow_node_run_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_instance_run=?3 AND event_kind='workflow_node_started' AND wire_sequence>?1 AND wire_sequence<=?2";
+const RUN_REVISION_SQL: &str = "SELECT max(wire_sequence) FROM entries INDEXED BY entries_journal_workflow_node_run_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_instance_run=?3 AND event_kind IN ('workflow_node_started','workflow_node_waiting','workflow_node_settled') AND wire_sequence>?1 AND wire_sequence<=?2";
+const RUN_NODES_SQL: &str = "SELECT wire_sequence,event_timestamp,CASE WHEN octet_length(event_instance)<=8192 THEN event_instance END FROM entries INDEXED BY entries_journal_workflow_node_run_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_instance_run=?3 AND event_kind='workflow_node_started' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4 OFFSET ?5";
+const NODE_VISIT_SQL: &str = "SELECT wire_sequence,event_timestamp FROM entries INDEXED BY entries_journal_workflow_node_instance_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_instance=?3 AND event_kind='workflow_node_started' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
+const NODE_TERMINAL_SQL: &str = "SELECT event_timestamp,json_extract(event_json,'$.event.outcome') FROM entries INDEXED BY entries_journal_workflow_node_instance_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_instance=?3 AND event_kind='workflow_node_settled' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1";
+const NODE_IO_SQL: &str = "SELECT wire_sequence,json_extract(event_json,'$.event.kind'),substr(json_extract(event_json,'$.event.value'),1,192),CASE WHEN json_type(event_json,'$.event.value')='text' THEN octet_length(json_quote(json_extract(event_json,'$.event.value'))) END FROM entries INDEXED BY entries_journal_workflow_node_instance_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_instance=?4 AND event_kind=?1 AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1";
+pub const RUN_START_SQL: &str = "SELECT wire_sequence FROM entries INDEXED BY entries_journal_run_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_run_id=?1 AND event_kind='workflow_started' AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
 pub const INSTANCE_JSON_MAX: usize = 8192;
 
 fn run_through(
@@ -139,7 +139,7 @@ pub fn visit(
     };
     let call: Option<String> = connection
         .query_row(
-            "SELECT event_tool_call_id FROM entries WHERE wire_sequence=?1",
+            "SELECT event_tool_call_id FROM conversation_entries WHERE wire_sequence=?1",
             [start],
             |row| row.get(0),
         )
@@ -158,9 +158,9 @@ pub fn visit(
     )
     .map(Some)
 }
-const NODE_OWNERSHIP_SQL: &str = "SELECT json_extract(event_json,'$.event.subagent_id'),json_extract(event_json,'$.event.child_agent_id') FROM entries INDEXED BY entries_journal_workflow_agent_node_idx WHERE event_workflow_agent_node=?3 AND event_kind='subagent_ownership_committed' AND json_extract(event_json,'$.event.ownership')='workflow' AND json_extract(event_json,'$.event.origin.kind')='workflow' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
-const NODE_ADMITTED_SQL: &str = "SELECT json_extract(event_json,'$.event.subagent_id') FROM entries INDEXED BY entries_journal_workflow_agent_node_idx WHERE event_workflow_agent_node=?3 AND event_kind='workflow_agent_admitted' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
-const NODE_OWNERSHIP_BY_SUBAGENT_SQL: &str = "SELECT json_extract(event_json,'$.event.child_agent_id') FROM entries INDEXED BY entries_journal_subagent_id_kind_idx WHERE event_subagent_id=?1 AND event_kind='subagent_ownership_committed' AND json_extract(event_json,'$.event.ownership')='workflow' AND json_extract(event_json,'$.event.origin.kind')='workflow' AND json_extract(event_json,'$.event.origin.node_id')=?3 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
+const NODE_OWNERSHIP_SQL: &str = "SELECT json_extract(event_json,'$.event.subagent_id'),json_extract(event_json,'$.event.child_agent_id') FROM entries INDEXED BY entries_journal_workflow_agent_node_idx WHERE conversation_id=rustx_conversation_row() AND event_workflow_agent_node=?3 AND event_kind='subagent_ownership_committed' AND json_extract(event_json,'$.event.ownership')='workflow' AND json_extract(event_json,'$.event.origin.kind')='workflow' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
+const NODE_ADMITTED_SQL: &str = "SELECT json_extract(event_json,'$.event.subagent_id') FROM entries INDEXED BY entries_journal_workflow_agent_node_idx WHERE conversation_id=rustx_conversation_row() AND event_workflow_agent_node=?3 AND event_kind='workflow_agent_admitted' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
+const NODE_OWNERSHIP_BY_SUBAGENT_SQL: &str = "SELECT json_extract(event_json,'$.event.child_agent_id') FROM entries INDEXED BY entries_journal_subagent_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_subagent_id=?1 AND event_kind='subagent_ownership_committed' AND json_extract(event_json,'$.event.ownership')='workflow' AND json_extract(event_json,'$.event.origin.kind')='workflow' AND json_extract(event_json,'$.event.origin.node_id')=?3 AND wire_sequence<=?2 ORDER BY wire_sequence ASC LIMIT 1";
 
 fn invalid() -> ConversationStoreError {
     ConversationStoreError::InvalidReference("invalid original Workflow node selection".into())
@@ -197,8 +197,8 @@ fn owning_request(
         return Ok(None);
     };
     connection.query_row_cached(
-        "SELECT r.wire_sequence FROM entries e
-           JOIN entries m ON m.message_ordinal=e.observation_tool_ledger
+        "SELECT r.wire_sequence FROM conversation_entries e
+           JOIN conversation_entries m ON m.message_ordinal=e.observation_tool_ledger
            JOIN request_documents r ON r.scope=m.conversation_id AND r.kind='request' AND r.key=m.producing_request_id
          WHERE e.wire_sequence=?1 AND e.event_kind='tool_call_requested' AND r.wire_sequence<e.wire_sequence",
         [parent], |row| row.get(0),
@@ -217,12 +217,12 @@ pub fn page(
     }
     // Only bounded original identity fields are read; a generic J body is never hydrated.
     let run: Option<String> = connection.query_row(
-        "SELECT CASE WHEN octet_length(event_run_id)<=8192 THEN event_run_id END FROM entries WHERE wire_sequence=?1 AND event_kind='workflow_started'",
+        "SELECT CASE WHEN octet_length(event_run_id)<=8192 THEN event_run_id END FROM conversation_entries WHERE wire_sequence=?1 AND event_kind='workflow_started'",
         [start], |row| row.get(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
     let run = run.ok_or_else(invalid)?;
     let (workflow_id, call_id): (String, Option<String>) = connection
         .query_row(
-            "SELECT json_extract(event_json,'$.event.workflow_id'),event_tool_call_id FROM entries WHERE wire_sequence=?1",
+            "SELECT json_extract(event_json,'$.event.workflow_id'),event_tool_call_id FROM conversation_entries WHERE wire_sequence=?1",
             [start],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -348,7 +348,7 @@ fn node(
         ) => {
             let tool: Option<String> = connection
                 .query_row_cached(
-                    "SELECT event_json->>'$.event.tool_id' FROM entries
+                    "SELECT event_json->>'$.event.tool_id' FROM conversation_entries
                  WHERE event_kind='native_tool_invocation' AND wire_sequence>?1 AND wire_sequence<=?2
                  AND event_json->'$.event.invocation_id.node'=?3
                  ORDER BY wire_sequence LIMIT 1",

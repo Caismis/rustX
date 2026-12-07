@@ -906,11 +906,9 @@ impl SessionCatalog {
                 detail: "cannot discard a published node".into(),
             });
         }
-        let database = self.database_path(&prepared.session_id, &prepared.conversation_id);
-        let directory = database.parent().expect("conversation parent");
         let directory = self
             .product
-            .confined(directory)
+            .confined(&prepared.allocation_path)
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
             })?;

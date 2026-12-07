@@ -1,8 +1,4 @@
-//! Opening, creating, and binding the native SQLite schema.
-//!
-//! Schema creation is idempotent and stores no format version. Constructors
-//! that may create a store initialize any missing objects; constructors for
-//! existing stores validate only the bound Conversation identity.
+//! Opening the Session database and selecting a conversation row.
 
 use super::observation_response;
 use super::{ConnectionSlot, event_insert};
@@ -31,45 +27,54 @@ use std::sync::{Arc, Condvar, Mutex};
 
 pub fn register_integrity_function(connection: &Connection) -> Result<(), ConversationStoreError> {
     use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
     connection
-        .create_scalar_function(
-            "rustx_content_digest",
-            1,
-            FunctionFlags::SQLITE_UTF8
-                | FunctionFlags::SQLITE_DETERMINISTIC
-                | FunctionFlags::SQLITE_INNOCUOUS,
-            |context| {
-                use sha2::{Digest, Sha256};
-                let bytes = context
-                    .get_raw(0)
-                    .as_str()
-                    .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))?;
-                Ok(format!("{:x}", Sha256::digest(bytes.as_bytes())))
-            },
-        )
+        .create_scalar_function("rustx_content_digest", 1, flags, |context| {
+            use sha2::{Digest, Sha256};
+            let bytes = context
+                .get_raw(0)
+                .as_str()
+                .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))?;
+            Ok(format!("{:x}", Sha256::digest(bytes.as_bytes())))
+        })
         .map_err(|e| storage(e.to_string()))
 }
 
-fn register_native_functions(connection: &Connection) -> Result<(), ConversationStoreError> {
+fn register_conversation(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Result<(), ConversationStoreError> {
     use rusqlite::functions::FunctionFlags;
+    let row = conversation_row(connection, conversation)?;
+    let id = conversation.to_string();
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
     connection
-        .create_scalar_function(
-            "rustx_content_digest",
-            1,
-            FunctionFlags::SQLITE_UTF8
-                | FunctionFlags::SQLITE_DETERMINISTIC
-                | FunctionFlags::SQLITE_INNOCUOUS,
-            |context| {
-                use sha2::{Digest, Sha256};
-                let bytes = context
-                    .get_raw(0)
-                    .as_str()
-                    .map_err(|e| rusqlite::Error::UserFunctionError(e.into()))?;
-                Ok(format!("{:x}", Sha256::digest(bytes.as_bytes())))
-            },
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    Ok(())
+        .create_scalar_function("rustx_conversation", 0, flags, move |_| Ok(id.clone()))
+        .and_then(|()| {
+            connection.create_scalar_function("rustx_conversation_row", 0, flags, move |_| Ok(row))
+        })
+        .and_then(|()| {
+            use rusqlite::types::Value;
+            let prefix = format!("{conversation}-attempt-");
+            connection.create_scalar_function("rustx_attempt_key", 1, flags, move |context| {
+                let value = context.get_raw(0);
+                if value == rusqlite::types::ValueRef::Null {
+                    return Ok(Value::Null);
+                }
+                let id = value.as_str()?;
+                let number = id.strip_prefix(&prefix).and_then(|tail| {
+                    tail.parse::<i64>()
+                        .ok()
+                        .filter(|number| number.to_string() == tail)
+                });
+                Ok(number.map_or_else(|| Value::Text(id.to_owned()), Value::Integer))
+            })
+        })
+        .map_err(|error| storage(format!("register conversation scope: {error}")))
 }
 
 pub(super) fn record_field<'a, T: serde::Deserialize<'a>>(
@@ -85,7 +90,7 @@ pub fn configure_connection(
     connection: &mut Connection,
     in_memory: bool,
 ) -> Result<(), ConversationStoreError> {
-    register_native_functions(connection)?;
+    register_integrity_function(connection)?;
     connection
         .execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA page_size = 512; PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 7825;",
@@ -108,26 +113,19 @@ pub fn configure_connection(
     Ok(())
 }
 
-pub fn validate_existing_identity(
+fn conversation_row(
     connection: &Connection,
     conversation_id: &ConversationId,
-) -> Result<(), ConversationStoreError> {
-    let stored: String = connection
+) -> Result<i64, ConversationStoreError> {
+    connection
         .query_row_cached(
-            "SELECT id FROM conversations WHERE rowid=1 AND json_type(record,'$.event_seq')='integer'",
-            [],
+            "SELECT id FROM conversations WHERE key=?1 AND json_type(record,'$.event_seq')='integer'",
+            [conversation_id.as_str()],
             |row| row.get(0),
         )
         .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read existing identity: {error}"))
-        })?;
-    if stored != conversation_id.as_str() {
-        return Err(ConversationStoreError::ConversationIdMismatch {
-            stored: ConversationId::parse(stored).map_err(storage)?,
-            requested: conversation_id.clone(),
-        });
-    }
-    Ok(())
+            crate::sqlite::sqlite_error(&error, format!("read conversation {conversation_id}: {error}"))
+        })
 }
 
 pub fn has_table(connection: &Connection, table: &str) -> Result<bool, ConversationStoreError> {
@@ -342,11 +340,16 @@ pub fn presentation_statements(
     let mut statements = Vec::new();
     for kind in &query.kinds {
         let mut params = values.clone();
-        params.push(if matches!(query.scope, FactScope::All) {
-            super::event_kind_key::parameter(kind)
-        } else {
-            Value::Text((*kind).to_owned())
-        });
+        params.push(
+            if matches!(
+                query.scope,
+                FactScope::All | FactScope::Attempt(..) | FactScope::ToolCall { .. }
+            ) {
+                super::event_kind_key::parameter(kind)
+            } else {
+                Value::Text((*kind).to_owned())
+            },
+        );
         let kind_param = params.len();
         params.push(Value::Integer(seq_to_i64(query.after)?));
         let after_param = params.len();
@@ -354,17 +357,18 @@ pub fn presentation_statements(
             i64::try_from(query.limit).map_err(|_| storage("fact limit"))?,
         ));
         let direction = if query.ascending { "ASC" } else { "DESC" };
-        let kind_column = if matches!(query.scope, FactScope::All) {
-            super::event_kind_key::NATIVE
-        } else {
-            "event_kind"
+        let kind_column = match query.scope {
+            FactScope::All | FactScope::Attempt(..) | FactScope::ToolCall { .. } => {
+                "event_kind_key"
+            }
+            _ => "event_kind",
         };
         let columns = if matches!(query.scope, FactScope::All) {
-            "wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json"
+            "wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json"
         } else {
             "event_json"
         };
-        let sql = format!("SELECT {columns} FROM entries INDEXED BY {index} WHERE wire_sequence <= ?1 AND wire_sequence < ?2{scope}
+        let sql = format!("SELECT {columns} FROM entries INDEXED BY {index} WHERE conversation_id=rustx_conversation_row() AND wire_sequence <= ?1 AND wire_sequence < ?2{scope}
                 AND {kind_column} = ?{kind_param} AND wire_sequence > ?{after_param}
                 ORDER BY wire_sequence {direction} LIMIT ?{}", params.len());
         statements.push((sql, params));
@@ -388,14 +392,11 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
     (
         "entries_journal_kind_idx",
-        concat!(
-            crate::sql!("event_kind"),
-            " WHERE wire_sequence IS NOT NULL"
-        ),
+        "(event_kind_key) WHERE wire_sequence IS NOT NULL",
     ),
     (
         "entries_journal_attempt_kind_idx",
-        "(attempt_key, event_kind) WHERE wire_sequence IS NOT NULL",
+        "(attempt_key, event_kind_key) WHERE wire_sequence IS NOT NULL",
     ),
     (
         "entries_journal_step_kind_idx",
@@ -419,7 +420,7 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
     ),
     (
         "entries_journal_tool_call_scope_kind_idx",
-        "(event_tool_call_id, attempt_key, turn_key, event_kind) WHERE event_tool_call_id IS NOT NULL",
+        "(event_tool_call_id, attempt_key, turn_key, event_kind_key) WHERE event_tool_call_id IS NOT NULL",
     ),
     (
         "entries_journal_execution_id_kind_idx",
@@ -457,7 +458,7 @@ pub const PRESENTATION_INDEXES: &[(&str, &str)] = &[
 
 #[allow(clippy::too_many_lines)] // One idempotent schema creation; no migrations.
 pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStoreError> {
-    register_native_functions(connection)?;
+    register_integrity_function(connection)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| {
@@ -471,8 +472,8 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         })?;
     connection
         .execute_batch(
-            "CREATE INDEX IF NOT EXISTS live_document_message_idx ON document_revisions(scope, json_extract(content,'$.start.message_id'), json_extract(content,'$.settlement'), key) WHERE kind='live' AND revision=1;
-             CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND revision=1 AND json_extract(content, '$.settlement') IS NULL;",
+            "CREATE INDEX IF NOT EXISTS live_document_message_idx ON document_revisions(scope, json_extract(content,'$.start.message_id'), json_extract(content,'$.settlement'), key) WHERE kind='live' AND seq=1;
+             CREATE INDEX IF NOT EXISTS live_document_unsettled_idx ON document_revisions(scope,key) WHERE kind='live' AND seq=1 AND json_extract(content, '$.settlement') IS NULL;",
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     connection
@@ -495,7 +496,7 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         };
         connection
             .execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS {name} ON entries({keys}, wire_sequence){predicate};"
+                "CREATE INDEX IF NOT EXISTS {name} ON entries(conversation_id, {keys}, wire_sequence){predicate};"
             ))
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("create presentation index: {error}"))
@@ -517,22 +518,19 @@ pub fn bind_identity(
         })?;
     transaction
         .execute(
-            "INSERT INTO conversations(rowid,id,created_at,record)
-             VALUES(1,?1,?2,json_object(
+            "INSERT INTO conversations(key,record)
+             VALUES(?1,json_object(
                'inbound_seq',0,'event_seq',0,'transcript',0,
                'transcript_count',0,'pending_count',0,'mutation',0,
                'step_seq',0,'initialized',0,'identity_through',0,
                'identity_count',0,'open_tools',0))
-             ON CONFLICT(rowid) DO NOTHING",
-            rusqlite::params![
-                conversation_id.as_str(),
-                chrono::Utc::now().timestamp_millis()
-            ],
+             ON CONFLICT(key) DO NOTHING",
+            [conversation_id.as_str()],
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("bind conversation record: {error}"))
         })?;
-    validate_existing_identity(&transaction, conversation_id)?;
+    conversation_row(&transaction, conversation_id)?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("bind conversation commit: {error}"))
     })?;
@@ -566,8 +564,7 @@ impl SqliteConversationStore {
     ///
     /// # Errors
     ///
-    /// Returns an error if `SQLite` cannot be opened/configured or if the file
-    /// is bound to a different Conversation identity.
+    /// Returns an error if SQLite cannot open or initialize the database.
     pub fn open(
         conversation_id: ConversationId,
         path: &Path,
@@ -589,10 +586,6 @@ impl SqliteConversationStore {
                 true,
             )
             .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
-        if has_table(&connection, "conversations")? {
-            register_native_functions(&connection)?;
-            validate_existing_identity(&connection, &conversation_id)?;
-        }
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -676,9 +669,8 @@ impl SqliteConversationStore {
         }
         writer_busy_policy(&connection)
             .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
-        register_native_functions(&connection)?;
         register_integrity_function(&connection)?;
-        validate_existing_identity(&connection, &conversation_id)?;
+        conversation_row(&connection, &conversation_id)?;
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -709,8 +701,6 @@ impl SqliteConversationStore {
         conversation_id: ConversationId,
         mut connection: Connection,
     ) -> Result<Self, ConversationStoreError> {
-        register_native_functions(&connection)?;
-        register_integrity_function(&connection)?;
         create_schema(&mut connection)?;
         bind_identity(&mut connection, &conversation_id)?;
         Self::from_validated_connection(conversation_id, connection)
@@ -719,6 +709,7 @@ impl SqliteConversationStore {
         conversation_id: ConversationId,
         connection: Connection,
     ) -> Result<Self, ConversationStoreError> {
+        register_conversation(&connection, &conversation_id)?;
         // Native capture, receipts and publication alternate on one connection.
         // A repeated-turn trace observed 171 distinct prepared shapes even with
         // the old 64-entry cache. Give that fixed workload 256 bounded slots;

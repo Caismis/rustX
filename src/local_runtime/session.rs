@@ -551,7 +551,8 @@ impl SessionCatalog {
             session: id.clone(),
             node: node.id.clone(),
             conversation_id: node.conversation_id.clone(),
-            database_path: self.database_path(id, &node.conversation_id),
+            database_path: self.database_path(id),
+            allocation_path: self.allocation_path(id, &node.conversation_id),
             controller: self.controller()?,
         })
     }
@@ -611,11 +612,12 @@ impl SessionCatalog {
                 session_id: id.clone(),
                 node_id: node_id.clone(),
             })?;
-        let path = self.database_path(id, &node.conversation_id);
+        let path = self.database_path(id);
+        let allocation_path = self.allocation_path(id, &node.conversation_id);
         let allocation =
             crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                 self.controller()?,
-                path.parent().expect("allocation"),
+                &allocation_path,
             )
             .map_err(|error| SessionError::Catalog {
                 detail: error.to_string(),
@@ -686,7 +688,8 @@ impl SessionCatalog {
         node: Option<&SessionNodeId>,
     ) -> Result<super::session_controller::SessionAccess, SessionError> {
         let (node, settings) = self.lineage(id, node)?;
-        let path = self.database_path(id, &node.conversation_id);
+        let path = self.database_path(id);
+        let allocation_path = self.allocation_path(id, &node.conversation_id);
         let controller = self
             .lifecycle
             .clone()
@@ -696,7 +699,7 @@ impl SessionCatalog {
         let allocation =
             crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                 controller,
-                path.parent().expect("allocation"),
+                &allocation_path,
             )
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
@@ -705,6 +708,7 @@ impl SessionCatalog {
             session: self.snapshot(id)?,
             settings_revision: self.settings_revision(id)?,
             database_path: path,
+            allocation_path,
             node,
             settings,
             allocation: std::sync::Arc::new(allocation),
@@ -719,17 +723,18 @@ impl SessionCatalog {
 
     fn inspect_store(
         &self,
+        session: &SessionId,
         id: ConversationId,
-        path: &Path,
     ) -> Result<SqliteConversationStore, ConversationStoreError> {
         use crate::runtime::local_storage::ConversationAccess;
-        self.product
-            .confined(path)
+        let path = self
+            .product
+            .confined(&self.database_path(session))
             .map_err(|e| ConversationStoreError::Storage(e.to_string()))?;
         let access =
-            ConversationAccess::existing(&self.product, path.parent().expect("allocation"))
+            ConversationAccess::existing(&self.product, &self.allocation_path(session, &id))
                 .map_err(|e| ConversationStoreError::Storage(e.to_string()))?;
-        SqliteConversationStore::open_existing(id, path)
+        SqliteConversationStore::open_existing(id, &path)
             .map(|store| store.with_lifecycle(std::sync::Arc::new(access)))
     }
 
@@ -747,15 +752,11 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: session_id.clone(),
                 })?;
-        let mut pending: Vec<_> = std::iter::once((session_id, record))
-            .flat_map(|(session, record)| {
-                record.nodes.values().map(|node| {
-                    (
-                        node.conversation_id.clone(),
-                        self.database_path(session, &node.conversation_id),
-                    )
-                })
-            })
+        let database = self.database_path(session_id);
+        let mut pending: Vec<_> = record
+            .nodes
+            .values()
+            .map(|node| (node.conversation_id.clone(), database.clone()))
             .collect();
         let mut seen = BTreeSet::new();
         while let Some((id, path)) = pending.pop() {
@@ -768,9 +769,7 @@ impl SessionCatalog {
             let access =
                 crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                     guard.clone(),
-                    path.parent().ok_or(SessionError::Catalog {
-                        detail: "missing allocation".into(),
-                    })?,
+                    &self.allocation_path(session_id, &id),
                 )
                 .map_err(|e| SessionError::Store(ConversationStoreError::Storage(e.to_string())))?;
             let store =

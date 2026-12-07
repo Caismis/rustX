@@ -477,7 +477,7 @@ async fn reopened_workflow(claim_before_reopen: bool) {
                 std::sync::Arc::new(
                     crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                         controller.clone(),
-                        access.database_path.parent().unwrap(),
+                        &access.allocation_path,
                     )
                     .unwrap(),
                 ),

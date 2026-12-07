@@ -63,17 +63,9 @@ pub fn append_entry(
     let head = head.map(position_to_i64).transpose()?;
     transaction
         .execute(
-            "INSERT INTO entries(conversation_id, position, context, kind, head, at, record)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![
-                conversation.as_str(),
-                position,
-                context.code(),
-                kind,
-                head,
-                at,
-                record
-            ],
+            "INSERT INTO entries(id, context, kind, head, at, record)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![position, context.code(), kind, head, at, record],
         )
         .map_err(|error| sql_error("append entry", &error))?;
     position_to_u64(position)
@@ -88,8 +80,8 @@ pub fn read_entries(
 ) -> Result<Vec<Entry>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT position, context, kind, head, at, coalesce(record, event_json), wire_sequence FROM entries
-             WHERE conversation_id = ?1 AND position BETWEEN ?2 AND ?3 ORDER BY position",
+            "SELECT position, context, kind, head, at, coalesce(record, event_json), wire_sequence FROM conversation_entries
+             WHERE wire_conversation_id = ?1 AND position BETWEEN ?2 AND ?3 ORDER BY position",
         )
         .map_err(|error| sql_error("prepare entry read", &error))?;
     let rows = statement
@@ -145,7 +137,7 @@ fn allocate_position(
 ) -> Result<i64, ConversationStoreError> {
     let current: i64 = connection
         .query_row(
-            "SELECT coalesce((SELECT max(position) FROM entries),0) FROM conversations WHERE rowid=1 AND id=?1",
+            "SELECT coalesce((SELECT max(id) FROM entries),0) FROM conversations WHERE rowid=rustx_conversation_row() AND key=?1",
             [conversation.as_str()],
             |row| row.get(0),
         )

@@ -126,8 +126,8 @@ pub(super) fn inherited_adopted_batches(
     connection: &Connection,
 ) -> Result<Vec<std::ops::RangeInclusive<usize>>, ConversationStoreError> {
     let mut statement = connection.prepare_cached(
-        "SELECT record->>'$.inherited_adoption',max(message_ordinal) FROM entries
-         WHERE message_ordinal<=coalesce((SELECT record->>'$.seed.messages' FROM conversations WHERE rowid=1),0)
+        "SELECT record->>'$.inherited_adoption',max(message_ordinal) FROM conversation_entries
+         WHERE message_ordinal<=coalesce((SELECT record->>'$.seed.messages' FROM conversations WHERE rowid=rustx_conversation_row()),0)
            AND record->>'$.inherited_adoption' IS NOT NULL
          GROUP BY record->>'$.inherited_adoption' ORDER BY record->>'$.inherited_adoption'",
     ).map_err(|error| super::sqlite_error(&error, "prepare inherited adoption boundaries"))?;
@@ -143,8 +143,8 @@ fn native_adopted_batches(
     let mut statement = connection
         .prepare_cached(
             "SELECT min(m.message_ordinal),max(m.message_ordinal)
-             FROM entries a, json_each(a.event_json,'$.event.message_ids') AS member
-             JOIN entries m ON m.message_id=member.value
+             FROM conversation_entries a, json_each(a.event_json,'$.event.message_ids') AS member
+             JOIN conversation_entries m ON m.message_id=member.value
              WHERE a.event_kind='inbound_turn_adopted' AND a.wire_sequence IS NOT NULL
              GROUP BY a.wire_sequence HAVING count(*)>1 ORDER BY min(m.message_ordinal)",
         )
@@ -247,7 +247,7 @@ fn responses(
             .map(|response| (response.closing_message_id.clone(), response))
             .collect();
     let mut attempts: BTreeMap<AttemptId, AttemptEvidence> = BTreeMap::new();
-    let mut statement = connection.prepare("SELECT event_json FROM entries WHERE wire_sequence<=?1 AND event_kind IN ('attempt_started','assistant_message_committed','model_request_started','model_request_completed','model_request_failed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND (event_kind NOT IN ('model_request_started','model_request_completed','model_request_failed') OR event_owner_kind='agent') ORDER BY wire_sequence")
+    let mut statement = connection.prepare("SELECT event_json FROM conversation_entries WHERE wire_sequence<=?1 AND event_kind IN ('attempt_started','assistant_message_committed','model_request_started','model_request_completed','model_request_failed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND (event_kind NOT IN ('model_request_started','model_request_completed','model_request_failed') OR event_owner_kind='agent') ORDER BY wire_sequence")
         .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let rows = statement
         .query_map([seq_to_i64(through)?], |row| row.get::<_, String>(0))

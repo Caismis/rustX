@@ -16,7 +16,7 @@ pub fn deny_entry_reads(
             column_name,
             ..
         } => match (table_name, column_name) {
-            ("conversations", "ROWID" | "record") => Authorization::Allow,
+            ("conversations", "id" | "record") => Authorization::Allow,
             _ => Authorization::Deny,
         },
         _ => Authorization::Allow,

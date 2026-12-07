@@ -193,7 +193,7 @@ fn generated_text_and_current_catalog_shape_are_bounded_and_strict() {
 async fn native_clone_and_historical_fork_copy_saved_metadata_independently() {
     use crate::durable::CanonicalStore;
     let (directory, mut catalog, id, conversation) = fixture();
-    let path = catalog.database_path(&id, &conversation);
+    let path = catalog.database_path(&id);
     let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store
         .append_canonical(&crate::message::types::MessageBlock::User(

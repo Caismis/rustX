@@ -18,7 +18,7 @@ use rustx_types::runtime::identity::ConversationId;
 pub(super) fn read(connection: &Connection) -> Result<RecoveryFrontier, ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT CAST(record->'$.recovery' AS BLOB) FROM conversations WHERE rowid=1",
+            "SELECT CAST(record->'$.recovery' AS BLOB) FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -43,6 +43,7 @@ fn decode(bytes: Option<&[u8]>) -> Result<RecoveryFrontier, ConversationStoreErr
 pub enum Advance<'a> {
     Prepared {
         recovery: Option<&'a [u8]>,
+        trace_total: u64,
         transcript: Option<crate::TranscriptCursor>,
     },
     Isolated,
@@ -55,23 +56,24 @@ pub fn advance(
     event: &RuntimeEventEnvelope,
     mode: Advance<'_>,
 ) -> Result<(), ConversationStoreError> {
-    let (mut frontier, transcript, advance_sequence) = match mode {
+    let (mut frontier, transcript, trace_total) = match mode {
         Advance::Prepared {
             recovery,
             transcript,
+            trace_total,
         } => (
             decode(recovery)?,
             transcript.map(crate::TranscriptCursor::get),
-            true,
+            Some(trace_total),
         ),
-        Advance::Isolated => (read(connection)?, None, false),
+        Advance::Isolated => (read(connection)?, None, None),
     };
     if frontier.through().checked_add(1) != Some(event.sequence) {
-        if advance_sequence {
+        if let Some(trace_total) = trace_total {
             connection
                 .execute_cached(
-                    "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.transcript',coalesce(?2,(record->>'$.transcript')),'$.transcript_count',(record->>'$.transcript_count')+(?2 IS NOT NULL)) WHERE rowid=1",
-                    rusqlite::params![event.sequence, transcript],
+                    "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.transcript',coalesce(?2,(record->>'$.transcript')),'$.transcript_count',(record->>'$.transcript_count')+(?2 IS NOT NULL),'$.trace_total',?3) WHERE rowid=rustx_conversation_row()",
+                    rusqlite::params![event.sequence, transcript, trace_total],
                 )
                 .map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
         }
@@ -95,21 +97,21 @@ pub fn advance(
         }
         frontier.reduce_adoption_task(event.sequence, &adopted);
     }
-    if !advance_sequence {
+    let Some(trace_total) = trace_total else {
         return write(connection, &frontier);
-    }
+    };
     let bytes = frontier
         .encode()
         .map_err(|error| storage(format!("encode recovery frontier: {error}")))?;
     let advanced = if let Some(transcript) = transcript {
         connection.execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.recovery',json(CAST(?2 AS TEXT)),'$.transcript',?3,'$.transcript_count',(record->>'$.transcript_count')+1) WHERE rowid=1",
-            rusqlite::params![event.sequence, bytes.as_slice(), transcript],
+            "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.recovery',json(CAST(?2 AS TEXT)),'$.transcript',?3,'$.transcript_count',(record->>'$.transcript_count')+1,'$.trace_total',?4) WHERE rowid=rustx_conversation_row()",
+            rusqlite::params![event.sequence, bytes.as_slice(), transcript, trace_total],
         )
     } else {
         connection.execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.recovery',json(CAST(?2 AS TEXT))) WHERE rowid=1",
-            rusqlite::params![event.sequence, bytes.as_slice()],
+            "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.recovery',json(CAST(?2 AS TEXT)),'$.trace_total',?3) WHERE rowid=rustx_conversation_row()",
+            rusqlite::params![event.sequence, bytes.as_slice(), trace_total],
         )
     };
     advanced.map_err(|error| sqlite_error(&error, format!("advance Journal frontier: {error}")))?;
@@ -125,7 +127,7 @@ pub(super) fn write(
         .map_err(|error| storage(format!("encode recovery frontier: {error}")))?;
     connection
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.recovery',json(CAST(?1 AS TEXT))) WHERE rowid=1",
+            "UPDATE conversations SET record=json_set(record,'$.recovery',json(CAST(?1 AS TEXT))) WHERE rowid=rustx_conversation_row()",
             [bytes.as_slice()],
         )
         .map_err(|error| sqlite_error(&error, format!("write recovery frontier: {error}")))?;
@@ -142,7 +144,7 @@ pub fn authenticated(connection: &Connection) -> Result<RecoveryFrontier, Conver
     };
     let allocated: i64 = connection
         .query_row_cached(
-            "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -156,7 +158,7 @@ pub fn authenticated(connection: &Connection) -> Result<RecoveryFrontier, Conver
         (through, Some(expected)) => {
             let stored: Option<String> = connection
                 .query_row_cached(
-                    "SELECT event_id FROM entries WHERE wire_sequence=?1",
+                    "SELECT event_id FROM conversation_entries WHERE wire_sequence=?1",
                     [seq_to_i64(through)?],
                     |row| row.get(0),
                 )

@@ -216,7 +216,7 @@ impl CanonicalStore for SqliteConversationStore {
     fn is_initialized(&self) -> Result<bool, ConversationStoreError> {
         let connection = self.lock()?;
         let (initialized, identity): (i64, Option<i64>) = connection
-            .prepare_cached("SELECT (record->>'$.initialized'), CASE WHEN json_type(record,'$.seed') IS NOT NULL THEN 1 END FROM conversations WHERE rowid=1")
+            .prepare_cached("SELECT (record->>'$.initialized'), CASE WHEN json_type(record,'$.seed') IS NOT NULL THEN 1 END FROM conversations WHERE rowid=rustx_conversation_row()")
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap state: {error}")))?
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap state: {error}")))?;
@@ -314,9 +314,11 @@ impl CanonicalStore for SqliteConversationStore {
             provenance::verify_seed_membership(&transaction, seed)?;
         } else {
             let existing: i64 = transaction
-                .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT COUNT(message_ordinal) FROM conversation_entries",
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(|error| {
                     crate::sqlite::sqlite_error(&error, format!("bootstrap ledger probe: {error}"))
                 })?;
@@ -326,9 +328,11 @@ impl CanonicalStore for SqliteConversationStore {
                 ));
             }
             let seed_start: u64 = transaction
-                .query_row("SELECT coalesce(max(position),0) FROM entries", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT coalesce(max(position),0) FROM conversation_entries",
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, "read seed entry boundary"))?;
             ensure_surface_head(&transaction)?;
             let append_terminals =
@@ -347,7 +351,7 @@ impl CanonicalStore for SqliteConversationStore {
                                 &serde_json::json!({"provenance_id": index.to_string()}),
                             )?;
                             transaction.execute_cached(
-                                "UPDATE entries SET transcript_kind='inherited_turn', transcript_rank=coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 WHERE position=?1",
+                                "UPDATE entries SET transcript_kind='inherited_turn', transcript_rank=coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)+1 WHERE conversation_id=rustx_conversation_row() AND position=?1",
                                 [position],
                             ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
                         }
@@ -379,7 +383,7 @@ impl CanonicalStore for SqliteConversationStore {
                     .ok_or_else(|| storage("raw Tool canonical source missing"))?;
                 let position: u64 = transaction
                     .query_row_cached(
-                        "SELECT message_ordinal FROM entries WHERE message_id=?1",
+                        "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
                         [item.message_id.as_str()],
                         |row| row.get(0),
                     )
@@ -397,7 +401,7 @@ impl CanonicalStore for SqliteConversationStore {
                         'messages',?1,'history_digest',?2,'turns',?3,'responses',?4,
                         'occupancy_json',json(?5),'occupancy_digest',?6,'provenance_digest',?7,
                         'transcript',coalesce((SELECT max(position) FROM visible_transcript),0),
-                        'projection_count',0,'projection_digest','')),record) WHERE rowid=1",
+                        'projection_count',0,'projection_digest','')),record) WHERE rowid=rustx_conversation_row()",
                     params![
                         i64::try_from(messages.len())
                             .map_err(|_| storage("initial message count is not representable"))?,
@@ -432,8 +436,8 @@ impl CanonicalStore for SqliteConversationStore {
             transaction
                 .execute(
                     "UPDATE conversations SET record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE json_set(record->'$.seed',
-                        '$.entry_start',?3,'$.entry_end',(SELECT coalesce(max(position),0) FROM entries),'$.wire',record->>'$.event_seq') END),
-                        '$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=1",
+                        '$.entry_start',?3,'$.entry_end',(SELECT coalesce(max(position),0) FROM conversation_entries),'$.wire',record->>'$.event_seq') END),
+                        '$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=rustx_conversation_row()",
                     params![empty_seed, EMPTY_SEED, seed_start],
                 )
                 .map_err(|error| {
@@ -489,7 +493,7 @@ impl CanonicalStore for SqliteConversationStore {
         let connection = self.lock()?;
         let count: Option<i64> = connection
             .query_row(
-                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
+                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -549,7 +553,7 @@ impl CanonicalStore for SqliteConversationStore {
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {
                 transaction
                     .query_row(
-                        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
+                        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
                         [],
                         |row| row.get::<_, i64>(0),
                     )
@@ -570,7 +574,7 @@ impl CanonicalStore for SqliteConversationStore {
                     json_extract(message_json, '$.role') = 'user'
                     AND json_extract(message_json, '$.source') = 'human'
                     AND json_extract(message_json, '$.kind') = 'message'
-             FROM entries WHERE message_id = ?1",
+             FROM conversation_entries WHERE message_id = ?1",
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("Ledger input authorship: {error}"))
@@ -625,7 +629,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let revision: Option<u64> = connection
             .query_row(
-                "SELECT message_ordinal FROM entries WHERE conversation_id=(SELECT id FROM conversations WHERE rowid=1) AND surface_revision=?1",
+                "SELECT message_ordinal FROM conversation_entries WHERE wire_conversation_id=rustx_conversation() AND surface_revision=?1",
                 [position],
                 |row| row.get(0),
             )
@@ -640,7 +644,7 @@ impl CanonicalStore for SqliteConversationStore {
         let revision: Option<i64> = self
             .lock()?
             .query_row(
-                "SELECT message_ordinal FROM entries WHERE message_id=?1 AND surface_revision IS NOT NULL",
+                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -692,7 +696,7 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<MessageId, ConversationStoreError> {
         let connection = self.lock()?;
         let position = content::canonical_position(&connection, locator)?;
-        let id:Option<String>=connection.query_row("SELECT message_id FROM entries WHERE ordinary_user=1 AND message_ordinal<=?1 AND message_ordinal=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let id:Option<String>=connection.query_row("SELECT message_id FROM conversation_entries WHERE ordinary_user=1 AND message_ordinal<=?1 AND message_ordinal=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "Surface boundary locator/revision mismatch".into(),
@@ -708,7 +712,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT message_id FROM entries WHERE message_ordinal<=?1 AND message_ordinal=?2",
+                "SELECT message_id FROM conversation_entries WHERE message_ordinal<=?1 AND message_ordinal=?2",
                 params![seq_to_i64(boundary_revision.get())?, position],
                 |row| row.get(0),
             )
@@ -1169,7 +1173,7 @@ pub fn canonical_observation_batch(
     for (id, _) in items {
         let (position, journal): (u64, u64) = connection
             .query_row_cached(
-                "SELECT message_ordinal,header_journal FROM entries WHERE message_id=?1",
+                "SELECT message_ordinal,header_journal FROM conversation_entries WHERE message_id=?1",
                 [id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1178,7 +1182,7 @@ pub fn canonical_observation_batch(
             stamped = true;
             source_unavailable |= connection
                 .execute_cached(
-                    "UPDATE entries SET header_journal=?1 WHERE message_ordinal=?2",
+                    "UPDATE entries SET header_journal=?1 WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?2",
                     params![through, position],
                 )
                 .is_err();
@@ -1238,7 +1242,7 @@ pub struct CanonicalSourceScalars {
 // Each timed human row carries the greatest timestamp through its position.
 // Seeking the last such row preserves max-time semantics at any historical cut,
 // including out-of-order timestamps, without scanning later history by time.
-pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_at IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
+pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE conversation_id=rustx_conversation_row() AND human_activity_at IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
 
 pub fn complete_canonical_scalars(
     connection: &Connection,
@@ -1251,10 +1255,10 @@ pub fn complete_canonical_scalars(
         .optional()
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let opening: Option<Option<String>> = connection.query_row_cached(
-        "SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE ordinary_user=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",
+        "SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_user=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",
         [cut.ledger_through], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let first_human_position = connection.query_row_cached("SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx WHERE ordinary_human=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let first_human_position = connection.query_row_cached("SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     Ok(CanonicalSourceScalars {
         human_activity_at: activity
             .map(|(seconds, nanos)| {
@@ -1332,7 +1336,7 @@ pub fn ordinary_user_by_id(
     id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT ordinary_user FROM entries WHERE message_id=?1")
+        .prepare_cached("SELECT ordinary_user FROM conversation_entries WHERE message_id=?1")
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
         .query_row([id.as_str()], |row| row.get(0))
         .optional()
@@ -1410,8 +1414,7 @@ pub fn append_assistant_history_fixture(
 // A local conversation has an empty seed. Its fixed hashes can be derived
 // without putting them in the conversation row that is rewritten every turn.
 pub(super) const EMPTY_SEED: &str = r#"{"messages":0,"turns":0,"transcript":0}"#;
-pub const INHERITED_OCCUPANCY_SQL: &str =
-    "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=1";
+pub const INHERITED_OCCUPANCY_SQL: &str = "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=rustx_conversation_row()";
 
 #[derive(serde::Deserialize)]
 pub(super) struct SeedRecord {
@@ -1569,14 +1572,14 @@ impl SqliteConversationStore {
         match locator {
             CanonicalContentLocator::ByMessageId { message_id } => select_ordinary_human_boundary(
                 &connection,
-                "SELECT message_id,message_ordinal,surface_revision FROM entries
+                "SELECT message_id,message_ordinal,surface_revision FROM conversation_entries
                  WHERE message_id=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
             ),
             CanonicalContentLocator::ByLedgerPosition { position } => {
                 select_ordinary_human_boundary(
                     &connection,
-                    "SELECT message_id,message_ordinal,surface_revision FROM entries
+                    "SELECT message_id,message_ordinal,surface_revision FROM conversation_entries
                  WHERE message_ordinal=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                     [position],
                 )
@@ -1594,7 +1597,7 @@ impl SqliteConversationStore {
             &connection,
             "SELECT message_id,message_ordinal,surface_revision
              FROM entries INDEXED BY entries_first_human_idx
-             WHERE ordinary_human=1 AND message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL)
+             WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)
                  AND surface_revision IS NOT NULL
              ORDER BY message_ordinal LIMIT 1",
         [],
@@ -1608,7 +1611,7 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         let count: Option<u64> = connection
             .query_row_cached(
-                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
+                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -1628,7 +1631,7 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
+                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -1709,7 +1712,7 @@ pub(super) fn historical_prefix_journal(
     let journal_at = |position| -> Result<Option<u64>, ConversationStoreError> {
         connection
             .query_row_cached(
-                "SELECT header_journal FROM entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
+                "SELECT header_journal FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
                 [position],
                 |row| row.get(0),
             )
@@ -1763,13 +1766,13 @@ pub(super) fn whole_ledger_prefix(
     let first: Option<u64> = connection
         .query_row_cached(
             "SELECT coalesce(
-                (SELECT record->>'$.inherited_adoption' FROM entries WHERE message_ordinal=?1+1),
+                (SELECT record->>'$.inherited_adoption' FROM conversation_entries WHERE message_ordinal=?1+1),
                 (SELECT min(m.message_ordinal)
-                 FROM entries l
-                 JOIN entries r ON r.message_ordinal=?1+1 AND r.header_journal=l.header_journal
-                 JOIN entries a ON a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
+                 FROM conversation_entries l
+                 JOIN conversation_entries r ON r.message_ordinal=?1+1 AND r.header_journal=l.header_journal
+                 JOIN conversation_entries a ON a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
                  JOIN json_each(a.event_json,'$.event.message_ids') AS member
-                 JOIN entries m ON m.message_id=member.value
+                 JOIN conversation_entries m ON m.message_id=member.value
                  WHERE l.message_ordinal=?1))",
             [seq_to_i64(through)?],
             |row| row.get(0),
@@ -1790,7 +1793,7 @@ fn prefix_cut(
     // Pending frontier; presentation pins the mutable-body epoch.
     let transcript: Option<i64> = connection
         .query_row_cached(
-            "SELECT position FROM entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
+            "SELECT position FROM conversation_entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
             [seq_to_i64(ledger_through)?],
             |row| row.get(0),
         ).optional()
@@ -1814,8 +1817,8 @@ fn prefix_cut(
     let through: u64 = connection
         .query_row_cached(
             "SELECT max(
-               coalesce((SELECT position FROM entries WHERE message_ordinal=?1),0),
-               coalesce((SELECT position FROM entries WHERE wire_sequence=?2),0),?3)",
+               coalesce((SELECT position FROM conversation_entries WHERE message_ordinal=?1),0),
+               coalesce((SELECT position FROM conversation_entries WHERE wire_sequence=?2),0),?3)",
             params![ledger_through, journal, transcript],
             |row| row.get(0),
         )
@@ -1844,22 +1847,22 @@ fn prefix_cut(
 
 /// The canonical message identity and recorded Journal frontier of one Ledger
 /// position. Both lookups are primary/unique index seeks.
-const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM entries WHERE message_ordinal=?1";
+const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM conversation_entries WHERE message_ordinal=?1";
 
 /// Direct message facts carry the exact Attempt identity in an indexed
 /// generated column.
-const MESSAGE_ATTEMPT_SQL: &str = "SELECT wire_sequence,attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE event_message_id=?1 AND conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY wire_sequence ASC LIMIT 1";
+const MESSAGE_ATTEMPT_SQL: &str = "SELECT wire_sequence,attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND wire_conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY wire_sequence ASC LIMIT 1";
 
 const ATTEMPT_FIRST_SQL: &str = concat!(
-    "SELECT MIN(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ",
+    "SELECT MIN(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
     " AND wire_sequence IS NOT NULL"
 );
 
 const ATTEMPT_END_SQL: &str = concat!(
-    "SELECT MAX(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ",
+    "SELECT MAX(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-    " AND wire_sequence IS NOT NULL AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
+    " AND wire_sequence IS NOT NULL AND event_kind_key IN (x'0008','attempt_cancelled','attempt_timed_out',",
     "'attempt_limit_exceeded','attempt_failed')"
 );
 
@@ -1893,7 +1896,7 @@ fn message_lineage(
     let adopted_attempt = if frontier > 0 {
         connection
             .query_row_cached(
-                "SELECT event_kind,attempt_id FROM entries WHERE wire_sequence=?1",
+                "SELECT event_kind,attempt_id FROM conversation_entries WHERE wire_sequence=?1",
                 [seq_to_i64(frontier)?],
                 |row| {
                     let kind: String = row.get(0)?;

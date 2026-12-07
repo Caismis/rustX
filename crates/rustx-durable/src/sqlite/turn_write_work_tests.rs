@@ -57,14 +57,6 @@ fn measure(tool: bool) -> (TurnWork, BTreeMap<(&'static str, String), PhaseWork>
         .iter()
         .map(|(name, cells)| cells - index_before.get(name).copied().unwrap_or_default())
         .sum();
-    if std::env::var_os("RUSTX_TURN_WORK").is_some() {
-        for (name, cells) in &index_after {
-            eprintln!(
-                "INDEX tool={tool} {name} entries={}",
-                cells - index_before.get(name).copied().unwrap_or_default()
-            );
-        }
-    }
     let mut work = TurnWork {
         wal_frames: wal.saturating_sub(WAL_HEADER) / WAL_FRAME,
         event_index_entries,
@@ -146,23 +138,24 @@ fn warmed_turn_write_work_is_fixed() {
     // Deriving observation from Journal facts removes per-event index writes.
     // Journal facts share entries. Fusing the row and observation writes and
     // reserving both cursors together cuts SQL calls and WAL frames.
-    // The compact conversation row holds writer state; terminal entries carry
-    // lifecycle evidence directly.
+    // A Session can hold multiple Conversations. Row and index lookups now
+    // address a Conversation explicitly, and document revisions use document IDs.
+    // The append reuses the trace total from the Journal tail, saving one seek.
     let expected = [
         TurnWork {
-            calls: 241,
+            calls: 235,
             prepares: 24,
-            steps: 11_511,
+            steps: 11_749,
             commits: 7,
-            wal_frames: 136,
+            wal_frames: 143,
             event_index_entries: 32,
         },
         TurnWork {
-            calls: 613,
+            calls: 601,
             prepares: 47,
-            steps: 26_329,
+            steps: 26_943,
             commits: 13,
-            wal_frames: 325,
+            wal_frames: 320,
             event_index_entries: 65,
         },
     ];

@@ -58,7 +58,7 @@ impl PublicationHeader {
         }
         self.header.transcript_cursor = connection
             .query_row_cached(
-                "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+                "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message'",
                 [message.id().as_str()],
                 |row| row.get::<_, u64>(0),
             )
@@ -67,13 +67,13 @@ impl PublicationHeader {
             .map(crate::TranscriptCursor::new);
         let bytes = message_header_bytes(&mut self.header)?;
         let actual: Option<Vec<u8>> = connection.query_row_cached(
-            "SELECT header_json FROM entries WHERE message_id=?1 AND message_ordinal=?2 AND header_json IS NOT NULL",
+            "SELECT header_json FROM conversation_entries WHERE message_id=?1 AND message_ordinal=?2 AND header_json IS NOT NULL",
             params![message.id().as_str(),position], |row|row.get(0),
         ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         if actual.as_deref() != Some(bytes.as_slice()) {
             connection
                 .execute_cached(
-                    "UPDATE entries SET header_json=?3 WHERE message_id=?1 AND message_ordinal=?2",
+                    "UPDATE entries SET header_json=?3 WHERE conversation_id=rustx_conversation_row() AND message_id=?1 AND message_ordinal=?2",
                     params![message.id().as_str(), position, bytes],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

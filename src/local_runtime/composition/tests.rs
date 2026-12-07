@@ -203,11 +203,7 @@ compat = { chat_reasoning_replay = "omit" }
     .unwrap();
     let session_id = catalog.persisted_session_ids().remove(0);
     let session = catalog.snapshot(&session_id).unwrap();
-    let output_root = catalog
-        .database_path(&session.id, &session.active_conversation_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let output_root = catalog.allocation_path(&session.id, &session.active_conversation_id);
     let runtime = LocalConversationCore::compose_from_config(
         &launch,
         &LocalRuntimeDependencies::default(),
@@ -216,6 +212,7 @@ compat = { chat_reasoning_replay = "omit" }
         super::super::session::SessionPersistentState::from_input(&launch.input),
         session.active_conversation_id,
         output_root,
+        catalog.database_path(&session.id),
         controller,
     )
     .await

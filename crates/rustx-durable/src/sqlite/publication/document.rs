@@ -53,8 +53,8 @@ pub(in crate::sqlite) fn read(
 ) -> Result<Option<PublicationStreamRecord>, ConversationStoreError> {
     let json = connection
         .query_row_cached(
-            "SELECT content FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
-             AND kind='live' AND key=?1 AND revision=1",
+            "SELECT content FROM addressed_revisions WHERE scope=rustx_conversation_row()
+             AND kind='live' AND key=?1 AND seq=1",
             [stream.as_str()],
             |row| row.get::<_, String>(0),
         )
@@ -70,7 +70,7 @@ pub(super) fn unsettled(
 ) -> Result<Vec<PublicationStreamRecord>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT content FROM document_revisions INDEXED BY live_document_unsettled_idx WHERE scope=?1 AND kind='live' AND revision=1
+            "SELECT content FROM document_revisions INDEXED BY live_document_unsettled_idx WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='live' AND seq=1
              AND json_extract(content, '$.settlement') IS NULL ORDER BY key",
         )
         .map_err(|error| sqlite_error(&error, format!("unsettled live documents: {error}")))?;
@@ -106,9 +106,9 @@ pub(super) fn next_frame(
 ) -> Result<u64, ConversationStoreError> {
     let last = connection
         .query_row_cached(
-            "SELECT json_extract(content, '$[#-1].sequence') FROM document_revisions
-             WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
-               AND kind='live' AND key=?1 AND revision>1 ORDER BY revision DESC LIMIT 1",
+            "SELECT json_extract(content, '$[#-1].sequence') FROM addressed_revisions
+             WHERE scope=rustx_conversation_row()
+               AND kind='live' AND key=?1 AND seq>1 ORDER BY seq DESC LIMIT 1",
             [stream.as_str()],
             |row| row.get::<_, u64>(0),
         )
@@ -126,8 +126,8 @@ pub(in crate::sqlite) fn frames(
 ) -> Result<Vec<PublicationFrame>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT content FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
-             AND kind='live' AND key=?1 AND revision>1 ORDER BY revision",
+            "SELECT content FROM addressed_revisions WHERE scope=rustx_conversation_row()
+             AND kind='live' AND key=?1 AND seq>1 ORDER BY seq",
         )
         .map_err(|error| sqlite_error(&error, format!("read live checkpoints: {error}")))?;
     let rows = statement
@@ -152,7 +152,8 @@ pub(in crate::sqlite) fn terminal(
     connection
         .execute_cached(
             "UPDATE document_revisions SET content=json_set(content, '$.terminal_sequence', ?2)
-             WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='live' AND key=?1 AND revision=1",
+             WHERE document_id=(SELECT id FROM documents WHERE kind='live' AND scope_kind='conversation'
+                 AND owner_id=rustx_conversation_row() AND family=0 AND key_value=?1) AND seq=1",
             params![stream.as_str(), sequence],
         )
         .map_err(|error| sqlite_error(&error, format!("mark live document terminal: {error}")))?;
@@ -167,14 +168,15 @@ pub(in crate::sqlite) fn settle(
     connection
         .execute_cached(
             "UPDATE document_revisions SET content=json_set(content, '$.settlement', ?2)
-             WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='live' AND key=?1 AND revision=1",
+             WHERE document_id=(SELECT id FROM documents WHERE kind='live' AND scope_kind='conversation'
+                 AND owner_id=rustx_conversation_row() AND family=0 AND key_value=?1) AND seq=1",
             params![stream.as_str(), settlement.as_str()],
         )
         .map_err(|error| sqlite_error(&error, format!("settle live document: {error}")))?;
     connection
         .execute_cached(
-            "DELETE FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
-             AND kind='live' AND key=?1 AND revision>1",
+            "DELETE FROM document_revisions WHERE document_id=(SELECT id FROM documents WHERE kind='live' AND scope_kind='conversation'
+                 AND owner_id=rustx_conversation_row() AND family=0 AND key_value=?1) AND seq>1",
             [stream.as_str()],
         )
         .map_err(|error| sqlite_error(&error, format!("discard live checkpoints: {error}")))?;

@@ -19,7 +19,7 @@ fn numeric_owner_keys_keep_bounded_scopes_and_reduce_index_bytes() {
             for turn in 0..2 {
                 let sequence = ordinal * 2 + turn + 1;
                 let json = serde_json::json!({"sequence":sequence,"event":{"type":"turn_started"}});
-                transaction.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",params![sequence,format!("{}-event-{sequence}", store.conversation_id()),store.conversation_id.as_str(),attempt.as_str(),turn.to_string(),json.to_string()]).unwrap();
+                transaction.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,turn_id,event_json,id,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",params![sequence,format!("{}-event-{sequence}", store.conversation_id()),store.conversation_id.as_str(),attempt.as_str(),turn.to_string(),json.to_string()]).unwrap();
             }
         }
         for ascending in [false, true] {
@@ -104,7 +104,7 @@ fn numeric_owner_keys_preserve_alias_types_and_follow_scalar_mutations() {
     for (index, (attempt, turn)) in owners.iter().zip(turns).enumerate() {
         let sequence = index + 1;
         let json = serde_json::json!({"sequence":sequence,"event":{"type":"turn_started"}});
-        connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence,format!("alias-{sequence}"),store.conversation_id.as_str(),attempt,turn,json.to_string()]).unwrap();
+        connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,turn_id,event_json,id,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence,format!("alias-{sequence}"),store.conversation_id.as_str(),attempt,turn,json.to_string()]).unwrap();
         let query = FactQuery {
             scope: FactScope::Step(AttemptId::new(attempt.as_str()), TurnId::new(turn)),
             kinds: vec!["turn_started"],
@@ -191,7 +191,7 @@ fn partial_tool_scope_keeps_null_owners_order_and_historical_cut() {
         (6, Some("call"), None, None),
     ] {
         let value = serde_json::json!({"sequence":sequence,"event":{"type":"tool_execution_started","tool_call_id":call}});
-        connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",params![sequence,format!("event-{sequence}"),store.conversation_id.as_str(),attempt,turn,value.to_string()]).unwrap();
+        connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,turn_id,event_json,id,context,kind,at) VALUES(?1,?2,?3,'time',?4,?5,?6,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",params![sequence,format!("event-{sequence}"),store.conversation_id.as_str(),attempt,turn,value.to_string()]).unwrap();
     }
     for ascending in [false, true] {
         let query = FactQuery {
@@ -244,7 +244,7 @@ fn agent_request_scope_keeps_bounded_seeks_and_excludes_unrelated_index_rows() {
     {
         let mut insert = connection
             .prepare(
-                "INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,position,context,kind,at) VALUES(?1,?2,?3,'time',?4,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,'time',?4,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
             )
             .unwrap();
         for sequence in 1..=4096 {
@@ -413,35 +413,35 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
     }
     for (sql, bound) in [
         (
-            "SELECT id FROM submissions WHERE conversation_id='c' AND channel='inbound' AND status='queued' AND id>7 ORDER BY id LIMIT 32",
-            "id>?",
+            "SELECT inbound_sequence FROM submissions WHERE conversation_id=1 AND channel='inbound' AND status='queued' AND inbound_sequence>7 ORDER BY inbound_sequence LIMIT 32",
+            "inbound_sequence>?",
         ),
         (
-            "SELECT message_ordinal FROM entries WHERE message_id='message'",
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id='message'",
             "message_id=?",
         ),
         (
-            "SELECT position FROM entries WHERE message_id='message' AND transcript_kind='message'",
+            "SELECT position FROM conversation_entries WHERE message_id='message' AND transcript_kind='message'",
             "message_id=?",
         ),
         (
-            "SELECT position FROM entries WHERE conversation_id='c' AND position>7 ORDER BY position LIMIT 32",
-            "rowid>?",
+            "SELECT position FROM conversation_entries WHERE position>7 ORDER BY position LIMIT 32",
+            "conversation_id=? AND id>?",
         ),
         (
-            "SELECT position FROM entries WHERE conversation_id='c' AND wire_sequence=7",
-            "entries_wire (wire_sequence=?)",
+            "SELECT position FROM conversation_entries WHERE wire_sequence=7",
+            "entries_wire (conversation_id=? AND wire_sequence=?)",
         ),
         (
-            "SELECT event_json FROM entries WHERE wire_sequence>7 ORDER BY wire_sequence LIMIT 32",
-            "entries_wire (wire_sequence>?)",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence>7 ORDER BY wire_sequence LIMIT 32",
+            "entries_wire (conversation_id=? AND wire_sequence>?)",
         ),
         (
-            "SELECT revision FROM document_revisions WHERE scope='c' AND kind='live' AND key='stream' AND revision>7 ORDER BY revision LIMIT 32",
-            "scope=? AND kind=? AND key=? AND revision>?",
+            "SELECT seq FROM addressed_revisions WHERE scope=1 AND kind='live' AND key='stream' AND seq>7 ORDER BY seq LIMIT 32",
+            "PRIMARY KEY (document_id=? AND seq>?)",
         ),
         (
-            "SELECT header_json FROM entries WHERE position=7",
+            "SELECT header_json FROM conversation_entries WHERE position=7",
             "INTEGER PRIMARY KEY",
         ),
     ] {

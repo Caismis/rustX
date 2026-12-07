@@ -49,6 +49,7 @@ pub(super) struct JournalTail {
     pub through: i64,
     pub next_position: u64,
     recovery: Option<Vec<u8>>,
+    trace_total: u64,
 }
 
 pub(super) fn read_tail(
@@ -57,9 +58,9 @@ pub(super) fn read_tail(
 ) -> Result<JournalTail, ConversationStoreError> {
     transaction
         .query_row_cached(
-            "SELECT (record->>'$.event_seq'), COALESCE((SELECT position FROM entries ORDER BY position DESC),0)+1, CAST(record->'$.recovery' AS BLOB) FROM conversations WHERE rowid=1 AND id=?1",
+            "SELECT (record->>'$.event_seq'), COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1, CAST(record->'$.recovery' AS BLOB), COALESCE(record->>'$.trace_total',0) FROM conversations WHERE rowid=rustx_conversation_row() AND key=?1",
             [conversation_id.as_str()],
-            |row| Ok(JournalTail { through: row.get(0)?, next_position: row.get(1)?, recovery: row.get(2)? }),
+            |row| Ok(JournalTail { through: row.get(0)?, next_position: row.get(1)?, recovery: row.get(2)?, trace_total: row.get(3)? }),
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("reserve Journal entry: {error}")))
 }
@@ -566,7 +567,7 @@ impl JournalStore for SqliteConversationStore {
         let value: i64 = self
             .lock()?
             .query_row(
-                "SELECT COALESCE(MAX(wire_sequence), 0) FROM entries WHERE wire_sequence IS NOT NULL",
+                "SELECT COALESCE(MAX(wire_sequence), 0) FROM conversation_entries WHERE wire_sequence IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -631,8 +632,8 @@ impl JournalStore for SqliteConversationStore {
         let limit = i64::try_from(limit).map_err(|_| storage("event page limit is too large"))?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json
-                 FROM entries WHERE wire_sequence > ?1 ORDER BY wire_sequence LIMIT ?2",
+                "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
+                 FROM conversation_entries WHERE wire_sequence > ?1 ORDER BY wire_sequence LIMIT ?2",
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, format!("event page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
@@ -858,6 +859,7 @@ pub(super) fn persist_event_tx_with_requests(
         through: current,
         next_position: position,
         recovery,
+        trace_total,
     } = read_tail(transaction, conversation_id)?;
     let sequence = current
         .checked_add(1)
@@ -914,6 +916,7 @@ pub(super) fn persist_event_tx_with_requests(
         record,
         head: checkpoint.map(|checkpoint| checkpoint.covered),
         recovery,
+        trace_total,
     };
     let prepared = if checkpoint.is_some() {
         None
@@ -994,7 +997,7 @@ fn persist_event_isolated(
         optional_display_layout(transaction, || {
             transaction
                 .execute_cached(
-                    "UPDATE entries SET observation_assistant_ledger=?2 WHERE wire_sequence=?1",
+                    "UPDATE entries SET observation_assistant_ledger=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
                     params![sequence, message.ordinal],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1013,18 +1016,18 @@ fn persist_event_isolated(
             | RuntimeEvent::ToolExecutionFailed { .. } => Some(2),
             _ => None,
         };
-        transaction.execute("UPDATE entries SET observation_tool_ledger=?1,observation_tool_block=?2,observation_tool_phase=?4 WHERE wire_sequence=?3",params![occurrence.ledger_position,occurrence.block_index.get(),sequence,phase]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        transaction.execute("UPDATE entries SET observation_tool_ledger=?1,observation_tool_block=?2,observation_tool_phase=?4 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?3",params![occurrence.ledger_position,occurrence.block_index.get(),sequence,phase]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(())
         })?.is_some()
     } else {
         true
     };
     let (trace_total, trace_anchor_total) =
-        super::observation_statistics::next_trace_total(transaction, &event)?;
+        super::observation_statistics::next_trace_total(transaction, &event, entry.trace_total)?;
     if let Some(total) = trace_anchor_total {
         transaction
             .execute_cached(
-                "UPDATE entries SET trace_anchor_total=?2 WHERE wire_sequence=?1",
+                "UPDATE entries SET trace_anchor_total=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
                 params![sequence, total],
             )
             .map_err(|error| sqlite_error(&error, error.to_string()))?;
@@ -1041,8 +1044,8 @@ fn persist_event_isolated(
         event_insert::transcript_kind(&event.event).map(|_| TranscriptCursor::new(entry.position));
     let position = transcript_cursor.or(entry.message.and_then(|message| message.transcript));
     transaction.execute_cached(
-        "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.transcript',coalesce(?2,(record->>'$.transcript')),'$.transcript_count',(record->>'$.transcript_count')+(?2 IS NOT NULL)) WHERE rowid=1",
-        params![sequence,position.map(TranscriptCursor::get)],
+        "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.transcript',coalesce(?2,(record->>'$.transcript')),'$.transcript_count',(record->>'$.transcript_count')+(?2 IS NOT NULL),'$.trace_total',?3) WHERE rowid=rustx_conversation_row()",
+        params![sequence,position.map(TranscriptCursor::get),trace_total],
     ).map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
     let transcript_available = enrich_event_transcript(transaction, &event, transcript_cursor)?;
     // Unowned adoptions still capture the prompt; the required flag only
@@ -1063,7 +1066,7 @@ fn persist_event_isolated(
         let _ = optional_display_layout(transaction, || {
             transaction
                 .prepare_cached(
-                    "UPDATE entries SET observation_unavailable=0 WHERE wire_sequence=?1",
+                    "UPDATE entries SET observation_unavailable=0 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
                 )
                 .and_then(|mut statement| statement.execute([sequence]))
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1217,7 +1220,7 @@ fn validate_compaction_status(
             "compaction status identity exceeds its bound".into(),
         ));
     }
-    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
     if !started {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status requires a proactive start".into(),
@@ -1232,7 +1235,7 @@ fn validate_compaction_status(
             "compaction lifecycle is already terminal".into(),
         ));
     }
-    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
+    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
     if status.accepted_fragments > accepted.unwrap_or(0) {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status exceeds accepted fragment facts".into(),
@@ -1243,7 +1246,7 @@ fn validate_compaction_status(
         u64::try_from(i64::MAX).expect("positive"),
     )?;
     if status.phase == rustx_types::context::operation::CompactionOperationPhase::Committed {
-        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
         if !completed {
             return Err(ConversationStoreError::InvalidReference(
                 "committed status requires a completed compaction".into(),
@@ -1309,7 +1312,7 @@ fn validate_compaction_progress(
     crate::auxiliary::validate_compaction_ranges(source_ranges)?;
     crate::context_resources::bounded_encoded_len(&envelope.event, 8 * 1024)?;
     let active = transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM entries WHERE event_operation_id=?1 AND event_kind='compaction_started')",
+        "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_operation_id=?1 AND event_kind='compaction_started')",
         [operation_id.as_str()], |row| row.get::<_, bool>(0),
     ).map_err(|error| storage(error.to_string()))?
         && terminal_sequence(transaction, &format!("compaction:{operation_id}"))?.is_none();
@@ -1319,7 +1322,7 @@ fn validate_compaction_progress(
         ));
     }
     let previous: Option<Option<String>> = transaction.query_row(
-        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
         params![operation_id.as_str(), 16 * 1024], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     let previous = match previous {
@@ -1387,7 +1390,7 @@ fn validate_compaction_progress(
         ));
     }
     let used: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
+        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
         params![operation_id.as_str(), reference.call_id.as_str()], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     if used {
@@ -1482,7 +1485,7 @@ pub fn validate_attempt_start_uniqueness(
     let exists: bool = transaction
         .query_row_cached(
             concat!(
-                "SELECT EXISTS(SELECT 1 FROM entries WHERE attempt_key=",
+                "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
                 super::event_owner_key::attempt_parameter!("?1"),
                 " AND wire_sequence IS NOT NULL)"
             ),
@@ -1525,9 +1528,9 @@ pub fn runtime_event_dependency_name(event: &RuntimeEvent) -> &'static str {
 
 // The first seek is only a candidate: exact scalar identity is always checked.
 const EVENT_SEQUENCE_SQL: &str = "SELECT min(wire_sequence),count(*) FROM (
-    SELECT wire_sequence FROM entries WHERE wire_sequence=?2 AND event_id=?1
+    SELECT wire_sequence FROM conversation_entries WHERE wire_sequence=?2 AND event_id=?1
     UNION ALL SELECT wire_sequence FROM entries INDEXED BY entries_journal_alias_idx
-    WHERE event_id=?1 AND event_id != conversation_id || '-event-' || wire_sequence AND wire_sequence!=?2)";
+    WHERE conversation_id=rustx_conversation_row() AND event_id=?1 AND event_id != wire_conversation_id || '-event-' || wire_sequence AND wire_sequence!=?2)";
 
 pub fn find_event_sequence(
     connection: &rusqlite::Connection,
@@ -1573,7 +1576,7 @@ pub fn find_event_json_by_id(
     };
     connection
         .query_row_cached(
-            "SELECT event_json FROM entries WHERE wire_sequence=?1",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get::<_, String>(0),
         )
@@ -1604,7 +1607,7 @@ pub fn find_event_at_sequence(
     let sequence = seq_to_i64(sequence)?;
     let Some(json) = transaction
         .query_row_cached(
-            "SELECT event_json FROM entries WHERE wire_sequence=?1",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get::<_, String>(0),
         )
@@ -1876,13 +1879,16 @@ pub(super) fn terminal_sequence(
         || key.starts_with("agent-admission:")
         || key.starts_with("native-approval:")
     {
-        let related =
-            terminal("SELECT wire_sequence FROM entries WHERE related_terminal_key=?1 LIMIT 1")?;
+        let related = terminal(
+            "SELECT wire_sequence FROM entries INDEXED BY entries_related_terminal WHERE conversation_id=rustx_conversation_row() AND related_terminal_key=?1 LIMIT 1",
+        )?;
         if related.is_some() {
             return Ok(related);
         }
     }
-    terminal("SELECT wire_sequence FROM entries WHERE terminal_key=?1 LIMIT 1")
+    terminal(
+        "SELECT wire_sequence FROM entries INDEXED BY entries_terminal WHERE conversation_id=rustx_conversation_row() AND terminal_key=?1 LIMIT 1",
+    )
 }
 
 pub(super) fn terminal_keys(event: &RuntimeEventEnvelope) -> impl Iterator<Item = String> {
@@ -1931,7 +1937,7 @@ impl SqliteConversationStore {
     pub fn event_high_watermark(&self) -> Result<u64, ConversationStoreError> {
         self.lock()?
             .query_row(
-                "SELECT coalesce(max(wire_sequence),0) FROM entries WHERE wire_sequence IS NOT NULL",
+                "SELECT coalesce(max(wire_sequence),0) FROM conversation_entries WHERE wire_sequence IS NOT NULL",
                 [],
                 |row| row.get(0),
             )

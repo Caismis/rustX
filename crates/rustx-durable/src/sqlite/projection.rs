@@ -33,8 +33,8 @@ fn digest(bytes: &str) -> String {
 // One seek per closed lifecycle kind, including the no-match case. A backwards
 // Journal scan is unbounded after a long non-lifecycle tail (or an empty owner).
 pub const OWNER_KIND_SQL: &str = concat!(
-    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
-    crate::sql!("event_kind"),
+    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
+    "event_kind_key",
     "=?1 AND wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1"
 );
 
@@ -66,7 +66,7 @@ pub fn owner(
             // Read only the winner's body; old terminal diagnostics may be large.
             let json: String = connection
                 .query_row_cached(
-                    "SELECT event_json FROM entries WHERE wire_sequence=?1",
+                    "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
                     [sequence],
                     |row| row.get(0),
                 )
@@ -130,7 +130,7 @@ fn candidate(
     ConversationStoreError,
 > {
     let row: Option<(Option<String>, Option<String>, Option<String>)> = connection.query_row(
-        "SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,CASE WHEN octet_length(occupancy_json)<=1048576 THEN occupancy_json END FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)", [id.as_str()], |row| {
+        "SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,CASE WHEN octet_length(occupancy_json)<=1048576 THEN occupancy_json END FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=rustx_conversation_row()", [id.as_str()], |row| {
             let fingerprint = admitted_fingerprint(row, 0)?;
             Ok((fingerprint, row.get(1)?, row.get(2)?))
         })
@@ -288,7 +288,7 @@ fn covered_position(
     }
     connection
         .query_row_cached(
-            "SELECT position FROM entries WHERE message_ordinal=?1",
+            "SELECT position FROM conversation_entries WHERE message_ordinal=?1",
             [base.0],
             |row| row.get(0),
         )
@@ -317,11 +317,9 @@ fn store_checkpoint(
         "checkpoint",
     )?;
     let position = transaction
-        .query_row_cached(
-            "SELECT coalesce(max(position),0)+1 FROM entries",
-            [],
-            |row| row.get(0),
-        )
+        .query_row_cached("SELECT coalesce(max(id),0)+1 FROM entries", [], |row| {
+            row.get(0)
+        })
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
     crate::records::documents::create_document_base(
         transaction,
@@ -348,7 +346,7 @@ fn inherited_count(connection: &Connection) -> Result<u64, ConversationStoreErro
 
     let (initialized, seed): (bool, Option<String>) = connection
         .query_row_cached(
-            "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=1",
+            "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -378,14 +376,14 @@ const COMPLETION_FIELDS: &str = "CASE WHEN typeof(json_extract(event_json,'$.con
 #[must_use]
 pub fn completion_index_sql() -> String {
     format!(
-        "CREATE INDEX IF NOT EXISTS entries_journal_projection_completion_idx ON entries(wire_sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
+        "CREATE INDEX IF NOT EXISTS entries_journal_projection_completion_idx ON entries(conversation_id,wire_sequence,{COMPLETION_FIELDS}) WHERE event_kind='compaction_completed'"
     )
 }
 #[must_use]
 pub fn completion_query() -> &'static str {
     static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
-            "SELECT wire_sequence,{COMPLETION_FIELDS} FROM entries INDEXED BY entries_journal_projection_completion_idx WHERE event_kind='compaction_completed' AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
+            "SELECT wire_sequence,{COMPLETION_FIELDS} FROM entries INDEXED BY entries_journal_projection_completion_idx WHERE conversation_id=rustx_conversation_row() AND event_kind='compaction_completed' AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
         )
     });
     &QUERY
@@ -431,7 +429,7 @@ fn completion_at(
         });
         let local: bool = connection
             .query_row_cached(
-                "SELECT id=?1 FROM conversations WHERE rowid=1",
+                "SELECT key=?1 FROM conversations WHERE rowid=rustx_conversation_row()",
                 [scope.as_str()],
                 |row| row.get(0),
             )
@@ -647,7 +645,7 @@ fn first_activation(
 ) -> Result<Option<u64>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT a.activation FROM checkpoint_documents d JOIN checkpoint_heads a ON a.position=d.position AND a.conversation_id=d.scope WHERE d.checkpoint_id=?1 AND d.scope=(SELECT id FROM conversations WHERE rowid=1) AND a.checkpoint_id=d.checkpoint_id",
+            "SELECT a.activation FROM checkpoint_documents d JOIN checkpoint_heads a ON a.position=d.position AND a.conversation_id=d.scope WHERE d.checkpoint_id=?1 AND d.scope=rustx_conversation_row() AND a.checkpoint_id=d.checkpoint_id",
             [id.as_str()],
             |row| row.get(0),
         )
@@ -817,7 +815,7 @@ fn completed_operation(
         "SELECT CASE WHEN octet_length(event_json)<=1048576 THEN event_json END,
                 CASE WHEN octet_length(record->>'$.operation_fingerprint')=64 THEN record->>'$.operation_fingerprint' END
          FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
-         WHERE event_operation_id=?1 AND event_kind='compaction_completed' ORDER BY wire_sequence DESC LIMIT 1",
+         WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_completed' ORDER BY wire_sequence DESC LIMIT 1",
         [id.as_str()], |row| Ok((row.get(0)?,row.get(1)?)),
     ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
     row.map(|(json, fingerprint)| {
@@ -881,7 +879,7 @@ pub(super) fn restart_evidence(
     operation: &CompactionOperationId,
 ) -> Result<crate::projection::CompactionRestartEvidence, ConversationStoreError> {
     let accepted: Option<Option<u64>> = connection.query_row(
-        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
+        "SELECT CASE WHEN typeof(json_extract(event_json,'$.event.accepted_fragments'))='integer' THEN json_extract(event_json,'$.event.accepted_fragments') END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
         [operation.as_str()], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     let accepted_fragments = match accepted {
@@ -977,7 +975,7 @@ fn validate_summary_metadata(
                 if !parent_ids.insert(source.checkpoint_id.clone()) {
                     continue;
                 }
-                let bytes: usize = connection.query_row("SELECT octet_length(candidate_json) FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
+                let bytes: usize = connection.query_row("SELECT octet_length(candidate_json) FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=rustx_conversation_row()", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
                 remaining_bytes = remaining_bytes
                     .checked_sub(bytes)
                     .ok_or_else(|| invalid("trusted metadata cumulative byte budget exceeded"))?;
@@ -986,7 +984,7 @@ fn validate_summary_metadata(
                     .ok_or_else(|| invalid("trusted metadata cumulative item budget exceeded"))?;
                 // The immutable content digest was checked above. Read only
                 // its trusted metadata, not retired Derived bodies or occupancy.
-                let json: Option<String> = connection.query_row("SELECT json_extract(candidate_json,'$.summary_metadata') FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
+                let json: Option<String> = connection.query_row("SELECT json_extract(candidate_json,'$.summary_metadata') FROM checkpoint_documents WHERE checkpoint_id=?1 AND scope=rustx_conversation_row()", [source.checkpoint_id.as_str()], |r| r.get(0)).map_err(|e| storage(e.to_string()))?;
                 if let Some(json) = json {
                     #[cfg(any(test, feature = "test-hooks"))]
                     METADATA_DECODES.with(|n| n.set(n.get() + 1));
@@ -1047,14 +1045,14 @@ fn activation_coordinates(
 ) -> Result<(u64, u64), ConversationStoreError> {
     let sequence: i64 = transaction
         .query_row(
-            "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let ledger = transaction
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -1683,7 +1681,7 @@ pub fn install_lineage(
 ) -> Result<(), ConversationStoreError> {
     let history: Option<String> = transaction
         .query_row(
-            "SELECT CASE WHEN octet_length((record->>'$.seed.history_digest'))=64 THEN (record->>'$.seed.history_digest') END FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
+            "SELECT CASE WHEN octet_length((record->>'$.seed.history_digest'))=64 THEN (record->>'$.seed.history_digest') END FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
             [],
             |r| r.get(0),
         )
@@ -1691,7 +1689,7 @@ pub fn install_lineage(
     let history = history.ok_or_else(|| invalid("invalid installed history digest"))?;
     transaction
         .execute(
-            "UPDATE conversations SET record=json_set(record,'$.seed.projection_count',0,'$.seed.projection_digest',?1) WHERE rowid=1",
+            "UPDATE conversations SET record=json_set(record,'$.seed.projection_count',0,'$.seed.projection_digest',?1) WHERE rowid=rustx_conversation_row()",
             [inherited_count_digest(&history, 0)],
         )
         .map_err(|e| storage(e.to_string()))?;
@@ -1754,7 +1752,7 @@ pub fn install_lineage(
         )?;
         transaction
             .execute(
-                "UPDATE conversations SET record=json_set(record,'$.seed.projection_count',?1,'$.seed.projection_digest',?2) WHERE rowid=1",
+                "UPDATE conversations SET record=json_set(record,'$.seed.projection_count',?1,'$.seed.projection_digest',?2) WHERE rowid=rustx_conversation_row()",
                 params![
                     seq_to_i64(activation.activation.0)?,
                     inherited_count_digest(&history, activation.activation.0)
@@ -1805,7 +1803,7 @@ pub fn validate_current_dependencies(
                 if source.conversation_id != *scope {
                     return Err(invalid("foreign checkpoint provenance"));
                 }
-                let row:Option<ProvenanceHeader> = connection.query_row("SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN rustx_content_digest(candidate_json) END,CASE WHEN octet_length(json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id'))<=1024 THEN json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id') END,json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.base_frontier'),a.activation FROM checkpoint_documents p JOIN checkpoint_heads a ON a.position=p.position AND a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE p.checkpoint_id=?1 AND p.scope=(SELECT id FROM conversations WHERE rowid=1)",[source.checkpoint_id.as_str()],|r|Ok((admitted_fingerprint(r,0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|storage(e.to_string()))?;
+                let row:Option<ProvenanceHeader> = connection.query_row("SELECT CASE WHEN octet_length(candidate_fingerprint)=64 THEN CASE WHEN typeof(candidate_fingerprint)='text' AND length(candidate_fingerprint)=64 AND candidate_fingerprint NOT GLOB '*[^0-9a-f]*' THEN candidate_fingerprint END END,CASE WHEN octet_length(candidate_json)<=8388608 THEN rustx_content_digest(candidate_json) END,CASE WHEN octet_length(json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id'))<=1024 THEN json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.read_cut.conversation_id') END,json_extract(CASE WHEN octet_length(candidate_json)<=8388608 THEN candidate_json END,'$.base_frontier'),a.activation FROM checkpoint_documents p JOIN checkpoint_heads a ON a.position=p.position AND a.checkpoint_id=p.checkpoint_id AND p.scope=a.conversation_id WHERE p.checkpoint_id=?1 AND p.scope=rustx_conversation_row()",[source.checkpoint_id.as_str()],|r|Ok((admitted_fingerprint(r,0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|storage(e.to_string()))?;
                 let Some((fingerprint, digest, parent_scope, base, activation)) = row else {
                     return Err(invalid("missing immutable checkpoint provenance"));
                 };

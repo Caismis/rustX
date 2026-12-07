@@ -53,7 +53,7 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId, Message
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
+pub const SNAPSHOT_HEADERS_SQL: &str = "SELECT event_request_id,wire_sequence FROM entries INDEXED BY entries_journal_primary_request_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_owner_kind='agent' AND event_kind='model_request_started' AND wire_sequence>?1 ORDER BY wire_sequence LIMIT ?2";
 
 impl RequestStore for SqliteConversationStore {
     fn load_request_owner(
@@ -278,7 +278,7 @@ impl RequestStore for SqliteConversationStore {
         let connection = self.lock()?;
         let value: i64 = connection
             .query_row_cached(
-                "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=1",
+                "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
                 [],
                 |row| row.get(0),
             )
@@ -528,7 +528,7 @@ pub fn reconstruct_request_start_reference(
                            AND octet_length(content->>'$.manifest_digest')=64
                          THEN content->>'$.manifest_digest' ELSE '' END,
                     CASE WHEN octet_length(content->>'$.input_digest')=64 THEN content->>'$.input_digest' ELSE '' END
-             FROM document_revisions WHERE scope=?1 AND kind='request' AND key=?2",
+             FROM addressed_revisions WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='request' AND key=?2",
             params![envelope.conversation_id.as_str(), request_id.as_str()],
             |row| Ok((row.get(0)?, snapshot::read_manifest_digest(row, 1)?, row.get(2)?)),
         )
@@ -639,7 +639,7 @@ impl SqliteConversationStore {
             .ok_or(ConversationStoreError::SequenceExhausted)?;
         transaction
             .execute_cached(
-                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1) WHERE rowid=1",
+                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1) WHERE rowid=rustx_conversation_row()",
                 [seq_to_i64(next)?],
             )
             .map_err(|error| {

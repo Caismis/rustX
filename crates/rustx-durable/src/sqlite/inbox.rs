@@ -32,11 +32,9 @@ use std::sync::Arc;
 
 use crate::records::submissions;
 
-const INBOUND: &str = "inbound";
-
 macro_rules! queued {
     () => {
-        "conversation_id=(SELECT id FROM conversations WHERE rowid=1)
+        "conversation_id=rustx_conversation_row()
          AND channel='inbound' AND status='queued'"
     };
 }
@@ -584,7 +582,7 @@ impl InboxStore for SqliteConversationStore {
         let connection = self.lock()?;
         let watermark: i64 = connection
             .query_row_cached(
-                "SELECT (record->>'$.inbound_seq') FROM conversations WHERE rowid=1",
+                "SELECT (record->>'$.inbound_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
                 [],
                 |row| row.get(0),
             )
@@ -615,7 +613,7 @@ fn rewrite_pending_body(
         .ok_or(ConversationStoreError::SequenceExhausted)?;
     transaction
         .execute(
-            concat!("UPDATE submissions SET record=json_set(record, '$.content', json(?1), '$.revision', ?2) WHERE ", queued!(), " AND id=?3"),
+            concat!("UPDATE submissions SET record=json_set(record, '$.content', json(?1), '$.revision', ?2) WHERE ", queued!(), " AND inbound_sequence=?3"),
             params![
                 encode(&item.message.content, "pending edit")?,
                 revision,
@@ -787,7 +785,7 @@ pub fn accept_scheduled_inbound_tx(
     }
     let current: i64 = transaction
         .query_row_cached(
-            "SELECT (record->>'$.inbound_seq') FROM conversations WHERE rowid=1",
+            "SELECT (record->>'$.inbound_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -815,19 +813,14 @@ pub fn accept_scheduled_inbound_tx(
     let json = encode(&message, "inbound")?;
     transaction
         .execute_cached(
-            "INSERT INTO submissions(conversation_id,channel,id,correlation,status,record)
-             VALUES(?1,'inbound',?2,?3,'queued',?4)",
-            params![
-                store.conversation_id.as_str(),
-                next,
-                draft.correlation.as_deref(),
-                json
-            ],
+            "INSERT INTO submissions(conversation_id,channel,inbound_sequence,correlation,status,record)
+             VALUES(rustx_conversation_row(),'inbound',?1,?2,'queued',?3)",
+            params![next, draft.correlation.as_deref(), json],
         )
         .map_err(|error| map_insert_error(&error, &message_id))?;
     transaction
         .execute_cached(
-            "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1,'$.pending_count',(record->>'$.pending_count')+1) WHERE rowid=1",
+            "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1,'$.pending_count',(record->>'$.pending_count')+1) WHERE rowid=rustx_conversation_row()",
             [next],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("update inbound sequence: {error}")))?;
@@ -856,8 +849,8 @@ fn inbound_correlation(
 ) -> Result<Option<(u64, MessageId, String)>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT id, json_extract(record, '$.id'), status FROM submissions
-             WHERE conversation_id=?1 AND channel='inbound' AND correlation=?2",
+            "SELECT inbound_sequence, json_extract(record, '$.id'), status FROM submissions
+             WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND channel='inbound' AND correlation=?2",
             params![conversation.as_str(), correlation],
             |row| {
                 Ok((
@@ -933,7 +926,7 @@ fn pending_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingInboundItem> 
 
 macro_rules! select_pending {
     () => {
-        concat!("SELECT id,record,correlation,coalesce(json_extract(record,'$.revision'),0) FROM submissions INDEXED BY submissions_queued WHERE ", queued!())
+        concat!("SELECT inbound_sequence,record,correlation,coalesce(json_extract(record,'$.revision'),0) FROM submissions INDEXED BY submissions_queued WHERE ", queued!())
     };
 }
 
@@ -942,13 +935,13 @@ fn load_pending_ordered(
     through: Option<InboundSequence>,
 ) -> Result<Vec<PendingInboundItem>, ConversationStoreError> {
     let sql = match through {
-        None => concat!(select_pending!(), " ORDER BY id"),
+        None => concat!(select_pending!(), " ORDER BY inbound_sequence"),
         Some(_) => concat!(
             select_pending!(),
-            " AND id<=?1
+            " AND inbound_sequence<=?1
              ORDER BY json_extract(record, '$.kind') IS 'queued_message',
-                      coalesce(json_extract(record, '$.promoted_after'), id),
-                      json_extract(record, '$.promotion_revision'), id"
+                      coalesce(json_extract(record, '$.promoted_after'), inbound_sequence),
+                      json_extract(record, '$.promotion_revision'), inbound_sequence"
         ),
     };
     let mut statement = connection
@@ -970,7 +963,7 @@ pub fn load_pending_exact(
 ) -> Result<Option<PendingInboundItem>, ConversationStoreError> {
     connection
         .query_row_cached(
-            concat!(select_pending!(), " AND id=?1"),
+            concat!(select_pending!(), " AND inbound_sequence=?1"),
             [sequence.get()],
             pending_row,
         )
@@ -987,7 +980,7 @@ pub fn pending_observation_rows(
     let mut statement = connection
         .prepare_cached(concat!(
             select_pending!(),
-            " AND id>?1 AND id<=?2 ORDER BY id LIMIT ?3"
+            " AND inbound_sequence>?1 AND inbound_sequence<=?2 ORDER BY inbound_sequence LIMIT ?3"
         ))
         .map_err(|error| crate::sqlite::sqlite_error(&error, "pending page"))?;
     statement
@@ -1033,7 +1026,7 @@ impl SqliteConversationStore {
                 concat!(
                     "SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ",
                     queued!(),
-                    " AND id=?1"
+                    " AND inbound_sequence=?1"
                 ),
                 [expected.sequence.get()],
                 |row| row.get(0),
@@ -1065,22 +1058,24 @@ impl SqliteConversationStore {
                 )?;
             }
         } else {
-            submissions::update_submission(
-                &transaction,
-                &self.conversation_id,
-                INBOUND,
-                expected.sequence.get(),
-                submissions::REMOVED,
-                &serde_json::json!({"id": item.message_id}),
-            )?;
+            transaction
+                .execute_cached(
+                    concat!(
+                        "UPDATE submissions SET status='removed', record=json_object('id',json_extract(record,'$.id')) WHERE ",
+                        queued!(),
+                        " AND inbound_sequence=?1"
+                    ),
+                    [expected.sequence.get()],
+                )
+                .map_err(|error| crate::sqlite::sqlite_error(&error, "remove pending inbound"))?;
             transaction
                 .execute(
-                    "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1) WHERE rowid=1",
+                    "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1) WHERE rowid=rustx_conversation_row()",
                     [],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         }
-        transaction.execute("UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1", [])
+        transaction.execute("UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [])
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("reading mutation: {error}")))?;
         let read_cut = reading::cut(&transaction, &self.conversation_id)?;
         let pending_observation = observation_receipt::pending(
@@ -1115,7 +1110,7 @@ impl SqliteConversationStore {
             PendingSteerScope::Row { expected } => {
                 let revision: Option<u64> = transaction
                     .query_row(
-                        concat!("SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ", queued!(), " AND id=?1"),
+                        concat!("SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ", queued!(), " AND inbound_sequence=?1"),
                         [expected.sequence.get()],
                         |row| row.get(0),
                     )
@@ -1146,7 +1141,7 @@ impl SqliteConversationStore {
             }
             transaction
                 .execute(
-                    "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1",
+                    "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",
                     [],
                 )
                 .map_err(|error| {
@@ -1198,10 +1193,10 @@ fn reclassify_queued_row(
                      SELECT json_set(submissions.record, '$.kind', 'message', '$.revision', ?1,
                                       '$.promoted_after', record->>'$.inbound_seq',
                                       '$.promotion_revision', record->>'$.mutation')
-                     FROM conversations WHERE rowid=1)
+                     FROM conversations WHERE rowid=rustx_conversation_row())
                  WHERE ",
                 queued!(),
-                " AND id=?2 AND coalesce(json_extract(record,'$.revision'),0)=?3
+                " AND inbound_sequence=?2 AND coalesce(json_extract(record,'$.revision'),0)=?3
                    AND json_extract(record,'$.kind')='queued_message'"
             ),
             params![revision, item.sequence.get(), item.revision],

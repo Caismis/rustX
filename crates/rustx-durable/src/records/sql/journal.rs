@@ -2,11 +2,11 @@ macro_rules! constraint {
     () => {
         concat!(
             "CONSTRAINT entries_event_identity CHECK(wire_sequence IS NULL OR (event_timestamp IS NOT NULL AND event_id IS NOT NULL AND (",
-            "event_id = conversation_id || '-event-' || wire_sequence OR ",
-            "substr(CAST(event_id AS BLOB),1,length(CAST(conversation_id AS BLOB))+7) != CAST(conversation_id || '-event-' AS BLOB) OR ",
-            "NOT (CAST(substr(CAST(event_id AS BLOB),length(CAST(conversation_id AS BLOB))+8) AS TEXT) = '0' OR ",
-            "CAST(substr(CAST(event_id AS BLOB),length(CAST(conversation_id AS BLOB))+8,1) AS TEXT) BETWEEN '1' AND '9') OR ",
-            "ltrim(CAST(substr(CAST(event_id AS BLOB),length(CAST(conversation_id AS BLOB))+8) AS TEXT),'0123456789') != '')))"
+            "event_id = wire_conversation_id || '-event-' || wire_sequence OR ",
+            "substr(CAST(event_id AS BLOB),1,length(CAST(wire_conversation_id AS BLOB))+7) != CAST(wire_conversation_id || '-event-' AS BLOB) OR ",
+            "NOT (CAST(substr(CAST(event_id AS BLOB),length(CAST(wire_conversation_id AS BLOB))+8) AS TEXT) = '0' OR ",
+            "CAST(substr(CAST(event_id AS BLOB),length(CAST(wire_conversation_id AS BLOB))+8,1) AS TEXT) BETWEEN '1' AND '9') OR ",
+            "ltrim(CAST(substr(CAST(event_id AS BLOB),length(CAST(wire_conversation_id AS BLOB))+8) AS TEXT),'0123456789') != '')))"
         )
     };
 }
@@ -35,12 +35,15 @@ macro_rules! columns {
                 attempt_id TEXT,
                 turn_id TEXT,
                 attempt_key ANY GENERATED ALWAYS AS (",
-            crate::sqlite::event_owner_key::attempt!("attempt_id", "conversation_id"),
-            ") VIRTUAL,
+            crate::sqlite::event_owner_key::attempt!("attempt_id", "wire_conversation_id"),
+            ") STORED,
                 turn_key ANY GENERATED ALWAYS AS (",
             crate::sqlite::event_owner_key::turn!("turn_id"),
             ") VIRTUAL,
                 event_kind ANY GENERATED ALWAYS AS (json_extract(event_json,'$.event.type')) VIRTUAL,
+                event_kind_key ANY GENERATED ALWAYS AS (CASE WHEN event_kind IS NOT NULL THEN ",
+            crate::sql!("event_kind"),
+            " END) STORED,
                 event_owner_kind ANY GENERATED ALWAYS AS (json_extract(event_json,'$.event.owner.type')) VIRTUAL,
                 event_request_id ANY GENERATED ALWAYS AS (json_extract(event_json,'$.event.request_id')) VIRTUAL,
                 event_message_id ANY GENERATED ALWAYS AS (json_extract(event_json,'$.event.message_id')) VIRTUAL,
@@ -62,16 +65,16 @@ macro_rules! columns {
 pub(crate) use columns;
 
 pub(crate) const INDEXES: &str = "
-CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_alias_idx ON entries(event_id) WHERE event_id != conversation_id || '-event-' || wire_sequence;
-CREATE INDEX IF NOT EXISTS entries_journal_owner_holes_idx ON entries(observation_owner_holes,wire_sequence) WHERE observation_owner_holes>0;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_assistant_ledger_idx ON entries(observation_assistant_ledger,wire_sequence) WHERE observation_assistant_ledger IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_lifecycle_idx ON entries(observation_tool_ledger,observation_tool_block,observation_tool_phase,wire_sequence) WHERE observation_tool_phase IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_idx ON entries(event_tool_call_id,attempt_key,event_kind,wire_sequence) WHERE event_tool_call_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_journal_trace_anchors_idx ON entries(wire_sequence) WHERE trace_anchor_total IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_unavailable_idx ON entries(wire_sequence) WHERE observation_unavailable=1;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_alias_idx ON entries(conversation_id,event_id) WHERE event_id != wire_conversation_id || '-event-' || wire_sequence;
+CREATE INDEX IF NOT EXISTS entries_journal_owner_holes_idx ON entries(conversation_id,observation_owner_holes,wire_sequence) WHERE observation_owner_holes>0;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_assistant_ledger_idx ON entries(conversation_id,observation_assistant_ledger,wire_sequence) WHERE observation_assistant_ledger IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_lifecycle_idx ON entries(conversation_id,observation_tool_ledger,observation_tool_block,observation_tool_phase,wire_sequence) WHERE observation_tool_phase IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_tool_idx ON entries(conversation_id,event_tool_call_id,attempt_key,event_kind_key,wire_sequence) WHERE event_tool_call_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_journal_trace_anchors_idx ON entries(conversation_id,wire_sequence) WHERE trace_anchor_total IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_unavailable_idx ON entries(conversation_id,wire_sequence) WHERE observation_unavailable=1;
 
-CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_observation_turn_ordinal_idx ON entries(observation_turn_ordinal) WHERE observation_turn_ordinal IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_anchor_idx ON entries(observation_turn_anchor,wire_sequence) WHERE observation_turn_header IS NOT NULL;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_prompt_idx ON entries(attempt_key,wire_sequence) WHERE observation_turn_prompt_positive=1;
-CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_prompt_holes_idx ON entries(attempt_key,wire_sequence) WHERE observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS entries_journal_observation_turn_ordinal_idx ON entries(conversation_id,observation_turn_ordinal) WHERE observation_turn_ordinal IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_anchor_idx ON entries(conversation_id,observation_turn_anchor,wire_sequence) WHERE observation_turn_header IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_prompt_idx ON entries(conversation_id,attempt_key,wire_sequence) WHERE observation_turn_prompt_positive=1;
+CREATE INDEX IF NOT EXISTS entries_journal_observation_turn_prompt_holes_idx ON entries(conversation_id,attempt_key,wire_sequence) WHERE observation_kind='inbound_turn_adopted' AND observation_turn_prompt IS NULL;
 ";

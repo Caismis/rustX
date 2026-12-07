@@ -499,7 +499,7 @@ fn accepted_inbound_survives_as_pending_only() {
     assert_eq!(&std::fs::read(lab.database()).unwrap()[18..20], &[2, 2]);
     assert!(
         lab.database()
-            .with_file_name("conversation.sqlite-wal")
+            .with_file_name("store.sqlite-wal")
             .metadata()
             .unwrap()
             .len()

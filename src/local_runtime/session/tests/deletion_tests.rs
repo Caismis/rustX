@@ -294,11 +294,8 @@ fn deletion_unknown_and_missing_lookup_never_creates_state() {
     );
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     let catalog = SessionCatalog::create(directory.path(), &state()).unwrap();
-    let (session, node, _) = catalog
-        .lineage(&first_session(&catalog), None)
-        .map(|(node, state)| (first_session(&catalog), node, state))
-        .unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let session = first_session(&catalog);
+    let database = catalog.database_path(&session);
     std::fs::remove_dir_all(database.parent().unwrap()).unwrap();
     let before = std::fs::read(directory.path().join("sessions/catalog.json")).unwrap();
     assert!(DeletionTargetSnapshot::inspect(directory.path(), &session).is_err());
@@ -324,7 +321,7 @@ fn deletion_tampered_catalog_and_symlink_escape_fail_closed() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     let outside = tempfile::tempdir().unwrap();
     std::fs::rename(database.parent().unwrap(), outside.path().join("lineage")).unwrap();
     std::os::unix::fs::symlink(outside.path().join("lineage"), database.parent().unwrap()).unwrap();
@@ -398,10 +395,7 @@ fn deletion_process_writer_gate() {
     let identity = crate::runtime::local_storage::ProductRoot::existing(root).unwrap();
     let _access = crate::runtime::local_storage::ConversationAccess::existing(
         &identity,
-        catalog
-            .database_path(&session, &node.conversation_id)
-            .parent()
-            .unwrap(),
+        catalog.database_path(&session).parent().unwrap(),
     )
     .unwrap();
     let child_id = child(root, &store, 1, false);
@@ -413,9 +407,7 @@ fn deletion_process_writer_gate() {
     child(root, &child_store, 1, false);
     drop((store, child_store));
     let _dirty = if std::env::var_os("RUSTX_254_HOT_JOURNAL").is_some() {
-        let connection =
-            rusqlite::Connection::open(catalog.database_path(&session, &node.conversation_id))
-                .unwrap();
+        let connection = rusqlite::Connection::open(catalog.database_path(&session)).unwrap();
         connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE entries SET event_json=json_set(event_json, '$.hot_journal_test', hex(zeroblob(1000000)));").unwrap();
         Some(connection)
     } else {
@@ -562,7 +554,7 @@ fn deletion_hot_journal_reads_are_nonmutating_and_startup_recovers_owned_stores(
     process.wait().unwrap();
     let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
     let session = catalog.snapshot(&first_session(&catalog)).unwrap();
-    let database = catalog.database_path(&session.id, &session.active_conversation_id);
+    let database = catalog.database_path(&session.id);
     let journal = database.with_file_name("conversation.sqlite-journal");
     let before = std::fs::read(&database).unwrap();
     let journal_before = std::fs::read(&journal).unwrap();
@@ -586,7 +578,7 @@ fn deletion_wal_management_reads_preserve_application_state() {
     let (root, catalog, _) = open_catalog();
     let session = first_session(&catalog);
     let (node, _) = catalog.lineage(&session, None).unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     let writer = store_for(&catalog, &session, &node.conversation_id);
     activity(&writer, 480);
     let head = writer.load_head().unwrap();
@@ -824,10 +816,7 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
     let access = std::sync::Arc::new(
         ConversationAccess::existing(
             &identity,
-            catalog
-                .database_path(&other.session_id, &other.conversation_id)
-                .parent()
-                .unwrap(),
+            catalog.database_path(&other.session_id).parent().unwrap(),
         )
         .unwrap(),
     );
@@ -926,7 +915,7 @@ fn deletion_detached_private_stores_and_writers_retain_target_access() {
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
     let allocation = catalog
-        .database_path(&session, &node.conversation_id)
+        .database_path(&session)
         .parent()
         .unwrap()
         .to_path_buf();
@@ -1083,9 +1072,10 @@ fn deletion_alias_startup_authors_one_canonical_session_allocation() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     assert!(database.starts_with(identity.root()));
-    let access = ConversationAccess::existing(&identity, database.parent().unwrap()).unwrap();
+    let allocation = catalog.allocation_path(&session, &node.conversation_id);
+    let access = ConversationAccess::existing(&identity, &allocation).unwrap();
     assert_eq!(
         destructive_target(&alias, &session).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

@@ -38,7 +38,7 @@ pub(super) fn compaction_call_ids(
     }
     if let Some(after) = after {
         let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND wire_sequence=?2 AND wire_sequence<=?3)"
+            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND {PREDICATE} AND wire_sequence=?2 AND wire_sequence<=?3)"
         );
         let valid: bool = connection
             .query_row(
@@ -54,7 +54,7 @@ pub(super) fn compaction_call_ids(
         }
     }
     let sql = format!(
-        "SELECT count(*) FROM (SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND wire_sequence<=?2 LIMIT 1025)"
+        "SELECT count(*) FROM (SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND {PREDICATE} AND wire_sequence<=?2 LIMIT 1025)"
     );
     let total: u64 = connection
         .query_row(&sql, params![operation.as_str(), cut.read.journal], |row| {
@@ -65,7 +65,7 @@ pub(super) fn compaction_call_ids(
         return Err(ConversationStoreError::ObservationCapacityExceeded);
     }
     let sql = format!(
-        "SELECT wire_sequence, json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE {PREDICATE} AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT ?4"
+        "SELECT wire_sequence, json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND {PREDICATE} AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT ?4"
     );
     let mut statement = connection
         .prepare_cached(&sql)
@@ -266,7 +266,7 @@ pub fn header(
     HEADER_QUERIES.with(|count| count.set(count.get() + 1));
     let source: Option<(String, Vec<u8>)> = connection
         .query_row_cached(
-            "SELECT event_json,event_json_digest FROM entries WHERE wire_sequence=?1",
+            "SELECT event_json,event_json_digest FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -348,7 +348,7 @@ pub fn facts(
         let execution_start = owner.is_none() && *kind == TraceFactKind::ToolExecutionStarted;
         let check_owner = owner.is_some() || standalone_hook || execution_start;
         let sql = format!(
-            "SELECT wire_sequence FROM entries INDEXED BY {index} WHERE {column}=?1
+            "SELECT wire_sequence FROM entries INDEXED BY {index} WHERE conversation_id=rustx_conversation_row() AND {column}=?1
              AND wire_sequence<?2 AND wire_sequence>?3 AND wire_sequence<=?4 {filter}
              ORDER BY wire_sequence {order} LIMIT ?5",
             index = if request {
@@ -359,7 +359,7 @@ pub fn facts(
             column = if request {
                 "event_kind"
             } else {
-                super::event_kind_key::NATIVE
+                "event_kind_key"
             },
             filter = if request {
                 "AND event_owner_kind='agent'"
@@ -451,7 +451,7 @@ pub fn canonical(
         ));
     }
     let (id, json): (String, String) = connection.query_row_cached(
-        "SELECT message_id,resolved_message_json FROM canonical_messages WHERE conversation_id=?1 AND message_ordinal=?2",
+        "SELECT message_id,resolved_message_json FROM canonical_messages WHERE wire_conversation_id=?1 AND message_ordinal=?2",
         params![cut.read.conversation_id.as_str(), position],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;

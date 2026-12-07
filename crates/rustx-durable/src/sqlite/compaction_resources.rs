@@ -180,7 +180,7 @@ pub fn events(
     limits: ResourceLimits,
 ) -> Result<ResourcePage<RuntimeEventEnvelope>, ConversationStoreError> {
     validate(connection, conversation, cut, limits)?;
-    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,conversation_id,attempt_id,turn_id FROM entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
+    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,wire_conversation_id,attempt_id,turn_id FROM conversation_entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
         .map_err(|e| storage(e.to_string()))?;
     let mut rows = query
         .query(params![
@@ -245,8 +245,8 @@ pub fn trajectory(
     let mut bytes = source.bytes;
     let mut result = Vec::new();
     for (position, message) in source.rows {
-        let transcript: Option<u64> = connection.query_row("SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
-        let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM entries WHERE event_message_id=?1 AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
+        let transcript: Option<u64> = connection.query_row("SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
+        let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_message_id=?1 AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
         let kind = match &message {
             MessageBlock::Assistant(_) => "assistant_message_committed",
             MessageBlock::Tool(_) => "tool_message_committed",
@@ -284,7 +284,7 @@ pub fn trajectory(
                 if let Some(commit) = &committed
                     && let (Some(attempt), Some(turn)) = (&commit.attempt_id, &commit.turn_id)
                 {
-                    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM entries WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND wire_sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY wire_sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
+                    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND wire_sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY wire_sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
                     let mut rows = query
                         .query(params![
                             call.id.as_str(),

@@ -11,7 +11,7 @@
 //! delivery report. Process-death R05 lives in `runtime::local_storage::tests`
 //! because it must fork the real test binary.
 
-use super::super::creation::conversation_database_path;
+use super::super::creation::conversation_allocation_path;
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::conversation_store_opens_on_this_thread;
@@ -254,14 +254,11 @@ fn r03_concurrent_same_identity_has_one_winner() {
                 let conversation = &conversation;
                 scope.spawn(move || {
                     let session = SessionId::from_uuid(uuid(value)).unwrap();
-                    let allocation = conversation_database_path(
+                    let allocation = conversation_allocation_path(
                         &product.root().join("sessions"),
                         &session,
                         conversation,
-                    )
-                    .parent()
-                    .unwrap()
-                    .to_owned();
+                    );
                     barrier.wait();
                     product.reserve_conversation(conversation).and_then(|_| {
                         SessionCatalog::create_conversation_allocation(product, &allocation)
@@ -564,7 +561,7 @@ fn r06_kill_after_preparation_before_publication_leaves_inert_orphan() {
         [] as [crate::local_runtime::session::SessionSummary; 0]
     );
     assert!(reopened.snapshot(&session).is_err());
-    let database = reopened.database_path(&session, &conversation);
+    let database = reopened.database_path(&session);
     assert!(
         database.is_file(),
         "prepared bytes must remain as inert residue"
@@ -591,7 +588,7 @@ fn r07_kill_after_publication_leaves_complete_valid_conversation() {
     assert_eq!(node.conversation_id, conversation);
     let store = SqliteConversationStore::open_existing(
         conversation.clone(),
-        &reopened.database_path(&session, &conversation),
+        &reopened.database_path(&session),
     )
     .unwrap();
     assert_eq!(

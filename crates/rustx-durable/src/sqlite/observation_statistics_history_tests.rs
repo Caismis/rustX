@@ -35,7 +35,7 @@ fn statistics_match_the_native_fold_at_every_cut_and_after_reopen() {
 fn statistics_anchor_reads_constant_sql_work() {
     use super::observation_statistics::{CHECKPOINT_INTERVAL, STATISTICS_AT_CUT_SQL, STATISTICS_TAIL_SQL};
     use rusqlite::StatementStatus;
-    const PREVIOUS: &str = "SELECT wire_sequence,event_json,event_json_digest FROM entries WHERE wire_sequence<=?1 AND attempt_id IS NOT NULL AND event_kind IN (
+    const PREVIOUS: &str = "SELECT wire_sequence,event_json,event_json_digest FROM conversation_entries WHERE wire_sequence<=?1 AND attempt_id IS NOT NULL AND event_kind IN (
         'attempt_started','turn_started','assistant_message_committed','attempt_completed',
         'attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded',
         'tool_execution_completed','tool_execution_failed','compaction_started','compaction_completed',
@@ -44,7 +44,7 @@ fn statistics_anchor_reads_constant_sql_work() {
     let connection = store.lock().unwrap();
     let inserted = connection.execute(
         r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
-         INSERT INTO entries(position,conversation_id,context,kind,at,wire_sequence,event_id,attempt_id,event_timestamp,event_json,event_json_digest,record)
+         INSERT INTO entries(id,wire_conversation_id,context,kind,at,wire_sequence,event_id,attempt_id,event_timestamp,event_json,event_json_digest,record)
          SELECT i,?1,0,'turn_started',0,i,?1||'-event-'||i,'fixture','1970-01-01T00:00:00Z',
                 ' {"event":{"type":"turn_started"}}',zeroblob(32),'{"statistics":[]}' FROM n"#,
         [store.conversation_id().as_str()],

@@ -82,7 +82,7 @@ fn batch_with_summary(
     let source_unavailable = match (range, &transition) {
         (Some((first, last)), NativeObservationTransition::Single(witness))
             if first == last && first == witness.sequence => witness.source_unavailable,
-        _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
+        _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
     };
     let read_cut = super::observation::cut(connection, conversation).ok()?;
     Some(Arc::new(NativeObservationBatch {
@@ -216,7 +216,7 @@ fn stored_events(
     }
     let sequence: [Option<u64>; 4] =
         std::array::from_fn(|index| inputs.get(index).map(|(event, _)| event.sequence));
-    let mut statement = connection.prepare_cached("SELECT e.wire_sequence,e.observation_witness,e.observation_unavailable FROM entries e WHERE e.wire_sequence IN(?1,?2,?3,?4)").ok()?;
+    let mut statement = connection.prepare_cached("SELECT e.wire_sequence,e.observation_witness,e.observation_unavailable FROM conversation_entries e WHERE e.wire_sequence IN(?1,?2,?3,?4)").ok()?;
     let mut rows = statement
         .query(super::params![
             sequence[0],
@@ -524,7 +524,7 @@ pub fn tool_results(
         .flatten()?;
         let bytes: Vec<u8> = connection
             .query_row(
-                "SELECT header_json FROM entries WHERE message_ordinal=?1",
+                "SELECT header_json FROM conversation_entries WHERE message_ordinal=?1",
                 [result_ledger_position],
                 |row| row.get(0),
             )
@@ -633,10 +633,10 @@ pub fn status_sources(
     snapshot.contributions.iter().enumerate().filter_map(|(ordinal, contribution)| {
         if !snapshot.request_context_ids.contains(&contribution.message_id) { return None; }
         contribution.presentation.as_ref()?;
-        let position: u64 = connection.query_row_cached("SELECT message_ordinal FROM entries WHERE message_id=?1",[contribution.message_id.as_str()],|row|row.get(0)).ok()?;
+        let position: u64 = connection.query_row_cached("SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",[contribution.message_id.as_str()],|row|row.get(0)).ok()?;
         let locator = Locator::ByLedgerPosition {position};
         let reference = |locator: &Locator, component: Component, representation: Rep| crate::sqlite::content::descriptor(connection,conversation,&ContentSource::CanonicalMessageBlock {component,locator:locator.clone(),block_index:rustx_types::message::types::ContentBlockIndex::new(0)},representation).ok().flatten();
-        let target = contribution.opportunities.fresh_inbound.as_ref().and_then(|fresh| connection.query_row("SELECT message_ordinal,CASE WHEN transcript_kind='message' THEN position END FROM entries WHERE message_id=?1",[fresh.target_message_id.as_str()],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?))).ok());
+        let target = contribution.opportunities.fresh_inbound.as_ref().and_then(|fresh| connection.query_row("SELECT message_ordinal,CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_id=?1",[fresh.target_message_id.as_str()],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?))).ok());
         let target_locator=target.map(|(position,_)|Locator::ByLedgerPosition {position});
         Some(crate::StatusObservationSource {
             contribution_ordinal:ordinal as u64,

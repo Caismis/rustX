@@ -362,7 +362,7 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
         }),
     };
     store.append_event(later_terminal).unwrap();
-    for database in [catalog.database_path(&session, &conversation), child_path] {
+    for database in [catalog.database_path(&session), child_path] {
         let checkpoint = rusqlite::Connection::open(database).unwrap();
         checkpoint.busy_timeout(std::time::Duration::ZERO).unwrap();
         let result: (i64, i64, i64) = checkpoint
@@ -412,7 +412,7 @@ async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes()
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let root = catalog
-        .database_path(&session, &conversation)
+        .database_path(&session)
         .parent()
         .unwrap()
         .to_path_buf();
@@ -1041,7 +1041,7 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
     let parent = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(directory.path(), &parent, 1, false);
     let agent = crate::runtime::identity::AgentId::new(format!("agent-{child}"));
-    let database = catalog.database_path(&session, &conversation);
+    let database = catalog.database_path(&session);
     let private = rusqlite::Connection::open(database).unwrap();
     private.execute(
         "UPDATE document_revisions SET content=replace(content, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY') WHERE kind='authority'",

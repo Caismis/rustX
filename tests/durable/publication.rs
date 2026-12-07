@@ -1551,7 +1551,7 @@ fn t09_t12_t19_committed_live_prefix_fixed_identity_and_frontier() {
         // The publication-frame insert is the deterministic failure boundary;
         // rollback must remove both the byte tail and its frontier evidence.
         let raw_db = rusqlite::Connection::open(&durable.path).unwrap();
-        raw_db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' BEGIN SELECT RAISE(ABORT,'staging failure'); END;").unwrap();
+        raw_db.execute_batch("CREATE TRIGGER fail_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' BEGIN SELECT RAISE(ABORT,'staging failure'); END;").unwrap();
         assert!(
             store
                 .stage_publication_frames(&start, &[text(1, &start, "hidden")])
@@ -2664,7 +2664,7 @@ fn t08_t19_native_usage_u64_frontier_and_opaque_canonical_bytes_remain_exact() {
 
 fn publication_row_counts(durable: &Durable) -> [u64; 2] {
     rusqlite::Connection::open(&durable.path).unwrap().query_row(
-        "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='append')",
+        "SELECT (SELECT COUNT(*) FROM documents WHERE kind='live'),(SELECT COUNT(*) FROM document_revisions WHERE kind='live' AND form='delta')",
         [], |row| Ok([row.get(0)?,row.get(1)?]),
     ).unwrap()
 }
@@ -2731,7 +2731,7 @@ fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources(
 
     // Admission already happened inside this transaction, and frame zero has
     // written its bytes before frame one's native insertion aborts.
-    raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='append' AND json_extract(NEW.content,'$[1].sequence')=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
+    raw.execute_batch("CREATE TRIGGER reject_second_frame BEFORE INSERT ON document_revisions WHEN NEW.kind='live' AND NEW.form='delta' AND json_extract(NEW.content,'$[1].sequence')=1 BEGIN SELECT RAISE(ABORT,'second native frame failed'); END").unwrap();
     let frames = [text(0, &start, "prefix"), text(1, &start, "suffix")];
     assert!(store.stage_publication_frames(&start, &frames).is_err());
     assert_eq!(publication_row_counts(&durable), [0; 2]);

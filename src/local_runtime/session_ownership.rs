@@ -87,11 +87,16 @@ impl SessionOwnership {
             if conversations.contains_key(&id) {
                 return Err(Error::Invalid);
             }
-            let database = root
-                .confined(&catalog.database_path(&owner, &id))
-                .map_err(|_| Error::Invalid)?;
-            let private_root = database.parent().ok_or(Error::Invalid)?.to_path_buf();
             let descendant = parent.is_some();
+            let database = if descendant {
+                crate::runtime::subagent::child_conversation_store_path(root.root(), &owner, &id)
+            } else {
+                catalog.database_path(&owner)
+            };
+            let database = root.confined(&database).map_err(|_| Error::Invalid)?;
+            let private_root = root
+                .confined(&catalog.allocation_path(&owner, &id))
+                .map_err(|_| Error::Invalid)?;
             let inspection_socket = if descendant {
                 Some(
                     root.confined(
@@ -112,7 +117,7 @@ impl SessionOwnership {
                     OwnedConversation {
                         conversation_id: id.clone(),
                         parent_conversation: parent,
-                        private_root,
+                        private_root: private_root.clone(),
                         database: database.clone(),
                         inspection_socket,
                     },
@@ -127,11 +132,8 @@ impl SessionOwnership {
             // Required canonical storage owns the unavailable/descendant
             // classification. Auxiliary metadata must not turn a missing
             // Conversation allocation into an invalid-ownership diagnostic.
-            crate::tools::managed_output::storage::ownership_revision(
-                database.parent().ok_or(Error::Invalid)?,
-                &id,
-            )
-            .map_err(|_| Error::Invalid)?;
+            crate::tools::managed_output::storage::ownership_revision(&private_root, &id)
+                .map_err(|_| Error::Invalid)?;
             for (child, agent) in read_children(&store, &check)? {
                 if agent_owners
                     .insert(agent, (id.clone(), child.clone()))

@@ -9,7 +9,7 @@ thread_local! {
 pub fn read_work() -> (usize, usize) {
     READ_WORK.with(|work| work.replace((0, 0)))
 }
-pub const SELECTED_EVIDENCE: &str = "SELECT CASE WHEN typeof(l.observation_identity_digest)='blob' AND length(l.observation_identity_digest)=32 THEN l.observation_identity_digest END,CASE WHEN typeof(l.observation_membership_digest)='blob' AND length(l.observation_membership_digest)=32 THEN l.observation_membership_digest END,CASE WHEN typeof(l.observation_membership_witness)='blob' AND length(l.observation_membership_witness)=32 THEN l.observation_membership_witness END,l.turn_ordinal,l.response_ordinal,CASE WHEN typeof(l.membership_digest)='text' AND length(CAST(l.membership_digest AS BLOB))=64 THEN l.membership_digest END FROM entries l WHERE l.message_ordinal=?1";
+pub const SELECTED_EVIDENCE: &str = "SELECT CASE WHEN typeof(l.observation_identity_digest)='blob' AND length(l.observation_identity_digest)=32 THEN l.observation_identity_digest END,CASE WHEN typeof(l.observation_membership_digest)='blob' AND length(l.observation_membership_digest)=32 THEN l.observation_membership_digest END,CASE WHEN typeof(l.observation_membership_witness)='blob' AND length(l.observation_membership_witness)=32 THEN l.observation_membership_witness END,l.turn_ordinal,l.response_ordinal,CASE WHEN typeof(l.membership_digest)='text' AND length(CAST(l.membership_digest AS BLOB))=64 THEN l.membership_digest END FROM conversation_entries l WHERE l.message_ordinal=?1";
 pub fn identity(id: &MessageId) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"rustx-canonical-identity-read-v1\0");
@@ -46,7 +46,7 @@ pub fn member(
 ) -> Result<(), ConversationStoreError> {
     let digest = identity(id);
     let value = witness(position, &digest, turn, response, original);
-    connection.execute("UPDATE entries SET observation_membership_digest=?2,observation_membership_witness=?3 WHERE message_ordinal=?1",params![position,digest.as_slice(),value.as_slice()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    connection.execute("UPDATE entries SET observation_membership_digest=?2,observation_membership_witness=?3 WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1",params![position,digest.as_slice(),value.as_slice()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     Ok(())
 }
 pub fn validate(connection: &Connection, position: u64) -> Result<(), ConversationStoreError> {

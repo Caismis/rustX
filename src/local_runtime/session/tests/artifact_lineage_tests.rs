@@ -115,7 +115,7 @@ pub(super) fn source(
     let store = store_for(catalog, &session, &conversation);
     let mut content = vec![text("First prompt")];
     if artifact {
-        let path = catalog.database_path(&session, &conversation);
+        let path = catalog.database_path(&session);
         let artifacts = ArtifactStore::new(conversation.clone(), path.parent().unwrap()).unwrap();
         artifacts.put_bounded(b"unused object").unwrap();
         let id = artifacts
@@ -497,11 +497,8 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             };
             assert_eq!(reference.artifact_id, ArtifactId::new("artifact_2"));
             reference.artifact_id = ArtifactId::new("artifact_1");
-            let owner = ArtifactStore::new(
-                copy.conversation_id.clone(),
-                copy.database_path.parent().unwrap(),
-            )
-            .unwrap();
+            let owner =
+                ArtifactStore::new(copy.conversation_id.clone(), &copy.allocation_path).unwrap();
             assert_eq!(
                 owner.read_bounded(&reference.artifact_id).unwrap(),
                 b"immutable artifact evidence"
@@ -514,7 +511,7 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             );
         } else {
             assert!(
-                ArtifactStore::archive_lengths(copy.database_path.parent().unwrap(), || Ok(()))
+                ArtifactStore::archive_lengths(&copy.allocation_path, || Ok(()))
                     .unwrap()
                     .is_empty()
             );

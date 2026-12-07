@@ -86,6 +86,7 @@ pub struct Entry<'a> {
     pub record: Option<String>,
     pub head: Option<u64>,
     pub recovery: Option<Vec<u8>>,
+    pub trace_total: u64,
 }
 
 #[allow(clippy::struct_excessive_bools)] // Independent domain availability and two fixed native owner preparations.
@@ -232,7 +233,7 @@ fn prepare(
             .flatten();
     let transcript = transcript_kind.map(|_| TranscriptCursor::new(entry.position));
     let (trace_total, trace_anchor_total) =
-        super::observation_statistics::next_trace_total(transaction, event)?;
+        super::observation_statistics::next_trace_total(transaction, event, entry.trace_total)?;
     let pending = append_facts::PendingEvent {
         execution: execution.as_ref(),
         transcript_cursor: transcript,
@@ -337,18 +338,18 @@ fn insert(
     let related_terminal_key = terminal_keys.next();
     debug_assert!(terminal_keys.next().is_none());
     connection.execute_cached(
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,record,event_timestamp,event_json,
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,record,event_timestamp,event_json,
         observation_kind,observation_turn_required,
         observation_assistant_ledger,observation_tool_ledger,observation_tool_block,observation_tool_phase,
         observation_witness,
         observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,event_json_digest,trace_anchor_total,
-        position,context,kind,at,transcript_kind,observation_identity_digest,native_todo,todo_publication,head,transcript_rank,header_json)
+        id,context,kind,at,transcript_kind,observation_identity_digest,native_todo,todo_publication,head,transcript_rank,header_json)
         VALUES(?1,?2,?3,?4,?5,CASE WHEN ?31 THEN json_remove(?6,'$.message.result')
                  WHEN ?36 IS NOT NULL THEN json_set(coalesce(?6,'{}'),'$.terminal_key',?35,'$.related_terminal_key',?36)
                  WHEN ?35 IS NOT NULL THEN json_set(coalesce(?6,'{}'),'$.terminal_key',?35)
                  ELSE ?6 END,?7,?32,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
                ?23,?24,?25,?26,?27,?28,?29,?30,?33,
-               CASE WHEN ?27 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?34)",
+               CASE WHEN ?27 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM conversation_entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?34)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),record,event.timestamp.to_rfc3339(),
             kind,observation_turn::required(event),
             assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),
@@ -373,6 +374,7 @@ fn finish(
         event,
         super::recovery_frontier::Advance::Prepared {
             recovery: entry.recovery.as_deref(),
+            trace_total: row.trace_total,
             transcript: row
                 .transcript
                 .or(entry.message.and_then(|message| message.transcript)),

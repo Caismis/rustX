@@ -87,7 +87,7 @@ fn validate_canonical_provenance(
     if expected.ledger_through == 0 {
         return Ok(());
     }
-    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN position END FROM entries WHERE message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
+    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)
@@ -144,9 +144,7 @@ fn has_text_preview(message: &MessageBlock) -> bool {
 }
 fn identity(connection: &Connection) -> Result<ConversationId, ConversationStoreError> {
     let id: String = connection
-        .query_row_cached("SELECT id FROM conversations WHERE rowid=1", [], |row| {
-            row.get(0)
-        })
+        .query_row_cached("SELECT rustx_conversation()", [], |row| row.get(0))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     ConversationId::parse(id).map_err(storage)
 }
@@ -191,7 +189,7 @@ pub fn enrich_message_header(
 // Both the access path and the physical window are part of the read contract.
 // Filtering by kind must never make SQLite scan/sort that kind's entire history,
 // or walk beyond the requested ledger window when a descriptor is missing.
-pub const MESSAGE_HEADERS_SQL: &str = "SELECT header_json FROM entries INDEXED BY entries_message_ordinal WHERE message_ordinal>?1 AND message_ordinal<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal";
+pub const MESSAGE_HEADERS_SQL: &str = "SELECT header_json FROM entries INDEXED BY entries_message_ordinal WHERE conversation_id=rustx_conversation_row() AND message_ordinal>?1 AND message_ordinal<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal";
 
 pub fn messages(
     connection: &Connection,
@@ -569,7 +567,7 @@ pub fn message(
 ) -> Result<Option<MessageHeader>, ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT header_json FROM entries WHERE message_id=?1 AND header_json IS NOT NULL",
+            "SELECT header_json FROM conversation_entries WHERE message_id=?1 AND header_json IS NOT NULL",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -793,13 +791,13 @@ fn latest_event(
     let (sql, parameters) = if let Some(attempt) = attempt {
         (
             concat!(
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key = ",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND event_kind=?2 AND wire_sequence<=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1"
+                " AND event_kind_key=?2 AND wire_sequence<=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1"
             ),
             vec![
                 rusqlite::types::Value::Text(attempt.to_string()),
-                rusqlite::types::Value::Text(kind.into()),
+                super::event_kind_key::parameter(kind),
                 rusqlite::types::Value::Integer(seq_to_i64(through)?),
                 rusqlite::types::Value::Integer(bound),
             ],
@@ -807,8 +805,8 @@ fn latest_event(
     } else {
         (
             concat!(
-                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
-                crate::sql!("event_kind"),
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
+                "event_kind_key",
                 "=?1",
                 " AND wire_sequence<=?2 AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1"
             ),
@@ -898,7 +896,7 @@ fn tool_owner(
     offset: u64,
     known: Option<(&[u8], &ToolOwner)>,
 ) -> Result<ToolOwner, ConversationStoreError> {
-    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM entries WHERE message_ordinal=?1 AND header_journal<=?2 AND header_json IS NOT NULL",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND header_journal<=?2 AND header_json IS NOT NULL",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if bytes.len() > HEADER_ENCODED_MAX {
         return Err(storage("oversized canonical Tool owner header"));
     }
@@ -992,7 +990,7 @@ fn tools_by_locator_at(
             result_position.filter(|position| *position <= at.ledger_through)
         {
             connection.query_row_cached(
-                "SELECT header_json FROM entries WHERE message_ordinal=?1 AND position<=?2 AND header_journal<=?3",
+                "SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND position<=?2 AND header_journal<=?3",
                 params![position, seq_to_i64(at.read.transcript)?, seq_to_i64(at.read.journal)?],
                 |row| row.get(0),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?.flatten()
@@ -1273,7 +1271,7 @@ pub fn tool_occurrence_receipt(
         RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
             let occurrence: Option<(u64,u32)> = connection.query_row_cached(
                 "SELECT a.message_ordinal,json_extract(r.message_json,'$.occurrence.block_index')
-                 FROM entries r JOIN entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+                 FROM conversation_entries r JOIN conversation_entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
                  WHERE r.message_id=?1 AND json_extract(r.message_json,'$.role')='tool'", [message_id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1311,7 +1309,7 @@ pub fn committed_tool_occurrence(
 ) -> Result<Option<rustx_types::events::types::ToolObservationOccurrence>, ConversationStoreError> {
     let position = connection
         .query_row_cached(
-            "SELECT message_ordinal FROM entries WHERE message_id=?1",
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
             [occurrence.assistant_message_id.as_str()],
             |row| row.get(0),
         )
@@ -1346,7 +1344,7 @@ pub fn surface_boundaries(
     let limit = limit(requested)?;
     let actual: u64 = connection
         .query_row(
-            "SELECT CASE WHEN ((record->>'$.surface_revision') IS NULL)!=((record->>'$.surface_generation') IS NULL) THEN NULL ELSE COALESCE((record->>'$.surface_revision'),0) END FROM conversations WHERE rowid=1",
+            "SELECT CASE WHEN ((record->>'$.surface_revision') IS NULL)!=((record->>'$.surface_generation') IS NULL) THEN NULL ELSE COALESCE((record->>'$.surface_revision'),0) END FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -1360,7 +1358,7 @@ pub fn surface_boundaries(
     }
     let total: u64 = connection
         .query_row_cached(
-            "SELECT COUNT(message_ordinal) FROM entries WHERE ordinary_user=1 AND message_ordinal<=?1",
+            "SELECT COUNT(message_ordinal) FROM conversation_entries WHERE ordinary_user=1 AND message_ordinal<=?1",
             [through.get()],
             |row| row.get(0),
         )
@@ -1372,7 +1370,7 @@ pub fn surface_boundaries(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT m.message_ordinal, m.header_json FROM entries m
+            "SELECT m.message_ordinal, m.header_json FROM conversation_entries m
              WHERE m.ordinary_user=1 AND m.message_ordinal<=?1
              ORDER BY m.message_ordinal LIMIT ?2 OFFSET ?3",
         )
@@ -1557,7 +1555,7 @@ mod tool_owner_work_tests {
         let bytes = serde_json::to_vec(&header).unwrap();
         let known = ToolOwner::from_header(&header);
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE entries(message_ordinal INTEGER, header_journal INTEGER, header_json BLOB)").unwrap();
+        connection.execute_batch("CREATE TABLE entries(message_ordinal INTEGER, header_journal INTEGER, header_json BLOB); CREATE VIEW conversation_entries AS SELECT * FROM entries;").unwrap();
         connection
             .execute("INSERT INTO entries VALUES(1, 1, ?1)", [&bytes])
             .unwrap();

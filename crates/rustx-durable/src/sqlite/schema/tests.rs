@@ -1,10 +1,9 @@
 //! Schema open and checkpointing regressions of the SQLite store.
 
-use crate::ConversationStoreError;
 use crate::sqlite::schema::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
-use crate::{CanonicalStore, InboxStore};
+use crate::{CanonicalStore, InboxStore, JournalStore};
 use rusqlite::Connection;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, TurnId};
 use std::sync::Arc;
@@ -75,18 +74,88 @@ fn fresh_and_reopened_stores_use_the_six_record_tables() {
 }
 
 #[test]
-fn reopening_a_store_for_the_wrong_conversation_fails_closed() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("conversation.sqlite");
-    let conversation_id = ConversationId::new("conv_30d36aa9-aeae-79e9-8322-f17c7d13842a");
-    drop(SqliteConversationStore::open(conversation_id, &path).unwrap());
+fn session_file_keeps_conversation_records_and_wire_sequences_isolated() {
+    use crate::records::{documents, submissions, tasks};
 
-    assert!(matches!(
-        SqliteConversationStore::open(ConversationId::new("conv_ddb81244-a13c-7d38-842c-03c613793b90"), &path),
-        Err(ConversationStoreError::ConversationIdMismatch { stored, requested })
-            if stored == ConversationId::new("conv_30d36aa9-aeae-79e9-8322-f17c7d13842a")
-                && requested == ConversationId::new("conv_ddb81244-a13c-7d38-842c-03c613793b90")
-    ));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let first_id = ConversationId::generate();
+    let second_id = ConversationId::generate();
+    let first = SqliteConversationStore::open(first_id.clone(), &path).unwrap();
+    assert!(SqliteConversationStore::open_existing(second_id.clone(), &path).is_err());
+    let second = SqliteConversationStore::open(second_id.clone(), &path).unwrap();
+    first.initialize(&[]).unwrap();
+    second.initialize(&[]).unwrap();
+
+    let append = |store: &SqliteConversationStore, id: &ConversationId| {
+        let mut event = envelope(id, "shared-alias", None, RuntimeEvent::TurnStarted);
+        event.turn_id = Some(TurnId::new("1"));
+        store.append_event(event).unwrap()
+    };
+    let first_event = append(&first, &first_id);
+    let second_event = append(&second, &second_id);
+    assert_eq!(first_event.sequence, 1);
+    assert_eq!(second_event.sequence, 1);
+    assert_eq!(first_event.conversation_id, first_id);
+    assert_eq!(second_event.conversation_id, second_id);
+
+    for (store, id, value) in [
+        (&first, &first_id, "first"),
+        (&second, &second_id, "second"),
+    ] {
+        let mut connection = store.lock().unwrap();
+        let tx = connection.transaction().unwrap();
+        tasks::create_task(&tx, id, "task", "same-key", tasks::PENDING, None, &value).unwrap();
+        submissions::put_submission(
+            &tx,
+            id,
+            "hook",
+            Some("same-key"),
+            submissions::QUEUED,
+            &value,
+        )
+        .unwrap();
+        documents::create_document_base(
+            &tx,
+            id.as_str(),
+            "doc",
+            "same-key",
+            None,
+            &format!("\"{value}\""),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    drop((first, second));
+
+    for (event, value) in [(first_event, "first"), (second_event, "second")] {
+        let id = event.conversation_id.clone();
+        let reopened = SqliteConversationStore::open_existing(id.clone(), &path).unwrap();
+        assert_eq!(reopened.read_events(None, 4).unwrap().events, [event]);
+        let connection = reopened.lock().unwrap();
+        let expected = format!("\"{value}\"");
+        assert_eq!(
+            tasks::read_task(&connection, &id, "task", "same-key")
+                .unwrap()
+                .unwrap()
+                .record,
+            expected
+        );
+        assert_eq!(
+            submissions::read_by_correlation(&connection, &id, "hook", "same-key")
+                .unwrap()
+                .unwrap()
+                .record,
+            expected
+        );
+        assert_eq!(
+            documents::read_document(&connection, id.as_str(), "doc", "same-key")
+                .unwrap()
+                .unwrap()
+                .content,
+            expected
+        );
+    }
 }
 
 #[test]
@@ -147,7 +216,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     assert!(length_limit > 64 * 1024 * 1024 + 4096);
     let header = vec![b'h'; 16 * 1024];
     let body = serde_json::json!({"text":"水".repeat(64 * 1024)}).to_string();
-    connection.execute("INSERT INTO entries(conversation_id,position,context,kind,at,record,header_json) SELECT id,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)),?2 FROM conversations WHERE rowid=1", rusqlite::params![body,header]).unwrap();
+    connection.execute("INSERT INTO entries(wire_conversation_id,id,context,kind,at,record,header_json) SELECT key,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)),?2 FROM conversations WHERE rowid=1", rusqlite::params![body,header]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
             "SELECT header_json FROM entries WHERE position=1",
@@ -379,14 +448,10 @@ fn rejected_identity_does_not_checkpoint_on_close() {
     let wal_before = std::fs::read(&wal).unwrap();
     let other = ConversationId::generate();
     for open in [
-        SqliteConversationStore::open,
         SqliteConversationStore::open_existing,
         SqliteConversationStore::open_for_archive,
     ] {
-        assert!(matches!(
-            open(other.clone(), &path),
-            Err(ConversationStoreError::ConversationIdMismatch { .. })
-        ));
+        assert!(open(other.clone(), &path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), main_before);
         assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }

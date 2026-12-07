@@ -1401,7 +1401,7 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("transaction");
         transaction
             .execute(
-                "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,position,context,kind,at) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'),(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'),(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
                 params![
                     1i64,
                     malformed.event_id.as_str(),

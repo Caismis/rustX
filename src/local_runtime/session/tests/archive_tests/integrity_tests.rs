@@ -20,7 +20,7 @@ impl Fixture {
         let (conversation, session, _) = append_history(&catalog, &[]);
         let store = store_for(&catalog, &session, &conversation);
         let root = catalog
-            .database_path(&session, &conversation)
+            .database_path(&session)
             .parent()
             .unwrap()
             .to_path_buf();
