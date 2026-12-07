@@ -93,12 +93,18 @@ impl ProjectionStore for SqliteConversationStore {
         let connection = self.lock()?;
         let mut selected = provenance::selected_responses(&connection, messages)?;
         if let Some(parent) = super::super::forks::history(&connection)? {
-            selected.extend(parent.completed_responses.into_iter().filter(|response| {
-                response
-                    .process_message_ids
+            selected.extend(
+                parent
+                    .completed_responses
                     .iter()
-                    .any(|id| messages.contains(id))
-            }));
+                    .filter(|response| {
+                        response
+                            .process_message_ids
+                            .iter()
+                            .any(|id| messages.contains(id))
+                    })
+                    .cloned(),
+            );
         }
         Ok(selected)
     }
@@ -108,7 +114,7 @@ impl ProjectionStore for SqliteConversationStore {
         let connection = self.lock()?;
         let mut turns = reading::inherited_turns(&connection)?;
         if let Some(parent) = super::super::forks::history(&connection)? {
-            turns.extend(parent.turns);
+            turns.extend(parent.turns.iter().cloned());
         }
         Ok(turns)
     }
@@ -119,11 +125,17 @@ impl ProjectionStore for SqliteConversationStore {
         let connection = self.lock()?;
         let mut turns = provenance::selected_turns(&connection, messages)?;
         if let Some(parent) = super::super::forks::history(&connection)? {
-            turns.extend(parent.turns.into_iter().filter(|turn| {
-                turn.process_message_ids
+            turns.extend(
+                parent
+                    .turns
                     .iter()
-                    .any(|id| messages.contains(id))
-            }));
+                    .filter(|turn| {
+                        turn.process_message_ids
+                            .iter()
+                            .any(|id| messages.contains(id))
+                    })
+                    .cloned(),
+            );
         }
         Ok(turns)
     }

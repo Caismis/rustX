@@ -180,10 +180,13 @@ fn inherited(connection: &Connection) -> Result<StatisticsLayout, ConversationSt
     let mut state = StatisticsLayout::default();
     let mut activity = ActivityFold::default();
     let mut ttft_requests = 0;
-    let turns = if let Some(parent) = super::forks::history(connection)? {
-        parent.turns
+    let parent = super::forks::history(connection)?;
+    let local;
+    let turns = if let Some(parent) = &parent {
+        parent.turns.as_slice()
     } else {
-        super::provenance::turns(connection)?
+        local = super::provenance::turns(connection)?;
+        &local
     };
     for turn in turns {
         add_count(&mut state.statistics.turns, 1)?;

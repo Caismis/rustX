@@ -17,11 +17,18 @@ use std::collections::BTreeMap;
 pub fn load_canonical_rows(
     connection: &Connection,
 ) -> Result<Vec<MessageBlock>, ConversationStoreError> {
+    load_canonical_through(connection, i64::MAX)
+}
+
+pub(in crate::sqlite) fn load_canonical_through(
+    connection: &Connection,
+    through: i64,
+) -> Result<Vec<MessageBlock>, ConversationStoreError> {
     let mut statement = connection
-        .prepare("SELECT message_id,resolved_message_json FROM canonical_messages WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal")
+        .prepare_cached("SELECT message_id,resolved_message_json FROM canonical_messages WHERE message_ordinal<=?1 ORDER BY message_ordinal")
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("load Ledger: {error}")))?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([through], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|error| {
@@ -183,6 +190,10 @@ pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str = "SELECT COALESCE((SELECT (rec
 pub fn inherited_transcript_through(
     connection: &Connection,
 ) -> Result<TranscriptCursor, ConversationStoreError> {
+    if super::super::forks::is_fork(connection)? {
+        let (position, _) = super::super::forks::transcript_bounds(connection)?;
+        return nonnegative(position, "inherited transcript boundary").map(TranscriptCursor::new);
+    }
     let position: i64 = connection
         .prepare_cached(INHERITED_TRANSCRIPT_THROUGH_SQL)
         .map_err(|error| {

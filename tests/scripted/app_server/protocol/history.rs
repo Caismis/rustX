@@ -1377,3 +1377,243 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
+    bounded(async {
+        use crate::durable::SqliteConversationStore;
+        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use crate::local_runtime::session::LineageSide;
+        use crate::message::TextBlock;
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
+            UserContentBlock, UserSource,
+        };
+        use crate::model::finish::ModelFinishReason;
+        use crate::runtime::identity::{AttemptId, EventId, MessageId};
+        let f = Fixture::with_session_count(None, 1).await;
+        let source = &f.sessions[0];
+        let controller = f.manager.session_controller();
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        let event = |attempt: &str, kind| RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            event_id: EventId::new(format!(
+                "tree-cut-event-{}",
+                store.presentation_frontier().unwrap() + 1
+            )),
+            sequence: 0,
+            conversation_id: source.active_conversation_id.clone(),
+            attempt_id: Some(AttemptId::new(attempt)),
+            turn_id: None,
+            timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            event: kind,
+        };
+        let turn = |input: &str, output: &str, attempt: &str| {
+            let accepted = store
+                .accept_inbound(crate::durable::InboundDraft {
+                    message_id: Some(MessageId::new(input)),
+                    source: UserSource::Human,
+                    kind: InboundKind::Message,
+                    content: vec![UserContentBlock::Text(TextBlock { text: input.into() })],
+                    timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                    correlation: None,
+                })
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: AttemptId::new(attempt),
+                    },
+                ))
+                .unwrap();
+            store
+                .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
+                .unwrap();
+            crate::runtime_client::response::tests::request(&store, attempt, 0, None);
+            store
+                .append_canonical_with_event(
+                    &MessageBlock::Assistant(AssistantMessageBlock {
+                        aborted: false,
+                        id: MessageId::new(output),
+                        content: vec![AssistantContentBlock::Text(TextBlock {
+                            text: output.into(),
+                        })],
+                    }),
+                    event(
+                        attempt,
+                        RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
+                            message_id: MessageId::new(output),
+                        },
+                    ),
+                )
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptCompleted {
+                        attempt_id: AttemptId::new(attempt),
+                        finish_reason: ModelFinishReason::Stop,
+                    },
+                ))
+                .unwrap();
+        };
+        turn("tree-user-a", "tree-assistant-a", "tree-a");
+        let revision = store
+            .message_append_revision(&MessageId::new("tree-assistant-a"))
+            .unwrap()
+            .unwrap();
+        drop(access);
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let MethodResult::SessionTransition { session, .. } = call(
+            &connection,
+            4100,
+            Method::SessionBranch {
+                session_id: source.id.clone(),
+                node_id: source.active_node.clone(),
+                surface_revision: revision,
+                boundary: CanonicalContentLocator::ByMessageId {
+                    message_id: MessageId::new("tree-assistant-a"),
+                },
+                side: LineageSide::After,
+            },
+        )
+        .await
+        else {
+            panic!("tree branch")
+        };
+        let MethodResult::SessionHistory { window, .. } = call(
+            &connection,
+            4101,
+            Method::SessionHistory {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                at: crate::durable::reading::ConversationWindowAt::Latest,
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("tree history")
+        };
+        let advertised = window
+            .page
+            .source_cut
+            .expect("advertised entry cut")
+            .read
+            .entry_cut();
+        assert_eq!(advertised.conversation_id, session.active_conversation_id);
+        let read_page = |id: i64, cut: crate::durable::reading::EntryReadCut| {
+            let connection = &connection;
+            let session = &session;
+            async move {
+                connection
+                    .handle_request(Request {
+                        jsonrpc: JsonRpcVersion::V2,
+                        id: RequestId::Integer(id),
+                        call: Method::SessionHistoryPage {
+                            session_id: session.id.clone(),
+                            node_id: Some(session.active_node.clone()),
+                            cut,
+                            domain: "messages".into(),
+                            offset: 0,
+                            limit: 32,
+                        },
+                    })
+                    .await
+            }
+        };
+        assert!(
+            matches!(
+                read_page(4102, advertised.clone()).await,
+                Response::Success(_)
+            ),
+            "the advertised cut is served while the node still has no own entries"
+        );
+        // The node's first prompt after the branch advances its head.
+        let child = SqliteConversationStore::open_bound_existing(
+            session.active_conversation_id.clone(),
+            &f.manager
+                .session_controller()
+                .acquire_session(&session.id, Some(&session.active_node))
+                .await
+                .unwrap()
+                .database_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+        let child_event = |kind| RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            event_id: EventId::new(format!(
+                "tree-cut-event-b-{}",
+                child.presentation_frontier().unwrap() + 1
+            )),
+            sequence: 0,
+            conversation_id: session.active_conversation_id.clone(),
+            attempt_id: Some(AttemptId::new("tree-b")),
+            turn_id: None,
+            timestamp: chrono::DateTime::from_timestamp(1_700_000_001, 0).unwrap(),
+            event: kind,
+        };
+        let accepted = child
+            .accept_inbound(crate::durable::InboundDraft {
+                message_id: Some(MessageId::new("tree-user-b")),
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: "next".into(),
+                })],
+                timestamp: chrono::DateTime::from_timestamp(1_700_000_001, 0).unwrap(),
+                correlation: None,
+            })
+            .unwrap();
+        child
+            .append_event(child_event(RuntimeEvent::AttemptStarted {
+                attempt_id: AttemptId::new("tree-b"),
+            }))
+            .unwrap();
+        child
+            .adopt_pending_batch(accepted.sequence, Some(AttemptId::new("tree-b")))
+            .unwrap();
+        crate::runtime_client::response::tests::request(&child, "tree-b", 0, None);
+        child
+            .append_canonical_with_event(
+                &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
+                    id: MessageId::new("tree-assistant-b"),
+                    content: vec![AssistantContentBlock::Text(TextBlock {
+                        text: "next".into(),
+                    })],
+                }),
+                child_event(RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: MessageId::new("tree-assistant-b"),
+                }),
+            )
+            .unwrap();
+        child
+            .append_event(child_event(RuntimeEvent::AttemptCompleted {
+                attempt_id: AttemptId::new("tree-b"),
+                finish_reason: ModelFinishReason::Stop,
+            }))
+            .unwrap();
+        let page = read_page(4103, advertised.clone()).await;
+        assert!(
+            matches!(page, Response::Success(_)),
+            "the advertised history cut must survive the node's next turn: {page:?}"
+        );
+        drop(child);
+        drop(store);
+        f.close().await;
+    })
+    .await;
+}

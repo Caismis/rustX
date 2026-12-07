@@ -82,13 +82,7 @@ fn read_cut(
         seed,
     } = super::decode(&coordinates, "conversation coordinates")?;
     let inherited_through = if parent_position.is_some() {
-        let (last, count): (i64, i64) = connection
-            .query_row_cached(
-                "SELECT coalesce(max(position),0),count(*) FROM temp.fork_transcript",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|error| super::sqlite_error(&error, "read fork transcript boundary"))?;
+        let (last, count) = super::forks::transcript_bounds(connection)?;
         transcript = transcript.max(last);
         transcript_total += count;
         u64::try_from(last).map_err(|error| storage(error.to_string()))?
@@ -138,6 +132,14 @@ const ENTRY_CUT_SQL: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM conversation_en
     coalesce((SELECT transcript_rank FROM conversation_entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)
     FROM conversations WHERE rowid=rustx_conversation_row()";
 
+const FORK_ENTRY_CUT_SQL: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM main.conversation_entries WHERE position=?1)
+    OR EXISTS(SELECT 1 FROM temp.fork_transcript WHERE position=?1)
+    OR EXISTS(SELECT 1 FROM temp.fork_entries WHERE id=?1),
+    coalesce((SELECT wire_sequence FROM main.conversation_entries WHERE position<=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT message_ordinal FROM ledger_entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT position FROM visible_transcript WHERE position<=?1 ORDER BY position DESC LIMIT 1),0),
+    coalesce((SELECT transcript_rank FROM visible_transcript WHERE position<=?1 ORDER BY position DESC LIMIT 1),0)";
+
 pub(super) fn at_entry(
     connection: &Connection,
     actual: &ConversationReadCut,
@@ -156,8 +158,13 @@ pub(super) fn at_entry(
         return Ok(read);
     }
     let through = seq_to_i64(requested.through)?;
+    let sql = if super::forks::is_fork(connection)? {
+        FORK_ENTRY_CUT_SQL
+    } else {
+        ENTRY_CUT_SQL
+    };
     let (exists, journal, ledger, transcript, total): (bool, u64, u64, u64, u64) = connection
-        .query_row_cached(ENTRY_CUT_SQL, [through], |row| {
+        .query_row_cached(sql, [through], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
@@ -546,21 +553,55 @@ pub(super) fn fork_turn_header(
     ordinal: usize,
     cut: &ConversationReadCut,
 ) -> Result<ConversationTurn, ConversationStoreError> {
-    let cursor: Option<u64> = if turn.process_message_ids.is_empty() {
-        connection.query_row_cached(
+    let message = |id: &MessageId, prompt: bool| {
+        connection
+            .query_row_cached(
+                "SELECT id,transcript_kind='message',message_ordinal FROM temp.fork_entries
+                 WHERE message_id=?1 AND (NOT ?2 OR json_extract(header_json,'$.opening_prompt')=1)",
+                params![id.as_str(), prompt],
+                |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, Option<bool>>(1)?.unwrap_or(false),
+                        row.get::<_, u64>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| super::sqlite_error(&error, "read inherited turn message"))
+    };
+    let prompt = turn
+        .prompt_message_id
+        .as_ref()
+        .map(|id| message(id, true))
+        .transpose()?
+        .flatten()
+        .map(|(_, _, ledger)| {
+            super::observation_turn::preview(connection, ledger, TURN_PROMPT_PREVIEW_MAX)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut cursor: Option<u64> = None;
+    let mut response = String::new();
+    for id in turn.process_message_ids.iter().rev() {
+        let Some((position, visible, ledger)) = message(id, false)? else {
+            return Err(storage("inherited turn member unavailable"));
+        };
+        if visible && position <= cut.transcript {
+            cursor = Some(cursor.map_or(position, |old| old.min(position)));
+        }
+        if response.is_empty() && turn.outcome != InheritedTurnOutcome::IncompleteAtCut {
+            response =
+                super::observation_turn::preview(connection, ledger, TURN_RESPONSE_PREVIEW_MAX)?;
+        }
+    }
+    if turn.process_message_ids.is_empty() {
+        cursor = connection.query_row_cached(
             "SELECT id FROM temp.fork_terminals WHERE conversation=?1 AND attempt=?2 AND id<=?3",
             params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str(), cut.transcript],
             |row| row.get(0),
-        ).optional()
-    } else {
-        connection.query_row_cached(
-            "SELECT min(e.position) FROM json_each(?1) m JOIN ledger_entries e ON e.message_id=m.value
-             WHERE e.transcript_kind='message' AND e.position<=?2",
-            params![super::encode(&turn.process_message_ids, "turn members")?, cut.transcript],
-            |row| row.get(0),
-        )
-    }.map_err(|error| super::sqlite_error(&error, "read inherited turn location"))?;
-    let (prompt, response) = inherited_previews(connection, turn)?;
+        ).optional().map_err(|error| super::sqlite_error(&error, "read inherited turn location"))?;
+    }
     Ok(ConversationTurn {
         id: turn.id.clone(),
         ordinal,
@@ -580,7 +621,10 @@ pub fn turns(
         return Err(storage("turn page limit must be between 1 and 64"));
     }
     let cut = cut(connection, conversation)?;
-    let fork_turns = super::forks::history(connection)?.map_or_else(Vec::new, |cut| cut.turns);
+    let fork = super::forks::history(connection)?;
+    let fork_turns = fork
+        .as_ref()
+        .map_or(&[][..], |parent| parent.turns.as_slice());
     let inherited_count = super::provenance::turn_count(connection)?;
     let (total, count, first, last): (usize,i64,Option<i64>,Option<i64>) = connection
         .query_row(

@@ -483,19 +483,8 @@ pub(super) fn create_fork_allocation(
             detail: "deterministic Conversation initialization fault".to_owned(),
         });
     }
-    SqliteConversationStore::create_fork(
-        path,
-        conversation_id,
-        &parent.conversation_id,
-        retained as u64,
-        parent.read_cut.through,
-        parent.read_cut.journal,
-        parent
-            .projections
-            .last()
-            .map_or(0, |checkpoint| checkpoint.activation.activation.0),
-    )
-    .map_err(SessionError::Store)
+    SqliteConversationStore::create_fork(path, conversation_id, parent, retained as u64)
+        .map_err(SessionError::Store)
 }
 
 pub(super) fn initialize_database(

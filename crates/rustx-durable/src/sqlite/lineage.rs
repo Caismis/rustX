@@ -91,14 +91,16 @@ fn read_at_cut(
         .flat_map(SurfaceOp::message_ids)
         .cloned()
         .collect();
-    let canonical: Vec<_> = super::canonical::transcript::load_canonical_rows(connection)?
-        .into_iter()
-        .filter(|message| referenced.contains(&rustx_conversation::message_id_of(message)))
-        .collect();
-    let messages = ids
-        .iter()
-        .map(|id| super::canonical::ledger::load_message(connection, id))
-        .collect::<Result<Vec<_>, _>>()?;
+    let canonical = super::canonical::transcript::load_canonical_through(
+        connection,
+        seq_to_i64(revision.get())?,
+    )?;
+    // Surface history is a contiguous append sequence over the Ledger. Read
+    // and resolve each canonical body once instead of seeking it twice.
+    if !canonical.iter().map(MessageBlock::id).eq(&ids) {
+        return Err(storage("Surface and canonical lineage disagree"));
+    }
+    let messages = canonical.clone();
     let mut turns = inherited
         .as_ref()
         .map_or_else(Vec::new, |parent| parent.turns.clone());
@@ -107,28 +109,7 @@ fn read_at_cut(
         conversation,
         read_cut.journal,
     )?);
-    // Member presence selects message-backed history. A terminal-only predecessor
-    // controls structural prefix membership only AFTER the Journal cut filtered time.
-    turns.retain_mut(|turn| {
-        // A prompt outside the retained cut is not inherited; the turn keeps
-        // its identity and simply has no prompt preview.
-        if turn
-            .prompt_message_id
-            .as_ref()
-            .is_some_and(|id| !referenced.contains(id))
-        {
-            turn.prompt_message_id = None;
-        }
-        let had_members = !turn.process_message_ids.is_empty();
-        turn.process_message_ids
-            .retain(|id| referenced.contains(id));
-        if had_members {
-            return !turn.process_message_ids.is_empty();
-        }
-        turn.preceding_message_id
-            .as_ref()
-            .is_none_or(|id| referenced.contains(id))
-    });
+    retain_turns(&mut turns, |id| referenced.contains(id));
     let completed_responses = responses(
         connection,
         conversation,
@@ -188,6 +169,29 @@ fn read_at_cut(
     })
 }
 
+pub(super) fn retain_turns(
+    turns: &mut Vec<crate::reading::TurnReadingProvenance>,
+    retained: impl Fn(&MessageId) -> bool,
+) {
+    // Member presence selects message-backed history. A terminal-only
+    // predecessor controls prefix membership after the Journal cut filters time.
+    turns.retain_mut(|turn| {
+        if turn
+            .prompt_message_id
+            .as_ref()
+            .is_some_and(|id| !retained(id))
+        {
+            turn.prompt_message_id = None;
+        }
+        let had_members = !turn.process_message_ids.is_empty();
+        turn.process_message_ids.retain(&retained);
+        if had_members {
+            return !turn.process_message_ids.is_empty();
+        }
+        turn.preceding_message_id.as_ref().is_none_or(&retained)
+    });
+}
+
 pub(super) fn inherited_adopted_batches(
     connection: &Connection,
 ) -> Result<Vec<std::ops::RangeInclusive<usize>>, ConversationStoreError> {
@@ -209,9 +213,12 @@ fn native_adopted_batches(
     let mut statement = connection
         .prepare_cached(
             "SELECT min(m.message_ordinal),max(m.message_ordinal)
-             FROM conversation_entries a, json_each(a.event_json,'$.event.message_ids') AS member
-             JOIN conversation_entries m ON m.message_id=member.value
-             WHERE a.event_kind='inbound_turn_adopted' AND a.wire_sequence IS NOT NULL
+             FROM entries a INDEXED BY entries_journal_kind_idx
+             CROSS JOIN json_each(a.event_json,'$.event.message_ids') AS member
+             CROSS JOIN entries m INDEXED BY entries_message_id
+               ON m.conversation_id=a.conversation_id AND m.message_id=member.value
+             WHERE a.conversation_id=rustx_conversation_row() AND a.event_kind_key=x'0001'
+               AND a.wire_sequence IS NOT NULL AND m.message_id IS NOT NULL
              GROUP BY a.wire_sequence HAVING count(*)>1 ORDER BY min(m.message_ordinal)",
         )
         .map_err(|error| super::sqlite_error(&error, "prepare lineage adoption boundaries"))?;

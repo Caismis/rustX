@@ -20,6 +20,7 @@ use rustx_types::runtime::types::CancellationReason;
 use rustx_types::tools::types::{ToolCall, ToolExecutionResult};
 mod auxiliary_writer;
 mod executor_wait;
+mod fork_transcript_scaling;
 mod optional_layout;
 mod presentation_cancellation;
 mod writer_recovery;
@@ -87,3 +88,56 @@ include!("observation_statistics_history_tests.rs");
 include!("observation_occupancy_tests.rs");
 
 use crate::InboxStore;
+
+#[test]
+fn tree_fork_serves_a_client_head_cut_after_the_head_advances() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let parent = ConversationId::generate();
+    let store = SqliteConversationStore::open(parent.clone(), &path).unwrap();
+    store
+        .initialize(&[user_message("m1", "one"), user_message("m2", "two")])
+        .unwrap();
+    let head = store.observation_read_cut().unwrap();
+    let lineage = store.read_lineage_cut(head.surface_revision).unwrap();
+    // Control: a plain conversation keeps serving the head cut it advertised
+    // before the next canonical append.
+    store
+        .append_canonical(&user_message("m3", "three"))
+        .unwrap();
+    assert!(
+        store
+            .observation_entry_cut(&crate::reading::EntryReadCut {
+                conversation_id: parent.clone(),
+                through: head.read.through,
+            })
+            .is_ok()
+    );
+
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &lineage, 2).unwrap();
+    let fork = SqliteConversationStore::open_bound_existing(
+        child.clone(),
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )
+    .unwrap();
+    // What the server's own `session/history` latest window advertises as the
+    // entry cut for every message block in this tree node.
+    let advertised = fork
+        .read_window_headers(&crate::reading::ConversationWindowAt::Latest, 32)
+        .unwrap()
+        .cut;
+    assert!(advertised.read.through >= head.read.through);
+    // The node's first user prompt advances its head past the inherited prefix.
+    fork.append_canonical(&user_message("m4", "four")).unwrap();
+    let requested = crate::reading::EntryReadCut {
+        conversation_id: child.clone(),
+        through: advertised.read.through,
+    };
+    let cut = fork.observation_entry_cut(&requested);
+    assert!(
+        cut.is_ok(),
+        "a tree node must keep serving the entry cut its history advertised: {cut:?}"
+    );
+}

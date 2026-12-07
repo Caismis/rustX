@@ -454,7 +454,7 @@ impl ObservationStore for SqliteConversationStore {
         if let Some(parent) = super::super::forks::history(&connection)? {
             selected
                 .turns
-                .extend(parent.turns.into_iter().filter_map(|mut turn| {
+                .extend(parent.turns.iter().cloned().filter_map(|mut turn| {
                     turn.process_message_ids.retain(|id| messages.contains(id));
                     (!turn.process_message_ids.is_empty()).then_some(turn)
                 }));

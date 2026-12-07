@@ -624,17 +624,20 @@ impl SqliteConversationStore {
     pub fn create_fork(
         path: &Path,
         conversation: &ConversationId,
-        parent: &ConversationId,
+        parent: &crate::reading::LineageReadCut,
         retained: u64,
-        observed_through: u64,
-        observed_journal: u64,
-        observed_projection: u64,
     ) -> Result<(), ConversationStoreError> {
         let source = Self::open_bound_existing(
-            parent.clone(),
+            parent.conversation_id.clone(),
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?;
+        let observed_through = parent.read_cut.through;
+        let observed_journal = parent.read_cut.journal;
+        let observed_projection = parent
+            .projections
+            .last()
+            .map_or(0, |checkpoint| checkpoint.activation.activation.0);
         let conversation = conversation.clone();
         source.write_batch(move |tx| {
             let parent_through = if retained == 0 {
@@ -672,7 +675,9 @@ impl SqliteConversationStore {
                 return Err(storage("tree fork parent was retired"));
             }
             Ok(())
-        })
+        })?;
+        super::forks::remember_parent(path, parent, retained, observed_projection);
+        Ok(())
     }
 
     pub fn retire_unowned_conversation(

@@ -1431,11 +1431,7 @@ pub(super) fn read_lineage_occupancy(
     connection: &Connection,
 ) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError> {
     if let Some(parent) = super::forks::history(connection)? {
-        return Ok(crate::context_resources::inherit(
-            &parent.turns,
-            &parent.canonical,
-            &parent.projections,
-        ));
+        return Ok(parent.occupancy.clone());
     }
     read_inherited_occupancy(connection)
 }
@@ -1725,13 +1721,13 @@ pub(super) fn whole_ledger_prefix(
     let first: Option<u64> = connection
         .query_row_cached(
             "SELECT coalesce(
-                (SELECT record->>'$.inherited_adoption' FROM conversation_entries WHERE message_ordinal=?1+1),
+                (SELECT record->>'$.inherited_adoption' FROM ledger_entries WHERE message_ordinal=?1+1),
                 (SELECT min(m.message_ordinal)
-                 FROM conversation_entries l
-                 JOIN conversation_entries r ON r.message_ordinal=?1+1 AND r.header_journal=l.header_journal
-                 JOIN conversation_entries a ON a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
+                 FROM ledger_entries l
+                 JOIN ledger_entries r ON r.message_ordinal=?1+1 AND r.conversation_id=l.conversation_id AND r.header_journal=l.header_journal
+                 JOIN entries a ON a.conversation_id=l.conversation_id AND a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
                  JOIN json_each(a.event_json,'$.event.message_ids') AS member
-                 JOIN conversation_entries m ON m.message_id=member.value
+                 JOIN ledger_entries m ON m.conversation_id=l.conversation_id AND m.message_id=member.value
                  WHERE l.message_ordinal=?1))",
             [seq_to_i64(through)?],
             |row| row.get(0),

@@ -530,27 +530,45 @@ pub fn selected(
     cut: &crate::reading::ConversationReadCut,
     ordinal: u64,
 ) -> Result<ObservedTurn, ConversationStoreError> {
-    let fork_turns = super::forks::history(connection)?.map_or_else(Vec::new, |cut| cut.turns);
-    selected_with_fork(connection, conversation, cut, ordinal, &fork_turns)
+    validate_cut(connection, conversation, cut)?;
+    let fork = super::forks::history(connection)?;
+    let fork_turns = fork
+        .as_ref()
+        .map_or(&[][..], |parent| parent.turns.as_slice());
+    selected_with_fork(connection, cut, ordinal, fork_turns)
 }
 
-fn selected_with_fork(
+fn validate_cut(
     connection: &Connection,
     conversation: &ConversationId,
     cut: &crate::reading::ConversationReadCut,
-    ordinal: u64,
-    fork_turns: &[crate::reading::TurnReadingProvenance],
-) -> Result<ObservedTurn, ConversationStoreError> {
+) -> Result<(), ConversationStoreError> {
     let actual = super::reading::cut(connection, conversation)?;
     if !cut.reconstructible_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
-    if ordinal == 0 || ordinal > SAFE {
-        return Err(ConversationStoreError::InvalidContentRange);
-    }
+    check_holes(connection, cut)
+}
+
+fn check_holes(
+    connection: &Connection,
+    cut: &crate::reading::ConversationReadCut,
+) -> Result<(), ConversationStoreError> {
     let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_owner_holes_idx WHERE conversation_id=rustx_conversation_row() AND observation_owner_holes>0 AND wire_sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if missing {
         return Err(storage("native turn display source unavailable"));
+    }
+    Ok(())
+}
+
+fn selected_with_fork(
+    connection: &Connection,
+    cut: &crate::reading::ConversationReadCut,
+    ordinal: u64,
+    fork_turns: &[crate::reading::TurnReadingProvenance],
+) -> Result<ObservedTurn, ConversationStoreError> {
+    if ordinal == 0 || ordinal > SAFE {
+        return Err(ConversationStoreError::InvalidContentRange);
     }
     if let Some(turn) = fork_turns.get(usize::try_from(ordinal - 1).unwrap_or(usize::MAX)) {
         return fork_header(
@@ -609,11 +627,11 @@ pub fn page(
         return Err(ConversationStoreError::InvalidContentRange);
     }
     let cut = super::reading::cut(connection, conversation)?;
-    let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_owner_holes_idx WHERE conversation_id=rustx_conversation_row() AND observation_owner_holes>0 AND wire_sequence<=?1)",[cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if missing {
-        return Err(storage("native turn display source unavailable"));
-    }
-    let fork_turns = super::forks::history(connection)?.map_or_else(Vec::new, |cut| cut.turns);
+    check_holes(connection, &cut)?;
+    let fork = super::forks::history(connection)?;
+    let fork_turns = fork
+        .as_ref()
+        .map_or(&[][..], |parent| parent.turns.as_slice());
     let total = turn_total(connection, cut.journal)? + fork_turns.len() as u64;
     let last = total.saturating_sub(1) / limit as u64 * limit as u64;
     let offset = offset.unwrap_or(last).min(last);
@@ -626,13 +644,7 @@ pub fn page(
         .min(total);
     let mut turns = Vec::with_capacity(limit);
     for rank in offset..end {
-        turns.push(selected_with_fork(
-            connection,
-            conversation,
-            &cut,
-            rank + 1,
-            &fork_turns,
-        )?);
+        turns.push(selected_with_fork(connection, &cut, rank + 1, fork_turns)?);
     }
     let page = ObservedTurnPage {
         cut,
@@ -651,7 +663,11 @@ pub fn by_identity(
     cut: &crate::reading::ConversationReadCut,
     id: &crate::reading::ConversationTurnId,
 ) -> Result<ObservedTurn, ConversationStoreError> {
-    let fork_turns = super::forks::history(connection)?.map_or_else(Vec::new, |cut| cut.turns);
+    validate_cut(connection, conversation, cut)?;
+    let fork = super::forks::history(connection)?;
+    let fork_turns = fork
+        .as_ref()
+        .map_or(&[][..], |parent| parent.turns.as_slice());
     if let Some((index, turn)) = fork_turns
         .iter()
         .enumerate()
@@ -670,10 +686,9 @@ pub fn by_identity(
     };
     selected_with_fork(
         connection,
-        conversation,
         cut,
         ordinal + fork_turns.len() as u64,
-        &fork_turns,
+        fork_turns,
     )
 }
 
