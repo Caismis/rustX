@@ -261,7 +261,7 @@ fn t10_t14_t19_member_reads_reject_damaged_inherited_sources() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT bootstrap_initialized FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.initialized') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get::<_, bool>(0)
             )
@@ -508,7 +508,7 @@ fn t10_t14_t19_statistics_count_overflow_keeps_original_bootstrap_and_reports_un
             .lock()
             .unwrap()
             .query_row(
-                "SELECT bootstrap_initialized FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.initialized') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get::<_, bool>(0)
             )
@@ -803,7 +803,7 @@ pub(crate) fn assert_faulted_terminal_originals(
         .unwrap()
         .unwrap();
     let (unavailable, terminal_sequence): (bool,u64) = store.lock().unwrap().query_row(
-        "SELECT e.observation_unavailable,l.terminal_sequence FROM entries e JOIN lifecycle_state l ON l.lifecycle_key=?2 WHERE e.wire_sequence=?1",
+        "SELECT observation_unavailable,wire_sequence FROM entries WHERE wire_sequence=?1 AND terminal_key=?2",
         params![terminal.sequence,format!("attempt:{}",terminal.attempt_id.as_ref().unwrap())], |row| Ok((row.get(0)?,row.get(1)?)),
     ).unwrap();
     assert!(unavailable);

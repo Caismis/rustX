@@ -278,7 +278,7 @@ impl RequestStore for SqliteConversationStore {
         let connection = self.lock()?;
         let value: i64 = connection
             .query_row_cached(
-                "SELECT logical_step_sequence FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get(0),
             )
@@ -639,7 +639,7 @@ impl SqliteConversationStore {
             .ok_or(ConversationStoreError::SequenceExhausted)?;
         transaction
             .execute_cached(
-                "UPDATE rustx_store SET logical_step_sequence=?1 WHERE id=1",
+                "UPDATE conversations SET record=json_set(record,'$.step_seq',?1) WHERE rowid=1",
                 [seq_to_i64(next)?],
             )
             .map_err(|error| {

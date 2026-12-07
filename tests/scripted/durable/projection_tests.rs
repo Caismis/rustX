@@ -3895,7 +3895,10 @@ fn recovery_rejects_an_inconsistent_canonical_head_without_pending_tools() {
     store
         .lock()
         .unwrap()
-        .execute("UPDATE rustx_store SET surface_revision=0 WHERE id=1", [])
+        .execute(
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0) WHERE rowid=1",
+            [],
+        )
         .unwrap();
     assert!(store.load_head().is_err());
     assert!(crate::durable::recovery::RecoveryEvidence::reconstruct(&store).is_err());

@@ -17,7 +17,6 @@ use crate::sqlite::auxiliary;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::runtime::identity::RequestId;
-pub mod store_root;
 
 use super::{
     ConnectionOwner, SqliteConversationStore, append_validation, count_conversation_store_open,
@@ -73,6 +72,15 @@ fn register_native_functions(connection: &Connection) -> Result<(), Conversation
     Ok(())
 }
 
+pub(super) fn record_field<'a, T: serde::Deserialize<'a>>(
+    value: rusqlite::Result<rusqlite::types::ValueRef<'a>>,
+) -> Option<T> {
+    let rusqlite::types::ValueRef::Text(json) = value.ok()? else {
+        return None;
+    };
+    serde_json::from_slice(json).ok()
+}
+
 pub fn configure_connection(
     connection: &mut Connection,
     in_memory: bool,
@@ -106,7 +114,7 @@ pub fn validate_existing_identity(
 ) -> Result<(), ConversationStoreError> {
     let stored: String = connection
         .query_row_cached(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
+            "SELECT id FROM conversations WHERE rowid=1 AND json_type(record,'$.event_seq')='integer'",
             [],
             |row| row.get(0),
         )
@@ -457,34 +465,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
         })?;
     let connection = &transaction;
     connection
-        .execute_batch(
-            concat!(crate::sqlite::schema::store_root::table!(), ";
-            CREATE TABLE IF NOT EXISTS bootstrap_identity (
-                id INTEGER PRIMARY KEY CHECK(id=1),
-                message_count INTEGER NOT NULL,
-                history_digest TEXT NOT NULL,
-                occupancy_json TEXT NOT NULL,
-                occupancy_digest TEXT NOT NULL,
-                turn_count INTEGER NOT NULL CHECK(turn_count>=0),
-                response_count INTEGER NOT NULL CHECK(response_count>=0),
-                provenance_digest TEXT NOT NULL,
-                inherited_transcript_through INTEGER NOT NULL CHECK(inherited_transcript_through >= 0),
-                projection_count INTEGER NOT NULL DEFAULT 0 CHECK(projection_count>=0),
-                projection_digest TEXT NOT NULL DEFAULT ''
-            );
-
-            CREATE UNIQUE INDEX IF NOT EXISTS rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE BINARY);
-            CREATE TABLE IF NOT EXISTS lifecycle_state (
-                id INTEGER PRIMARY KEY,
-                lifecycle_key TEXT NOT NULL UNIQUE,
-                terminal_sequence INTEGER
-            );
-
-
-            "),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema: {error}")))?;
-    connection
         .execute_batch(crate::records::sql::SCHEMA)
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("create generic records: {error}"))
@@ -521,12 +501,6 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
                 crate::sqlite::sqlite_error(&error, format!("create presentation index: {error}"))
             })?;
     }
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO rustx_store(id,conversation_id,next_inbound_sequence,next_event_sequence,logical_step_sequence) VALUES(1,'',0,0,0)",
-            [],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("create schema root: {error}")))?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("create schema commit: {error}"))
     })
@@ -541,35 +515,15 @@ pub fn bind_identity(
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("bind conversation transaction: {error}"))
         })?;
-    let stored: String = transaction
-        .query_row_cached(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read conversation identity: {error}"))
-        })?;
-    if stored.is_empty() {
-        transaction
-            .execute(
-                "UPDATE rustx_store SET conversation_id=?1 WHERE id=1",
-                [conversation_id.as_str()],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("bind conversation identity: {error}"))
-            })?;
-    } else if stored != conversation_id.as_str() {
-        return Err(ConversationStoreError::ConversationIdMismatch {
-            stored: ConversationId::parse(stored).map_err(storage)?,
-            requested: conversation_id.clone(),
-        });
-    }
-    // Every Conversation is one row of its own file; `record` is the node's
-    // own JSON, empty until a domain stores one.
     transaction
         .execute(
-            "INSERT OR IGNORE INTO conversations(id, created_at, record) VALUES(?1, ?2, '{}')",
+            "INSERT INTO conversations(rowid,id,created_at,record)
+             VALUES(1,?1,?2,json_object(
+               'inbound_seq',0,'event_seq',0,'transcript',0,
+               'transcript_count',0,'pending_count',0,'mutation',0,
+               'step_seq',0,'initialized',0,'identity_through',0,
+               'identity_count',0,'open_tools',0))
+             ON CONFLICT(rowid) DO NOTHING",
             rusqlite::params![
                 conversation_id.as_str(),
                 chrono::Utc::now().timestamp_millis()
@@ -578,6 +532,7 @@ pub fn bind_identity(
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("bind conversation record: {error}"))
         })?;
+    validate_existing_identity(&transaction, conversation_id)?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("bind conversation commit: {error}"))
     })?;
@@ -634,7 +589,7 @@ impl SqliteConversationStore {
                 true,
             )
             .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
-        if has_table(&connection, "rustx_store")? {
+        if has_table(&connection, "conversations")? {
             register_native_functions(&connection)?;
             validate_existing_identity(&connection, &conversation_id)?;
         }

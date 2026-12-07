@@ -102,7 +102,7 @@ fn measure(mode: &str) -> Vec<serde_json::Value> {
             .unwrap();
         let (conversation_pages, conversation_cells): (u64, u64) = connection
             .query_row(
-                "SELECT count(*),sum(ncell) FROM dbstat WHERE name='rustx_store_conversation_idx'",
+                "SELECT count(*),sum(ncell) FROM dbstat WHERE name='sqlite_autoindex_conversations_1'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

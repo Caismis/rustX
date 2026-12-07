@@ -144,11 +144,9 @@ fn has_text_preview(message: &MessageBlock) -> bool {
 }
 fn identity(connection: &Connection) -> Result<ConversationId, ConversationStoreError> {
     let id: String = connection
-        .query_row_cached(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row_cached("SELECT id FROM conversations WHERE rowid=1", [], |row| {
+            row.get(0)
+        })
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     ConversationId::parse(id).map_err(storage)
 }
@@ -1348,7 +1346,7 @@ pub fn surface_boundaries(
     let limit = limit(requested)?;
     let actual: u64 = connection
         .query_row(
-            "SELECT CASE WHEN (surface_revision IS NULL)!=(surface_compaction_generation IS NULL) THEN NULL ELSE COALESCE(surface_revision,0) END FROM rustx_store WHERE id=1",
+            "SELECT CASE WHEN ((record->>'$.surface_revision') IS NULL)!=((record->>'$.surface_generation') IS NULL) THEN NULL ELSE COALESCE((record->>'$.surface_revision'),0) END FROM conversations WHERE rowid=1",
             [],
             |row| row.get(0),
         )

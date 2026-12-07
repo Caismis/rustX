@@ -146,21 +146,23 @@ fn warmed_turn_write_work_is_fixed() {
     // Deriving observation from Journal facts removes per-event index writes.
     // Journal facts share entries. Fusing the row and observation writes and
     // reserving both cursors together cuts SQL calls and WAL frames.
+    // The compact conversation row holds writer state; terminal entries carry
+    // lifecycle evidence directly.
     let expected = [
         TurnWork {
-            calls: 245,
+            calls: 241,
             prepares: 24,
-            steps: 11_726,
+            steps: 11_611,
             commits: 7,
-            wal_frames: 141,
+            wal_frames: 136,
             event_index_entries: 32,
         },
         TurnWork {
-            calls: 618,
+            calls: 613,
             prepares: 47,
-            steps: 26_861,
+            steps: 26_534,
             commits: 13,
-            wal_frames: 330,
+            wal_frames: 325,
             event_index_entries: 65,
         },
     ];

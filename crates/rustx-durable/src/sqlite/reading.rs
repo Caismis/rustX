@@ -16,18 +16,35 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 
 pub(super) mod attempt_facts;
 
-macro_rules! cut_sql {
-    ($additional:literal) => {
-        concat!("SELECT next_event_sequence,transcript_through,reading_mutation_revision,
-                 (SELECT message_ordinal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC),
-                 surface_revision,surface_compaction_generation,transcript_total,
-                 next_inbound_sequence,pending_observation_count", $additional, " FROM rustx_store WHERE id=1")
-    };
+pub const CUT_SQL: &str = "SELECT record,
+    (SELECT message_ordinal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC)
+    FROM conversations WHERE rowid=1";
+
+#[derive(serde::Deserialize)]
+struct ConversationCoordinates {
+    #[serde(rename = "event_seq")]
+    next_event_sequence: i64,
+    #[serde(rename = "transcript")]
+    transcript_through: i64,
+    #[serde(rename = "mutation")]
+    reading_mutation_revision: i64,
+    surface_revision: Option<i64>,
+    #[serde(rename = "surface_generation")]
+    surface_compaction_generation: Option<i64>,
+    #[serde(rename = "transcript_count")]
+    transcript_total: i64,
+    #[serde(rename = "inbound_seq")]
+    next_inbound_sequence: i64,
+    #[serde(rename = "pending_count")]
+    pending_observation_count: i64,
+    seed: Option<InheritedCoordinates>,
 }
 
-pub const CUT_SQL: &str = cut_sql!("");
-pub(super) const CUT_WITH_INHERITED_SQL: &str =
-    cut_sql!(",(SELECT inherited_transcript_through FROM bootstrap_identity WHERE id=1)");
+#[derive(serde::Deserialize)]
+struct InheritedCoordinates {
+    #[serde(rename = "transcript")]
+    inherited_transcript_through: u64,
+}
 
 pub fn cut(
     connection: &Connection,
@@ -48,42 +65,23 @@ fn read_cut(
     conversation: &ConversationId,
     with_inherited_transcript: bool,
 ) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
-    let sql = if with_inherited_transcript {
-        CUT_WITH_INHERITED_SQL
-    } else {
-        CUT_SQL
-    };
-    let (
-        journal,
-        transcript,
-        mutation_revision,
-        ledger_through,
-        surface_revision,
-        compaction_generation,
-        transcript_total,
-        pending_through,
-        pending_total,
-        inherited_through,
-    ) = connection
-        .query_row_cached(sql, [], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, Option<i64>>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-                row.get(6)?,
-                row.get(7)?,
-                row.get(8)?,
-                if with_inherited_transcript {
-                    row.get::<_, Option<u64>>(9)?
-                } else {
-                    None
-                },
-            ))
-        })
+    let (coordinates, ledger_through): (String, Option<i64>) = connection
+        .query_row_cached(CUT_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let ConversationCoordinates {
+        next_event_sequence: journal,
+        transcript_through: transcript,
+        reading_mutation_revision: mutation_revision,
+        surface_revision,
+        surface_compaction_generation: compaction_generation,
+        transcript_total,
+        next_inbound_sequence: pending_through,
+        pending_observation_count: pending_total,
+        seed,
+    } = super::decode(&coordinates, "conversation coordinates")?;
+    let inherited_through = seed
+        .filter(|_| with_inherited_transcript)
+        .map_or(0, |seed| seed.inherited_transcript_through);
     if surface_revision.is_some() != compaction_generation.is_some() {
         return Err(storage("read surface revision fields disagree"));
     }
@@ -102,7 +100,7 @@ fn read_cut(
             pending_through: nonnegative(pending_through, "read pending frontier")?,
             pending_total: nonnegative(pending_total, "read pending count")?,
         },
-        inherited_through.unwrap_or(0),
+        inherited_through,
     ))
 }
 
@@ -156,7 +154,7 @@ fn location(
         // Used only while the immutable seed transaction prepares its native
         // finite reading header, never by a later observation request.
         if turn.process_message_ids.is_empty() {
-            connection.query_row("SELECT t.position FROM document_revisions p JOIN entries t ON t.transcript_kind='inherited_turn' AND CAST(t.record->>'$.provenance_id' AS TEXT)=CAST(p.provenance_ordinal AS TEXT) WHERE p.kind='turn_provenance' AND p.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(p.provenance_payload,'$.id.conversation_id')=?1 AND json_extract(p.provenance_payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
+            connection.query_row("SELECT t.position FROM document_revisions p JOIN entries t ON t.transcript_kind='inherited_turn' AND CAST(t.record->>'$.provenance_id' AS TEXT)=CAST(p.provenance_ordinal AS TEXT) WHERE p.kind='turn_provenance' AND p.scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(p.provenance_payload,'$.id.conversation_id')=?1 AND json_extract(p.provenance_payload,'$.id.attempt_id')=?2 AND t.position<=?3",params![id.conversation_id.as_str(),id.attempt_id.as_str(),cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         } else {
             connection.query_row("SELECT MIN(t.position) FROM json_each(?1) m JOIN entries t ON t.transcript_kind='message' AND t.message_id=m.value WHERE t.position<=?2",params![super::encode(&turn.process_message_ids,"turn members")?,cut.transcript],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
         }

@@ -196,7 +196,7 @@ fn start_layout(
     attempt: &AttemptId,
 ) -> Result<Layout, ConversationStoreError> {
     let ordinal = connection.query_row_cached(
-        "SELECT COALESCE((SELECT max(observation_turn_ordinal) FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE observation_turn_ordinal IS NOT NULL AND wire_sequence<?1),(SELECT turn_count FROM bootstrap_identity WHERE id=1),0)+1",
+        "SELECT COALESCE((SELECT max(observation_turn_ordinal) FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE observation_turn_ordinal IS NOT NULL AND wire_sequence<?1),(SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL),0)+1",
         [event.sequence], |row| row.get(0),
     ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
     if ordinal == 0 || ordinal > SAFE {
@@ -485,7 +485,7 @@ fn turn_total(connection: &Connection, through: u64) -> Result<u64, Conversation
                 "SELECT COALESCE((SELECT observation_turn_ordinal FROM entries INDEXED BY entries_journal_kind_idx WHERE ",
                 crate::sql!("event_kind"),
                 "=x'0002' AND observation_turn_required=1 AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1),
-                (SELECT turn_count FROM bootstrap_identity WHERE id=1),0)"
+                (SELECT (record->>'$.seed.turns') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL),0)"
             ),
             [through],
             |row| row.get(0),
@@ -525,7 +525,7 @@ pub fn selected(
             "turn ordinal beyond captured outline".into(),
         ));
     }
-    let (initialized,base):(bool,Option<u64>)=connection.query_row("SELECT bootstrap_initialized,(SELECT turn_count FROM bootstrap_identity WHERE id=1) FROM rustx_store WHERE id=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let (initialized,base):(bool,Option<u64>)=connection.query_row("SELECT (record->>'$.initialized'),(record->>'$.seed.turns') FROM conversations WHERE rowid=1",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let base = base
         .or((!initialized).then_some(0))
         .ok_or_else(|| storage("native turn bootstrap evidence unavailable"))?;
@@ -604,7 +604,7 @@ pub fn by_identity(
     let ordinal = if let Some(ordinal) = local {
         ordinal
     } else {
-        let inherited:u64=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",params![id.conversation_id.as_str(),id.attempt_id.as_str()],|row|row.get(0)).map_err(|_|ConversationStoreError::InvalidReference("turn absent from this conversation".into()))?;
+        let inherited:u64=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",params![id.conversation_id.as_str(),id.attempt_id.as_str()],|row|row.get(0)).map_err(|_|ConversationStoreError::InvalidReference("turn absent from this conversation".into()))?;
         inherited
             .checked_add(1)
             .ok_or(ConversationStoreError::InvalidContentRange)?

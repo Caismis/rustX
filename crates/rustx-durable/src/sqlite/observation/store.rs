@@ -310,7 +310,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let predecessor: Option<String> = connection.query_row_cached(
             "SELECT content->>'$.predecessor' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
-             AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
             params![request.as_str(), through], |row| row.get(0),
         ).optional().map_err(|error| storage(error.to_string()))?
             .ok_or_else(|| ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
@@ -533,7 +533,7 @@ impl ObservationStore for SqliteConversationStore {
                 sequence,
             }));
         }
-        let ordinal:Option<u64>=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal:Option<u64>=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(
             ordinal
                 .map(|ordinal| crate::observation::ResponseIdentitySource::Inherited { ordinal }),
@@ -546,7 +546,7 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::observation::InheritedResponseHeader>, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()
@@ -813,7 +813,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+                "SELECT (SELECT message_ordinal FROM entries WHERE message_id=d.content->>'$.retry_message_id') FROM document_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=(SELECT id FROM conversations WHERE rowid=1)",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -831,7 +831,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM document_revisions WHERE kind='request' AND key=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1594,7 +1594,7 @@ fn response_identity_text(
                     .last_request_sequence
                     .ok_or_else(|| storage("response request identity unavailable"))?;
                 connection.query_row_cached(
-                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
+                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
                 ).optional().map(Option::flatten).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
             } else {
                 let sequence = summary
@@ -1613,7 +1613,7 @@ fn response_identity_text(
         crate::observation::ResponseIdentitySource::Inherited { ordinal } => {
             let exists: bool = connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
                     params![ordinal,cut.ledger_through],
                     |row| row.get(0),
                 )
@@ -1629,7 +1629,7 @@ fn response_identity_text(
                 _ => "$.origin.closing_message_id",
             };
             connection.query_row_cached(
-                "SELECT json_extract(provenance_payload,?2) FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1", params![ordinal, path], |row| row.get(0),
+                "SELECT json_extract(provenance_payload,?2) FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1", params![ordinal, path], |row| row.get(0),
             ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
         }
     }

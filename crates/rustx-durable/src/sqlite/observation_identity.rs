@@ -15,10 +15,10 @@ fn inherited_attempt(
 ) -> Result<String, ConversationStoreError> {
     let sql = match kind {
         Kind::Turn => {
-            "SELECT json_extract(provenance_payload,'$.id.attempt_id') FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1"
+            "SELECT json_extract(provenance_payload,'$.id.attempt_id') FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1"
         }
         Kind::Response => {
-            "SELECT json_extract(provenance_payload,'$.origin.attempt_id') FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1"
+            "SELECT json_extract(provenance_payload,'$.origin.attempt_id') FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1"
         }
     };
     connection
@@ -63,14 +63,14 @@ pub fn response_owner(
     attempt: &rustx_types::runtime::identity::AttemptId,
 ) -> Result<AttemptIdentitySource, ConversationStoreError> {
     let turn: Option<u64> = connection.query_row(
-        "SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",
+        "SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",
         params![conversation.as_str(),attempt.as_str()], |row| row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if let Some(ordinal) = turn {
         return inherited(connection, Kind::Turn, ordinal);
     }
     let ordinal: u64 = connection.query_row(
-        "SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 ORDER BY provenance_ordinal LIMIT 1",
+        "SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 ORDER BY provenance_ordinal LIMIT 1",
         params![conversation.as_str(),attempt.as_str()], |row| row.get(0),
     ).map_err(|error|crate::sqlite::sqlite_error(&error,"original response owner unavailable"))?;
     inherited(connection, Kind::Response, ordinal)
@@ -85,11 +85,11 @@ pub fn read(
 ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
     let visible: bool = match kind {
         Kind::Turn => connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM document_revisions p JOIN bootstrap_identity b ON b.id=1 WHERE p.kind='turn_provenance' AND p.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND p.provenance_ordinal=?1 AND p.provenance_ordinal<b.turn_count AND b.message_count<=?2 AND b.inherited_transcript_through<=?3)",
+            "SELECT EXISTS(SELECT 1 FROM document_revisions p JOIN conversations b ON b.rowid=1 AND json_type(b.record,'$.seed') IS NOT NULL WHERE p.kind='turn_provenance' AND p.scope=(SELECT id FROM conversations WHERE rowid=1) AND p.provenance_ordinal=?1 AND p.provenance_ordinal<(b.record->>'$.seed.turns') AND (b.record->>'$.seed.messages')<=?2 AND (b.record->>'$.seed.transcript')<=?3)",
             params![ordinal,cut.ledger_through,cut.read.transcript], |row| row.get(0),
         ),
         Kind::Response => connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
+            "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
             params![ordinal,cut.ledger_through], |row| row.get(0),
         ),
     }.map_err(|error|storage(error.to_string()))?;

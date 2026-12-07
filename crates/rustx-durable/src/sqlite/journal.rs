@@ -57,7 +57,7 @@ pub(super) fn read_tail(
 ) -> Result<JournalTail, ConversationStoreError> {
     transaction
         .query_row_cached(
-            "SELECT next_event_sequence, COALESCE((SELECT position FROM entries ORDER BY position DESC),0)+1, recovery_frontier FROM rustx_store WHERE id=1 AND conversation_id=?1",
+            "SELECT (record->>'$.event_seq'), COALESCE((SELECT position FROM entries ORDER BY position DESC),0)+1, CAST(record->'$.recovery' AS BLOB) FROM conversations WHERE rowid=1 AND id=?1",
             [conversation_id.as_str()],
             |row| Ok(JournalTail { through: row.get(0)?, next_position: row.get(1)?, recovery: row.get(2)? }),
         )
@@ -867,67 +867,12 @@ pub(super) fn persist_event_tx_with_requests(
         event.event_id = EventId::new(format!("{conversation_id}-event-{sequence}"));
     }
     event.sequence = u64::try_from(sequence).map_err(|_| storage("event sequence exhausted"))?;
-    let mut lifecycles = Vec::new();
-    for (key, terminal) in lifecycle_keys(&event) {
-        #[cfg(any(test, feature = "test-hooks"))]
-        append_facts::lifecycle_probe();
-        let existing: Option<Option<u64>> = transaction
-            .query_row_cached(
-                "SELECT terminal_sequence FROM lifecycle_state WHERE lifecycle_key=?1",
-                [&key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("lifecycle probe: {error}"))
-            })?;
-        if existing.as_ref().is_some_and(Option::is_some) {
-            return Err(ConversationStoreError::TerminalViolation(format!(
-                "lifecycle {key} is already terminal"
-            )));
-        }
-        lifecycles.push((key, terminal, existing.is_some()));
-    }
-    // All terminal guards are checked before the first write. Until a write
-    // occurs, these same-transaction probes also prove row existence. Once a
-    // lifecycle write may have run a trigger, later keys are queried again.
-    let mut lifecycle_written = false;
-    for (key, terminal, known_exists) in lifecycles {
-        if terminal {
-            transaction
-                .execute_cached(
-                    "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,?2) ON CONFLICT(lifecycle_key) DO UPDATE SET terminal_sequence=excluded.terminal_sequence",
-                    params![key, event.sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error,format!("record terminal lifecycle: {error}")))?;
-            lifecycle_written = true;
-        } else {
-            let exists = if lifecycle_written {
-                #[cfg(any(test, feature = "test-hooks"))]
-                append_facts::lifecycle_probe();
-                transaction
-                    .query_row_cached(
-                        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                        [&key],
-                        |row| row.get(0),
-                    )
-                    .map_err(|error| {
-                        crate::sqlite::sqlite_error(
-                            &error,
-                            format!("lifecycle existence probe: {error}"),
-                        )
-                    })?
-            } else {
-                known_exists
-            };
-            if !exists {
-                transaction
-                    .execute_cached(
-                        "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,NULL)",
-                        [&key],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error,format!("record lifecycle: {error}")))?;
-                lifecycle_written = true;
+    if !matches!(event.event, RuntimeEvent::AttemptStarted { .. }) {
+        for (key, _) in lifecycle_keys(&event) {
+            if terminal_sequence(transaction, &key)?.is_some() {
+                return Err(ConversationStoreError::TerminalViolation(format!(
+                    "lifecycle {key} is already terminal"
+                )));
             }
         }
     }
@@ -1002,12 +947,6 @@ pub(super) fn persist_event_tx_with_requests(
             checkpoint,
         )?
     };
-    if let RuntimeEvent::CompactionOperationUpdated { status } = &persisted.event.event
-        && status.phase.is_terminal()
-        && status.phase != rustx_types::context::operation::CompactionOperationPhase::Committed
-    {
-        transaction.execute_cached("INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,?2) ON CONFLICT(lifecycle_key) DO UPDATE SET terminal_sequence=COALESCE(lifecycle_state.terminal_sequence,excluded.terminal_sequence)", params![format!("compaction:{}",status.operation_id),persisted.event.sequence]).map_err(|e| storage(e.to_string()))?;
-    }
     if isolated {
         // Triggered inserts retain the native-first order for deriving recovery.
         super::recovery_frontier::advance(
@@ -1102,7 +1041,7 @@ fn persist_event_isolated(
         event_insert::transcript_kind(&event.event).map(|_| TranscriptCursor::new(entry.position));
     let position = transcript_cursor.or(entry.message.and_then(|message| message.transcript));
     transaction.execute_cached(
-        "UPDATE rustx_store SET next_event_sequence=?1,transcript_through=coalesce(?2,transcript_through),transcript_total=transcript_total+(?2 IS NOT NULL) WHERE id=1",
+        "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.transcript',coalesce(?2,(record->>'$.transcript')),'$.transcript_count',(record->>'$.transcript_count')+(?2 IS NOT NULL)) WHERE rowid=1",
         params![sequence,position.map(TranscriptCursor::get)],
     ).map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
     let transcript_available = enrich_event_transcript(transaction, &event, transcript_cursor)?;
@@ -1284,10 +1223,8 @@ fn validate_compaction_status(
             "compaction status requires a proactive start".into(),
         ));
     }
-    let closed: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1 AND terminal_sequence IS NOT NULL)",
-        [format!("compaction:{}", status.operation_id)], |row| row.get(0),
-    ).map_err(|e| storage(e.to_string()))?;
+    let closed =
+        terminal_sequence(transaction, &format!("compaction:{}", status.operation_id))?.is_some();
     if closed
         && status.phase != rustx_types::context::operation::CompactionOperationPhase::Committed
     {
@@ -1371,10 +1308,11 @@ fn validate_compaction_progress(
     }
     crate::auxiliary::validate_compaction_ranges(source_ranges)?;
     crate::context_resources::bounded_encoded_len(&envelope.event, 8 * 1024)?;
-    let active: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1 AND terminal_sequence IS NULL)",
-        [format!("compaction:{operation_id}")], |row| row.get(0),
-    ).map_err(|error| storage(error.to_string()))?;
+    let active = transaction.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE event_operation_id=?1 AND event_kind='compaction_started')",
+        [operation_id.as_str()], |row| row.get::<_, bool>(0),
+    ).map_err(|error| storage(error.to_string()))?
+        && terminal_sequence(transaction, &format!("compaction:{operation_id}"))?.is_none();
     if !active {
         return Err(ConversationStoreError::InvalidReference(
             "compaction progress requires its open operation".into(),
@@ -1541,11 +1479,14 @@ pub fn validate_attempt_start_uniqueness(
     let RuntimeEvent::AttemptStarted { attempt_id } = &envelope.event else {
         return Ok(());
     };
-    let key = format!("attempt:{attempt_id}");
     let exists: bool = transaction
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-            [&key],
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE attempt_key=",
+                super::event_owner_key::attempt_parameter!("?1"),
+                " AND wire_sequence IS NOT NULL)"
+            ),
+            [attempt_id.as_str()],
             |row| row.get(0),
         )
         .map_err(|error| {
@@ -1921,16 +1862,52 @@ pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
     keys
 }
 
+pub(super) fn terminal_sequence(
+    connection: &rusqlite::Connection,
+    key: &str,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let terminal = |sql| {
+        connection
+            .query_row_cached(sql, [key], |row| row.get(0))
+            .optional()
+            .map_err(|error| sqlite_error(&error, format!("seek lifecycle terminal: {error}")))
+    };
+    if key.starts_with("auxiliary-request:")
+        || key.starts_with("agent-admission:")
+        || key.starts_with("native-approval:")
+    {
+        let related =
+            terminal("SELECT wire_sequence FROM entries WHERE related_terminal_key=?1 LIMIT 1")?;
+        if related.is_some() {
+            return Ok(related);
+        }
+    }
+    terminal("SELECT wire_sequence FROM entries WHERE terminal_key=?1 LIMIT 1")
+}
+
+pub(super) fn terminal_keys(event: &RuntimeEventEnvelope) -> impl Iterator<Item = String> {
+    let compaction = match &event.event {
+        RuntimeEvent::CompactionOperationUpdated { status }
+            if status.phase.is_terminal()
+                && status.phase
+                    != rustx_types::context::operation::CompactionOperationPhase::Committed =>
+        {
+            Some(format!("compaction:{}", status.operation_id))
+        }
+        _ => None,
+    };
+    lifecycle_keys(event)
+        .into_iter()
+        .filter_map(|(key, closed)| closed.then_some(key))
+        .chain(compaction)
+}
+
 pub(super) fn turn_is_complete(
     transaction: &Transaction<'_>,
     attempt: &AttemptId,
     turn: &TurnId,
 ) -> Result<bool, ConversationStoreError> {
-    transaction.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1 AND terminal_sequence IS NOT NULL)",
-        [format!("turn:{attempt}:{turn}")],
-        |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
+    Ok(terminal_sequence(transaction, &format!("turn:{attempt}:{turn}"))?.is_some())
 }
 
 #[must_use]

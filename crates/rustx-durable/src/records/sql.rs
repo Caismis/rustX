@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS conversations_by_owner ON conversations(owner_id) WHE
 
 -- A store file is bound to one Conversation, so its position is the rowid.
 CREATE TABLE IF NOT EXISTS entries (
-    conversation_id TEXT    NOT NULL REFERENCES rustx_store(conversation_id),
+    conversation_id TEXT    NOT NULL REFERENCES conversations(id),
     position        INTEGER PRIMARY KEY CHECK(position > 0),
     context         INTEGER NOT NULL CHECK(context BETWEEN 0 AND 3),
     kind            TEXT    NOT NULL,
@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS entries (
     at              INTEGER NOT NULL,
     record          TEXT    CHECK(json_valid(record)),
     wire_sequence   INTEGER CHECK(wire_sequence > 0),
+    terminal_key    TEXT GENERATED ALWAYS AS (record->>'$.terminal_key') VIRTUAL,
+    related_terminal_key TEXT GENERATED ALWAYS AS (record->>'$.related_terminal_key') VIRTUAL,
     ", journal::columns!(), "
     message_ordinal INTEGER GENERATED ALWAYS AS (record->>'$.message_ordinal') STORED,
     surface_revision INTEGER GENERATED ALWAYS AS (record->>'$.surface_revision') VIRTUAL,
@@ -85,6 +87,8 @@ CREATE VIEW IF NOT EXISTS checkpoint_heads AS
            record->'$.observation_header' AS observation_header,
            record->>'$.observation_header_witness' AS observation_header_witness
     FROM entries WHERE context=3;
+CREATE INDEX IF NOT EXISTS entries_terminal ON entries(terminal_key) WHERE terminal_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_related_terminal ON entries(related_terminal_key) WHERE related_terminal_key IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_wire ON entries(wire_sequence)
     WHERE wire_sequence IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS entries_message_ordinal ON entries(message_ordinal)

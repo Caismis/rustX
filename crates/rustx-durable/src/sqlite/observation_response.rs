@@ -248,7 +248,7 @@ impl Reader<'_> {
         if let Some(header) = self.inherited.get(&ordinal) {
             return Ok(header.clone());
         }
-        let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let header: Option<InheritedResponseHeader> = bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()?;
@@ -269,7 +269,7 @@ impl Reader<'_> {
             self.journal(sequence);
             return Ok(Some(ResponseIdentitySource::Attempt { sequence }));
         }
-        let ordinal: Option<u64> = self.connection.prepare_cached("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND closing_ledger_position=?1").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal: Option<u64> = self.connection.prepare_cached("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND closing_ledger_position=?1").and_then(|mut statement| statement.query_row([position], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(ordinal.map(|ordinal| ResponseIdentitySource::Inherited { ordinal }))
     }
 
@@ -372,7 +372,7 @@ impl Reader<'_> {
         )?;
         let revision: Option<u64> = self
             .connection
-            .prepare_cached("SELECT message_ordinal FROM entries WHERE surface_revision=?1 AND conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)")
+            .prepare_cached("SELECT message_ordinal FROM entries WHERE surface_revision=?1 AND conversation_id=(SELECT id FROM conversations WHERE rowid=1)")
             .and_then(|mut statement| statement.query_row([position], |row| row.get(0)))
             .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;

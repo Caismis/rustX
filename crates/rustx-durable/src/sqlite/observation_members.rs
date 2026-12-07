@@ -322,7 +322,7 @@ pub fn inherited_members(
         }
     }
     let closing: Option<(String, String)> = connection.query_row_cached(
-            "SELECT scope,provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
+            "SELECT scope,provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
             params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;

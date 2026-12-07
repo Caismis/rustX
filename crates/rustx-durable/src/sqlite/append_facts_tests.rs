@@ -58,76 +58,26 @@ fn append_receipt_decodes_the_current_witness_after_replacement() {
 }
 
 #[test]
-fn lifecycle_probes_reuse_existence_until_the_first_write() {
+fn terminal_entry_absorbs_later_events_for_the_same_turn() {
     let store = store();
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("lifecycle-probe-owner");
     let turn = rustx_types::runtime::identity::TurnId::new("lifecycle-probe-turn");
-    let mut event = envelope(
-        store.conversation_id(),
-        "lifecycle-start",
-        Some(attempt.clone()),
-        RuntimeEvent::TurnStarted,
-    );
-    event.turn_id = Some(turn.clone());
-    append_facts::take_lifecycle_probes();
-    store.append_event(event).unwrap();
-    // Two terminal guards; inserting the first missing owner forces the second
-    // key's existence to be checked again, after any INSERT trigger.
-    assert_eq!(append_facts::take_lifecycle_probes(), 3);
-    let mut event = envelope(
-        store.conversation_id(),
-        "lifecycle-existing",
-        Some(attempt),
-        RuntimeEvent::TurnCompleted,
-    );
-    event.turn_id = Some(turn);
-    store.append_event(event).unwrap();
-    // Both initial probes are reused; the second key is a terminal write.
-    assert_eq!(append_facts::take_lifecycle_probes(), 2);
-    assert_eq!(store.read_events(None, 64).unwrap().events.len(), 2);
+    let candidate = |id, event| {
+        let mut envelope = envelope(store.conversation_id(), id, Some(attempt.clone()), event);
+        envelope.turn_id = Some(turn.clone());
+        envelope
+    };
+    store.append_event(candidate("start", RuntimeEvent::TurnStarted)).unwrap();
+    let terminal = store.append_event(candidate("terminal", RuntimeEvent::TurnCompleted)).unwrap();
+    assert!(matches!(
+        store.append_event(candidate("late", RuntimeEvent::TurnStarted)),
+        Err(ConversationStoreError::TerminalViolation(_)),
+    ));
     let connection = store.lock().unwrap();
-    let terminal: u64 = connection.query_row("SELECT terminal_sequence FROM lifecycle_state WHERE lifecycle_key='turn:lifecycle-probe-owner:lifecycle-probe-turn'", [], |row| row.get(0)).unwrap();
-    assert_eq!(terminal, 2);
-}
-
-#[test]
-fn lifecycle_first_write_rechecks_trigger_changed_later_keys() {
-    for insert_later in [false, true] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let connection = store.lock().unwrap();
-        if !insert_later {
-            connection
-                .execute(
-                    "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES('turn:trigger-owner:trigger-turn',NULL)",
-                    [],
-                )
-                .unwrap();
-        }
-        let mutation = if insert_later {
-            "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES('turn:trigger-owner:trigger-turn',NULL);"
-        } else {
-            "DELETE FROM lifecycle_state WHERE lifecycle_key='turn:trigger-owner:trigger-turn';"
-        };
-        connection.execute_batch(&format!(
-            "CREATE TRIGGER mutate_later_lifecycle AFTER INSERT ON lifecycle_state WHEN NEW.lifecycle_key='attempt:trigger-owner' BEGIN {mutation} END;"
-        )).unwrap();
-        drop(connection);
-        let mut event = envelope(
-            store.conversation_id(),
-            "trigger-first-write",
-            Some(AttemptId::new("trigger-owner")),
-            RuntimeEvent::TurnStarted,
-        );
-        event.turn_id = Some(rustx_types::runtime::identity::TurnId::new("trigger-turn"));
-        append_facts::take_lifecycle_probes();
-        store.append_event(event).unwrap();
-        assert_eq!(append_facts::take_lifecycle_probes(), 3);
-        let connection = store.lock().unwrap();
-        let count: u64 = connection.query_row("SELECT count(*) FROM lifecycle_state WHERE lifecycle_key IN ('attempt:trigger-owner','turn:trigger-owner:trigger-turn') AND terminal_sequence IS NULL", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 2);
-        drop(connection);
-        assert_eq!(store.read_events(None, 64).unwrap().events.len(), 1);
-    }
+    let stored = super::super::journal::terminal_sequence(
+        &connection,
+        "turn:lifecycle-probe-owner:lifecycle-probe-turn",
+    ).unwrap();
+    assert_eq!(stored, Some(terminal.sequence));
 }

@@ -559,7 +559,7 @@ fn representation_value(
                 "$.catalog"
             };
             let text: Option<String> = connection.query_row_cached(
-                "SELECT json_extract(content,?2) FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='configuration_change' AND key=?1 AND revision=1",
+                "SELECT json_extract(content,?2) FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='configuration_change' AND key=?1 AND revision=1",
                 params![journal_sequence.to_string(), field], |row| row.get(0),
             ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
             let Some(text) = text else { return Ok(None) };

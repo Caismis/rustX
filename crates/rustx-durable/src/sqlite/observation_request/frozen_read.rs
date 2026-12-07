@@ -82,7 +82,7 @@ impl RequestRead {
         let (request, scope): (String, String) = connection
             .query_row_cached(
                 "SELECT key,scope FROM request_documents WHERE kind='request' AND wire_sequence=?1
-                 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+                 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
                 params![sequence],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

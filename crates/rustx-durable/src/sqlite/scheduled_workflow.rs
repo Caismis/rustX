@@ -126,11 +126,9 @@ pub fn head_of(
 /// The conversation whose store owns this connection.
 fn conversation_of(c: &Connection) -> Result<ConversationId, ConversationStoreError> {
     Ok(ConversationId::new(
-        c.query_row(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get::<_, String>(0),
-        )
+        c.query_row("SELECT id FROM conversations WHERE rowid=1", [], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(sql)?,
     ))
 }
@@ -1034,15 +1032,11 @@ pub fn validate_interaction_owner(
         return Err(ConversationStoreError::OperationCancelled);
     }
     if !settlement && let InteractionSubject::Approval { invocation_id, .. } = subject {
-        let exists: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                [super::journal::reference::native_approval_key(
-                    invocation_id,
-                )],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
+        let exists = super::journal::terminal_sequence(
+            tx,
+            &super::journal::reference::native_approval_key(invocation_id),
+        )?
+        .is_some();
         if exists {
             return Err(storage(
                 "scheduled native invocation already requested approval",

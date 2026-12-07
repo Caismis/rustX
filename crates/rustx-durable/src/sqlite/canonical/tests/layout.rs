@@ -207,7 +207,7 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
             .lock()
             .unwrap()
             .execute(
-                "UPDATE rustx_store SET next_inbound_sequence=?1 WHERE id=1",
+                "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1) WHERE rowid=1",
                 [sequence - 1],
             )
             .unwrap();

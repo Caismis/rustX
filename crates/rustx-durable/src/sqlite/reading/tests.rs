@@ -908,7 +908,7 @@ fn inherited_boundary_query_work_is_independent_of_seed_size() {
                 "SELECT COALESCE(MAX(position),0) FROM (
                  SELECT t.position FROM entries m
                  JOIN entries t ON t.transcript_kind='message' AND t.message_id=m.message_id
-                 WHERE m.message_ordinal <= (SELECT message_count FROM bootstrap_identity WHERE id=1)
+                 WHERE m.message_ordinal <= (SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL)
                  UNION ALL SELECT position FROM visible_transcript WHERE native_reference_kind='inherited_turn')",
             ).unwrap();
             assert_eq!(

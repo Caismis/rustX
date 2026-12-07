@@ -19,7 +19,7 @@ struct MutationColumns {
     record: Vec<i32>,
     document_kind: i32,
     context: i32,
-    bootstrap: Vec<i32>,
+    conversation_record: i32,
 }
 impl MutationColumns {
     fn read(connection: &Connection) -> Self {
@@ -40,7 +40,6 @@ impl MutationColumns {
                 })
                 .collect::<Vec<_>>()
         };
-        let ordinary = |name: &str| !name.starts_with("observation_");
         Self {
             entry: columns("entries", |name| name == "message_ordinal")[0],
             wire: columns("entries", |name| name == "wire_sequence")[0],
@@ -57,7 +56,7 @@ impl MutationColumns {
             }),
             document_kind: columns("document_revisions", |name| name == "kind")[0],
             context: columns("entries", |name| name == "context")[0],
-            bootstrap: columns("bootstrap_identity", ordinary),
+            conversation_record: columns("conversations", |name| name == "record")[0],
         }
     }
 }
@@ -126,17 +125,25 @@ impl MutationColumns {
                     })
             }
             (
-                "bootstrap_identity",
+                "conversations",
                 PreUpdateCase::Update {
                     old_value_accessor: old,
                     new_value_accessor: new,
                 },
-            ) => self.bootstrap.iter().any(|i| {
-                match (old.get_old_column_value(*i), new.get_new_column_value(*i)) {
-                    (Ok(a), Ok(b)) => a != b,
-                    _ => true,
+            ) => {
+                #[derive(serde::Deserialize)]
+                struct Seed<'a> {
+                    #[serde(borrow)]
+                    seed: Option<&'a serde_json::value::RawValue>,
                 }
-            }),
+                let seed = |value| {
+                    super::schema::record_field::<Seed<'_>>(value)
+                        .map(|record| record.seed.map(serde_json::value::RawValue::get))
+                };
+                let before = seed(old.get_old_column_value(self.conversation_record));
+                let after = seed(new.get_new_column_value(self.conversation_record));
+                before.is_none() || after.is_none() || before != after
+            }
             ("document_revisions", PreUpdateCase::Delete(old)) => {
                 checkpoint(old.get_old_column_value(self.document_kind))
             }
@@ -150,7 +157,7 @@ impl MutationColumns {
                 checkpoint(old.get_old_column_value(self.document_kind))
                     || checkpoint(new.get_new_column_value(self.document_kind))
             }
-            ("bootstrap_identity", PreUpdateCase::Delete(_)) | (_, PreUpdateCase::Unknown) => true,
+            ("conversations", PreUpdateCase::Delete(_)) | (_, PreUpdateCase::Unknown) => true,
             _ => false,
         }
     }

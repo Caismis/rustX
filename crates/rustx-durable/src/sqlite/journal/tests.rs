@@ -1044,7 +1044,11 @@ fn workflow_ownership_requires_matching_kind_origin_and_parent_conversation() {
         let lifecycle_count: i64 = target
             .lock()
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM lifecycle_state", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE terminal_key IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(lifecycle_count, 0, "no partial lifecycle: {case}");
         // The same exact identity is still admissible after rejection.
@@ -1408,13 +1412,7 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("raw ownership row");
         transaction
             .execute(
-                "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,NULL)",
-                [format!("subagent:{s1}")],
-            )
-            .expect("raw lifecycle opening");
-        transaction
-            .execute(
-                "UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1",
+                "UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1",
                 [1i64],
             )
             .expect("bump event sequence");
@@ -1665,7 +1663,7 @@ fn journal_cut_observer_reports_commits_but_never_reads_or_rollbacks() {
         let transaction = connection.transaction().unwrap();
         transaction
             .execute(
-                "UPDATE rustx_store SET next_event_sequence = next_event_sequence + 1 WHERE id = 1",
+                "UPDATE conversations SET record=json_set(record,'$.event_seq',(record->>'$.event_seq') + 1) WHERE rowid=1",
                 [],
             )
             .unwrap();

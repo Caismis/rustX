@@ -237,7 +237,7 @@ pub fn pending(
 ) -> Result<Vec<(u64, ToolCallOccurrenceRef, ToolCallId)>, ConversationStoreError> {
     let open = connection
         .query_row_cached(
-            "SELECT unsettled_tool_calls FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.open_tools') FROM conversations WHERE rowid=1",
             [],
             |row| row.get::<_, u64>(0),
         )

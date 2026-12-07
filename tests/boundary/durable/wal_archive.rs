@@ -191,7 +191,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
     // the main file. Fork must consume SQLite authority, never copy that file.
     let reader = rusqlite::Connection::open(&database).unwrap();
     reader
-        .execute_batch("BEGIN; SELECT * FROM rustx_store")
+        .execute_batch("BEGIN; SELECT * FROM conversations")
         .unwrap();
     store.append_canonical(&before).unwrap();
     let response = message("fork-response");

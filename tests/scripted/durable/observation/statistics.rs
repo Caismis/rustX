@@ -259,7 +259,7 @@ fn t10_t14_t19_statistics_reports_inherited_source_corruption() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT bootstrap_initialized FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.initialized') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get::<_, bool>(0)
             )

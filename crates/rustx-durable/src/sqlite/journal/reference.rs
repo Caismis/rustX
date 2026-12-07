@@ -19,7 +19,6 @@ use crate::sqlite::request::snapshot::{
 use crate::sqlite::request::{
     reconstruct_request_start_reference, validate_request_start_metadata,
 };
-use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{decode, storage};
 use crate::{ConversationStoreError, InboundDraft};
 use rusqlite::{Transaction, params};
@@ -123,15 +122,8 @@ pub fn validate_approval_subject_against_canonical(
             // The interaction-request transaction is the exact preparation audit
             // boundary. Native execution events are observations, not authority.
             // The coordinator supplies this immutable subject only after preflight.
-            let key = native_approval_key(invocation_id);
-            let exists: bool = transaction
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            if exists {
+            if super::terminal_sequence(transaction, &native_approval_key(invocation_id))?.is_some()
+            {
                 return Err(ConversationStoreError::InvalidReference(
                     "native invocation already has a pinned approval subject".into(),
                 ));
@@ -201,7 +193,7 @@ pub fn validate_approval_subject_against_canonical(
 /// The embedded `SubagentId` is revalidated defensively: the located fact
 /// must actually belong to the requested child before its `child_agent_id`
 /// is trusted as provenance authority. Duplicate ownership facts are
-/// already rejected at commit time by the `lifecycle_state` uniqueness
+/// already rejected at commit time by the ownership uniqueness
 /// probe, so a deterministic lookup cannot miss a second opening fact.
 pub fn find_subagent_ownership(
     transaction: &Transaction<'_>,
@@ -712,17 +704,7 @@ pub fn validate_event_reference_with_requests(
                     envelope.event_id
                 )));
             }
-            let key = format!("subagent:{subagent_id}");
-            let exists: bool = transaction
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .map_err(|error| {
-                    storage(format!("subagent ownership uniqueness probe: {error}"))
-                })?;
-            if exists {
+            if find_event_by_id(transaction, &canonical)?.is_some() {
                 return Err(ConversationStoreError::TerminalViolation(format!(
                     "subagent {subagent_id} already has a durable ownership fact"
                 )));
@@ -789,20 +771,7 @@ pub fn validate_event_reference_with_requests(
                     false,
                 )?;
             }
-            let key = format!("interaction:{interaction_id}");
-            let exists: bool = transaction
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("interaction uniqueness probe: {error}"),
-                    )
-                })?;
-            if exists {
+            if find_event_by_id(transaction, &canonical)?.is_some() {
                 return Err(ConversationStoreError::TerminalViolation(format!(
                     "interaction {interaction_id} already has a durable requested fact"
                 )));

@@ -18,7 +18,7 @@ fn frontier(store: &SqliteConversationStore) -> serde_json::Value {
     let connection = store.lock().unwrap();
     let bytes: Vec<u8> = connection
         .query_row(
-            "SELECT recovery_frontier FROM rustx_store WHERE id=1",
+            "SELECT CAST(record->'$.recovery' AS BLOB) FROM conversations WHERE rowid=1",
             [],
             |row| row.get(0),
         )
@@ -33,7 +33,7 @@ fn replace_frontier(store: &SqliteConversationStore, edit: impl FnOnce(&mut serd
         .lock()
         .unwrap()
         .execute(
-            "UPDATE rustx_store SET recovery_frontier=?1 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.recovery',json(CAST(?1 AS TEXT))) WHERE rowid=1",
             [serde_json::to_vec(&value).unwrap()],
         )
         .unwrap();
@@ -44,7 +44,7 @@ fn next_event_sequence(store: &SqliteConversationStore) -> u64 {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT next_event_sequence FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
             [],
             |row| row.get(0),
         )
@@ -64,10 +64,7 @@ fn every_native_append_advances_the_frontier_exactly() {
     let value = frontier(&store);
     assert_eq!(value["through"], next_event_sequence(&store));
     assert_eq!(value["attempts"].as_object().unwrap().len(), 1);
-    assert_eq!(
-        value["repairs"].as_array().unwrap().as_slice(),
-        [] as [serde_json::Value; 0]
-    );
+    assert!(value.get("repairs").is_none());
     // The test oracle recomputes the whole fold in both debug and release tests.
     RecoveryEvidence::reconstruct(&store).unwrap();
 }
@@ -77,9 +74,7 @@ fn the_frontier_commits_and_rolls_back_with_its_fact() {
     let store = history();
     let before = frontier(&store);
     assert!(
-        before
-            .get("primary")
-            .is_some_and(serde_json::Value::is_object),
+        before.get("primary").is_some_and(serde_json::Value::is_u64),
         "rollback equality must cover the primary-request pointer"
     );
     let sequence = next_event_sequence(&store);
@@ -103,7 +98,7 @@ fn the_frontier_commits_and_rolls_back_with_its_fact() {
         .unwrap();
         let inside: Vec<u8> = transaction
             .query_row(
-                "SELECT recovery_frontier FROM rustx_store WHERE id=1",
+                "SELECT CAST(record->'$.recovery' AS BLOB) FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get(0),
             )
@@ -138,10 +133,10 @@ fn a_frontier_ahead_of_the_journal_fails_closed() {
 #[test]
 fn a_frontier_naming_another_row_fails_closed() {
     let store = history();
-    replace_frontier(&store, |value| value["through_event"] = "other".into());
+    replace_frontier(&store, |value| value["event"] = "other".into());
     rejected(&store, "anchor row identity");
     replace_frontier(&store, |value| {
-        value["through_event"] = serde_json::Value::Null;
+        value["event"] = serde_json::Value::Null;
     });
     rejected(&store, "anchor identity");
 }
@@ -178,7 +173,7 @@ fn a_malformed_frontier_fails_closed() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE rustx_store SET recovery_frontier=?1 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.recovery',CAST(?1 AS TEXT)) WHERE rowid=1",
             [b"{\"through\":".to_vec()],
         )
         .unwrap();
@@ -189,7 +184,7 @@ fn a_malformed_frontier_fails_closed() {
 #[should_panic(expected = "disagrees with the full Journal fold")]
 fn tampered_fold_state_is_caught_by_the_debug_oracle() {
     let store = history();
-    replace_frontier(&store, |value| value["highest_attempt_ordinal"] = 99.into());
+    replace_frontier(&store, |value| value["attempt_ordinal"] = 99.into());
     let _ = RecoveryEvidence::reconstruct(&store);
 }
 
@@ -229,7 +224,7 @@ fn root_page_and_journal_wal_work() {
             connection
                 .execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")
                 .unwrap();
-            let pages: Vec<(String, i64, i64)> = connection.prepare("SELECT pagetype, payload, unused FROM dbstat WHERE name='rustx_store' ORDER BY pageno").unwrap().query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap().map(Result::unwrap).collect();
+            let pages: Vec<(String, i64, i64)> = connection.prepare("SELECT pagetype, payload, unused FROM dbstat WHERE name='conversations' ORDER BY pageno").unwrap().query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap().map(Result::unwrap).collect();
             println!("tool={tool} idle root pages: {pages:?}");
             assert_eq!(pages.len(), 1, "idle root must not overflow");
             assert_eq!(pages[0].0, "leaf");

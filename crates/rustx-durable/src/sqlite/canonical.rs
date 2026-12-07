@@ -216,7 +216,7 @@ impl CanonicalStore for SqliteConversationStore {
     fn is_initialized(&self) -> Result<bool, ConversationStoreError> {
         let connection = self.lock()?;
         let (initialized, identity): (i64, Option<i64>) = connection
-            .prepare_cached("SELECT s.bootstrap_initialized,b.id FROM rustx_store s LEFT JOIN bootstrap_identity b ON b.id=s.id WHERE s.id=1")
+            .prepare_cached("SELECT (record->>'$.initialized'), CASE WHEN json_type(record,'$.seed') IS NOT NULL THEN 1 END FROM conversations WHERE rowid=1")
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap state: {error}")))?
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap state: {error}")))?;
@@ -229,19 +229,12 @@ impl CanonicalStore for SqliteConversationStore {
         }
     }
     fn initialize(&self, messages: &[MessageBlock]) -> Result<(), ConversationStoreError> {
-        let bootstrap: Option<(u64, String)> = self
-            .lock()?
-            .query_row(
-                "SELECT message_count,history_digest FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("bootstrap count: {error}"))
-            })?;
-        let seed = if let Some((count, digest)) = bootstrap {
-            if count != messages.len() as u64 || digest != initial_history_digest(messages)? {
+        let bootstrap = read_seed(&*self.lock()?)?;
+        let seed = if let Some(bootstrap) = bootstrap {
+            let count = bootstrap.messages;
+            if count != messages.len() as u64
+                || bootstrap.history_digest != initial_history_digest(messages)?
+            {
                 return Err(ConversationStoreError::InitialHistoryMismatch);
             }
             // Runtime reopening supplies canonical bootstrap bodies, not a new
@@ -297,29 +290,18 @@ impl CanonicalStore for SqliteConversationStore {
         // Fail closed if initialized metadata is missing or damaged. The marker
         // and identity are written in this same transaction, never independently.
         read_inherited_occupancy(&transaction)?;
-        let bootstrap: Option<(i64, String, String, String)> = transaction
-            .query_row(
-                "SELECT message_count,history_digest,occupancy_json,occupancy_digest FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap probe: {error}")))?;
-        if let Some((count, digest, retained_occupancy, retained_digest)) = bootstrap {
-            let bootstrap_revision = SurfaceRevision::new(
-                u64::try_from(count).map_err(|_| storage("negative bootstrap message count"))?,
-            );
+        if let Some(bootstrap) = read_seed(&transaction)? {
+            let count = bootstrap.messages;
+            let bootstrap_revision = SurfaceRevision::new(count);
             projection::verify_lineage(&transaction, seed.projections())?;
             if replay_surface_history(&transaction, bootstrap_revision)?.1 != seed.surface_history()
             {
                 return Err(ConversationStoreError::InitialHistoryMismatch);
             }
-            let supplied_count = i64::try_from(messages.len())
-                .map_err(|_| storage("initial message count is not representable"))?;
-            if retained_occupancy != occupancy_json
-                || retained_digest != occupancy_digest
-                || count != supplied_count
-                || digest != history_digest
+            if bootstrap.occupancy.get() != occupancy_json
+                || bootstrap.occupancy_digest != occupancy_digest
+                || count != messages.len() as u64
+                || bootstrap.history_digest != history_digest
                 || provenance::responses(&transaction)? != seed.completed_responses()
                 || provenance::turns(&transaction)? != seed.turns()
             {
@@ -395,28 +377,46 @@ impl CanonicalStore for SqliteConversationStore {
             }
             transaction
                 .execute(
-                    "INSERT INTO bootstrap_identity(id,message_count,history_digest,turn_count,response_count,occupancy_json,occupancy_digest,provenance_digest,inherited_transcript_through) VALUES(1,?1,?2,?3,?4,?5,?6,?7,coalesce((SELECT max(position) FROM visible_transcript),0))",
+                    "UPDATE conversations SET record=json_patch(json_object('seed',json_object(
+                        'messages',?1,'history_digest',?2,'turns',?3,'responses',?4,
+                        'occupancy_json',json(?5),'occupancy_digest',?6,'provenance_digest',?7,
+                        'transcript',coalesce((SELECT max(position) FROM visible_transcript),0),
+                        'projection_count',0,'projection_digest','')),record) WHERE rowid=1",
                     params![
-                        i64::try_from(messages.len()).map_err(|_| storage("initial message count is not representable"))?,
+                        i64::try_from(messages.len())
+                            .map_err(|_| storage("initial message count is not representable"))?,
                         history_digest,
                         seq_to_i64(seed.turns().len() as u64)?,
                         seq_to_i64(seed.completed_responses().len() as u64)?,
                         occupancy_json,
                         occupancy_digest,
-                        provenance::counts_digest(&history_digest,seq_to_i64(seed.turns().len() as u64)?,seq_to_i64(seed.completed_responses().len() as u64)?)
+                        provenance::counts_digest(
+                            &history_digest,
+                            seq_to_i64(seed.turns().len() as u64)?,
+                            seq_to_i64(seed.completed_responses().len() as u64)?
+                        )
                     ],
                 )
-                .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert bootstrap identity: {error}")))?;
+                .map_err(|error| {
+                    crate::sqlite::sqlite_error(
+                        &error,
+                        format!("insert bootstrap identity: {error}"),
+                    )
+                })?;
             provenance::persist(&transaction, seed)?;
 
             // The original identity and provenance now exist together. Derived
             // readers validate this same transaction's complete bootstrap shape;
             // no external reader sees the marker before COMMIT.
             projection::install_lineage(&transaction, &self.conversation_id, seed.projections())?;
+            let empty_seed = messages.is_empty()
+                && seed.turns().is_empty()
+                && seed.completed_responses().is_empty()
+                && seed.projections().is_empty();
             transaction
                 .execute(
-                    "UPDATE rustx_store SET bootstrap_initialized=1,transcript_through=coalesce((SELECT max(position) FROM visible_transcript),0),transcript_total=coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0) WHERE id=1",
-                    [],
+                    "UPDATE conversations SET record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE record->'$.seed' END),'$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=1",
+                    params![empty_seed, EMPTY_SEED],
                 )
                 .map_err(|error| {
                     crate::sqlite::sqlite_error(&error, format!("mark lineage bootstrap: {error}"))
@@ -471,7 +471,7 @@ impl CanonicalStore for SqliteConversationStore {
         let connection = self.lock()?;
         let count: Option<i64> = connection
             .query_row(
-                "SELECT message_count FROM bootstrap_identity WHERE id=1",
+                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -531,7 +531,7 @@ impl CanonicalStore for SqliteConversationStore {
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {
                 transaction
                     .query_row(
-                        "SELECT next_event_sequence FROM rustx_store WHERE id=1",
+                        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
                         [],
                         |row| row.get::<_, i64>(0),
                     )
@@ -607,7 +607,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let revision: Option<u64> = connection
             .query_row(
-                "SELECT message_ordinal FROM entries WHERE conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1) AND surface_revision=?1",
+                "SELECT message_ordinal FROM entries WHERE conversation_id=(SELECT id FROM conversations WHERE rowid=1) AND surface_revision=?1",
                 [position],
                 |row| row.get(0),
             )
@@ -1389,7 +1389,52 @@ pub fn append_assistant_history_fixture(
     })
 }
 
-pub const INHERITED_OCCUPANCY_SQL: &str = "SELECT s.bootstrap_initialized,b.message_count,b.history_digest,b.occupancy_json,b.occupancy_digest FROM rustx_store s LEFT JOIN bootstrap_identity b ON b.id=s.id WHERE s.id=1";
+// A local conversation has an empty seed. Its fixed hashes can be derived
+// without putting them in the conversation row that is rewritten every turn.
+pub(super) const EMPTY_SEED: &str = r#"{"messages":0,"turns":0,"transcript":0}"#;
+pub const INHERITED_OCCUPANCY_SQL: &str =
+    "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=1";
+
+#[derive(serde::Deserialize)]
+pub(super) struct SeedRecord {
+    pub(super) messages: u64,
+    pub(super) turns: i64,
+    pub(super) responses: i64,
+    pub(super) history_digest: String,
+    pub(super) provenance_digest: String,
+    #[serde(rename = "occupancy_json")]
+    occupancy: Box<serde_json::value::RawValue>,
+    occupancy_digest: String,
+}
+
+pub(super) fn read_seed(
+    connection: &Connection,
+) -> Result<Option<SeedRecord>, ConversationStoreError> {
+    let (initialized, seed): (i64, Option<String>) = connection
+        .query_row_cached(INHERITED_OCCUPANCY_SQL, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(|error| super::sqlite_error(&error, format!("bootstrap identity: {error}")))?;
+    match (initialized, seed) {
+        (0, None) => Ok(None),
+        (1, Some(seed)) if seed == EMPTY_SEED => {
+            let history_digest = initial_history_digest(&[])?;
+            Ok(Some(SeedRecord {
+                messages: 0,
+                turns: 0,
+                responses: 0,
+                provenance_digest: provenance::counts_digest(&history_digest, 0, 0),
+                occupancy: decode("null", "empty bootstrap occupancy")?,
+                occupancy_digest: inherited_occupancy_digest(0, &history_digest, "null"),
+                history_digest,
+            }))
+        }
+        (1, Some(seed)) => decode(&seed, "bootstrap identity").map(Some),
+        _ => Err(storage(
+            "missing or inconsistent immutable bootstrap metadata",
+        )),
+    }
+}
 
 #[must_use]
 pub fn inherited_occupancy_digest(count: u64, history_digest: &str, occupancy: &str) -> String {
@@ -1409,44 +1454,17 @@ pub fn inherited_occupancy_digest(count: u64, history_digest: &str, occupancy: &
 pub fn read_inherited_occupancy(
     connection: &Connection,
 ) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError> {
-    let (initialized, count, history, json, digest): (
-        i64,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = connection
-        .query_row(INHERITED_OCCUPANCY_SQL, [], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("bootstrap occupancy: {error}"))
-        })?;
-    let (count, history, json, digest) = match (initialized, count, history, json, digest) {
-        (0, None, None, None, None) => return Ok(None),
-        (1, Some(count), Some(history), Some(json), Some(digest)) if count >= 0 => (
-            u64::try_from(count).map_err(|_| storage("negative bootstrap message count"))?,
-            history,
-            json,
-            digest,
-        ),
-        _ => {
-            return Err(storage(
-                "missing or inconsistent immutable bootstrap metadata",
-            ));
-        }
+    let Some(seed) = read_seed(connection)? else {
+        return Ok(None);
     };
-    if digest != inherited_occupancy_digest(count, &history, &json) {
+    let json = seed.occupancy.get();
+    if seed.occupancy_digest
+        != inherited_occupancy_digest(seed.messages, &seed.history_digest, json)
+    {
         return Err(storage("inconsistent immutable bootstrap occupancy"));
     }
     let reading: Option<rustx_types::context::occupancy::ContextOccupancy> =
-        decode(&json, "bootstrap occupancy")?;
+        decode(json, "bootstrap occupancy")?;
     if let Some(reading) = &reading {
         reading
             .validate()
@@ -1558,7 +1576,7 @@ impl SqliteConversationStore {
             &connection,
             "SELECT message_id,message_ordinal,surface_revision
              FROM entries INDEXED BY entries_first_human_idx
-             WHERE ordinary_human=1 AND message_ordinal>(SELECT message_count FROM bootstrap_identity WHERE id=1)
+             WHERE ordinary_human=1 AND message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL)
                  AND surface_revision IS NOT NULL
              ORDER BY message_ordinal LIMIT 1",
         [],
@@ -1572,7 +1590,7 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         let count: Option<u64> = connection
             .query_row_cached(
-                "SELECT message_count FROM bootstrap_identity WHERE id=1",
+                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -1592,7 +1610,7 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT message_count FROM bootstrap_identity WHERE id=1",
+                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )

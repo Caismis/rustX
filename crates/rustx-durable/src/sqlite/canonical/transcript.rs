@@ -173,8 +173,7 @@ pub fn load_transcript_page(
     })
 }
 
-pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str =
-    "SELECT COALESCE((SELECT inherited_transcript_through FROM bootstrap_identity WHERE id=1),0)";
+pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str = "SELECT COALESCE((SELECT (record->>'$.seed.transcript') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL),0)";
 
 /// The seed owns canonical Ledger positions, not remapped message spelling or
 /// origin Conversation IDs. Context messages have no transcript row, while

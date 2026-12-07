@@ -224,7 +224,7 @@ fn committed_prefix_retirement_failure_poisons_the_store() {
     connection
         .execute(
             "INSERT INTO submissions(conversation_id,channel,id,correlation,status,record)
-             SELECT conversation_id,'inbound',99,'force-retirement','adopted',json_object('id','force-retirement-message') FROM rustx_store WHERE id=1",
+             SELECT id,'inbound',99,'force-retirement','adopted',json_object('id','force-retirement-message') FROM conversations WHERE rowid=1",
             [],
         )
         .unwrap();

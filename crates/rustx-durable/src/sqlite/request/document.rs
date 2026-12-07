@@ -99,7 +99,7 @@ pub(super) fn load_input(
                                AND json_array_length(content,'$.input')<=?3
                          THEN content->'$.input' END
              FROM document_revisions WHERE kind='request' AND key=?1
-               AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+               AND scope=(SELECT id FROM conversations WHERE rowid=1)",
             params![request.as_str(), max_bytes, MAX_INPUT_ITEMS],
             |row| row.get(0),
         )
@@ -126,7 +126,7 @@ pub(crate) fn position(
     connection
         .query_row(
             "SELECT position FROM document_revisions WHERE kind='request' AND key=?1
-             AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
             [request.as_str()],
             |row| row.get(0),
         )
@@ -141,7 +141,7 @@ pub(crate) fn wire_sequence(
     connection
         .query_row_cached(
             "SELECT wire_sequence FROM request_documents WHERE key=?1
-             AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
             [request.as_str()],
             |row| row.get(0),
         )
@@ -158,7 +158,7 @@ pub(crate) fn matches(
     connection
         .query_row(
             "SELECT content=?2 FROM document_revisions WHERE kind='request' AND key=?1
-             AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             AND scope=(SELECT id FROM conversations WHERE rowid=1)",
             params![request.as_str(), content],
             |row| row.get(0),
         )

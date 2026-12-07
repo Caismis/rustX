@@ -103,7 +103,7 @@ async fn t08_t12_t14_t19_cold_statistics_model_reads_keep_the_original_cut_witho
     let fault = rusqlite::Connection::open(&access.database_path).unwrap();
     fault
         .execute(
-            "UPDATE bootstrap_identity SET provenance_digest='damaged' WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.seed.provenance_digest','damaged') WHERE rowid=1",
             [],
         )
         .unwrap();

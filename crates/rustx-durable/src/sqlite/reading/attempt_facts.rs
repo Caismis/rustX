@@ -87,7 +87,7 @@ mod tests {
             // decoder in exactly the same order instead of being filtered out.
             let json =
                 serde_json::json!({"event":{"type":kind},"attempt_id":"different"}).to_string();
-            connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,position,context,kind,at) VALUES(?1,?2,(SELECT conversation_id FROM rustx_store WHERE id=1),'time',?3,?4,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), owner, json]).unwrap();
+            connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,position,context,kind,at) VALUES(?1,?2,(SELECT id FROM conversations WHERE rowid=1),'time',?3,?4,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), owner, json]).unwrap();
         }
         for (sql, kinds) in [(&**EXECUTION, EXECUTION_KINDS), (&**LINEAGE, LINEAGE_KINDS)] {
             let oracle = format!(
@@ -125,13 +125,13 @@ mod tests {
                     )
                     .unwrap()
             );
-            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,position,context,kind,at) SELECT x,'event-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','selected','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [history]).unwrap();
+            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,position,context,kind,at) SELECT x,'event-'||x,(SELECT id FROM conversations WHERE rowid=1),'time','selected','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [history]).unwrap();
             for (sequence, kind) in [
                 (history + 1, "assistant_message_committed"),
                 (history + 2, "attempt_completed"),
                 (history + 3, "assistant_message_committed"),
             ] {
-                connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,position,context,kind,at) VALUES(?1,?2,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','selected',?3,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), serde_json::json!({"event":{"type":kind}}).to_string()]).unwrap();
+                connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,position,context,kind,at) VALUES(?1,?2,(SELECT id FROM conversations WHERE rowid=1),'time','selected',?3,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), serde_json::json!({"event":{"type":kind}}).to_string()]).unwrap();
             }
             let mut current_steps = Vec::new();
             for (sql, kinds) in [(&**EXECUTION, EXECUTION_KINDS), (&**LINEAGE, LINEAGE_KINDS)] {

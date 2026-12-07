@@ -102,36 +102,36 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
 #[test]
 fn identity_review_parent_nonkey_writes_do_not_scan_history() {
     use rusqlite::StatementStatus;
-    let writes = [
-        "next_inbound_sequence=next_inbound_sequence+1",
-        "next_event_sequence=next_event_sequence+1",
-        "pending_observation_count=pending_observation_count+1",
-        "reading_mutation_revision=reading_mutation_revision+1",
-        "logical_step_sequence=logical_step_sequence+1",
-        "bootstrap_initialized=1",
+    let fields = [
+        "inbound_seq",
+        "event_seq",
+        "pending_count",
+        "mutation",
+        "step_seq",
+        "initialized",
     ];
     let store = store();
-    let mut expected_steps = vec![None; writes.len()];
+    let mut expected_steps = vec![None; fields.len()];
     for history in [8, 64, 512] {
         while store.event_high_watermark().unwrap() < history {
             append(&store, "").unwrap();
         }
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        for (write, expected) in writes.iter().zip(&mut expected_steps) {
+        for (field, expected) in fields.iter().zip(&mut expected_steps) {
             let mut statement = transaction
-                .prepare(&format!("UPDATE rustx_store SET {write} WHERE id=1"))
+                .prepare(&format!("UPDATE conversations SET record=json_set(record,'$.{field}',(record->>'$.{field}')+1) WHERE rowid=1"))
                 .unwrap();
             assert_eq!(statement.execute([]).unwrap(), 1);
             let steps = statement.get_status(StatementStatus::VmStep);
             assert_eq!(
                 *expected.get_or_insert(steps),
                 steps,
-                "H={history}: {write}"
+                "H={history}: {field}"
             );
             assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);
             assert_eq!(statement.get_status(StatementStatus::Sort), 0);
-            println!("parent write H={history}: {steps} steps, no scan/sort: {write}");
+            println!("parent write H={history}: {steps} steps, no scan/sort: {field}");
         }
         transaction.rollback().unwrap();
     }

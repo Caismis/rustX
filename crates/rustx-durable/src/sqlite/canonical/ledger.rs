@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
     let (has_revision, has_generation): (bool, bool) = transaction
         .query_row_cached(
-            "SELECT surface_revision IS NOT NULL,surface_compaction_generation IS NOT NULL FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.surface_revision') IS NOT NULL,(record->>'$.surface_generation') IS NOT NULL FROM conversations WHERE rowid=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -45,7 +45,7 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     }
     transaction
         .execute(
-            "UPDATE rustx_store SET surface_revision=0,surface_compaction_generation=0 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0,'$.surface_generation',0) WHERE rowid=1",
             [],
         )
         .map_err(|e| storage(e.to_string()))?;
@@ -57,7 +57,7 @@ pub fn read_surface_head(
 ) -> Result<Option<(i64, i64)>, ConversationStoreError> {
     connection
         .query_row(
-            "SELECT surface_revision,surface_compaction_generation FROM rustx_store WHERE id=1 AND (surface_revision IS NOT NULL OR surface_compaction_generation IS NOT NULL)",
+            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=1 AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -79,7 +79,7 @@ pub fn head_frontier(
         .map_err(|e| storage(e.to_string()))?;
     let revision: Option<i64> = connection
         .query_row_cached(
-            "SELECT surface_revision,surface_compaction_generation FROM rustx_store WHERE id=1 AND (surface_revision IS NOT NULL OR surface_compaction_generation IS NOT NULL)",
+            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=1 AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
             [],
             |row| {
                 let _: i64 = row.get(1)?;
@@ -220,7 +220,7 @@ pub fn record_identity_frontier(
 ) -> Result<(), ConversationStoreError> {
     connection
         .execute_cached(
-            "UPDATE rustx_store SET canonical_identity_through=?1,canonical_identity_count=?2 WHERE id=1 AND (canonical_identity_through!=?1 OR canonical_identity_count!=?2)",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',?1,'$.identity_count',?2) WHERE rowid=1 AND ((record->>'$.identity_through')!=?1 OR (record->>'$.identity_count')!=?2)",
             params![ledger, i64::try_from(count).map_err(|_| storage("canonical identity count"))?],
         )
         .map_err(|error| {
@@ -250,7 +250,7 @@ pub fn validate_append_identities(
     } else {
         connection
         .query_row_cached(
-            "SELECT canonical_identity_through,canonical_identity_count FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.identity_through'),(record->>'$.identity_count') FROM conversations WHERE rowid=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -319,7 +319,7 @@ fn advance_identity_frontier(
     }
     transaction
         .execute_cached(
-            "UPDATE rustx_store SET canonical_identity_through=?2,canonical_identity_count=canonical_identity_count+1 WHERE id=1 AND canonical_identity_through=?1",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',?2,'$.identity_count',(record->>'$.identity_count')+1) WHERE rowid=1 AND (record->>'$.identity_through')=?1",
             params![seq_to_i64(previous.get())?, seq_to_i64(appended.get())?],
         )
         .map_err(|error| {
@@ -339,7 +339,7 @@ pub fn update_surface_head(
 ) -> Result<(), ConversationStoreError> {
     transaction
         .execute_cached(
-            "UPDATE rustx_store SET surface_revision=?1,surface_compaction_generation=?2,transcript_through=max(transcript_through,coalesce(?3,0)),transcript_total=transcript_total+coalesce(?3>transcript_through,0) WHERE id=1 AND surface_revision IS NOT NULL",
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',?1,'$.surface_generation',?2,'$.transcript',max((record->>'$.transcript'),coalesce(?3,0)),'$.transcript_count',(record->>'$.transcript_count')+coalesce(?3>(record->>'$.transcript'),0)) WHERE rowid=1 AND (record->>'$.surface_revision') IS NOT NULL",
             params![seq_to_i64(revision.get())?, seq_to_i64(generation)?, transcript.map(TranscriptCursor::get)],
         )
         .map_err(|error| {
@@ -601,11 +601,11 @@ impl PendingMessage<'_> {
 
     pub fn insert(&self, transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
         transaction.execute_cached("INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,transcript_kind,transcript_rank,observation_identity_digest)
-             SELECT s.conversation_id,?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
+             SELECT s.id,?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
                     CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
                     ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,
                     CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14
-             FROM rustx_store s WHERE s.id=1",
+             FROM conversations s WHERE s.rowid=1",
             params![self.context,self.record(None, None)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
         ).map_err(|error| map_insert_error(&error, self.message.id()))?;
         Ok(())
@@ -715,7 +715,7 @@ fn record_pending_change(
     if change != 0 {
         transaction
             .execute_cached(
-                "UPDATE rustx_store SET unsettled_tool_calls=unsettled_tool_calls+?1 WHERE id=1",
+                "UPDATE conversations SET record=json_set(record,'$.open_tools',(record->>'$.open_tools')+?1) WHERE rowid=1",
                 [change],
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -873,7 +873,7 @@ pub fn load_surface_history(
     let mut statement = connection
         .prepare_cached(
             "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
-             FROM entries WHERE conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)
+             FROM entries WHERE conversation_id=(SELECT id FROM conversations WHERE rowid=1)
              AND surface_revision<=?1 ORDER BY surface_revision",
         )
         .map_err(|error| {

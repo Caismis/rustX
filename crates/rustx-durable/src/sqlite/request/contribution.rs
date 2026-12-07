@@ -343,7 +343,7 @@ pub fn read_logical_step_progress_tx(
 ) -> Result<u64, ConversationStoreError> {
     let value: i64 = transaction
         .query_row_cached(
-            "SELECT logical_step_sequence FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=1",
             [],
             |row| row.get(0),
         )

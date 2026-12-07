@@ -1106,7 +1106,7 @@ pub fn producing_request(
         concat!(
             "SELECT CASE WHEN count(*)=1 THEN min(r.key) END FROM entries e INDEXED BY entries_journal_step_kind_idx ",
             "JOIN document_revisions r ON r.kind='request' AND r.position=e.position AND r.scope=e.conversation_id ",
-            "AND r.scope=(SELECT conversation_id FROM rustx_store WHERE id=1) ",
+            "AND r.scope=(SELECT id FROM conversations WHERE rowid=1) ",
             "WHERE e.attempt_key = ",
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
             " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),

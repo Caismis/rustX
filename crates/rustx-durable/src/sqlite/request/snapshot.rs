@@ -133,7 +133,7 @@ fn load_snapshot_start(
     let (sequence, event_json): (i64, String) = connection
         .query_row_cached(
             "SELECT wire_sequence,event_json FROM entries WHERE position=?1 AND wire_sequence IS NOT NULL
-             AND conversation_id=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             AND conversation_id=(SELECT id FROM conversations WHERE rowid=1)",
             [started_position],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -173,7 +173,7 @@ pub fn load_request_snapshot_bounded(
           FROM (SELECT content->'$.snapshot' AS snapshot_json, position,
                        content->>'$.manifest_digest' AS digest, content->>'$.input_digest' AS input_digest
                 FROM document_revisions WHERE kind='request' AND key=?1
-                  AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1))"
+                  AND scope=(SELECT id FROM conversations WHERE rowid=1))"
     );
     let (json, started_sequence, digest, native_oversized, input_digest): (
         Option<String>,
@@ -443,7 +443,7 @@ pub fn read_request_snapshot_with_validation(
                     CASE WHEN octet_length(content->>'$.manifest_digest')=64 THEN content->>'$.manifest_digest' ELSE '' END,
                     CASE WHEN octet_length(content->>'$.input_digest')=64 THEN content->>'$.input_digest' ELSE '' END
              FROM document_revisions d LEFT JOIN entries started ON started.position=d.position AND started.conversation_id=d.scope
-             WHERE d.kind='request' AND key=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+             WHERE d.kind='request' AND key=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
             [request_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_manifest_digest(row, 3)?, row.get(4)?)),
         )

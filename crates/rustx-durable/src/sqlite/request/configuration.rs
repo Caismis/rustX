@@ -18,7 +18,7 @@ const PROMPT: &str = "system-prompt";
 const CATALOG: &str = "tool-catalog";
 // ?3 supplies the normalization overhead. Size checks precede allocation.
 pub const NORMALIZATION_OVERHEAD: usize = REFERENCE_BYTES + EMPTY_CONFIGURATION_BYTES;
-pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3 ELSE octet_length(snapshot_json) END";
+pub const MATERIALIZED_BYTES_SQL: &str = "CASE WHEN octet_length(snapshot_json)>67108864+?3 THEN 67108865 WHEN json_type(snapshot_json)='object' THEN octet_length(snapshot_json)+coalesce((SELECT sum(octet_length(content)) FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND ((kind='system-prompt' AND key=json_extract(snapshot_json,'$.prompt_digest')) OR (kind='tool-catalog' AND key=json_extract(snapshot_json,'$.catalog_digest')))),0)-?3 ELSE octet_length(snapshot_json) END";
 
 #[derive(Serialize)]
 struct PromptRef<'a> {
@@ -214,7 +214,7 @@ impl FrozenDocument {
         kind: &str,
     ) -> Result<Option<bool>, ConversationStoreError> {
         connection.prepare_cached(
-            "SELECT CAST(content AS BLOB)=?3 FROM document_revisions WHERE kind=?1 AND key=?2 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            "SELECT CAST(content AS BLOB)=?3 FROM document_revisions WHERE kind=?1 AND key=?2 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
         ).and_then(|mut statement| statement.query_row(rusqlite::params![kind, self.digest, self.json.as_bytes()], |row| row.get(0)))
         .optional().map_err(|error| storage(error.to_string()))
     }
@@ -247,7 +247,7 @@ impl FrozenDocument {
         limit: usize,
     ) -> Result<Self, ConversationStoreError> {
         let json: Option<String> = connection.prepare_cached(
-            "SELECT CASE WHEN octet_length(content)<=?3 THEN content END FROM document_revisions WHERE kind=?1 AND key=?2 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+            "SELECT CASE WHEN octet_length(content)<=?3 THEN content END FROM document_revisions WHERE kind=?1 AND key=?2 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
         ).and_then(|mut statement| statement.query_row(rusqlite::params![kind, key, limit], |row| row.get(0)))
         .optional().map_err(|error| storage(error.to_string()))?
         .ok_or_else(|| invalid("frozen request configuration is unavailable"))?;
@@ -307,7 +307,7 @@ pub fn catalog_at(
     start: u64,
 ) -> Result<Vec<ModelToolDefinition>, ConversationStoreError> {
     let key = connection.query_row(
-        "SELECT content->>'$.snapshot.catalog_digest' FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1)",
+        "SELECT content->>'$.snapshot.catalog_digest' FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND scope=(SELECT id FROM conversations WHERE rowid=1)",
         [start], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     let catalog = FrozenDocument::read(connection, CATALOG, key, MAX_BYTES)?;
@@ -386,11 +386,9 @@ pub fn persist(
         .filter(|&bytes| bytes <= MAX_BYTES)
         .ok_or_else(|| invalid("frozen request exceeds storage byte budget"))?;
     let scope: String = connection
-        .query_row(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT id FROM conversations WHERE rowid=1", [], |row| {
+            row.get(0)
+        })
         .map_err(|error| storage(error.to_string()))?;
     configuration.prompt.persist(connection, &scope, PROMPT)?;
     configuration.catalog.persist(connection, &scope, CATALOG)?;

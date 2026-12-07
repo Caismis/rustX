@@ -374,7 +374,7 @@ fn bounded_work_projection_owner_seeks_past_a_long_unrelated_tail() {
             ))
             .unwrap();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,position,context,kind,at) SELECT x,'unrelated-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,position,context,kind,at) SELECT x,'unrelated-'||x,(SELECT id FROM conversations WHERE rowid=1),'time','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         found.push((
             size,
             query_work::measure(
@@ -524,7 +524,7 @@ fn bounded_work_unsettled_live_documents_skip_settled_history() {
         let store = store();
         store.initialize(&[]).unwrap();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO document_revisions(scope,kind,key,revision,form,content) SELECT (SELECT conversation_id FROM rustx_store WHERE id=1),'live','stream-'||x,1,'base',json_object('settlement','canonical') FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO document_revisions(scope,kind,key,revision,form,content) SELECT (SELECT id FROM conversations WHERE rowid=1),'live','stream-'||x,1,'base',json_object('settlement','canonical') FROM n", [size]).unwrap();
         query_work::capture(&connection);
         drop(connection);
         assert_eq!(
@@ -713,7 +713,7 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) SELECT x,'tool-parent-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')),(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,turn_id,event_json,position,context,kind,at) SELECT x,'tool-parent-'||x,(SELECT id FROM conversations WHERE rowid=1),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')),(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         let empty = query_work::measure(
             &connection,
             workflow_trace::TOOL_START_SQL,
@@ -743,7 +743,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,observation_kind,observation_turn_prompt,observation_turn_prompt_positive,position,context,kind,at) SELECT x,'prompt-'||x,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','chosen','{}','inbound_turn_adopted',CAST('chosen' AS BLOB),1,(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,attempt_id,event_json,observation_kind,observation_turn_prompt,observation_turn_prompt_positive,position,context,kind,at) SELECT x,'prompt-'||x,(SELECT id FROM conversations WHERE rowid=1),'time','chosen','{}','inbound_turn_adopted',CAST('chosen' AS BLOB),1,(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         let winner = query_work::measure(
             &connection,
             observation_turn::TURN_PROMPT_SQL,
@@ -786,7 +786,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
                 [],
             )
             .unwrap();
-        connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,observation_kind,position,context,kind,at) VALUES(?1,'global-gap',(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}','inbound_turn_adopted',(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", [size+1]).unwrap();
+        connection.execute("INSERT INTO entries(wire_sequence,event_id,conversation_id,event_timestamp,event_json,observation_kind,position,context,kind,at) VALUES(?1,'global-gap',(SELECT id FROM conversations WHERE rowid=1),'time','{}','inbound_turn_adopted',(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", [size+1]).unwrap();
         assert!(
             connection
                 .query_row(observation_turn::TURN_PROMPT_HOLES_SQL, values, |row| row

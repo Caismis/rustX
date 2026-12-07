@@ -5021,7 +5021,7 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
     let cursor = inner.lock_state().projection.cursor();
     let subscriber = attachment.subscribe_events(cursor).unwrap();
     let retained = fixture.host.checkpoint().unwrap();
-    let mut source_fault = source_recovery_tests::OccupancySourceFault::new(&fixture);
+    let source_fault = source_recovery_tests::corrupt_occupancy(&fixture);
     *inner.read_domain_hook.lock().unwrap() = Some(Box::new(|| {
         Err(crate::durable::ConversationStoreError::InvalidReference(
             "one read fault".into(),

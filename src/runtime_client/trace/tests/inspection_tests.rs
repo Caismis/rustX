@@ -714,7 +714,10 @@ fn t11_t19_trace_and_journal_sources_keep_native_sequence_above_safe_byte_coordi
     let previous = 9_007_199_254_740_991_i64;
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute("UPDATE rustx_store SET next_event_sequence=?1", [previous])
+        .execute(
+            "UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1",
+            [previous],
+        )
         .unwrap();
     let started = store
         .append_event(event(

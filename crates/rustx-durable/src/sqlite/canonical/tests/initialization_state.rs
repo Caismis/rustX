@@ -6,7 +6,7 @@ use crate::sqlite::*;
 use crate::{ConversationStoreError, LineageSeed};
 use rustx_types::runtime::identity::ConversationId;
 
-pub fn deny_bootstrap_payloads(
+pub fn deny_entry_reads(
     context: rusqlite::hooks::AuthContext<'_>,
 ) -> rusqlite::hooks::Authorization {
     use rusqlite::hooks::{AuthAction, Authorization};
@@ -16,26 +16,22 @@ pub fn deny_bootstrap_payloads(
             column_name,
             ..
         } => match (table_name, column_name) {
-            // SQLite also authorizes row-presence access with an empty column
-            // name for this rowid-only LEFT JOIN. It extracts no payload.
-            ("rustx_store", "id" | "bootstrap_initialized") | ("bootstrap_identity", "id" | "") => {
-                Authorization::Allow
-            }
+            ("conversations", "ROWID" | "record") => Authorization::Allow,
             _ => Authorization::Deny,
         },
         _ => Authorization::Allow,
     }
 }
 #[test]
-fn native_initialization_state_distinguishes_fresh_empty_and_inherited_without_payload_reads() {
+fn native_initialization_state_distinguishes_fresh_empty_and_inherited_without_entry_reads() {
     let store = store();
     store
         .lock()
         .unwrap()
-        .authorizer(Some(deny_bootstrap_payloads))
+        .authorizer(Some(deny_entry_reads))
         .unwrap();
     for sql in [
-        "SELECT occupancy_json FROM bootstrap_identity WHERE id=1",
+        "SELECT event_json FROM entries WHERE wire_sequence=1",
         "SELECT message_json FROM entries WHERE message_ordinal=1",
     ] {
         let error = store.lock().unwrap().prepare(sql).err().unwrap();
@@ -55,7 +51,7 @@ fn native_initialization_state_distinguishes_fresh_empty_and_inherited_without_p
     store
         .lock()
         .unwrap()
-        .authorizer(Some(deny_bootstrap_payloads))
+        .authorizer(Some(deny_entry_reads))
         .unwrap();
     assert!(
         store.is_initialized().unwrap(),
@@ -76,7 +72,7 @@ fn native_initialization_state_distinguishes_fresh_empty_and_inherited_without_p
     inherited
         .lock()
         .unwrap()
-        .authorizer(Some(deny_bootstrap_payloads))
+        .authorizer(Some(deny_entry_reads))
         .unwrap();
     assert!(inherited.is_initialized().unwrap());
 }
@@ -101,7 +97,7 @@ fn native_initialization_state_reopens_the_same_committed_bootstrap_identity() {
     reopened
         .lock()
         .unwrap()
-        .authorizer(Some(deny_bootstrap_payloads))
+        .authorizer(Some(deny_entry_reads))
         .unwrap();
     assert!(reopened.is_initialized().unwrap());
     reopened
@@ -114,22 +110,25 @@ fn native_initialization_state_reopens_the_same_committed_bootstrap_identity() {
 #[test]
 fn native_initialization_state_refuses_mismatched_or_malformed_marker_identity_pairs() {
     for (initialized, mutation) in [
-        (true, "DELETE FROM bootstrap_identity WHERE id=1"),
         (
             true,
-            "UPDATE rustx_store SET bootstrap_initialized=0 WHERE id=1",
+            "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
+        ),
+        (
+            true,
+            "UPDATE conversations SET record=json_set(record,'$.initialized',0) WHERE rowid=1",
         ),
         (
             false,
-            "UPDATE rustx_store SET bootstrap_initialized=1 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.initialized',1) WHERE rowid=1",
         ),
         (
             true,
-            "UPDATE rustx_store SET bootstrap_initialized=2 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.initialized',2) WHERE rowid=1",
         ),
         (
             true,
-            "UPDATE rustx_store SET bootstrap_initialized=X'01' WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.initialized','invalid') WHERE rowid=1",
         ),
     ] {
         let store = store();

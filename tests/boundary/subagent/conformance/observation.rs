@@ -1307,56 +1307,6 @@ async fn t20_real_unix_shutdown_joins_admitted_physical_source_worker() {
     child.runtime.shutdown().await.unwrap();
 }
 
-struct ChildOccupancySourceFault {
-    connection: rusqlite::Connection,
-    original: Option<String>,
-}
-impl ChildOccupancySourceFault {
-    fn new(path: &std::path::Path) -> Self {
-        let connection = rusqlite::Connection::open(path).unwrap();
-        let original: Option<String> = connection
-            .query_row(
-                "SELECT occupancy_json FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            original.is_some(),
-            "the original finite occupancy Source is present"
-        );
-        assert_eq!(
-            connection
-                .execute(
-                    "UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",
-                    []
-                )
-                .unwrap(),
-            1
-        );
-        Self {
-            connection,
-            original,
-        }
-    }
-    fn repair(&mut self) {
-        assert_eq!(
-            self.connection
-                .execute(
-                    "UPDATE bootstrap_identity SET occupancy_json=?1 WHERE id=1",
-                    [self.original.as_deref()]
-                )
-                .unwrap(),
-            1
-        );
-    }
-}
-impl Drop for ChildOccupancySourceFault {
-    fn drop(&mut self) {
-        self.repair();
-    }
-}
-
 async fn assert_child_source_unavailable(
     attachment: &crate::runtime_client::RuntimeAttachment,
     agent: &AgentId,
@@ -1416,7 +1366,7 @@ async fn assert_child_source_failure_and_repair(
         panic!("actual live Child checkpoint")
     };
     let native = child.store.observation_read_cut().unwrap();
-    let mut fault = ChildOccupancySourceFault::new(store_path);
+    let fault = crate::durable::sqlite::test_support::OccupancySourceFault::new(store_path);
     child
         .host
         .fail_projection_read_for_test("held Child Source fault");

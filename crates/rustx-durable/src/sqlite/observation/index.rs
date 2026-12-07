@@ -241,7 +241,7 @@ pub fn index_message_capture(
         None
     };
     connection.execute_cached(
-        "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT next_event_sequence+?4 FROM rustx_store WHERE id=1)) ELSE header_journal END WHERE message_id=?1",
+        "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT (record->>'$.event_seq')+?4 FROM conversations WHERE rowid=1)) ELSE header_journal END WHERE message_id=?1",
         params![message.id().as_str(), bytes, result, adopting],
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok(prepared)
@@ -709,11 +709,9 @@ pub fn index_item(
             .parse::<u64>()
             .map_err(|_| storage("invalid original turn ordinal"))?;
         let conversation: String = transaction
-            .query_row_cached(
-                "SELECT conversation_id FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
+            .query_row_cached("SELECT id FROM conversations WHERE rowid=1", [], |row| {
+                row.get(0)
+            })
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let cut = cut(transaction, &ConversationId::new(conversation))?;
         let process = crate::sqlite::observation_members::inherited_process(

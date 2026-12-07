@@ -286,7 +286,7 @@ impl SqliteConversationStore {
             ));
         }
         if !items.is_empty() {
-            transaction.execute_cached("UPDATE rustx_store SET pending_observation_count=pending_observation_count-?1,reading_mutation_revision=reading_mutation_revision+1 WHERE id=1",[items.len() as u64]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            transaction.execute_cached("UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-?1,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1",[items.len() as u64]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         }
         let mut adoption = None;
         if !items.is_empty() {

@@ -339,7 +339,7 @@ fn identity_parent_foreign_key_keeps_high_watermark_updates_bounded() {
         let transaction = connection.transaction().unwrap();
         {
             let mut statement = transaction
-                .prepare("UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1")
+                .prepare("UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1")
                 .unwrap();
             statement.execute([history + 1]).unwrap();
             assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);
@@ -397,7 +397,7 @@ fn identity_insert_triggers_cannot_rewrite_old_or_new_rows() {
                 let lifecycles: u64 = store
                     .lock()
                     .unwrap()
-                    .query_row("SELECT count(*) FROM lifecycle_state", [], |row| row.get(0))
+                    .query_row("SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')", [], |row| row.get(0))
                     .unwrap();
                 store
                     .lock()
@@ -421,7 +421,7 @@ fn identity_insert_triggers_cannot_rewrite_old_or_new_rows() {
                     .query_row(
                         "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),
                             (SELECT count(*) FROM identity_effects),
-                            (SELECT count(*) FROM lifecycle_state),
+                            (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')),
                             (SELECT event_id FROM entries WHERE wire_sequence=1)",
                         [],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),

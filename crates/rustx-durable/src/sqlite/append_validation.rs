@@ -52,7 +52,7 @@ pub struct Owner {
     identity_rewritten: AtomicBool,
     installed_schema: u64,
     identity_columns: Option<[i32; 2]>,
-    surface_columns: Option<[i32; 2]>,
+    conversation_record: Option<i32>,
     committed: Mutex<Option<Certificate>>,
 }
 impl Owner {
@@ -67,21 +67,19 @@ impl Owner {
         let identity_columns = columns
             .try_into()
             .map_err(|_| storage("append identity columns unavailable"))?;
-        let mut statement = connection.prepare("SELECT cid FROM pragma_table_xinfo('rustx_store') WHERE name IN ('surface_revision','surface_compaction_generation') ORDER BY name")
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        let surface_columns = statement
-            .query_map([], |row| row.get::<_, i32>(0))
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| storage(error.to_string()))?
-            .try_into()
-            .map_err(|_| storage("Surface head columns unavailable"))?;
+        let conversation_record = connection
+            .query_row(
+                "SELECT cid FROM pragma_table_xinfo('conversations') WHERE name='record'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         Ok(Arc::new(Self {
             epoch: AtomicU64::new(0),
             identity_rewritten: AtomicBool::new(false),
             installed_schema: Versions::read(connection)?.main_schema,
             identity_columns: Some(identity_columns),
-            surface_columns: Some(surface_columns),
+            conversation_record: Some(conversation_record),
             committed: Mutex::new(None),
         }))
     }
@@ -92,7 +90,7 @@ impl Owner {
             identity_rewritten: AtomicBool::new(false),
             installed_schema: 0,
             identity_columns: None,
-            surface_columns: None,
+            conversation_record: None,
             committed: Mutex::new(None),
         })
     }
@@ -145,23 +143,25 @@ impl Owner {
                 })
             }),
             (
-                "rustx_store",
+                "conversations",
                 PreUpdateCase::Update {
                     old_value_accessor: old,
                     new_value_accessor: new,
                 },
-            ) => self.surface_columns.is_none_or(|columns| {
-                columns.iter().any(|column| {
-                    match (
-                        old.get_old_column_value(*column),
-                        new.get_new_column_value(*column),
-                    ) {
-                        (Ok(a), Ok(b)) => a != b,
-                        _ => true,
-                    }
-                })
+            ) => self.conversation_record.is_none_or(|column| {
+                #[derive(serde::Deserialize, PartialEq)]
+                struct SurfaceHead {
+                    surface_revision: Option<i64>,
+                    #[serde(rename = "surface_generation")]
+                    surface_compaction_generation: Option<i64>,
+                }
+                let before =
+                    super::schema::record_field::<SurfaceHead>(old.get_old_column_value(column));
+                let after =
+                    super::schema::record_field::<SurfaceHead>(new.get_new_column_value(column));
+                before.is_none() || after.is_none() || before != after
             }),
-            (_, PreUpdateCase::Unknown) | ("entries" | "rustx_store", _) => true,
+            (_, PreUpdateCase::Unknown) | ("entries" | "conversations", _) => true,
             _ => false,
         };
         if invalidates
@@ -216,7 +216,7 @@ impl<'a> Batch<'a> {
             .as_ref()
             .map_or(0, |head| head.activation.activation.0);
         let reusable = self.owner.identity_columns.is_some()
-            && self.owner.surface_columns.is_some()
+            && self.owner.conversation_record.is_some()
             && versions.main_schema == self.owner.installed_schema
             && epoch != u64::MAX;
         let count = if let Some(proof) = self.proof.filter(|proof| {

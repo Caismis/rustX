@@ -145,7 +145,7 @@ fn allocate_position(
 ) -> Result<i64, ConversationStoreError> {
     let current: i64 = connection
         .query_row(
-            "SELECT coalesce((SELECT max(position) FROM entries),0) FROM rustx_store WHERE id=1 AND conversation_id=?1",
+            "SELECT coalesce((SELECT max(position) FROM entries),0) FROM conversations WHERE rowid=1 AND id=?1",
             [conversation.as_str()],
             |row| row.get(0),
         )

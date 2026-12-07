@@ -138,11 +138,9 @@ fn occurrence_of(conn: &Connection, key: &str) -> Result<OccurrenceRecord, Error
 /// The conversation of the store that owns this connection.
 fn store_conversation(conn: &Connection) -> Result<ConversationId, Error> {
     let id: String = conn
-        .query_row(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT id FROM conversations WHERE rowid=1", [], |row| {
+            row.get(0)
+        })
         .map_err(sql)?;
     ConversationId::parse(id).map_err(storage)
 }

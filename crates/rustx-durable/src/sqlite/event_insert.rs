@@ -326,6 +326,10 @@ fn insert(
     #[cfg(any(test, feature = "test-hooks"))]
     let _probe = row
         .map(|_| super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson));
+    let mut terminal_keys = super::journal::terminal_keys(event);
+    let terminal_key = terminal_keys.next();
+    let related_terminal_key = terminal_keys.next();
+    debug_assert!(terminal_keys.next().is_none());
     connection.execute_cached(
         "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,record,event_timestamp,event_json,
         observation_kind,observation_turn_required,
@@ -333,7 +337,10 @@ fn insert(
         observation_witness,
         observation_turn_header,observation_turn_anchor,observation_turn_ordinal,observation_turn_prompt,observation_turn_prompt_positive,observation_unavailable,event_json_digest,trace_anchor_total,
         position,context,kind,at,transcript_kind,observation_identity_digest,native_todo,todo_publication,head,transcript_rank,header_json)
-        VALUES(?1,?2,?3,?4,?5,CASE WHEN ?31 THEN json_remove(?6,'$.message.result') ELSE ?6 END,?7,?32,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
+        VALUES(?1,?2,?3,?4,?5,CASE WHEN ?31 THEN json_remove(?6,'$.message.result')
+                 WHEN ?36 IS NOT NULL THEN json_set(coalesce(?6,'{}'),'$.terminal_key',?35,'$.related_terminal_key',?36)
+                 WHEN ?35 IS NOT NULL THEN json_set(coalesce(?6,'{}'),'$.terminal_key',?35)
+                 ELSE ?6 END,?7,?32,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,
                ?23,?24,?25,?26,?27,?28,?29,?30,?33,
                CASE WHEN ?27 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?34)",
         params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(ToString::to_string),event.turn_id.as_ref().map(ToString::to_string),entry.record,event.timestamp.to_rfc3339(),
@@ -341,7 +348,7 @@ fn insert(
             assistant_ledger,occurrence.map(|value|value.ledger_position),occurrence.map(|value|value.block_index.get()),occurrence.and(phase),
             source.map(|value|&value.witness.bytes),
             turn.and_then(|value|value.header.as_ref()),turn.and_then(|value|value.anchor),turn.and_then(|value|value.ordinal),turn.and_then(|value|value.prompt.as_ref()),turn.and_then(|value|value.prompt.as_ref()).is_some_and(|bytes|!bytes.is_empty()),!row.is_some_and(|row|row.available),super::observation_event::event_digest(json),row.and_then(|row|row.trace_anchor_total),
-            entry.position, message.map_or(if entry.head.is_some() {3} else {0}, |entry| entry.context),if message.is_some(){"message"}else{kind},event.timestamp.timestamp_millis(),transcript_kind,identity.as_ref().map(<[u8; 32]>::as_slice),message.is_some_and(|entry|super::observation_state::todo_value(entry.message).is_some()),message.is_some_and(|entry|rustx_types::tools::todo::is_publication(entry.message)),message.is_some_and(PendingMessage::references_tool_result),json,entry.head,row.and_then(|row|row.transcript_header.as_deref())])
+            entry.position, message.map_or(if entry.head.is_some() {3} else {0}, |entry| entry.context),if message.is_some(){"message"}else{kind},event.timestamp.timestamp_millis(),transcript_kind,identity.as_ref().map(<[u8; 32]>::as_slice),message.is_some_and(|entry|super::observation_state::todo_value(entry.message).is_some()),message.is_some_and(|entry|rustx_types::tools::todo::is_publication(entry.message)),message.is_some_and(PendingMessage::references_tool_result),json,entry.head,row.and_then(|row|row.transcript_header.as_deref()),terminal_key,related_terminal_key])
         .map_err(|error|crate::sqlite::sqlite_error(&error,format!("insert Journal entry: {error}")))?;
     Ok(())
 }

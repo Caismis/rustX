@@ -66,7 +66,7 @@ fn at_cut(
     through: u64,
 ) -> Result<StatisticsLayout, ConversationStoreError> {
     let actual: u64 = connection
-        .prepare_cached("SELECT next_event_sequence FROM rustx_store WHERE id=1")
+        .prepare_cached("SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1")
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     if through > actual {

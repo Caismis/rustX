@@ -2,56 +2,12 @@
 use super::*;
 use crate::durable::{JournalStore, ObservationStore};
 
-pub(super) struct OccupancySourceFault {
-    connection: rusqlite::Connection,
-    original: Option<String>,
-}
-impl OccupancySourceFault {
-    pub(super) fn new(fixture: &HostFixture) -> Self {
-        let connection =
-            rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
-                .expect("the original native Store");
-        let original: Option<String> = connection
-            .query_row(
-                "SELECT occupancy_json FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            original.is_some(),
-            "the original finite occupancy Source is present"
-        );
-        assert_eq!(
-            connection
-                .execute(
-                    "UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",
-                    [],
-                )
-                .unwrap(),
-            1
-        );
-        Self {
-            connection,
-            original,
-        }
-    }
-    pub(super) fn repair(&mut self) {
-        assert_eq!(
-            self.connection
-                .execute(
-                    "UPDATE bootstrap_identity SET occupancy_json=?1 WHERE id=1",
-                    [self.original.as_deref()],
-                )
-                .unwrap(),
-            1
-        );
-    }
-}
-impl Drop for OccupancySourceFault {
-    fn drop(&mut self) {
-        self.repair();
-    }
+pub(super) fn corrupt_occupancy(
+    fixture: &HostFixture,
+) -> crate::durable::sqlite::test_support::OccupancySourceFault {
+    crate::durable::sqlite::test_support::OccupancySourceFault::new(
+        &fixture.directory.path().join("conversation.sqlite"),
+    )
 }
 
 fn assert_original_source_unchanged(
@@ -91,7 +47,7 @@ async fn explicit_checkpoint_repairs_a_real_source_fault_on_the_original_worker_
         .read_events(None, 32)
         .unwrap()
         .events;
-    let mut fault = OccupancySourceFault::new(&fixture);
+    let fault = corrupt_occupancy(&fixture);
     let inner = &fixture.host.inner;
     inner
         .lock_published_state()
@@ -175,7 +131,7 @@ async fn unix_checkpoint_source_repair_keeps_the_current_thread_executor_service
     let (model, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
     fixture.host.projection_settled().await;
     let before = fixture.host.checkpoint().unwrap();
-    let mut fault = OccupancySourceFault::new(&fixture);
+    let fault = corrupt_occupancy(&fixture);
     fixture
         .host
         .fail_projection_read_for_test("held original Source fault");

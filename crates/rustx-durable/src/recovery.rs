@@ -454,21 +454,18 @@ impl RecoveryEvidence {
         frontier: &RecoveryFrontier,
         fact: &mut impl FnMut(u64) -> Result<RuntimeEventEnvelope, RecoveryError>,
     ) -> Result<Option<RequestId>, RecoveryError> {
-        let Some(pointer) = &frontier.latest_primary_request else {
+        let Some(sequence) = frontier.latest_primary_request else {
             return Ok(None);
         };
-        Self::pointer_in_fold(frontier, pointer.source_sequence)?;
-        let row = fact(pointer.source_sequence)?;
-        match &row.event {
+        Self::pointer_in_fold(frontier, sequence)?;
+        let row = fact(sequence)?;
+        match row.event {
             RuntimeEvent::ModelRequestStarted {
                 owner: rustx_types::model::snapshot::ModelRequestOwner::Agent { identity },
                 request_id,
                 ..
-            } if row.sequence == pointer.source_sequence
-                && request_id == &pointer.request_id
-                && identity.request_id() == pointer.request_id =>
-            {
-                Ok(Some(request_id.clone()))
+            } if row.sequence == sequence && identity.request_id() == request_id => {
+                Ok(Some(request_id))
             }
             _ => Err(RecoveryError::Durable(
                 "recovery frontier primary request pointer does not match its Journal row".into(),
@@ -2889,32 +2886,24 @@ mod tests {
             Some("human-later")
         );
         let mut outside = restored.clone();
-        outside
-            .latest_primary_request
-            .as_mut()
-            .unwrap()
-            .source_sequence = 0;
+        outside.latest_primary_request = Some(0);
         let error = materialize(&outside, &rows, &messages)
             .unwrap_err()
             .to_string();
         assert!(error.contains("outside the authenticated fold"), "{error}");
         let mut corrupted = restored.clone();
-        corrupted
-            .latest_primary_request
-            .as_mut()
-            .unwrap()
-            .source_sequence = 2;
+        corrupted.latest_primary_request = Some(2);
         let error = materialize(&corrupted, &rows, &messages)
             .unwrap_err()
             .to_string();
         assert!(error.contains("primary request pointer"), "{error}");
-        let mut wrong_request = restored.clone();
-        wrong_request
-            .latest_primary_request
-            .as_mut()
-            .unwrap()
-            .request_id = RequestId::new("wrong");
-        let error = materialize(&wrong_request, &rows, &messages)
+        let mut wrong_request_rows = rows.clone();
+        if let RuntimeEvent::ModelRequestStarted { request_id, .. } =
+            &mut wrong_request_rows[0].event
+        {
+            *request_id = RequestId::new("wrong");
+        }
+        let error = materialize(&restored, &wrong_request_rows, &messages)
             .unwrap_err()
             .to_string();
         assert!(error.contains("primary request pointer"), "{error}");

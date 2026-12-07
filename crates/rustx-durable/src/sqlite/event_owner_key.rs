@@ -48,8 +48,8 @@ macro_rules! attempt_parameter {
     ($value:literal) => {
         concat!(
             "(SELECT ",
-            crate::sqlite::event_owner_key::attempt!($value, "conversation_id"),
-            " FROM rustx_store WHERE id=1)"
+            crate::sqlite::event_owner_key::attempt!($value, "id"),
+            " FROM conversations WHERE rowid=1)"
         )
     };
 }

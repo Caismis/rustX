@@ -17,7 +17,10 @@ fn append_frontier_matches_materialized_head_with_sparse_positions() {
     let connection = store.conn.lock().unwrap();
     connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',7) WHERE message_ordinal=2; PRAGMA foreign_keys=ON").unwrap();
     connection
-        .execute("UPDATE rustx_store SET surface_revision=7", [])
+        .execute(
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',7) WHERE rowid=1",
+            [],
+        )
         .unwrap();
     let full = load_head(&connection).unwrap();
     assert_eq!(
@@ -58,7 +61,7 @@ fn append_frontier_rejects_corrupt_identity_bytes_and_rolls_back() {
         }
         assert!(store.append_canonical(&user_message("b", "B")).is_err());
         let connection = store.conn.lock().unwrap();
-        let counts: (i64,i64,i64) = connection.query_row("SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT count(*) FROM entries WHERE kind='message'),(SELECT surface_revision FROM rustx_store)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        let counts: (i64,i64,i64) = connection.query_row("SELECT (SELECT COUNT(message_ordinal) FROM entries),(SELECT count(*) FROM entries WHERE kind='message'),(SELECT (record->>'$.surface_revision') FROM conversations)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(counts, (1, 1, 1));
     }
 }
@@ -69,7 +72,7 @@ fn append_frontier_retains_exact_working_set_boundary() {
     store.initialize(&[]).unwrap();
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT s.conversation_id,n,1,'message',0,json_object('id',printf('id-%d',n),'message_ordinal',n,'surface_revision',n,'message',json('{}')) FROM ids CROSS JOIN rustx_store s WHERE s.id=1; UPDATE rustx_store SET surface_revision=8192").unwrap();
+        connection.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<8192) INSERT INTO entries(conversation_id,position,context,kind,at,record) SELECT s.id,n,1,'message',0,json_object('id',printf('id-%d',n),'message_ordinal',n,'surface_revision',n,'message',json('{}')) FROM ids CROSS JOIN conversations s WHERE s.rowid=1; UPDATE conversations SET record=json_set(record,'$.surface_revision',8192) WHERE rowid=1").unwrap();
         assert_eq!(
             load_head(&connection).unwrap().active_message_ids.len(),
             8192
@@ -91,8 +94,11 @@ fn append_frontier_retains_exact_working_set_boundary() {
     assert!(!ledger_message_exists(&connection, &MessageId::new("excess")).unwrap());
     assert_eq!(
         connection
-            .query_row("SELECT surface_revision FROM rustx_store", [], |r| r
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT (record->>'$.surface_revision') FROM conversations",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
             .unwrap(),
         8193
     );
@@ -105,7 +111,7 @@ fn append_frontier_retains_inconsistent_revision_rejection() {
     {
         let connection = store.conn.lock().unwrap();
         connection
-            .execute("UPDATE rustx_store SET surface_revision=2", [])
+            .execute("UPDATE conversations SET record=json_set(record,'$.surface_revision',2) WHERE rowid=1", [])
             .unwrap();
         assert!(load_head(&connection).is_err());
         assert!(append_head(&connection).is_err());
@@ -171,14 +177,11 @@ fn append_certificate_tracks_identity_mutation_and_ignores_derived_columns() {
 
 #[test]
 fn partial_surface_head_is_rejected_without_repair() {
-    for assignment in [
-        "surface_revision=NULL",
-        "surface_compaction_generation=NULL",
-    ] {
+    for field in ["surface_revision", "surface_generation"] {
         let store = store();
         store.initialize(&[user_message("existing", "X")]).unwrap();
         store.conn.lock().unwrap().execute_batch(&format!(
-            "PRAGMA ignore_check_constraints=ON; UPDATE rustx_store SET {assignment} WHERE id=1; PRAGMA ignore_check_constraints=OFF"
+            "PRAGMA ignore_check_constraints=ON; UPDATE conversations SET record=json_remove(record,'$.{field}') WHERE rowid=1; PRAGMA ignore_check_constraints=OFF"
         )).unwrap();
         assert!(store.load_head().is_err());
         assert!(store.append_canonical(&user_message("a", "A")).is_err());
@@ -194,7 +197,7 @@ fn partial_surface_head_is_rejected_without_repair() {
             .is_err()
         );
         let incomplete: bool = connection.query_row(
-            "SELECT (surface_revision IS NULL)!=(surface_compaction_generation IS NULL) FROM rustx_store WHERE id=1",
+            "SELECT ((record->>'$.surface_revision') IS NULL)!=((record->>'$.surface_generation') IS NULL) FROM conversations WHERE rowid=1",
             [], |row| row.get(0),
         ).unwrap();
         assert!(incomplete, "corrupt head was silently repaired");
@@ -237,12 +240,12 @@ fn append_certificate_tracks_surface_columns_on_the_store_root() {
     store.append_canonical(&user_message("a", "A")).unwrap();
     append_validation::take_work();
     store.conn.lock().unwrap().execute(
-        "UPDATE rustx_store SET reading_mutation_revision=reading_mutation_revision+1 WHERE id=1", [],
+        "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1", [],
     ).unwrap();
     store.append_canonical(&user_message("b", "B")).unwrap();
     assert_eq!(append_validation::take_work(), (0, 1));
     store.conn.lock().unwrap().execute_batch(
-        "UPDATE rustx_store SET surface_compaction_generation=1 WHERE id=1;          UPDATE rustx_store SET surface_compaction_generation=0 WHERE id=1",
+        "UPDATE conversations SET record=json_set(record,'$.surface_generation',1) WHERE rowid=1;          UPDATE conversations SET record=json_set(record,'$.surface_generation',0) WHERE rowid=1",
     ).unwrap();
     store.append_canonical(&user_message("c", "C")).unwrap();
     assert_eq!(append_validation::take_work(), (1, 0));
@@ -540,7 +543,7 @@ fn identity_frontier(store: &SqliteConversationStore) -> (i64, i64) {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT canonical_identity_through,canonical_identity_count FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.identity_through'),(record->>'$.identity_count') FROM conversations WHERE rowid=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -580,7 +583,7 @@ fn an_identity_frontier_that_disagrees_with_the_ledger_fails_closed() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE rustx_store SET canonical_identity_through=9,canonical_identity_count=2 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',9,'$.identity_count',2) WHERE rowid=1",
             [],
         )
         .unwrap();
@@ -591,7 +594,7 @@ fn an_identity_frontier_that_disagrees_with_the_ledger_fails_closed() {
     // An anchor at a missing Ledger position is equally rejected.
     {
         let connection = store.conn.lock().unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',5) WHERE message_ordinal=2; UPDATE rustx_store SET surface_revision=5,canonical_identity_through=2,canonical_identity_count=2; PRAGMA foreign_keys=ON").unwrap();
+        connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.message_ordinal',5) WHERE message_ordinal=2; UPDATE conversations SET record=json_set(record,'$.surface_revision',5,'$.identity_through',2,'$.identity_count',2) WHERE rowid=1; PRAGMA foreign_keys=ON").unwrap();
     }
     assert!(matches!(
         store.validate_head(),

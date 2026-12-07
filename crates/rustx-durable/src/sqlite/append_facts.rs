@@ -27,16 +27,3 @@ pub struct PendingEvent<'a> {
     pub message: Option<&'a super::canonical::ledger::PendingMessage<'a>>,
     pub trace_total: u64,
 }
-
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! {
-    static LIFECYCLE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn lifecycle_probe() {
-    LIFECYCLE_PROBES.with(|count| count.set(count.get() + 1));
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn take_lifecycle_probes() -> usize {
-    LIFECYCLE_PROBES.with(|count| count.replace(0))
-}

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::store::canonical::FirstHumanSource;
 
-pub const FIRST_HUMAN_SQL: &str = "SELECT message_ordinal,message_id,title_source_text,message_ordinal>(SELECT message_count FROM bootstrap_identity WHERE id=1) FROM entries INDEXED BY entries_first_human_idx WHERE ordinary_human=1 ORDER BY message_ordinal LIMIT 1";
+pub const FIRST_HUMAN_SQL: &str = "SELECT message_ordinal,message_id,title_source_text,message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL) FROM entries INDEXED BY entries_first_human_idx WHERE ordinary_human=1 ORDER BY message_ordinal LIMIT 1";
 
 pub fn read(
     connection: &Connection,
@@ -180,7 +180,10 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .execute("DELETE FROM bootstrap_identity", [])
+            .execute(
+                "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
+                [],
+            )
             .unwrap();
         assert!(store.first_human_source().is_err());
     }

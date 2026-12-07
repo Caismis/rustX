@@ -1265,13 +1265,7 @@ async fn t13_lost_huge_root_attach_receipt_is_reconciled_without_second_admissio
 async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_cursor_consumption() {
     bounded(async {
         use futures_util::FutureExt;
-        struct SourceFault { connection: rusqlite::Connection, original: String }
-        impl SourceFault {
-            fn restore(&self) {
-                assert_eq!(self.connection.execute("UPDATE bootstrap_identity SET occupancy_json=?1 WHERE id=1",[&self.original]).unwrap(),1);
-            }
-        }
-        impl Drop for SourceFault { fn drop(&mut self) { self.restore(); } }
+        use crate::durable::sqlite::test_support::OccupancySourceFault;
         let fixture = Fixture::with_session_count(None, 1).await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -1314,14 +1308,11 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         // Retain a real derived Source fault while explicit checkpoint repair
         // uses the original worker. Canonical/J/operation authority is untouched.
         let access=fixture.manager.session_controller().acquire_read(&target.session_id,Some(&fixture.sessions[0].active_node)).await.unwrap();
-        let source=rusqlite::Connection::open(&access.database_path).unwrap();
+        let fault = OccupancySourceFault::new(&access.database_path);
         let store=crate::durable::SqliteConversationStore::open_existing(target.conversation_id.clone(),&access.database_path).unwrap();
         drop(access);
         let original_cut=store.observation_read_cut().unwrap();
         let original_journal=store.read_events(None,32).unwrap().events;
-        let original=source.query_row("SELECT occupancy_json FROM bootstrap_identity WHERE id=1",[],|row|row.get::<_,String>(0)).unwrap();
-        assert_eq!(source.execute("UPDATE bootstrap_identity SET occupancy_json='{' WHERE id=1",[]).unwrap(),1);
-        let fault=SourceFault {connection:source,original};
         native.fail_projection_read_for_test("same-fence source failure");
         loop {
             match connection.next_notification().await.notification {
@@ -1372,7 +1363,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         }
 
         assert_eq!(slot.accepted_cursor(), Some(checkpoint.cursor));
-        fault.restore();
+        fault.repair();
         let MethodResult::Checkpoint {checkpoint:repaired}=call(&connection,47_803,Method::SessionCheckpoint {target:target.clone(),trace_records:vec![]}).await else {panic!("explicit public checkpoint repairs the original Source");};
         assert_eq!(repaired.cursor.get(),checkpoint.cursor.get()+1);
         assert_eq!(repaired.read_cut.source_cut,checkpoint.read_cut.source_cut);

@@ -9,7 +9,7 @@ fn exhausted_request_start_preserves_the_journal_error_and_rolls_back() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1",
             [i64::MAX],
         )
         .unwrap();
@@ -44,7 +44,7 @@ fn a_trigger_cannot_reassign_the_staged_request_start_sequence() {
         let store = store();
         store.initialize(&[]).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TEMP TRIGGER change_start_frontier AFTER INSERT ON {table} WHEN NEW.kind='request' BEGIN UPDATE rustx_store SET next_event_sequence=next_event_sequence+1 WHERE id=1; END;"
+            "CREATE TEMP TRIGGER change_start_frontier AFTER INSERT ON {table} WHEN NEW.kind='request' BEGIN UPDATE conversations SET record=json_set(record,'$.event_seq',(record->>'$.event_seq')+1) WHERE rowid=1; END;"
         )).unwrap();
         let snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
         assert!(

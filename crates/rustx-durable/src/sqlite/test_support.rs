@@ -35,7 +35,62 @@ use rustx_types::runtime::identity::{
 };
 use rustx_types::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+use std::path::Path;
 use std::sync::Arc;
+
+/// Corrupt the derived occupancy checksum and retain the exact seed for repair.
+pub struct OccupancySourceFault {
+    connection: rusqlite::Connection,
+    seed: String,
+}
+
+impl OccupancySourceFault {
+    #[must_use]
+    pub fn new(path: &Path) -> Self {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let seed = connection
+            .query_row(
+                "SELECT record->'$.seed' FROM conversations WHERE rowid=1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the initialized conversation has a seed");
+        // Expand a compact empty seed so the occupancy reader reaches the
+        // checksum check. Keep any existing full seed fields intact.
+        assert_eq!(
+            connection
+                .execute(
+                    "UPDATE conversations SET record=json_set(record,'$.seed',json_set(
+                        json_patch(json_object('responses',0,'history_digest','','provenance_digest',''),
+                            record->'$.seed'),
+                        '$.occupancy_json',coalesce(record->'$.seed.occupancy_json',json('null')),
+                        '$.occupancy_digest','')) WHERE rowid=1",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+        Self { connection, seed }
+    }
+
+    pub fn repair(&self) {
+        assert_eq!(
+            self.connection
+                .execute(
+                    "UPDATE conversations SET record=json_set(record,'$.seed',json(?1)) WHERE rowid=1",
+                    [&self.seed],
+                )
+                .unwrap(),
+            1
+        );
+    }
+}
+
+impl Drop for OccupancySourceFault {
+    fn drop(&mut self) {
+        self.repair();
+    }
+}
 
 #[must_use]
 pub fn draft(text: &str) -> InboundDraft {

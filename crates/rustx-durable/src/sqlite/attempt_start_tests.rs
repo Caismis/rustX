@@ -14,7 +14,7 @@ fn candidates(store: &SqliteConversationStore) -> [RuntimeEventEnvelope; 2] {
 
 fn admission_state(store: &SqliteConversationStore) -> (u64, u64, u64) {
     store.lock().unwrap().query_row(
-        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM lifecycle_state),next_event_sequence FROM rustx_store WHERE id=1",
+        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')),(record->>'$.event_seq') FROM conversations WHERE rowid=1",
         [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap()
 }

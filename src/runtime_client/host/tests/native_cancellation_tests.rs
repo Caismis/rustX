@@ -343,7 +343,7 @@ async fn native_cancellation_remains_available_during_real_observation_source_fa
         "Started publishes after the request-arrival baseline"
     );
     let subscription = attachment.subscribe_events(before.cursor).unwrap();
-    let mut fault = super::source_recovery_tests::OccupancySourceFault::new(&fixture);
+    let fault = super::source_recovery_tests::corrupt_occupancy(&fixture);
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     inner
         .lock_published_state()
@@ -516,9 +516,7 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
         let mut read_cancelled = None;
         if unavailable {
             let subscription = attachment.subscribe_events(before.cursor).unwrap();
-            fault = Some(super::source_recovery_tests::OccupancySourceFault::new(
-                &fixture,
-            ));
+            fault = Some(super::source_recovery_tests::corrupt_occupancy(&fixture));
             inner
                 .lock_published_state()
                 .projection
@@ -569,7 +567,7 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
             ));
         }
         drop(preparation);
-        if let Some(fault) = &mut fault {
+        if let Some(fault) = &fault {
             fault.repair();
         }
         if let Some(cancelled) = read_cancelled {

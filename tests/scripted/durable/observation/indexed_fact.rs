@@ -443,20 +443,14 @@ pub(super) fn inherited_lookup_cost(store: &SqliteConversationStore) -> (i32, us
         .unwrap()
         .join("\n");
     assert!(
-        plan.contains("SEARCH s USING INTEGER PRIMARY KEY")
-            && plan.contains("SEARCH b USING INTEGER PRIMARY KEY"),
+        plan.contains("SEARCH conversations USING INTEGER PRIMARY KEY"),
         "{plan}"
     );
     assert!(!plan.contains("SCAN "), "{plan}");
     println!("{plan}");
     let mut statement = connection.prepare(INHERITED_OCCUPANCY_SQL).unwrap();
     let bytes: usize = statement
-        .query_row([], |row| {
-            Ok(std::mem::size_of_val(&row.get::<_, i64>(1)?)
-                + row.get::<_, String>(2)?.len()
-                + row.get::<_, String>(3)?.len()
-                + row.get::<_, String>(4)?.len())
-        })
+        .query_row([], |row| Ok(row.get::<_, String>(1)?.len()))
         .unwrap();
     (statement.get_status(StatementStatus::VmStep), bytes)
 }
@@ -480,7 +474,9 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
     );
     assert_eq!(destination.load_inherited_occupancy().unwrap(), expected);
     let large_cost = inherited_lookup_cost(&destination);
-    assert_eq!(large_cost, small_cost);
+    assert_eq!(large_cost.0, small_cost.0);
+    // Only decimal counters grow with the inherited prefix in the record.
+    assert!(large_cost.1 <= small_cost.1 + 32);
     println!(
         "inherited lookup, 8 versus 2048 turns (2048 canonical append operations): VM steps / serialized bytes {small_cost:?} -> {large_cost:?}"
     );
@@ -505,7 +501,9 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
         crate::context::occupancy::read(&second, 0).unwrap(),
         expected
     );
-    assert_eq!(inherited_lookup_cost(&second), small_cost);
+    let second_cost = inherited_lookup_cost(&second);
+    assert_eq!(second_cost.0, small_cost.0);
+    assert!(second_cost.1 <= small_cost.1 + 32);
 }
 
 #[test]
@@ -582,7 +580,7 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     let seed = inherited_seed(4, true);
     // SQLite aborts after earlier canonical and Surface writes have staged.
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_bootstrap BEFORE INSERT ON bootstrap_identity BEGIN SELECT RAISE(ABORT,'scripted bootstrap failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_bootstrap BEFORE UPDATE OF record ON conversations WHEN json_type(OLD.record,'$.seed') IS NULL AND json_type(NEW.record,'$.seed') IS NOT NULL BEGIN SELECT RAISE(ABORT,'scripted bootstrap failure'); END;").unwrap();
     assert!(store.initialize_lineage(&seed).is_err());
     assert_eq!(
         store.load_canonical().unwrap(),
@@ -612,7 +610,7 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
         .lock()
         .unwrap()
         .execute(
-            "UPDATE bootstrap_identity SET message_count=message_count+1",
+            "UPDATE conversations SET record=json_set(record,'$.seed.messages',(record->>'$.seed.messages')+1) WHERE rowid=1",
             [],
         )
         .unwrap();
@@ -621,14 +619,14 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
         .lock()
         .unwrap()
         .execute(
-            "UPDATE bootstrap_identity SET message_count=?1",
+            "UPDATE conversations SET record=json_set(record,'$.seed.messages',?1) WHERE rowid=1",
             [i64::try_from(seed.canonical().len()).unwrap()],
         )
         .unwrap();
     store
         .lock()
         .unwrap()
-        .execute("UPDATE bootstrap_identity SET occupancy_json='null'", [])
+        .execute("UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','null') WHERE rowid=1", [])
         .unwrap();
     assert!(
         store.load_inherited_occupancy().is_err(),
@@ -638,7 +636,10 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM bootstrap_identity", [])
+        .execute(
+            "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
+            [],
+        )
         .unwrap();
     assert!(
         store.load_inherited_occupancy().is_err(),
@@ -666,7 +667,7 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
             .is_err()
     );
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_marker BEFORE UPDATE OF bootstrap_initialized ON rustx_store BEGIN SELECT RAISE(ABORT,'scripted marker failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_marker BEFORE UPDATE OF record ON conversations WHEN (NEW.record->>'$.initialized')=1 AND (OLD.record->>'$.initialized')=0 BEGIN SELECT RAISE(ABORT,'scripted marker failure'); END;").unwrap();
     assert!(store.initialize_lineage(&seed).is_err());
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     assert_eq!(
@@ -677,8 +678,11 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM bootstrap_identity", [], |row| row
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT count(json_type(record,'$.seed')) FROM conversations",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
             .unwrap(),
         0
     );
@@ -691,7 +695,7 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
     store
         .lock()
         .unwrap()
-        .execute_batch("ALTER TABLE bootstrap_identity DROP COLUMN occupancy_json")
+        .execute_batch("UPDATE conversations SET record=json_remove(record,'$.seed.occupancy_json') WHERE rowid=1")
         .unwrap();
     assert!(store.load_inherited_occupancy().is_err());
 }
@@ -1097,25 +1101,26 @@ fn inherited_provenance_bootstrap_failures_roll_back_every_native_authority() {
             "UPDATE OF record",
             " WHEN NEW.membership_digest IS NOT NULL",
         ),
-        ("rustx_store", "UPDATE OF bootstrap_initialized", ""),
+        (
+            "conversations",
+            "UPDATE OF record",
+            " WHEN (NEW.record->>'$.initialized')=1 AND (OLD.record->>'$.initialized')=0",
+        ),
     ] {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.lock().unwrap().execute_batch(&format!("CREATE TRIGGER reject_stage BEFORE {mutation} ON {table}{predicate} BEGIN SELECT RAISE(ABORT,'scripted failure'); END;")).unwrap();
         assert!(store.initialize_lineage(&seed).is_err());
         for authority in [
-            "entries",
-            "visible_transcript",
-            "bootstrap_identity",
-            "document_revisions",
+            "SELECT count(*) FROM entries",
+            "SELECT count(*) FROM visible_transcript",
+            "SELECT count(*) FROM conversations WHERE json_type(record,'$.seed') IS NOT NULL",
+            "SELECT count(*) FROM document_revisions",
         ] {
             assert_eq!(
                 store
                     .lock()
                     .unwrap()
-                    .query_row(&format!("SELECT count(*) FROM {authority}"), [], |row| row
-                        .get::<_, i64>(
-                        0
-                    ))
+                    .query_row(authority, [], |row| row.get::<_, i64>(0))
                     .unwrap(),
                 0,
                 "{table} {mutation}: {authority}"
@@ -1140,13 +1145,13 @@ fn inherited_provenance_corruption_and_mismatched_reinitialization_fail_closed()
         "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='inherited-0'",
         "UPDATE entries SET record=json_set(record,'$.inherited.turn',NULL) WHERE message_id='inherited-0'",
         "UPDATE entries SET record=json_set(record,'$.inherited.response',999) WHERE message_id='inherited-0'",
-        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
-        "DELETE FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
-        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
-        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='response_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
-        "DELETE FROM bootstrap_identity",
-        "UPDATE bootstrap_identity SET turn_count=turn_count+1",
-        "UPDATE bootstrap_identity SET response_count=response_count+1",
+        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "DELETE FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
+        "UPDATE conversations SET record=json_set(record,'$.seed.turns',(record->>'$.seed.turns')+1) WHERE rowid=1",
+        "UPDATE conversations SET record=json_set(record,'$.seed.responses',(record->>'$.seed.responses')+1) WHERE rowid=1",
     ] {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
@@ -1214,7 +1219,7 @@ fn bootstrap_marker_and_provenance_are_atomic_before_inherited_index_reads() {
     let connection = Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE rustx_store SET bootstrap_initialized=0 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.initialized',0) WHERE rowid=1",
             [],
         )
         .unwrap();
@@ -1570,7 +1575,7 @@ pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage
     for column in ["observation_json", "observation_turn_display"] {
         let bytes: Vec<u8> = connection
             .query_row(
-                &format!("SELECT {column} FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0"),
+                &format!("SELECT {column} FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
                 [],
                 |row| row.get(0),
             )
@@ -1589,7 +1594,7 @@ pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage
         }
         connection
             .execute(
-                &format!("UPDATE document_revisions SET {column}=?1 WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0"),
+                &format!("UPDATE document_revisions SET {column}=?1 WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
                 [changed],
             )
             .unwrap();
@@ -1605,7 +1610,7 @@ fn inherited_turn_row_witness_rejects_changed_owner_preview_cursor_and_encoded_b
         let cut = store.observation_read_cut().unwrap();
         let evidence = || {
             store.lock().unwrap().query_row(
-            "SELECT provenance_ordinal,provenance_digest,observation_json_witness,observation_turn_display_witness FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
+            "SELECT provenance_ordinal,provenance_digest,observation_json_witness,observation_turn_display_witness FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
             [], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)),
         ).unwrap()
         };
@@ -1688,7 +1693,7 @@ fn inherited_turn_evidence_sql_bounds_precede_rust_metadata_allocation() {
             .unwrap()
             .execute(
                 &format!(
-                    "UPDATE document_revisions SET {} WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
+                    "UPDATE document_revisions SET {} WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
                     if column == "provenance_digest" {
                         "content=json_set(content,'$.digest',?1)".to_owned()
                     } else {
@@ -1801,7 +1806,7 @@ fn turn_directory_validates_only_selected_payloads_across_large_cold_lineages() 
                 counts.0, counts.1
             );
         }
-        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
+        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
         assert!(
             plan.contains("SEARCH document_revisions USING PRIMARY KEY"),
             "{plan}"
@@ -1832,15 +1837,15 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
     let hash = digest(format!("rustx-inherited-turn\n0\n{invalid}").as_bytes());
     let wrong_owner_hash = digest(b"rustx-inherited-member\ninherited-0\nSome(1)\nNone");
     for damage in [
-        "UPDATE document_revisions SET content=json_set(content,'$.digest','bad') WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0".to_string(),
-        format!("UPDATE document_revisions SET content=json_set(content,'$.payload',json('{{}}'),'$.digest','{hash}') WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0"),
+        "UPDATE document_revisions SET content=json_set(content,'$.digest','bad') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".to_string(),
+        format!("UPDATE document_revisions SET content=json_set(content,'$.payload',json('{{}}'),'$.digest','{hash}') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
         "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='inherited-0'".into(),
         format!("UPDATE entries SET record=json_set(record,'$.inherited.turn',1,'$.inherited.digest','{wrong_owner_hash}') WHERE message_id='inherited-0'"),
         "UPDATE entries SET record=json_set(record,'$.inherited.turn',999) WHERE message_id='inherited-0'".into(),
-        "UPDATE document_revisions SET content=json_set(content,'$.provenance_ordinal',999) WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0".into(),
-        "DELETE FROM bootstrap_identity".into(),
-        "UPDATE bootstrap_identity SET turn_count=9".into(),
-        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=7".into(),
+        "UPDATE document_revisions SET content=json_set(content,'$.provenance_ordinal',999) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".into(),
+        "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1".into(),
+        "UPDATE conversations SET record=json_set(record,'$.seed.turns',9) WHERE rowid=1".into(),
+        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7".into(),
     ] {
         let store=SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
@@ -1864,7 +1869,7 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=7",
+            "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             [],
         )
         .unwrap();
@@ -1882,7 +1887,7 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET observation_json=NULL WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=7",
+            "UPDATE document_revisions SET observation_json=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             [],
         )
         .unwrap();
@@ -1968,7 +1973,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
         )
         .unwrap();
     store.lock().unwrap().execute(
-        "UPDATE document_revisions SET observation_turn_display_witness=NULL WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=8", [],
+        "UPDATE document_revisions SET observation_turn_display_witness=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=8", [],
     ).unwrap();
     assert!(
         store
@@ -2142,7 +2147,7 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
         let digest = hash(&format!("rustx-inherited-turn\n0\n{payload}"));
         connection
             .execute(
-                "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=0",
+                "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
                 params![payload, digest],
             )
             .unwrap();
@@ -2203,7 +2208,7 @@ fn inherited_turn_reverse_corruption_is_scoped_to_materialized_records() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND provenance_ordinal=7",
+            "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             params![payload, digest],
         )
         .unwrap();

@@ -53,7 +53,7 @@ pub(in crate::sqlite) fn read(
 ) -> Result<Option<PublicationStreamRecord>, ConversationStoreError> {
     let json = connection
         .query_row_cached(
-            "SELECT content FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1)
+            "SELECT content FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
              AND kind='live' AND key=?1 AND revision=1",
             [stream.as_str()],
             |row| row.get::<_, String>(0),
@@ -107,7 +107,7 @@ pub(super) fn next_frame(
     let last = connection
         .query_row_cached(
             "SELECT json_extract(content, '$[#-1].sequence') FROM document_revisions
-             WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1)
+             WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
                AND kind='live' AND key=?1 AND revision>1 ORDER BY revision DESC LIMIT 1",
             [stream.as_str()],
             |row| row.get::<_, u64>(0),
@@ -126,7 +126,7 @@ pub(in crate::sqlite) fn frames(
 ) -> Result<Vec<PublicationFrame>, ConversationStoreError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT content FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1)
+            "SELECT content FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
              AND kind='live' AND key=?1 AND revision>1 ORDER BY revision",
         )
         .map_err(|error| sqlite_error(&error, format!("read live checkpoints: {error}")))?;
@@ -152,7 +152,7 @@ pub(in crate::sqlite) fn terminal(
     connection
         .execute_cached(
             "UPDATE document_revisions SET content=json_set(content, '$.terminal_sequence', ?2)
-             WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='live' AND key=?1 AND revision=1",
+             WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='live' AND key=?1 AND revision=1",
             params![stream.as_str(), sequence],
         )
         .map_err(|error| sqlite_error(&error, format!("mark live document terminal: {error}")))?;
@@ -167,13 +167,13 @@ pub(in crate::sqlite) fn settle(
     connection
         .execute_cached(
             "UPDATE document_revisions SET content=json_set(content, '$.settlement', ?2)
-             WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1) AND kind='live' AND key=?1 AND revision=1",
+             WHERE scope=(SELECT id FROM conversations WHERE rowid=1) AND kind='live' AND key=?1 AND revision=1",
             params![stream.as_str(), settlement.as_str()],
         )
         .map_err(|error| sqlite_error(&error, format!("settle live document: {error}")))?;
     connection
         .execute_cached(
-            "DELETE FROM document_revisions WHERE scope=(SELECT conversation_id FROM rustx_store WHERE id=1)
+            "DELETE FROM document_revisions WHERE scope=(SELECT id FROM conversations WHERE rowid=1)
              AND kind='live' AND key=?1 AND revision>1",
             [stream.as_str()],
         )

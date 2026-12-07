@@ -40,6 +40,41 @@ fn wal_management_head_is_one_snapshot_while_another_writer_commits() {
 }
 
 #[test]
+fn fresh_and_reopened_stores_use_the_six_record_tables() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("conversation.sqlite");
+    let conversation = ConversationId::generate();
+    let check = |store: &SqliteConversationStore| {
+        let connection = store.lock().unwrap();
+        let tables = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            tables,
+            [
+                "conversations",
+                "document_revisions",
+                "documents",
+                "entries",
+                "submissions",
+                "tasks"
+            ]
+        );
+    };
+    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    check(&store);
+    store.initialize(&[]).unwrap();
+    drop(store);
+    let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+    assert!(reopened.is_initialized().unwrap());
+    check(&reopened);
+}
+
+#[test]
 fn reopening_a_store_for_the_wrong_conversation_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
@@ -89,7 +124,7 @@ fn accepted_writer_still_checkpoints_on_close() {
     let wal = directory.path().join("accepted.sqlite-wal");
     let id = ConversationId::generate();
     let store = SqliteConversationStore::open(id, &path).unwrap();
-    store.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); UPDATE rustx_store SET reading_mutation_revision=reading_mutation_revision+1 WHERE id=1").unwrap();
+    store.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1").unwrap();
     assert!(std::fs::metadata(&wal).unwrap().len() > 0);
     drop(store);
     assert!(
@@ -112,7 +147,7 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     assert!(length_limit > 64 * 1024 * 1024 + 4096);
     let header = vec![b'h'; 16 * 1024];
     let body = serde_json::json!({"text":"水".repeat(64 * 1024)}).to_string();
-    connection.execute("INSERT INTO entries(conversation_id,position,context,kind,at,record,header_json) SELECT conversation_id,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)),?2 FROM rustx_store WHERE id=1", rusqlite::params![body,header]).unwrap();
+    connection.execute("INSERT INTO entries(conversation_id,position,context,kind,at,record,header_json) SELECT id,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)),?2 FROM conversations WHERE rowid=1", rusqlite::params![body,header]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
             "SELECT header_json FROM entries WHERE position=1",
@@ -335,7 +370,7 @@ fn rejected_identity_does_not_checkpoint_on_close() {
         .unwrap();
     connection
         .execute(
-            "UPDATE rustx_store SET reading_mutation_revision=reading_mutation_revision+1 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1",
             [],
         )
         .unwrap();
