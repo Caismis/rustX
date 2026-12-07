@@ -1714,9 +1714,8 @@ pub async fn foreground_tool_lifecycle(factory: &dyn DriverFactory) {
     );
 }
 
-/// Two parallel tool calls keep independent identities, and the
-/// client-visible order is the canonical model-call order even when
-/// physical completion is reversed.
+/// Parallel calls keep independent lifecycle identities. Transcript slots
+/// stay in model-call order while execution settles in completion order.
 pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFactory) {
     let call_a = scripted_call("call-a", "tool-alpha", "alpha", serde_json::json!({"n": 1}));
     let call_b = scripted_call("call-b", "tool-beta", "beta", serde_json::json!({"n": 2}));
@@ -1780,7 +1779,8 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
     .await;
     controller.await.expect("controller");
 
-    let started: Vec<&str> = events
+    // Each start is published when its own authorization resolves.
+    let mut started: Vec<&str> = events
         .iter()
         .flat_map(|event| event.event.facts())
         .filter_map(|event| match event {
@@ -1806,6 +1806,7 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
             _ => None,
         })
         .collect();
+    started.sort_unstable();
     assert_eq!(started, vec!["call-a", "call-b"]);
     assert_eq!(
         settled,

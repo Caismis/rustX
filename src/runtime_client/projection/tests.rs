@@ -5536,6 +5536,85 @@ fn native_running_tool_fixture() -> (
 }
 
 #[test]
+fn journal_first_tool_start_waits_for_the_canonical_receipt() {
+    let (mut projection, store) = initialized_source_projection();
+    let attempt_start = append_source_attempt_start(&store, "journal-first-attempt");
+    publish_source_fact(&mut projection, |projection| {
+        projection.apply_native_batch(attempt_start.observation.native_batch().unwrap());
+    });
+    let before = projection.cursor();
+    let call_id = ToolCallId::new("journal-first-call");
+    let tool_id = ToolId::new("journal-first-tool");
+    let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
+        id: MessageId::new("journal-first-proposal"),
+        content: vec![AssistantContentBlock::ToolCall(ToolCall {
+            id: call_id.clone(),
+            tool_id: tool_id.clone(),
+            name: "journal_first_tool".into(),
+            arguments: serde_json::json!({}),
+        })],
+    });
+    let (committed, _) = store
+        .append_canonical_with_event(
+            &message,
+            source_tool_event(
+                &store,
+                RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: message.id().clone(),
+                },
+                "journal-first-commit",
+            ),
+        )
+        .unwrap();
+    let started = store
+        .append_event(source_tool_event(
+            &store,
+            RuntimeEvent::ToolExecutionStarted {
+                tool_call_id: call_id,
+                tool_id,
+            },
+            "journal-first-start",
+        ))
+        .unwrap();
+    for sequence in [committed.sequence, started.sequence] {
+        let witness = store
+            .observation_event_witness(sequence, started.sequence)
+            .unwrap()
+            .unwrap();
+        publish_source_fact(&mut projection, |projection| {
+            projection.apply(ConversationObservation::JournalBatch {
+                through: Some(sequence),
+                observations: vec![ConversationObservation::JournalFact(witness)],
+            });
+        });
+    }
+    let checkpoint_waited = matches!(
+        projection.validate_source_prefix(),
+        Err(RuntimeClientError::ReadCutExpired)
+    );
+    publish_source_fact(&mut projection, |projection| {
+        projection.apply_native_batch(committed.observation.native_batch().unwrap());
+        projection.apply_native_batch(started.observation.native_batch().unwrap());
+    });
+    let starts = collect(&mut projection, before)
+        .iter()
+        .flat_map(|event| event.event.facts())
+        .filter(|fact| matches!(fact, RuntimeClientEvent::ToolExecutionStarted { .. }))
+        .count();
+    assert_eq!((starts, checkpoint_waited), (1, true));
+    assert_eq!(
+        projection.checkpoint_read_cut().source_cut.unwrap(),
+        store.observation_read_cut().unwrap()
+    );
+    assert!(matches!(
+        projection.snapshot.attempt.as_ref().unwrap().foreground[0].state,
+        ForegroundToolState::Running { .. }
+    ));
+}
+
+#[test]
 fn t14_t19_prepared_started_witness_preserves_exact_live_progress_and_terminal_facts() {
     let (mut projection, store, call, prepared) = native_running_tool_fixture();
     let historical = projection.checkpoint_seed();

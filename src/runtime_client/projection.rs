@@ -343,7 +343,7 @@ pub(crate) struct RuntimeClientProjection {
 
     seen_activations: std::collections::HashSet<crate::runtime::identity::SubagentId>,
     journal_through: u64,
-    /// Canonical dependency named by an installed native receipt, not permission to read it.
+    /// Highest canonical position required by a committed observation.
     native_canonical_highwater: u64,
     canonical_observed_through: u64,
     publication_state: NativePublicationState,

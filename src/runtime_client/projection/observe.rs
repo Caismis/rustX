@@ -165,20 +165,26 @@ impl RuntimeClientProjection {
             self.apply_journal_batch(through, observations);
             return;
         }
-        if let ConversationObservation::JournalFact(witness) = &observation
-            && ((!self.publication_state.installing_native_batch
-                && witness.sequence <= self.journal_through
+        if let ConversationObservation::JournalFact(witness) = &observation {
+            let from_journal = !self.publication_state.installing_native_batch;
+            let canonical_pending = from_journal
                 && !witness.source_unavailable
-                && witness.auxiliary_call_id.is_none()
-                && !matches!(
-                    witness.owner.as_ref(),
-                    Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
-                ))
-                || self.already_installed_tool_start(witness))
-        {
-            self.prepared_journal.remove(&witness.sequence);
-            self.prepared_outcomes.remove(&witness.sequence);
-            return;
+                && self.journal_canonical_pending(witness);
+            if canonical_pending && witness.event_kind == "tool_execution_started"
+                || (from_journal
+                    && witness.sequence <= self.journal_through
+                    && !witness.source_unavailable
+                    && witness.auxiliary_call_id.is_none()
+                    && !matches!(
+                        witness.owner.as_ref(),
+                        Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
+                    ))
+                || self.already_installed_tool_start(witness)
+            {
+                self.prepared_journal.remove(&witness.sequence);
+                self.prepared_outcomes.remove(&witness.sequence);
+                return;
+            }
         }
         if !self.prepare_observation_revision(&observation) {
             return;
@@ -197,6 +203,24 @@ impl RuntimeClientProjection {
                 });
             }
         }
+    }
+
+    // A committed Journal fact can reference a canonical message before that
+    // message's receipt has installed the matching projection. Hold the published
+    // cut until the dependency is installed. A tool start whose proposal has
+    // yet to arrive is left to its native receipt so it is folded with its slot.
+    fn journal_canonical_pending(
+        &mut self,
+        witness: &crate::durable::observation::ObservationEventWitness,
+    ) -> bool {
+        let required = witness.result_ledger_position.unwrap_or_default().max(
+            witness
+                .tool_occurrence
+                .as_ref()
+                .map_or(0, |occurrence| occurrence.ledger_position),
+        );
+        self.native_canonical_highwater = self.native_canonical_highwater.max(required);
+        required > self.canonical_observed_through
     }
 
     // Either the journal reader or the native receipt may install the start first.
