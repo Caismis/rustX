@@ -43,7 +43,7 @@ macro_rules! queued {
 pub(super) use queued;
 
 impl SqliteConversationStore {
-    fn observe_idle_adoption(
+    pub(super) fn observe_idle_adoption(
         &self,
         transaction: &rusqlite::Transaction<'_>,
         adopted: &mut crate::AdoptedBatch,

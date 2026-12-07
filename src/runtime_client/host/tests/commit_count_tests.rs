@@ -138,7 +138,7 @@ struct TurnCommits {
 }
 
 #[allow(clippy::too_many_lines)] // one complete deterministic fixture boundary
-async fn measure_turn(tool: bool, queue_follow_up: bool) -> TurnCommits {
+async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) -> TurnCommits {
     let definition = file_read_definition();
     let mut registry = ToolRegistry::new();
     if tool {
@@ -229,18 +229,53 @@ async fn measure_turn(tool: bool, queue_follow_up: bool) -> TurnCommits {
         .expect("measured inbound");
     if queue_follow_up {
         await_adapter_request_count(&adapter, 2).await;
-        fixture
-            .host
-            .inner
-            .queue_inbound(
-                vec![crate::message::UserContentBlock::Text(TextBlock {
-                    text: "answer the follow-up".into(),
-                })],
-                &uuid::Uuid::new_v4().to_string(),
-            )
-            .expect("queue while the measured request is busy");
+        let queue = |text: &str| {
+            let RuntimeClientResult::InboundAccepted {
+                inbound_sequence, ..
+            } = fixture
+                .host
+                .inner
+                .queue_inbound(
+                    vec![crate::message::UserContentBlock::Text(TextBlock {
+                        text: text.into(),
+                    })],
+                    &uuid::Uuid::new_v4().to_string(),
+                )
+                .expect("queue while the measured request is busy")
+            else {
+                panic!("expected inbound acceptance")
+            };
+            crate::durable::PendingInboundRef {
+                sequence: inbound_sequence,
+                revision: 0,
+            }
+        };
+        let editable = queue("answer the follow-up");
         assert_eq!(adapter.requests().len(), 2);
-        release.send_replace(true);
+        if edit_and_remove {
+            let removable = queue("discard this follow-up");
+            let mut pause = fixture.runtime.pause_next_attempt_before_request_start();
+            release.send_replace(true);
+            pause.await_park(1).await;
+            assert!(matches!(
+                fixture
+                    .host
+                    .inner
+                    .edit_pending(&editable, "edited follow-up", "fixture-edit")
+                    .unwrap(),
+                crate::durable::PendingMutationOutcome::Applied { .. }
+            ));
+            assert!(matches!(
+                fixture.host.inner.remove_pending(&removable).unwrap(),
+                crate::durable::PendingMutationOutcome::Applied { .. }
+            ));
+            assert_eq!(adapter.requests().len(), 2);
+            pause.release();
+            pause.await_park(2).await;
+            pause.release();
+        } else {
+            release.send_replace(true);
+        }
     }
     for _ in 0..=usize::from(queue_follow_up) {
         receive_until(&subscription, |event| {
@@ -260,10 +295,25 @@ async fn measure_turn(tool: bool, queue_follow_up: bool) -> TurnCommits {
     };
     drop(observation);
 
-    assert_eq!(
-        adapter.requests().len(),
-        2 + usize::from(tool || queue_follow_up)
-    );
+    let requests = adapter.requests();
+    assert_eq!(requests.len(), 2 + usize::from(tool || queue_follow_up));
+    if edit_and_remove {
+        let request = requests.last().expect("follow-up request");
+        let mut text = request.messages.iter().filter_map(|message| {
+            let Some(crate::message::MessageBlock::User(user)) = message.as_canonical() else {
+                return None;
+            };
+            let [crate::message::UserContentBlock::Text(block)] = user.content.as_slice() else {
+                return None;
+            };
+            block
+                .text
+                .contains("follow-up")
+                .then_some(block.text.as_str())
+        });
+        assert_eq!(text.next(), Some("edited follow-up"));
+        assert_eq!(text.next(), None);
+    }
     fixture.runtime.shutdown().await.expect("shutdown");
     measured
 }
@@ -344,28 +394,33 @@ async fn held_partials_commit_once_per_elapsed_second() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn warmed_production_turn_commits_are_fixed() {
-    let text = measure_turn(false, false).await;
-    let tool = measure_turn(true, false).await;
+    let text = measure_turn(false, false, false).await;
+    let tool = measure_turn(true, false, false).await;
     eprintln!(
         "production turn commits: text={} wal_bytes={} tool={} wal_bytes={}",
         text.commits, text.wal_bytes, tool.commits, tool.wal_bytes
     );
     assert_eq!(text.commits, 3, "one warmed text turn");
     assert_eq!(tool.commits, 6, "one warmed one-tool turn");
-    assert!(text.wal_bytes > 0, "text turn wrote WAL frames");
-    assert!(tool.wal_bytes > 0, "tool turn wrote WAL frames");
+    assert!((1..=57_384).contains(&text.wal_bytes));
+    assert!((1..=122_776).contains(&tool.wal_bytes));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn warmed_busy_turn_and_queued_follow_up_commits_are_fixed() {
-    let busy = measure_turn(false, true).await;
+    let busy = measure_turn(false, true, false).await;
     eprintln!(
         "production busy-path commits: busy={} wal_bytes={}",
         busy.commits, busy.wal_bytes
     );
     assert_eq!(
-        busy.commits, 8,
+        busy.commits, 6,
         "text turn plus input queued while busy and its follow-up"
     );
-    assert!(busy.wal_bytes > 0);
+    assert!((1..=128_136).contains(&busy.wal_bytes));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edited_and_removed_busy_inputs_discard_prepared_request() {
+    measure_turn(false, true, true).await;
 }

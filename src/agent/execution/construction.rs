@@ -235,6 +235,7 @@ impl<'a> AgentExecution<'a> {
             continuation_owner: None,
             continuation_source: None,
             pending_fresh_inbound: None,
+            staged_inbound: None,
             goal_creation_authorization: std::sync::Mutex::new(None),
             schedule_authorization: std::sync::Mutex::new(None),
             pending_post_tool_batch: None,

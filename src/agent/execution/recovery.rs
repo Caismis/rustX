@@ -222,7 +222,9 @@ impl AgentExecution<'_> {
             request_identity: input.request_identity,
             estimated_input: input.estimated_input,
         };
-        let started = self.start_actual_model_request(prepared, next_request_ordinal)?;
+        let started = self
+            .start_actual_model_request(prepared, next_request_ordinal)?
+            .expect("a retry has no staged inbound admission");
         self.consume_invocation(started).await
     }
 
@@ -235,7 +237,9 @@ impl AgentExecution<'_> {
         let context = self.pending_context()?;
         let staged = self.stage_model_turn(request_ordinal, &context)?;
         let prepared = self.finalize_model_turn(&context, staged)?;
-        let started = self.start_actual_model_request(prepared, next_request_ordinal)?;
+        let started = self
+            .start_actual_model_request(prepared, next_request_ordinal)?
+            .expect("recovery has no staged inbound admission");
         self.consume_invocation(started).await
     }
 

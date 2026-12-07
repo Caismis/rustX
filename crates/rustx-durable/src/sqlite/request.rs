@@ -37,6 +37,7 @@ use super::{
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
+use crate::store::request::{ModelAdmissionCommit, ModelStartCommit, StagedModelAdmission};
 use crate::{
     ContributionEmissionRecord, ConversationStoreError, ModelTurnStartCommit,
     ModelTurnStartCommitDisposition, RequestSnapshotPage, RequestStore,
@@ -74,12 +75,13 @@ impl RequestStore for SqliteConversationStore {
         reading::attempt_prompt(&*self.lock()?, attempt, through)
     }
     #[allow(clippy::too_many_lines)] // One atomic admission, rollback and publication of both immutable bindings.
-    fn commit_model_turn_start(
+    fn commit_model_start_with_admission(
         &self,
         context: &[MessageBlock],
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
-    ) -> Result<ModelTurnStartCommit, ConversationStoreError> {
+        admission: Option<StagedModelAdmission<'_>>,
+    ) -> Result<Option<ModelStartCommit>, ConversationStoreError> {
         validate_snapshot_identity(snapshot)?;
         snapshot
             .input
@@ -108,7 +110,10 @@ impl RequestStore for SqliteConversationStore {
                 crate::sqlite::sqlite_error(&error, format!("request start retry commit: {error}"))
             })?;
             verified.verified_snapshot = Some(Box::new(snapshot.clone()));
-            return Ok(verified);
+            return Ok(Some(ModelStartCommit {
+                request: verified,
+                admission: None,
+            }));
         }
         if has_request_journal_fact_tx(&transaction, &snapshot.request_id)? {
             if let Some(started) =
@@ -121,6 +126,44 @@ impl RequestStore for SqliteConversationStore {
                 snapshot.request_id
             )));
         }
+        let mut validation = admission
+            .as_ref()
+            .map(|_| super::append_validation::Batch::begin(&self.conn.append_validation));
+        let admission = if let Some(admission) = admission {
+            let batch = admission.batch;
+            let watermark = batch.watermark();
+            let current = super::inbox::load_pending_until(&transaction, watermark)?;
+            let cut = super::compaction_resources::cut(&transaction, &self.conversation_id)?;
+            if batch.conversation_id() != &self.conversation_id
+                || cut.ledger.0.checked_add(batch.items().len() as u64)
+                    != Some(snapshot.history_cut.ledger.0)
+                || cut.projection_activation != snapshot.history_cut.activation
+                || current.len() != batch.items().len()
+                || !current.iter().zip(batch.items()).all(|(row, selected)| {
+                    row.sequence == selected.sequence
+                        && row.revision == selected.revision
+                        && row.message == selected.message
+                })
+            {
+                return Ok(None);
+            }
+            let mut adopted =
+                self.adopt_pending_tx(&transaction, validation.as_mut().unwrap(), watermark, None)?;
+            self.observe_idle_adoption(&transaction, &mut adopted);
+            let events = super::attempt_start::insert(
+                self,
+                &transaction,
+                admission.attempt,
+                admission.turn,
+            )?;
+            process_death::reach("before:adopt_pending_batch");
+            Some(ModelAdmissionCommit {
+                adopted,
+                events: events.into(),
+            })
+        } else {
+            None
+        };
         let projection = projection::current_checkpoint_id(&transaction)?;
         if projection.as_ref() != snapshot.history_cut.checkpoint_id.as_ref() {
             return Err(ConversationStoreError::InvalidReference(
@@ -155,9 +198,70 @@ impl RequestStore for SqliteConversationStore {
         transaction.commit().map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("request start commit: {error}"))
         })?;
+        if let Some(validation) = validation {
+            validation.committed(&connection);
+        }
+        if let Some(admission) = &admission {
+            process_death::reach("after:adopt_pending_batch");
+            for event in &admission.events {
+                process_death::reach_event("after:event", &event.event);
+            }
+        }
         process_death::reach("after:commit_model_turn_start");
         persisted.verified_snapshot = Some(Box::new(snapshot.clone()));
-        Ok(persisted)
+        Ok(Some(ModelStartCommit {
+            request: persisted,
+            admission,
+        }))
+    }
+
+    fn settle_model_admission(
+        &self,
+        watermark: crate::inbound::InboundSequence,
+        attempt: RuntimeEventEnvelope,
+        turn: Option<RuntimeEventEnvelope>,
+        terminal: RuntimeEventEnvelope,
+    ) -> Result<ModelAdmissionCommit, ConversationStoreError> {
+        let mut connection = self.lock()?;
+        let mut validation = super::append_validation::Batch::begin(&self.conn.append_validation);
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| super::sqlite_error(&e, "staged admission settlement transaction"))?;
+        let mut adopted = self.adopt_pending_tx(&transaction, &mut validation, watermark, None)?;
+        self.observe_idle_adoption(&transaction, &mut adopted);
+        let mut events = if let Some(turn) = turn {
+            super::attempt_start::insert(self, &transaction, attempt, turn)?.to_vec()
+        } else {
+            vec![
+                persist_event_tx(
+                    &self.conn.event_guard,
+                    &transaction,
+                    &self.conversation_id,
+                    attempt,
+                )?
+                .event,
+            ]
+        };
+        process_death::reach_event("before:event", &terminal.event);
+        events.push(
+            persist_event_tx(
+                &self.conn.event_guard,
+                &transaction,
+                &self.conversation_id,
+                terminal,
+            )?
+            .event,
+        );
+        process_death::reach("before:adopt_pending_batch");
+        transaction
+            .commit()
+            .map_err(|e| super::sqlite_error(&e, "staged admission settlement commit"))?;
+        validation.committed(&connection);
+        process_death::reach("after:adopt_pending_batch");
+        for event in &events {
+            process_death::reach_event("after:event", &event.event);
+        }
+        Ok(ModelAdmissionCommit { adopted, events })
     }
     fn latest_contribution_emission(
         &self,

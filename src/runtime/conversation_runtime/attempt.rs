@@ -71,6 +71,7 @@ impl RuntimeInner {
         conversation: ConversationState,
         fresh: Option<FreshInboundTurn>,
         first_turn_started: bool,
+        staged: Option<crate::runtime::inbound::InboundBatch>,
         cancellation: &AgentCancellation,
         model: AttemptModelSnapshot,
         model_timeout_policy: ModelTimeoutPolicy,
@@ -249,6 +250,7 @@ impl RuntimeInner {
         }
         execution.observe(&observer);
         execution.next_turn_started = first_turn_started;
+        execution.staged_inbound = staged;
         let settled = execution.run_to_settlement().await;
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");

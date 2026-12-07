@@ -15,7 +15,7 @@ use crate::context::tokens::ObservedAnchor;
 use crate::context::tokens::ProviderObservedInput;
 use crate::durable::observation::NativeObservationBatch;
 use crate::durable::{ModelTurnStartCommit, ModelTurnStartCommitDisposition};
-use crate::events::types::AttemptFailure;
+use crate::events::types::{AttemptFailure, RuntimeEvent};
 use crate::message::types::MessageBlock;
 use crate::model::adapter::validation::PreparedModelRequest;
 use crate::model::types::ModelUsage;
@@ -152,7 +152,7 @@ impl AgentExecution<'_> {
     fn start_model_turn(
         &mut self,
         prepared: PreparedModelTurn,
-    ) -> Result<StartedModelTurn, Terminal> {
+    ) -> Result<Option<StartedModelTurn>, Terminal> {
         #[cfg(test)]
         let _profile = attribution::Timer::new(attribution::Phase::Start);
         #[cfg(test)]
@@ -160,6 +160,8 @@ impl AgentExecution<'_> {
             self.pause_before_start_arbitration();
         }
         let store = std::sync::Arc::clone(&self.store);
+        let mailbox = self.tool_runtime.mailbox();
+        let mut publication = None;
         let arbitration = self.cancellation.arbitrate_model_turn_start(|| {
             #[cfg(test)]
             if let Some(pause) = self
@@ -184,9 +186,24 @@ impl AgentExecution<'_> {
             let committed = {
                 #[cfg(test)]
                 let _profile = attribution::Timer::new(attribution::Phase::Commit);
-                store.commit_model_turn_start(&context, &prepared.snapshot, timestamp)
+                let admission = self.staged_inbound.as_ref().map(|batch| {
+                    publication = Some(mailbox.pending_publication());
+                    crate::durable::store::request::StagedModelAdmission {
+                        batch,
+                        attempt: self.event_envelope(RuntimeEvent::AttemptStarted {
+                            attempt_id: self.request.attempt_id.clone(),
+                        }),
+                        turn: self.event_envelope(RuntimeEvent::TurnStarted),
+                    }
+                });
+                store.commit_model_start_with_admission(
+                    &context,
+                    &prepared.snapshot,
+                    timestamp,
+                    admission,
+                )
             };
-            committed.map(|commit| (commit, request_start_ms))
+            committed.map(|commit| commit.map(|commit| (commit, request_start_ms)))
         });
         let (start_commit, request_start_ms) = match arbitration {
             Ok(StartAdjudication::CancelledBeforeStart) => {
@@ -194,7 +211,8 @@ impl AgentExecution<'_> {
                     reason: self.cancellation.reason(),
                 });
             }
-            Ok(StartAdjudication::Started(start_commit)) => start_commit,
+            Ok(StartAdjudication::Started(Some(start_commit))) => start_commit,
+            Ok(StartAdjudication::Started(None)) => return Ok(None),
             Err(error) => {
                 // The durable start transaction failed: no start fact, no
                 // request-scoped context, and no provider invocation
@@ -215,6 +233,19 @@ impl AgentExecution<'_> {
                 });
             }
         };
+        if let Some(admission) = start_commit.admission {
+            self.staged_inbound = None;
+            self.install_adopted_boundary(
+                publication
+                    .as_ref()
+                    .expect("staged inbox publication")
+                    .publish_adoption(admission.adopted),
+            );
+            for event in admission.events {
+                self.record_persisted_event(event);
+            }
+        }
+        let start_commit = start_commit.request;
         // The durable start commit won: the request-scoped context installs
         // infallibly (validated at preparation, still exact), the start fact
         // is recorded, and only after this point may the provider be
@@ -312,7 +343,7 @@ impl AgentExecution<'_> {
             request_identity: prepared.request_identity.clone(),
             estimated_input: prepared.estimated_input,
         }));
-        Ok(StartedModelTurn {
+        Ok(Some(StartedModelTurn {
             #[cfg(feature = "issue-387-profile")]
             adapter_input_profile: prepared.adapter_input_profile,
             // A replay's old timestamp must never be paired with a new clock read.
@@ -321,7 +352,7 @@ impl AgentExecution<'_> {
                 .then_some(request_start_ms),
             request: prepared.request,
             message_id: prepared.snapshot.provisional_message_id,
-        })
+        }))
     }
 
     /// Starts one actual request and advances the logical step's shared
@@ -333,11 +364,13 @@ impl AgentExecution<'_> {
         &mut self,
         prepared: PreparedModelTurn,
         next_request_ordinal: &mut u32,
-    ) -> Result<StartedModelTurn, Terminal> {
+    ) -> Result<Option<StartedModelTurn>, Terminal> {
         let started = self.start_model_turn(prepared)?;
-        *next_request_ordinal = next_request_ordinal
-            .checked_add(1)
-            .expect("actual request ordinal cannot overflow");
+        if started.is_some() {
+            *next_request_ordinal = next_request_ordinal
+                .checked_add(1)
+                .expect("actual request ordinal cannot overflow");
+        }
         Ok(started)
     }
 

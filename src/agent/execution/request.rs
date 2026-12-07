@@ -187,17 +187,17 @@ impl AgentExecution<'_> {
         // Initial delegated input retains its canonical source. Only a new
         // Human Message may replace an already-established task thereafter.
         if self.permission_task.is_none() {
-            self.permission_task =
-                self.pending_fresh_inbound
-                    .as_ref()
-                    .and_then(|fresh| {
-                        fresh.message_ids().iter().rev().find_map(|id| {
-                            self.conversation.ledger().get(id).and_then(
-                                crate::runtime::permission::PermissionTaskEvidence::canonical,
-                            )
+            self.permission_task = self
+                .pending_fresh_inbound
+                .as_ref()
+                .and_then(|fresh| {
+                    fresh.message_ids().iter().rev().find_map(|id| {
+                        self.preparation_message(id).and_then(|message| {
+                            crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
                         })
                     })
-                    .map(Arc::new);
+                })
+                .map(Arc::new);
         }
         // Native inbound sequence order is retained by FreshInboundTurn.
         // The most recent Human Message replaces the current request's unused
@@ -205,7 +205,7 @@ impl AgentExecution<'_> {
         // ordinary steps and Runtime input do not end the Human request.
         if let Some(origin) = self.pending_fresh_inbound.as_ref().and_then(|fresh| {
             fresh.message_ids().iter().rev().find_map(|id| {
-                match self.conversation.ledger().get(id) {
+                match self.preparation_message(id).as_deref() {
                     Some(MessageBlock::User(user))
                         if user.source == crate::message::UserSource::Human
                             && user.kind == crate::message::InboundKind::Message =>
@@ -224,9 +224,9 @@ impl AgentExecution<'_> {
                 attempt_id,
             } = &origin
             {
-                if let Some(message) = self.conversation.ledger().get(message_id) {
+                if let Some(message) = self.preparation_message(message_id) {
                     self.permission_task =
-                        crate::runtime::permission::PermissionTaskEvidence::canonical(message)
+                        crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
                             .map(Arc::new);
                 }
                 *self
@@ -279,7 +279,7 @@ impl AgentExecution<'_> {
                 attempt_id: &self.request.attempt_id,
                 conversation_id: &self.request.conversation_id,
                 turn: self.turn,
-                surface_revision: self.conversation.revision(),
+                surface_revision: self.preparation_surface_revision(),
                 context: &accepted,
             };
             policy.evaluate(&batch).await
@@ -487,7 +487,7 @@ impl AgentExecution<'_> {
         &mut self,
         staged_context: &[MessageBlock],
     ) -> Result<(), Terminal> {
-        let history = self.store.projected_history().map_err(|error| {
+        let history = self.preparation_history().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
                 ContextErrorKind::MalformedHistory,
                 error.to_string(),
@@ -535,7 +535,7 @@ impl AgentExecution<'_> {
         retry_number: u32,
         staged_context: &[MessageBlock],
     ) -> Result<StagedModelTurn, Terminal> {
-        let history = self.store.projected_history().map_err(|error| {
+        let history = self.preparation_history().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
                 ContextErrorKind::MalformedHistory,
                 error.to_string(),
@@ -548,7 +548,7 @@ impl AgentExecution<'_> {
             .as_ref()
             .map_or(&[][..], |accepted| accepted.system_sections.as_slice());
         let effective_system_prompt = render_effective_system_prompt(sections);
-        let mut revision = self.conversation.revision();
+        let mut revision = self.preparation_surface_revision();
         for _ in staged_context {
             revision = revision.next();
         }
@@ -787,6 +787,52 @@ impl AgentExecution<'_> {
         })
     }
 
+    fn staged_inbound_blocks(&self) -> impl Iterator<Item = MessageBlock> + '_ {
+        self.staged_inbound
+            .iter()
+            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .map(|item| crate::durable::canonical_block(item.message()))
+    }
+
+    fn preparation_message(&self, id: &MessageId) -> Option<std::borrow::Cow<'_, MessageBlock>> {
+        self.conversation
+            .ledger()
+            .get(id)
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| {
+                self.staged_inbound_blocks()
+                    .find(|block| block.id() == id)
+                    .map(std::borrow::Cow::Owned)
+            })
+    }
+
+    fn preparation_surface_revision(&self) -> crate::conversation::SurfaceRevision {
+        self.staged_inbound
+            .iter()
+            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .fold(self.conversation.revision(), |revision, _| revision.next())
+    }
+
+    fn preparation_history(
+        &self,
+    ) -> Result<
+        crate::durable::projection::HistoricalModelInput,
+        crate::durable::ConversationStoreError,
+    > {
+        let mut history = self.store.projected_history()?;
+        if self.staged_inbound.is_some() {
+            for block in self.staged_inbound_blocks() {
+                history.input_manifest = history.input_manifest.append(
+                    &self.request.conversation_id,
+                    &ModelInputMessage::Canonical(block),
+                );
+                history.cut.ledger.0 += 1;
+            }
+            history.messages = history.input_manifest.messages();
+        }
+        Ok(history)
+    }
+
     fn claimed_model_input(
         &self,
         ids: &[MessageId],
@@ -796,7 +842,7 @@ impl AgentExecution<'_> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let history = self.store.projected_history()?;
+        let history = self.preparation_history()?;
         let mut selected = Vec::with_capacity(ids.len());
         for message in history
             .messages
@@ -827,8 +873,15 @@ impl AgentExecution<'_> {
                     error.to_string(),
                 ))
             })?;
+        let mut surface = self.conversation.freeze_active_surface();
+        surface.revision = self.preparation_surface_revision();
+        for block in self.staged_inbound_blocks() {
+            surface
+                .messages
+                .append(Arc::new(ModelInputMessage::Canonical(block)));
+        }
         Ok(ContributorInputSnapshot {
-            surface: self.conversation.freeze_active_surface(),
+            surface,
             opportunities: ContributionOpportunities {
                 fresh_inbound: self.pending_fresh_inbound.as_ref().map(|fresh| {
                     FreshInboundOpportunity {
@@ -847,7 +900,7 @@ impl AgentExecution<'_> {
             attempt_id: self.request.attempt_id.clone(),
             conversation_id: self.request.conversation_id.clone(),
             turn: self.turn,
-            surface_revision: self.conversation.revision(),
+            surface_revision: self.preparation_surface_revision(),
             claimed_inbound,
             workspace_root: self.capability.snapshot().workspace_root().to_path_buf(),
             capability_revision: self.capability.snapshot().revision(),

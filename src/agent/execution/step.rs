@@ -192,11 +192,12 @@ impl<'a> AgentExecution<'a> {
     }
 
     async fn run_owned(mut self) -> SettledExecution<'a> {
-        let mut pending_attempt = (!self.next_turn_started).then(|| {
-            self.event_envelope(RuntimeEvent::AttemptStarted {
-                attempt_id: self.request.attempt_id.clone(),
-            })
-        });
+        let mut pending_attempt =
+            (!self.next_turn_started && self.staged_inbound.is_none()).then(|| {
+                self.event_envelope(RuntimeEvent::AttemptStarted {
+                    attempt_id: self.request.attempt_id.clone(),
+                })
+            });
         self.bind_permission_task();
         let mut terminal = if let Err(error) = self.state.start() {
             Terminal::Failed {
@@ -365,7 +366,7 @@ impl<'a> AgentExecution<'a> {
                 }
                 Err(error) => self.record_event_failure(&error),
             }
-        } else if !std::mem::take(&mut self.next_turn_started) {
+        } else if !std::mem::take(&mut self.next_turn_started) && self.staged_inbound.is_none() {
             self.emit(RuntimeEvent::TurnStarted);
         }
         if let Some(message) = self.durable_failure.clone() {
@@ -379,6 +380,7 @@ impl<'a> AgentExecution<'a> {
         let mut next_request_ordinal = 0_u32;
         let mut transient_retries = 0_u32;
         let mut overflow_retries = 0_u32;
+        let permission_task = self.permission_task.clone();
         let started = loop {
             let prepared = match self.prepare_model_turn(next_request_ordinal).await {
                 Ok(prepared) => prepared,
@@ -411,13 +413,31 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             match self.start_actual_model_request(prepared, &mut next_request_ordinal) {
-                Ok(started) => {
+                Ok(Some(started)) => {
                     if guard.is_some()
                         && let Some(boundary) = &mut self.stop_boundary
                     {
                         boundary.state = crate::durable::hooks::StopBoundaryState::Spent;
                     }
                     break started;
+                }
+                Ok(None) => {
+                    self.logical_step.accepted_context = None;
+                    self.permission_task.clone_from(&permission_task);
+                    *self
+                        .goal_creation_authorization
+                        .get_mut()
+                        .expect("Goal authorization") = None;
+                    *self
+                        .schedule_authorization
+                        .get_mut()
+                        .expect("Schedule authorization") = None;
+                    self.context_runtime.engine.clear_media();
+                    match self.refresh_staged_inbound() {
+                        Ok(true) => (),
+                        Ok(false) => return Some(self.cancelled_terminal()),
+                        Err(terminal) => return Some(terminal),
+                    }
                 }
                 Err(terminal) => return Some(terminal),
             }
@@ -915,6 +935,34 @@ impl<'a> AgentExecution<'a> {
         self.pending_continuation = None;
         self.continuation_source = None;
         self.continuation_owner = None;
+    }
+
+    fn refresh_staged_inbound(&mut self) -> Result<bool, Terminal> {
+        let watermark = self
+            .staged_inbound
+            .as_ref()
+            .expect("stale staged input")
+            .watermark();
+        let current = self
+            .tool_runtime
+            .mailbox()
+            .select_pending_batch()
+            .map_err(|error| self.durable_failure_terminal("read changed pending input", &error))?;
+        let batch = self.staged_inbound.as_mut().expect("stale staged input");
+        batch.items = current
+            .into_iter()
+            .flat_map(|current| current.items)
+            .filter(|item| item.sequence() <= watermark)
+            .collect();
+        self.pending_fresh_inbound = FreshInboundTurn::new(
+            batch
+                .items()
+                .iter()
+                .map(|item| item.message().id.clone())
+                .collect(),
+        )
+        .ok();
+        Ok(self.pending_fresh_inbound.is_some())
     }
 
     pub(super) fn install_adopted_boundary(

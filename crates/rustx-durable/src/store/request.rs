@@ -159,6 +159,24 @@ impl<T: RequestStore + ?Sized> ContributionEmissionLookup for T {
     }
 }
 
+/// A queued admission prepared against the current canonical projection.
+pub struct StagedModelAdmission<'a> {
+    pub batch: &'a crate::inbound::InboundBatch,
+    pub attempt: RuntimeEventEnvelope,
+    pub turn: RuntimeEventEnvelope,
+}
+
+/// Placement and lifecycle facts committed before the request or terminal.
+pub struct ModelAdmissionCommit {
+    pub adopted: crate::AdoptedBatch,
+    pub events: Vec<RuntimeEventEnvelope>,
+}
+
+pub struct ModelStartCommit {
+    pub request: ModelTurnStartCommit,
+    pub admission: Option<ModelAdmissionCommit>,
+}
+
 /// The immutable Request Snapshot domain of the conversation Store: the atomic
 /// model-turn start, its frozen request evidence, contribution emissions, and
 /// the attempt terminal that replaces pending carryover.
@@ -213,7 +231,31 @@ pub trait RequestStore: Send + Sync + 'static {
         context: &[MessageBlock],
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
-    ) -> Result<ModelTurnStartCommit, ConversationStoreError>;
+    ) -> Result<ModelTurnStartCommit, ConversationStoreError> {
+        Ok(self
+            .commit_model_start_with_admission(context, snapshot, timestamp, None)?
+            .expect("an ordinary request has no staged admission to invalidate")
+            .request)
+    }
+
+    /// Returns `None` if the staged admission must be prepared again.
+    fn commit_model_start_with_admission(
+        &self,
+        context: &[MessageBlock],
+        snapshot: &RequestSnapshot,
+        timestamp: DateTime<Utc>,
+        admission: Option<StagedModelAdmission<'_>>,
+    ) -> Result<Option<ModelStartCommit>, ConversationStoreError>;
+
+    /// Places the surviving selected input and records the reached lifecycle facts on a pre-dispatch exit.
+    fn settle_model_admission(
+        &self,
+        watermark: crate::inbound::InboundSequence,
+        attempt: RuntimeEventEnvelope,
+        turn: Option<RuntimeEventEnvelope>,
+        terminal: RuntimeEventEnvelope,
+    ) -> Result<ModelAdmissionCommit, ConversationStoreError>;
+
     /// Reads the most recent journal emission for the producer and semantic key.
     fn latest_contribution_emission(
         &self,

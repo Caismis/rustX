@@ -247,6 +247,30 @@ impl AgentExecution<'_> {
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
+        if let Some(batch) = self.staged_inbound.take() {
+            if self.durable_failure.is_some() {
+                return;
+            }
+            let mailbox = self.tool_runtime.mailbox();
+            let publication = mailbox.pending_publication();
+            let attempt = self.event_envelope(RuntimeEvent::AttemptStarted {
+                attempt_id: self.request.attempt_id.clone(),
+            });
+            let turn = (self.turn != 0).then(|| self.event_envelope(RuntimeEvent::TurnStarted));
+            match self
+                .store
+                .settle_model_admission(batch.watermark(), attempt, turn, envelope)
+            {
+                Ok(commit) => {
+                    self.install_adopted_boundary(publication.publish_adoption(commit.adopted));
+                    for event in commit.events {
+                        self.record_persisted_event(event);
+                    }
+                }
+                Err(error) => self.record_event_failure(&error),
+            }
+            return;
+        }
         match self.store.append_event(envelope) {
             Ok(envelope) => self.record_persisted_event(envelope),
             Err(error) => {

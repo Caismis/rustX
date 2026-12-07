@@ -531,6 +531,21 @@ impl ConversationRuntime {
     }
 
     #[cfg(test)]
+    pub(crate) fn pause_next_attempt_before_request_start(
+        &self,
+    ) -> crate::agent::execution::test_sync::PhasePauseControl {
+        let (pause, control, _) =
+            crate::agent::execution::test_sync::StartBoundaryPause::install(true, false);
+        self.inner
+            .probe
+            .lock()
+            .expect("coordinator probe")
+            .get_or_insert_with(Default::default)
+            .start_boundary_pause = Some(pause);
+        control.expect("request start pause enabled")
+    }
+
+    #[cfg(test)]
     pub(crate) fn lifecycle_for_test(&self) -> crate::runtime::ConversationLifecycle {
         self.inner.lifecycle.clone()
     }

@@ -385,6 +385,7 @@ pub struct AgentExecution<'a> {
     /// invocation has observed it. One pending fresh inbound turn produces
     /// at most one Agent Status generation.
     pending_fresh_inbound: Option<FreshInboundTurn>,
+    pub(crate) staged_inbound: Option<crate::runtime::inbound::InboundBatch>,
     /// One consumable authorization owned by the current Human request.
     /// Foreground Goal Tools borrow it to consume only after create commits.
     goal_creation_authorization: std::sync::Mutex<Option<crate::goal::GoalOrigin>>,

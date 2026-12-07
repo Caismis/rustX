@@ -692,6 +692,33 @@ impl RuntimeInner {
                 }
             }
         }
+        if batch
+            .items()
+            .iter()
+            .any(|item| item.message().kind == InboundKind::QueuedMessage)
+        {
+            let fresh = FreshInboundTurn::new(
+                batch
+                    .items()
+                    .iter()
+                    .map(|item| item.message().id.clone())
+                    .collect(),
+            )
+            .expect("selected pending input is nonempty");
+            let provenance = adopted_provenance(batch.items());
+            state.foreground.recovered_continuation = None;
+            Self::complete_admission_cycle(&mut state);
+            let conversation = state.foreground.slot.lend().expect("idle conversation");
+            self.publish_attempt(
+                state,
+                conversation,
+                Some(fresh),
+                provenance,
+                None,
+                Some(batch),
+            );
+            return;
+        }
         let adopted = match self.mailbox.adopt_pending_batch(&batch, None) {
             Ok(adopted) => adopted,
             Err(error) => {
@@ -739,29 +766,7 @@ impl RuntimeInner {
                 .collect(),
         )
         .expect("nonempty ordered committed identities");
-        // Issue #351: admission provenance is derived here, from the durable
-        // inbound this coordinator actually adopted — the only place that
-        // knows it. A Goal continuation is accepted into an empty pending
-        // queue at the Goal-round frontier, so a batch carrying one is
-        // pursuing that committed round even if ordinary inbound joined it
-        // before adoption.
-        let provenance = adopted
-            .iter()
-            .find_map(|item| {
-                if let InboundKind::GoalContinuation(reference) = &item.message().kind {
-                    // Atomic acceptance advanced this exact authority once. Never
-                    // sample today's Goal here: it may already have been replaced.
-                    let mut admitted = reference.clone();
-                    admitted.revision = admitted
-                        .revision
-                        .checked_add(1)
-                        .expect("accepted Goal round advanced its revision");
-                    Some(AttemptProvenance::GoalContinuation(admitted))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(AttemptProvenance::Inbound);
+        let provenance = adopted_provenance(&adopted);
         // Durable adoption completes this finite admission cycle. The next
         // cycle starts with a fresh select/adopt retry allowance.
         Self::complete_admission_cycle(&mut state);
@@ -803,7 +808,14 @@ impl RuntimeInner {
                 fanout.source_failed();
             }
         }
-        self.publish_attempt(state, conversation, Some(fresh), provenance, start_events);
+        self.publish_attempt(
+            state,
+            conversation,
+            Some(fresh),
+            provenance,
+            start_events,
+            None,
+        );
     }
 
     /// Admits one **continuation** attempt over the already-canonical adopted
@@ -840,7 +852,7 @@ impl RuntimeInner {
             .recovered_continuation
             .take()
             .expect("recovered answer obligation");
-        self.publish_attempt(state, conversation, None, provenance, None);
+        self.publish_attempt(state, conversation, None, provenance, None, None);
     }
 
     fn ready_for_attempt(&self, state: &mut CoordinatorState) -> bool {
@@ -935,6 +947,7 @@ impl RuntimeInner {
         fresh: Option<FreshInboundTurn>,
         provenance: AttemptProvenance,
         start_events: Option<[crate::events::types::RuntimeEventEnvelope; 2]>,
+        staged: Option<crate::runtime::inbound::InboundBatch>,
     ) {
         let attempt_id = if let AttemptProvenance::RecoveredStop(id) = &provenance {
             id.clone()
@@ -1115,6 +1128,7 @@ impl RuntimeInner {
                     conversation,
                     fresh,
                     start_events.is_some(),
+                    staged,
                     &cancellation,
                     model,
                     model_timeout_policy,
@@ -1134,6 +1148,24 @@ impl RuntimeInner {
             drop(activity);
         });
     }
+}
+
+fn adopted_provenance(items: &[crate::runtime::inbound::InboundItem]) -> AttemptProvenance {
+    items
+        .iter()
+        .find_map(|item| {
+            let InboundKind::GoalContinuation(reference) = &item.message().kind else {
+                return None;
+            };
+            // Atomic acceptance advanced this exact round once.
+            let mut admitted = reference.clone();
+            admitted.revision = admitted
+                .revision
+                .checked_add(1)
+                .expect("accepted Goal round advanced its revision");
+            Some(AttemptProvenance::GoalContinuation(admitted))
+        })
+        .unwrap_or(AttemptProvenance::Inbound)
 }
 
 impl ConversationRuntime {
