@@ -2019,7 +2019,7 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         "one page has only constant frontier/header work"
     );
     let plan:String = store.lock().unwrap().query_row(
-        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE ","event_kind_key","='compaction_completed'"," AND wire_sequence<=2 ORDER BY wire_sequence DESC LIMIT 1"),[],|r|r.get(3),
+        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ","event_kind_key","='compaction_completed'"," AND wire_sequence<=2 ORDER BY wire_sequence DESC LIMIT 1"),[],|r|r.get(3),
     ).unwrap();
     assert!(plan.contains("SEARCH") && plan.contains("entries_journal_kind_idx"));
 }

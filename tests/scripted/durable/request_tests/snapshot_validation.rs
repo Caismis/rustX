@@ -187,7 +187,7 @@ fn t14_t19_snapshot_reuse_preserves_original_provider_validation_errors_and_prec
         "UPDATE document_revisions SET position=position+1 WHERE kind='request'",
         "UPDATE entries SET event_json=json_set(event_json,'$.sequence',wire_sequence+1)",
         "UPDATE entries SET event_json=json_set(event_json,'$.event.type','attempt_started')",
-        "INSERT INTO entries(wire_sequence,event_id,conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) SELECT wire_sequence+100,event_id||'-duplicate',conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',wire_sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp,(SELECT coalesce(max(position),0) FROM entries)+wire_sequence+100,0,'test_journal',0 FROM entries WHERE wire_sequence=1",
+        "INSERT INTO entries(wire_sequence,event_id,conversation_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) SELECT wire_sequence+100,event_id||'-duplicate',conversation_id,wire_conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',wire_sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp,(SELECT coalesce(max(position),0) FROM entries)+wire_sequence+100,0,'test_journal',0 FROM entries WHERE wire_sequence=1",
         "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','foreign')",
         "UPDATE entries SET event_json=json_set(event_json,'$.turn_id','foreign')",
         "UPDATE document_revisions SET content=json_set(content,'$.snapshot.canonical_frontier',99) WHERE kind='request'",

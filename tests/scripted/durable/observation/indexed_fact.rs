@@ -329,7 +329,7 @@ pub(super) fn attempt_lookup_cost(connection: &Connection, id: &str, through: u6
             |row| row.get(3),
         )
         .unwrap();
-    assert!(plan.contains("SEARCH entries USING INDEX entries_journal_message_id_kind_idx (event_message_id=? AND event_kind=? AND wire_sequence<?)"), "{plan}");
+    assert!(plan.contains("SEARCH entries USING INDEX entries_journal_message_id_kind_idx (conversation_id=? AND event_message_id=? AND event_kind=? AND wire_sequence<?)"), "{plan}");
     println!("{plan}");
     let mut statement = connection.prepare(TRANSCRIPT_ATTEMPTS_SQL).unwrap();
     let results = statement
@@ -1022,10 +1022,13 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
                 .join("\n");
             println!("{plan}");
             assert!(
-                plan.contains("SEARCH l USING INDEX entries_message_id"),
+                plan.contains("SEARCH entries USING INDEX entries_message_id"),
                 "{plan}"
             );
-            assert!(plan.contains("SEARCH p USING PRIMARY KEY"), "{plan}");
+            assert!(
+                plan.contains("SEARCH d USING") && plan.contains("SEARCH p USING PRIMARY KEY"),
+                "{plan}"
+            );
             assert!(
                 !plan.contains("SCAN") && !plan.contains("VIRTUAL TABLE"),
                 "{plan}"
@@ -1806,9 +1809,9 @@ fn turn_directory_validates_only_selected_payloads_across_large_cold_lineages() 
                 counts.0, counts.1
             );
         }
-        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
+        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
         assert!(
-            plan.contains("SEARCH document_revisions USING PRIMARY KEY"),
+            plan.contains("SEARCH document_revisions USING INDEX documents_provenance_by_ordinal (scope=? AND kind=? AND provenance_ordinal=?)"),
             "{plan}"
         );
         assert!(!plan.contains("SCAN"), "{plan}");
@@ -2246,7 +2249,7 @@ fn inherited_turn_reverse_membership_seeks_only_the_selected_ordinal() {
             .unwrap()
             .join("\n");
         assert!(
-            plan.contains("SEARCH entries USING INDEX entries_by_inherited_turn (turn_ordinal=?)"),
+            plan.contains("SEARCH entries USING INDEX entries_by_inherited_turn (conversation_id=? AND turn_ordinal=?)"),
             "{plan}"
         );
         assert!(!plan.contains("SCAN"), "{plan}");

@@ -410,9 +410,7 @@ impl NativeDriver {
             .runtime_root
             .join("sessions")
             .join(sessions[0].as_str())
-            .join("conversations")
-            .join(cid.as_str())
-            .join("conversation.sqlite");
+            .join("store.sqlite");
         let store = Arc::new(SqliteConversationStore::open_existing(cid, &database).unwrap());
         let (attachment, _) = runtime
             .host()

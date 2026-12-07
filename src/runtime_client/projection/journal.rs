@@ -56,6 +56,22 @@ impl RuntimeClientProjection {
             .remove(&witness.sequence)
             .unwrap_or_default();
         if let Some(reading) = &witness.occupancy {
+            let context = &self.snapshot.context;
+            // Manual settlement publishes its receipt after returning the Conversation
+            // to the coordinator. The Journal can observe the durable commit sooner.
+            let manual_unreleased = context
+                .manual_compaction
+                .as_ref()
+                .is_some_and(|manual| !manual.released)
+                && context
+                    .compaction_progress
+                    .as_ref()
+                    .is_some_and(|progress| {
+                        progress.operation_id == reading.compaction.operation_id
+                    });
+            if manual_unreleased {
+                return Vec::new();
+            }
             return self.fold_compaction_reading(witness.attempt_id.as_ref(), reading);
         }
         if witness.event_kind == "compaction_completed" {

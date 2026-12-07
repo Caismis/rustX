@@ -115,8 +115,8 @@ pub(super) fn source(
     let store = store_for(catalog, &session, &conversation);
     let mut content = vec![text("First prompt")];
     if artifact {
-        let path = catalog.database_path(&session);
-        let artifacts = ArtifactStore::new(conversation.clone(), path.parent().unwrap()).unwrap();
+        let allocation = catalog.allocation_path(&session, &conversation);
+        let artifacts = ArtifactStore::new(conversation.clone(), &allocation).unwrap();
         artifacts.put_bounded(b"unused object").unwrap();
         let id = artifacts
             .put_bounded(b"immutable artifact evidence")

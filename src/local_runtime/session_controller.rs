@@ -50,7 +50,7 @@ pub(crate) struct ScheduleReadPlan {
     pub(crate) controller: Arc<ProductController>,
 }
 impl ScheduleReadPlan {
-    pub(crate) fn open(self) -> Result<SessionReadAccess, SessionError> {
+    pub(crate) fn open(self) -> Result<crate::durable::SqliteConversationStore, SessionError> {
         let allocation = ConversationAccess::existing_for_catalog_read(
             self.controller,
             &self.allocation_path,
@@ -64,11 +64,12 @@ impl ScheduleReadPlan {
         .map_err(|e| SessionError::Catalog {
             detail: e.to_string(),
         })?;
-        Ok(SessionReadAccess {
-            conversation_id: self.conversation_id,
-            database_path: self.database_path,
-            allocation: Arc::new(allocation),
-        })
+        crate::durable::SqliteConversationStore::open_existing(
+            self.conversation_id,
+            &self.database_path,
+        )
+        .map(|store| store.with_lifecycle(Arc::new(allocation)))
+        .map_err(SessionError::Store)
     }
 }
 

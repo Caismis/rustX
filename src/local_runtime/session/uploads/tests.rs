@@ -966,13 +966,7 @@ async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_pr
             .unwrap();
         store.append_canonical(&user("boundary", &[])).unwrap();
         let revision = store.load_head().unwrap().revision;
-        let conversations = access
-            .database_path
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let conversations = access.allocation_path.parent().unwrap().to_path_buf();
         drop(store);
         drop(access);
         let before = controller.read_session(&source.id).await.unwrap();

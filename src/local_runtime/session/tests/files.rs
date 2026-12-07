@@ -18,8 +18,8 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     use std::sync::Arc;
     let (_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
-    let database = catalog.database_path(&session);
-    let artifacts = ArtifactStore::new(conversation.clone(), database.parent().unwrap()).unwrap();
+    let allocation = catalog.allocation_path(&session, &conversation);
+    let artifacts = ArtifactStore::new(conversation.clone(), &allocation).unwrap();
     artifacts.put_bounded(b"irrelevant").unwrap();
     // Native Read dispatches only through the Session's admitted
     // Execution Client — the fixture binds the real route, like

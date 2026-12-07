@@ -129,9 +129,10 @@ fn clone_fork_tree_reject_equal_length_artifact_tamper_without_catalog_or_alloca
         let (store, cut) = source(&catalog, true);
         assert_original(&store);
         let reference = binary_reference(&store);
-        let source_path = catalog.database_path(&first_session(&catalog));
+        let source_allocation =
+            catalog.allocation_path(&first_session(&catalog), &cut.conversation_id);
         fs::write(
-            source_path.parent().unwrap().join("artifact_2.bin"),
+            source_allocation.join("artifact_2.bin"),
             vec![b'B'; ORIGINAL.len()],
         )
         .unwrap();
@@ -163,11 +164,12 @@ fn clone_fork_tree_own_original_binary_bytes_after_source_artifact_removal_and_c
     for kind in KINDS {
         let (root, mut catalog, _) = open_catalog();
         let (store, cut) = source(&catalog, true);
-        let source_path = catalog.database_path(&first_session(&catalog));
+        let source_allocation =
+            catalog.allocation_path(&first_session(&catalog), &cut.conversation_id);
         let prepared = kind.prepare(&catalog, &cut).unwrap();
         kind.publish(&mut catalog, &prepared);
         drop(store);
-        fs::remove_file(source_path.parent().unwrap().join("artifact_2.bin")).unwrap();
+        fs::remove_file(source_allocation.join("artifact_2.bin")).unwrap();
         drop(catalog);
 
         let reopened_catalog = reopen_catalog(root.path());
@@ -192,8 +194,7 @@ fn clone_fork_binary_copies_survive_ordinary_source_session_deletion_and_cold_re
         let (root, mut catalog, _) = open_catalog();
         let (store, cut) = source(&catalog, true);
         let source_session = first_session(&catalog);
-        let source_database = catalog.database_path(&source_session);
-        let source_allocation = source_database.parent().unwrap().to_path_buf();
+        let source_allocation = catalog.allocation_path(&source_session, &cut.conversation_id);
         let prepared = kind.prepare(&catalog, &cut).unwrap();
         kind.publish(&mut catalog, &prepared);
         drop(store);

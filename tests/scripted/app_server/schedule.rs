@@ -1134,20 +1134,17 @@ async fn live_read_retention_excludes_destructive_allocation_and_allows_metadata
             .rename_session(&session.id, "New display name")
             .await
             .unwrap();
-        let access = tokio::task::spawn_blocking(move || plan.open())
+        let store = tokio::task::spawn_blocking(move || plan.open())
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            crate::runtime::local_storage::ConversationExclusion::acquire(
-                &access.allocation,
-                &allocation
-            )
-            .is_err()
-        );
-        drop(access);
         let product =
             crate::runtime::local_storage::ProductRoot::existing(&f.archive_root).unwrap();
+        assert!(
+            crate::runtime::local_storage::ConversationExclusion::acquire(&product, &allocation)
+                .is_err()
+        );
+        drop(store);
         assert!(
             crate::runtime::local_storage::ConversationExclusion::acquire(&product, &allocation)
                 .is_ok()

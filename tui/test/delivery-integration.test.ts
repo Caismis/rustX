@@ -150,7 +150,7 @@ async function deliver(host: AppServerHost, cwd: string, fixture: Fixture, provi
       if (bytes <= budget) { budget -= bytes; console.error(text); }
     };
     print('Delivery settlement owner', { target: session.target, fixture: fixture.temp.root,
-      database: join(fixture.runtimeRoot, 'sessions', session.target.session_id, 'conversations', session.target.conversation_id, 'conversation.sqlite'),
+      database: join(fixture.runtimeRoot, 'sessions', session.target.session_id, 'store.sqlite'),
       applied: session.state.cursor, observation: session.observationPhase, error: session.observationError,
       attempt: { id: session.state.attempt?.attemptId, phase: session.state.attempt?.phase.type },
       cut: cutDiagnostic(session.checkpoint?.read_cut), childExit: host.childExit ? { code: host.childExit.code, signal: host.childExit.signal } : null });

@@ -429,9 +429,7 @@ async fn active_session_a_executes_while_historical_b_preflight_retains_authorit
         .runtime_root
         .join("sessions")
         .join(b.as_str())
-        .join("conversations")
-        .join(b_conversation.as_str())
-        .join("conversation.sqlite");
+        .join("store.sqlite");
     let store = SqliteConversationStore::open(b_conversation.clone(), &database).unwrap();
     store
         .append_canonical(&rustx::message::types::MessageBlock::User(

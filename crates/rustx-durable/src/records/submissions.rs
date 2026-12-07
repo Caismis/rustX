@@ -165,7 +165,7 @@ pub fn read_submissions(
     let mut statement = connection
         .prepare_cached(
             "SELECT id, channel, correlation, status, record FROM submissions
-             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND (?3 IS NULL OR status = ?3)
+             WHERE conversation_id = (CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND channel = ?2 AND channel <> 'inbound' AND (?3 IS NULL OR status = ?3)
              ORDER BY id LIMIT ?4",
         )
         .map_err(|error| sql_error("prepare submission read", &error))?;

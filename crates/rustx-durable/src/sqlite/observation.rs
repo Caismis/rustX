@@ -87,7 +87,7 @@ fn validate_canonical_provenance(
     if expected.ledger_through == 0 {
         return Ok(());
     }
-    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
+    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN id END FROM entries WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)

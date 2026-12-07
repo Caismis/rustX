@@ -472,7 +472,7 @@ fn occupancy_lookup_skips_output_only_history_before_the_bounded_limit() {
 fn latest_primary_occupancy_requires_an_exact_mandatory_owner_row() {
     for corruption in [
         "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
-        "UPDATE document_revisions SET key='foreign-request' WHERE kind='request' AND key=?1",
+        "UPDATE documents SET key_value='foreign-request' WHERE kind='request' AND scope_kind='conversation' AND owner_id=rustx_conversation_row() AND key_value=?1",
         "UPDATE document_revisions SET position=position+1000 WHERE kind='request' AND key=?1",
     ] {
         let store = store();

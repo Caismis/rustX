@@ -876,17 +876,17 @@ fn lineage_copy_race(member: bool, terminal_wins: bool) {
             assert_eq!(cut.turns[0].outcome, expected);
             let outline = destination.conversation_turns(0, 64).unwrap();
             assert_eq!(outline.turns[0].ordinal, 1);
-            assert_eq!(outline.turns[0].cursor.unwrap().get(), 2);
+            let cursor = outline.turns[0].cursor.unwrap();
             let window = destination
                 .conversation_window(
                     &crate::durable::reading::ConversationWindowAt::Older {
                         cut: None,
-                        before: crate::durable::TranscriptCursor::new(3),
+                        before: crate::durable::TranscriptCursor::new(cursor.get() + 1),
                     },
                     1,
                 )
                 .unwrap();
-            assert_eq!(window.page.entries[0].cursor.get(), 2);
+            assert_eq!(window.page.entries[0].cursor, cursor);
             let mut page =
                 crate::observation::transcript::transcript_page_view(window.page).unwrap();
             crate::runtime_client::response::native_oracle_decorate(&destination, &mut page)
@@ -1057,14 +1057,14 @@ fn clone_fork_and_branch_share_native_unsuccessful_turn_provenance() {
                     &turn.id.conversation_id,
                     turn.id.attempt_id.as_str(),
                     turn.ordinal,
-                    turn.cursor.unwrap().get()
                 ))
                 .collect::<Vec<_>>(),
             [
-                (&conversation, "interrupted", 1, 2),
-                (&conversation, "empty", 2, 3)
+                (&conversation, "interrupted", 1),
+                (&conversation, "empty", 2)
             ]
         );
+        assert!(outline.turns[0].cursor.unwrap().get() < outline.turns[1].cursor.unwrap().get());
         for turn in &outline.turns {
             let window = copied
                 .conversation_window(

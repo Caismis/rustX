@@ -1431,14 +1431,17 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     session = await host.attach(id, node);
     const restored = await session.agentTranscriptPage(child.agent_id);
     assert.deepEqual(restored, terminal, "reattach reconstructs from native child authority");
-    const database = join(server.runtimeRoot, "sessions", session.sessionId, "conversations", child.child_conversation_id, "conversation.sqlite");
-    renameSync(database, `${database}.held`);
+    const sessionRoot = join(server.runtimeRoot, "sessions", session.sessionId);
+    const database = join(sessionRoot, "store.sqlite");
+    assert.ok(existsSync(database), "parent and child share the Session database");
+    const allocation = join(sessionRoot, "conversations", child.child_conversation_id);
+    renameSync(allocation, `${allocation}.held`);
     try {
       await assertInvalidTranscriptLimits(child.agent_id);
       await assertInvalidTranscriptLimits("unknown-child");
       await assert.rejects(session.agentTranscriptPage(child.agent_id), error => error instanceof Error && "kind" in error && error.kind === "agent_history_unavailable");
-      assert.equal(existsSync(database), false, "inspection never creates an empty history");
-    } finally { renameSync(`${database}.held`, database); }
+      assert.equal(existsSync(allocation), false, "inspection never recreates the child allocation");
+    } finally { renameSync(`${allocation}.held`, allocation); }
     assert.equal(sent.filter(method => method === "inbound/queue").length, 1);
     assert.equal(sent.filter(method => method === "server-reply").length, 2);
     for (const method of ["turn/steer", "agent/interrupt"]) assert.equal(sent.includes(method), false);

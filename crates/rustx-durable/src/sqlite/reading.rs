@@ -196,7 +196,7 @@ pub fn window_cut(
 const OWNERS: &str = concat!(
     "WITH owners AS (
     SELECT 0 AS source, p.provenance_ordinal AS ordering
-    FROM document_revisions p WHERE p.kind='turn_provenance'
+    FROM document_revisions p WHERE p.kind='turn_provenance' AND p.scope=rustx_conversation_row()
     UNION ALL
     SELECT 1,wire_sequence
     FROM entries INDEXED BY entries_journal_kind_idx

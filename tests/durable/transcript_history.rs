@@ -433,27 +433,36 @@ fn dependencies() -> LocalRuntimeDependencies {
     }
 }
 
+fn session_database(
+    paths: &LaunchFixture,
+    session: &rustx::runtime::identity::SessionId,
+) -> std::path::PathBuf {
+    paths
+        .runtime_root
+        .join("sessions")
+        .join(session.as_str())
+        .join("store.sqlite")
+}
+
 async fn seed_composed_store(paths: &mut LaunchFixture, messages: &[MessageBlock]) {
     let runtime = LocalConversationRuntime::compose(&paths.resolve(), &dependencies())
         .await
         .unwrap();
     runtime.shutdown().await.unwrap();
-    let database = runtime
-        .tool_runtime()
-        .artifacts()
-        .root()
-        .join("conversation.sqlite");
-    let store =
-        SqliteConversationStore::open(runtime.runtime().conversation_id().clone(), &database)
-            .unwrap();
-    for message in messages {
-        store.append_canonical(message).unwrap();
-    }
     let catalog = rustx::local_runtime::session::SessionCatalog::open_existing(&paths.runtime_root)
         .unwrap()
         .unwrap();
+    let session = catalog.persisted_session_ids()[0].clone();
+    let store = SqliteConversationStore::open(
+        runtime.runtime().conversation_id().clone(),
+        &session_database(paths, &session),
+    )
+    .unwrap();
+    for message in messages {
+        store.append_canonical(message).unwrap();
+    }
     paths.startup_session = rustx::local_runtime::StartupSession::Select {
-        session: catalog.persisted_session_ids()[0].clone(),
+        session,
         node: None,
     };
 }
@@ -463,17 +472,7 @@ fn composed_store(paths: &LaunchFixture) -> SqliteConversationStore {
         .unwrap();
     let session = catalog.persisted_session_ids()[0].clone();
     let id = catalog.lineage(&session, None).unwrap().0.conversation_id;
-    SqliteConversationStore::open(
-        id.clone(),
-        &paths
-            .runtime_root
-            .join("sessions")
-            .join(session.as_str())
-            .join("conversations")
-            .join(id.as_str())
-            .join("conversation.sqlite"),
-    )
-    .unwrap()
+    SqliteConversationStore::open(id, &session_database(paths, &session)).unwrap()
 }
 fn selected_dependencies(paths: &LaunchFixture) -> LocalRuntimeDependencies {
     LocalRuntimeDependencies {

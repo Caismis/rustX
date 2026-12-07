@@ -19,8 +19,8 @@ async fn resource_blob_model_references_follow_real_clone_and_fork_remapping() {
 fn verify_resource_lineage(uri: &str) {
     let (root, mut catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
-    let database = catalog.database_path(&session);
-    let artifacts = ArtifactStore::new(conversation.clone(), database.parent().unwrap()).unwrap();
+    let allocation = catalog.allocation_path(&session, &conversation);
+    let artifacts = ArtifactStore::new(conversation.clone(), &allocation).unwrap();
     let fixture = common::native_fixture();
     let progress = common::NoopProgress;
     let context = ToolExecutionContext::new(

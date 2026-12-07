@@ -41,16 +41,31 @@ impl SqliteConversationStore {
         let mut statement = connection
             .prepare(sql)
             .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        let sql_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
         statement
             .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(sql_error)?
+            .map(|row| {
+                let (id, parent, agent) = row.map_err(sql_error)?;
+                let invalid = |detail| {
+                    super::storage(format!("invalid Session directory identity: {detail}"))
+                };
                 Ok(SessionConversation {
-                    id: ConversationId::new(row.get::<_, String>(0)?),
-                    parent: row.get::<_, Option<String>>(1)?.map(ConversationId::new),
-                    agent: row.get::<_, Option<String>>(2)?.map(AgentId::new),
+                    id: ConversationId::parse(id).map_err(invalid)?,
+                    parent: parent
+                        .map(ConversationId::parse)
+                        .transpose()
+                        .map_err(invalid)?,
+                    agent: agent.map(AgentId::new),
                 })
             })
-            .and_then(Iterator::collect)
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))
+            .collect()
     }
 
     /// Existing, bound WAL access solely for short archive writer exclusion.

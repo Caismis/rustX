@@ -346,13 +346,7 @@ impl SessionRuntimeManager {
                 if let Some(probe) = &probe {
                     runtime_handle.block_on(probe.schedule_native_read.park());
                 }
-                let access = plan.open().map_err(error)?;
-                let store = SqliteConversationStore::open_existing(
-                    access.conversation_id,
-                    &access.database_path,
-                )
-                .map_err(error)?
-                .with_lifecycle(access.allocation);
+                let store = plan.open().map_err(error)?;
                 let result = operation
                     .execute(&store, &binding, clock.as_ref())
                     .map_err(error);

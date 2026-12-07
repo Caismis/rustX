@@ -70,7 +70,7 @@ pub fn write_turn_header<T: serde::Serialize>(
     value: &T,
 ) -> Result<(), ConversationStoreError> {
     let native: Option<String> = connection.query_row(
-        "SELECT CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
+        "SELECT CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
         [ordinal], |row| row.get(0),
     ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let native = native.ok_or_else(|| storage("native turn digest unavailable"))?;
@@ -86,10 +86,10 @@ pub fn write_turn_header<T: serde::Serialize>(
     let witness = turn_header_witness(kind, ordinal, &native, &bytes);
     let sql = match kind {
         TurnHeaderKind::Native => {
-            "UPDATE document_revisions SET observation_json=?2,observation_json_witness=?3 WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
+            "UPDATE document_revisions SET observation_json=?2,observation_json_witness=?3 WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
         }
         TurnHeaderKind::Observed => {
-            "UPDATE document_revisions SET observation_turn_display=?2,observation_turn_display_witness=?3 WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
+            "UPDATE document_revisions SET observation_turn_display=?2,observation_turn_display_witness=?3 WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
         }
     };
     connection
@@ -109,10 +109,10 @@ pub fn read_turn_header<T: serde::de::DeserializeOwned>(
     // the schema CHECKs. No original payload or member list is selected.
     let sql = match kind {
         TurnHeaderKind::Native => {
-            "SELECT CASE WHEN typeof(observation_json)='blob' AND length(observation_json)<=16384 THEN observation_json END,CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END,CASE WHEN typeof(observation_json_witness)='blob' AND length(observation_json_witness)=32 THEN observation_json_witness END FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
+            "SELECT CASE WHEN typeof(observation_json)='blob' AND length(observation_json)<=16384 THEN observation_json END,CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END,CASE WHEN typeof(observation_json_witness)='blob' AND length(observation_json_witness)=32 THEN observation_json_witness END FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
         }
         TurnHeaderKind::Observed => {
-            "SELECT CASE WHEN typeof(observation_turn_display)='blob' AND length(observation_turn_display)<=16384 THEN observation_turn_display END,CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END,CASE WHEN typeof(observation_turn_display_witness)='blob' AND length(observation_turn_display_witness)=32 THEN observation_turn_display_witness END FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
+            "SELECT CASE WHEN typeof(observation_turn_display)='blob' AND length(observation_turn_display)<=16384 THEN observation_turn_display END,CASE WHEN typeof(provenance_digest)='text' AND length(CAST(provenance_digest AS BLOB))=64 THEN provenance_digest END,CASE WHEN typeof(observation_turn_display_witness)='blob' AND length(observation_turn_display_witness)=32 THEN observation_turn_display_witness END FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
         }
     };
     let (bytes, native, witness): TurnHeaderEvidence = connection
@@ -179,8 +179,8 @@ fn decode_turn(json: &str) -> Result<TurnReadingProvenance, ConversationStoreErr
 pub const TURN_MEMBERS: &str =
     "SELECT message_id FROM conversation_entries WHERE turn_ordinal=?1 ORDER BY message_id";
 
-pub const TURN_LOOKUP: &str = "SELECT l.message_id,l.turn_ordinal,l.response_ordinal,l.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM conversation_entries l LEFT JOIN document_revisions p ON p.scope=l.conversation_id AND p.kind='turn_provenance' AND p.key=CAST(l.turn_ordinal AS TEXT) WHERE l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND json_extract(l.message_json,'$.role')='assistant'";
-pub const RESPONSE_LOOKUP: &str = "SELECT l.message_id,l.turn_ordinal,l.response_ordinal,l.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM conversation_entries l LEFT JOIN document_revisions p ON p.scope=l.conversation_id AND p.kind='response_provenance' AND p.key=CAST(l.response_ordinal AS TEXT) WHERE l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND json_extract(l.message_json,'$.role')='assistant'";
+pub const TURN_LOOKUP: &str = "SELECT l.message_id,l.turn_ordinal,l.response_ordinal,l.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM conversation_entries l LEFT JOIN documents d ON d.kind='turn_provenance' AND d.scope_kind='conversation' AND d.owner_id=l.conversation_id AND d.family=0 AND d.key_value=CAST(l.turn_ordinal AS TEXT) LEFT JOIN document_revisions p ON p.document_id=d.id AND p.seq=1 WHERE l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND json_extract(l.message_json,'$.role')='assistant'";
+pub const RESPONSE_LOOKUP: &str = "SELECT l.message_id,l.turn_ordinal,l.response_ordinal,l.membership_digest,p.provenance_ordinal,p.provenance_payload,p.provenance_digest FROM conversation_entries l LEFT JOIN documents d ON d.kind='response_provenance' AND d.scope_kind='conversation' AND d.owner_id=l.conversation_id AND d.family=0 AND d.key_value=CAST(l.response_ordinal AS TEXT) LEFT JOIN document_revisions p ON p.document_id=d.id AND p.seq=1 WHERE l.message_id=?1 AND l.message_ordinal<=(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) AND json_extract(l.message_json,'$.role')='assistant'";
 
 fn digest(value: &str) -> String {
     use std::fmt::Write as _;
@@ -236,7 +236,7 @@ pub fn turn_header_count(connection: &Connection) -> Result<i64, ConversationSto
     let total = count(connection, "turn")?;
     let first: Option<i64> = connection
         .query_row(
-            "SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal LIMIT 1",
+            "SELECT provenance_ordinal FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -244,7 +244,7 @@ pub fn turn_header_count(connection: &Connection) -> Result<i64, ConversationSto
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let last: Option<i64> = connection
         .query_row(
-            "SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal DESC LIMIT 1",
+            "SELECT provenance_ordinal FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -331,7 +331,7 @@ pub fn persist(
         let _ = super::optional_display_layout(connection, || {
             connection
                 .execute(
-                    "UPDATE document_revisions SET display_provenance=?2 WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
+                    "UPDATE document_revisions SET display_provenance=?2 WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
                     params![ordinal, display_bytes(&display)?],
                 )
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -366,7 +366,7 @@ pub fn persist(
         )?;
         let _ = super::optional_display_layout(connection, || {
             let display = response_header(connection, ordinal, response)?;
-            connection.execute("UPDATE document_revisions SET display_provenance=?2 WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",params![ordinal,display_bytes(&display)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            connection.execute("UPDATE document_revisions SET display_provenance=?2 WHERE kind IN ('turn_provenance','response_provenance') AND kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",params![ordinal,display_bytes(&display)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             Ok(())
         })?;
         for id in &response.process_message_ids {
@@ -601,9 +601,9 @@ fn all(connection: &Connection, kind: &str) -> Result<Vec<(i64, String)>, Conver
     read_inherited_occupancy(connection)?;
     let expected = count(connection, kind)?;
     let sql = if kind == "turn" {
-        "SELECT provenance_ordinal,provenance_payload,provenance_digest FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal"
+        "SELECT provenance_ordinal,provenance_payload,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal"
     } else {
-        "SELECT provenance_ordinal,provenance_payload,provenance_digest FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal"
+        "SELECT provenance_ordinal,provenance_payload,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='response_provenance' AND scope=rustx_conversation_row() ORDER BY provenance_ordinal"
     };
     let rows = connection
         .prepare(sql)
@@ -675,7 +675,7 @@ pub fn turn_at(
     }
     let (json, hash): (String, String) = connection
         .query_row(
-            "SELECT provenance_payload,provenance_digest FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
+            "SELECT provenance_payload,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
             [ordinal],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -908,7 +908,7 @@ fn original_response(
 ) -> Result<CompletedResponseProvenance, ConversationStoreError> {
     let (json, hash): (String, String) = connection
         .query_row_cached(
-            "SELECT provenance_payload,provenance_digest FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
+            "SELECT provenance_payload,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1",
             [ordinal],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

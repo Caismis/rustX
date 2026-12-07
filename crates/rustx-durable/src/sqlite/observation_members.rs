@@ -451,7 +451,7 @@ pub fn transcript_process(
         ));
     }
     let position: Option<u64> = connection.query_row(
-        "SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",
+        "SELECT message_ordinal FROM entries WHERE conversation_id=rustx_conversation_row() AND id=?1 AND transcript_kind='message' AND message_ordinal<=?2",
         params![transcript, cut.ledger_through], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let Some(mut position) = position else {
@@ -472,7 +472,7 @@ pub fn transcript_process(
             .map(Option::flatten);
     };
     let role: Option<String> = connection.query_row(
-        "SELECT json_extract(header_json,'$.role') FROM conversation_entries WHERE position=?2 AND message_ordinal=?1 AND header_journal<=?3",
+        "SELECT json_extract(header_json,'$.role') FROM entries WHERE conversation_id=rustx_conversation_row() AND id=?2 AND message_ordinal=?1 AND header_journal<=?3",
         params![position, transcript, cut.read.journal], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let role = role.ok_or_else(|| storage("native member message header unavailable"))?;
@@ -487,7 +487,7 @@ pub fn transcript_process(
         return Ok(None);
     }
     let inherited: Option<Option<u64>> = connection.query_row(
-        "SELECT turn_ordinal FROM conversation_entries WHERE message_ordinal=?1 AND membership_digest IS NOT NULL",
+        "SELECT turn_ordinal FROM entries WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1 AND membership_digest IS NOT NULL",
         [position], |row|row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if transcript <= cut.inherited_through.get() && inherited.is_none() {
