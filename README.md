@@ -162,8 +162,8 @@ servers through scoped `plugin_packages` bindings. See the
 ## Native Sessions
 
 Sessions are runtime-owned. The reference TUI currently exposes `/new`,
-`/resume`, `/session`, `/name`, `/clone`, `/fork`, and `/tree` for creating,
-resuming, inspecting, naming, cloning, forking, and branching Session graphs.
+`/resume`, `/session`, `/name`, `/fork`, and `/tree` for creating,
+resuming, inspecting, naming, forking, and branching Session graphs.
 A name is display metadata only: an unnamed Session is listed by its first
 message, and a Session is always resolved by identity, never by name.
 The TUI invokes the canonical Runtime Client operations; it does not maintain
