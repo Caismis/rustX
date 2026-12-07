@@ -48,8 +48,9 @@ export class TaskEditor {
     if (!this.dirty && !this.state.saving || same(this.state.draft, saved.values) && !(this.state.contentEdited && saved.unsafeArguments)) this.publish({ baseline: saved, draft: saved.values, contentEdited: false, incoming: undefined, error: undefined, savedRefreshError: false });
     else this.publish({ incoming: saved });
   }
-  edit(draft: TaskDraft) {
+  edit(change: Partial<TaskDraft>) {
     if (this.state.saving) return;
+    const draft = { ...this.state.draft, ...change };
     const contentEdited = draft.content === this.state.draft.content ? this.state.contentEdited
       : this.state.baseline.unsafeArguments || draft.content !== this.state.baseline.values.content;
     this.publish({ draft, contentEdited });

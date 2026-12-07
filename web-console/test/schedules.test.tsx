@@ -383,9 +383,13 @@ it.each([
   value.target = { type: 'workflow', pinned: { version: 'old' }, arguments: { n: initial } };
   const f = await fixture([value]); detail(f.server, value);
   const input = await screen.findByLabelText('Workflow inputs') as HTMLTextAreaElement;
+  const editor = schedulerModel(f.server.client).editor(value);
   const authoredContent = JSON.stringify({ n: authored }, null, 2);
   fireEvent.change(input, { target: { value: authoredContent } });
+  expect(editor.getSnapshot().draft.content).toBe(authoredContent);
   if (editTitle) fireEvent.change(screen.getByRole('textbox', { name: 'Automation task name' }), { target: { value: 'My title' } });
+  expect(editor.getSnapshot().draft.content).toBe(authoredContent);
+  expect(editor.getSnapshot().contentEdited).toBe(true);
   const unsafeRevision = { ...value, revision: String(BigInt(value.revision) + 1n), target: { type: 'workflow' as const, pinned: { version: 'unsafe' }, arguments: { n: 912346 } } };
   f.rows.set(value.id.ordinal, unsafeRevision); f.server.held.add('schedule/get'); await act(async () => f.notify());
   const second = await f.server.waitFor('schedule/get', 2);
@@ -395,7 +399,6 @@ it.each([
   // summary: the conflict banner exists as soon as any newer revision is
   // observed, while the unrepresentable-arguments detail settles on its own
   // asynchronous chain.
-  const editor = schedulerModel(f.server.client).editor(value);
   await waitFor(() => expect(editor.getSnapshot().incoming?.unsafeArguments).toBe(true));
   fireEvent.click(await screen.findByRole('button', { name: 'Keep my edits' }));
   expect(input.disabled).toBe(true);
@@ -447,7 +450,7 @@ it.each([{ workflow: false, newer: false }, { workflow: true, newer: false }, { 
   await act(async () => { f.server.socket.close(); await f.server.connect(); });
   const model = schedulerModel(f.server.client), editor = model.editor(value);
   await waitFor(() => expect(editor.getSnapshot().error).toBe('uncertain'));
-  if (newer) act(() => editor.edit({ ...editor.getSnapshot().draft, title: 'Newer local intent' }));
+  if (newer) act(() => editor.edit({ title: 'Newer local intent' }));
   const recover = await screen.findByRole('button', { name: 'Retry previous change' });
   await waitFor(() => expect((recover as HTMLButtonElement).disabled).toBe(false));
   f.server.held.delete('schedule/command'); fireEvent.click(recover);
