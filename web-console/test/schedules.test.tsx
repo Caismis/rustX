@@ -5,6 +5,7 @@ import { TaskDetail, TaskDeleteDialog } from '../src/app/scheduler/TaskDetail';
 import { App } from '../src/app/App';
 import { SessionTasks, TaskNavigationProvider } from '../src/app/scheduler/SessionTasks';
 import { schedulerModel, taskKey, taskRef } from '../src/app/scheduler/model';
+import { RpcFailure } from '../src/client/errors';
 import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, snapshot } from './fixture';
@@ -34,6 +35,24 @@ it('preserves known rows when a source is unavailable and converges on a native 
   await model.refresh(); expect(model.getSnapshot().records).toHaveLength(1); expect(model.getSnapshot().issue).toBe(true);
   f.server.handlers.set('schedule/catalog', () => ({ type: 'schedule_catalog', page: { entries: [], next: null, unavailable: [] } }));
   f.notify(); await waitFor(() => expect(model.getSnapshot().records).toHaveLength(0)); expect(model.getSnapshot().issue).toBe(false); stop();
+});
+it('refreshes a changed task from only its exact node scope', async () => {
+  const value = task(), newer = { ...value, revision: '9007199254740994' };
+  const f = await fixture([value]), model = schedulerModel(f.server.client), stop = model.watchAll();
+  await waitFor(() => expect(model.getSnapshot().records).toHaveLength(1));
+  f.server.handlers.set('schedule/list', request => {
+    if (request.method !== 'schedule/list') throw Error('list');
+    // Native ScheduleList denies unknown fields; the task identity belongs only to schedule/get.
+    if (Object.keys(request.params).some(key => !['session_id', 'node_id', 'after_ordinal', 'limit'].includes(key))) throw new RpcFailure({ code: -32602, message: 'Invalid params' });
+    return { type: 'schedules', schedules: [header(newer)], next_ordinal: null };
+  });
+  f.server.handlers.set('schedule/get', () => ({ type: 'schedule', schedule: newer }));
+  await act(async () => { await model.get(taskRef(value)); });
+  const list = f.server.requests.find(row => row.request.method === 'schedule/list');
+  expect(list?.request.params).toEqual({ session_id: 'A', node_id: nodeA, after_ordinal: '0', limit: 100 });
+  expect(model.getSnapshot().records[0].revision).toBe(newer.revision);
+  expect(model.getSnapshot().issue).toBe(false);
+  stop();
 });
 it('hides an empty header clock and opens a single enabled task in its original node', async () => {
   const f = await fixture([]), openTask = vi.fn();

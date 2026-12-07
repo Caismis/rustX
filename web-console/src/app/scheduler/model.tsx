@@ -204,7 +204,7 @@ export class SchedulerModel {
       const fresh = new Map<string, ScheduleHeader>();
       let after: string | null | undefined = '0';
       while (after != null && interested()) {
-        const page = await this.read(() => this.client.request({ method: 'schedule/list', params: { ...scope, after_ordinal: after!, limit: 100 } }, 'schedules', undefined, current), current);
+        const page = await this.read(() => this.client.request({ method: 'schedule/list', params: { session_id: scope.session_id, node_id: scope.node_id, after_ordinal: after!, limit: 100 } }, 'schedules', undefined, current), current);
         if (!current()) return;
         for (const row of page.schedules) fresh.set(taskKey(taskRef(row)), row);
         if (page.next_ordinal != null && BigInt(page.next_ordinal) <= BigInt(after)) throw new Error('Invalid task page');
