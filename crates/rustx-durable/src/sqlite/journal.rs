@@ -893,7 +893,7 @@ pub(super) fn persist_event_tx_with_requests(
         Some(
             commit
                 .message
-                .record(request.as_deref(), commit.raw_arguments)?,
+                .record(request.as_deref(), commit.raw_arguments, None)?,
         )
     } else if let Some(checkpoint) = checkpoint {
         if checkpoint.covered >= position

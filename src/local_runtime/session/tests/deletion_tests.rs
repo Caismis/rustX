@@ -179,6 +179,10 @@ fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources
                 source_message: MessageId::new("source-user-a"),
                 source_locator: fixture_source_locator(&store, "source-user-a"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &store,
+                    "source-user-a",
+                ) - 1,
             },
         )
         .unwrap();

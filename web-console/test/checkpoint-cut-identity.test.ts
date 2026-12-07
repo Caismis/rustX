@@ -15,7 +15,7 @@ const cut: CheckpointReadCut = {
 const wire: CheckpointReadCut = {
   canonical_foreground: null, collection_cuts: { a: { total: 1, generation: '3' }, z: { total: 4, generation: '2' } },
   domain_revisions: { a: '1', z: '7' }, source_cut: { inherited_through: '0', surface_revision: '0', transcript_total: '0', ledger_through: '0',
-    read: { pending_total: '0', pending_through: '0', transcript_total: '0', surface_revision: '0', ledger_through: '0', mutation_revision: '0', transcript: '0', journal: '0', conversation_id: 'conversation-A' } },
+    read: { pending_total: '0', pending_through: '0', transcript_total: '0', surface_revision: '0', ledger_through: '0', mutation_revision: '0', transcript: '0', journal: '0', through: '0', conversation_id: 'conversation-A' } },
   through: '0', revision: '0', activation_id: 'activation-A', conversation_id: 'conversation-A',
 };
 it.each(['domain', 'trace', 'delivery_page', 'delivery_metadata'] as const)('%s accepts reordered native evidence and rejects changed ownership', async reader => {

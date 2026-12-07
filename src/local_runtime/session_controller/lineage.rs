@@ -328,6 +328,10 @@ impl SessionController {
                 })?;
             let source_locator =
                 crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position };
+            let retained = position - u64::from(side == super::super::session::LineageSide::Before);
+            let retained = usize::try_from(retained).map_err(|_| SessionError::Seed {
+                detail: "Lineage boundary exceeds platform size".into(),
+            })?;
             let (prepared, editor) = if tree {
                 snapshot.prepare_tree_node(id, settings, source, message, side)?
             } else {
@@ -342,6 +346,7 @@ impl SessionController {
                     source_surface_revision: revision,
                     source_message: message.clone(),
                     source_journal_through: source.source_journal_through,
+                    source_retained: source.whole_prefix(retained) as u64,
                     source_locator,
                     side,
                 },

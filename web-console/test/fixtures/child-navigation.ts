@@ -5,7 +5,7 @@ import { childConversation, type Server } from '../fixture';
  * including turns absent from the watched tail. No production state owner. */
 export function childNavigation(server: Server) {
   const conversation = (agentId: string) => server.snapshots.get('A')!.agents!.find(agent => agent.agent_id === agentId)!.child_conversation_id;
-  const cut = (agentId: string) => ({ conversation_id: conversation(agentId), journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'});
+  const cut = (agentId: string) => ({ conversation_id: conversation(agentId), through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'});
   const turn = (agentId: string, n: number): ObservedTurn => ({ id: { conversation_id: conversation(agentId), attempt_id: `child-turn-${n}` }, ordinal: n, cursor: String(n), prompt: `Child task ${n}`, response: `Child report ${n}` });
   const entry = (agentId: string, n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { role: 'assistant', id: `${agentId}-reply-${n}`, content: [{ type: 'text', text: `## Child report ${n}\n\n` + 'Independent research evidence. '.repeat(n === 130 ? 2 : 25) }] } }, turn_process: { ...turn(agentId, n).id, control_cursor: String(n), final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: `${agentId}-reply-${n}`, message_count: 1, tool_call_count: 0, outcome: 'completed' } });
   server.handlers.set('agent/observe', request => {

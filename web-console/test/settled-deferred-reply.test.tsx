@@ -33,7 +33,7 @@ it.each(['live', 'child', 'history', 'evicted-inline'] as const)('%s reply survi
       if (request.method !== 'session/historyContentRead' && request.method !== 'conversation/contentRead') throw Error('Expected original content read');
       const ref = request.params.content_ref, bytes = new TextEncoder().encode(values[messageSource(ref.source)!.block_index]);
       expect(ref).toEqual(refs[messageSource(ref.source)!.block_index]);
-      if (request.method === 'session/historyContentRead') expect(request.params.cut).toEqual(historyCut);
+      if (request.method === 'session/historyContentRead') expect(request.params.cut).toEqual({ conversation_id: historyCut.read.conversation_id, through: historyCut.read.through });
       else expect(request.params.agent_id).toBe(mode === 'child' ? 'worker' : null);
       return { type: 'content_chunk', chunk: { content_ref: ref, offset: 0, end_offset: bytes.length, readable_end: bytes.length,
         data_base64: btoa(values[messageSource(ref.source)!.block_index]), next_offset: null, complete: true } };

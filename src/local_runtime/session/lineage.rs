@@ -497,7 +497,7 @@ pub(crate) fn lineage_cut(
     // A clone stops before nothing, so nothing is committed at or after its
     // boundary.
     let cut_at = match boundary {
-        Some(id) => position(id)? + usize::from(side == LineageSide::After),
+        Some(id) => source.whole_prefix(position(id)? + usize::from(side == LineageSide::After)),
         None => source.canonical.len(),
     };
 
@@ -533,7 +533,14 @@ pub(crate) fn lineage_cut(
         seed.canonical(),
         &source.projections,
     )?;
+    let batches = source
+        .adopted_batches
+        .iter()
+        .take_while(|batch| *batch.end() <= cut_at)
+        .cloned()
+        .collect();
     seed.with_projections(projections)
+        .and_then(|seed| seed.with_adopted_batches(batches))
         .map_err(|error| SessionError::Seed {
             detail: error.to_string(),
         })

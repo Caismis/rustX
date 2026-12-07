@@ -240,7 +240,8 @@ impl CanonicalStore for SqliteConversationStore {
             // Runtime reopening supplies canonical bootstrap bodies, not a new
             // Surface. Reconstruct the original immutable seed, never flatten it.
             let history = self.load_surface_history(SurfaceRevision::new(count))?;
-            LineageSeed::replayed(messages.to_vec(), history)?
+            let batches = super::lineage::inherited_adopted_batches(&*self.lock()?)?;
+            LineageSeed::replayed(messages.to_vec(), history)?.with_adopted_batches(batches)?
         } else {
             LineageSeed::history(messages.to_vec())
         };
@@ -270,6 +271,7 @@ impl CanonicalStore for SqliteConversationStore {
             LineageSeed::replayed(seed.canonical().to_vec(), seed.surface_history().to_vec())?
                 .with_completed_responses(seed.completed_responses().to_vec())?
                 .with_turns(seed.turns().to_vec())?
+                .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(seed.projections().to_vec())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
         let seed = &validated;
@@ -304,6 +306,8 @@ impl CanonicalStore for SqliteConversationStore {
                 || bootstrap.history_digest != history_digest
                 || provenance::responses(&transaction)? != seed.completed_responses()
                 || provenance::turns(&transaction)? != seed.turns()
+                || super::lineage::inherited_adopted_batches(&transaction)?
+                    != seed.adopted_batches()
             {
                 return Err(ConversationStoreError::InitialHistoryMismatch);
             }
@@ -347,12 +351,19 @@ impl CanonicalStore for SqliteConversationStore {
                 };
             append_terminals(None)?;
             let mut revision = SurfaceRevision::INITIAL;
-            for (message, SurfaceOp::Append { message_id }) in
-                messages.iter().zip(seed.surface_history())
+            let mut batches = seed.adopted_batches().iter().peekable();
+            for (index, (message, SurfaceOp::Append { message_id })) in
+                messages.iter().zip(seed.surface_history()).enumerate()
             {
+                let ordinal = index + 1;
+                let inherited_adoption = batches
+                    .peek()
+                    .filter(|batch| batch.contains(&ordinal))
+                    .and_then(|batch| (*batch.start() < ordinal).then_some(*batch.start()));
+                batches.next_if(|batch| *batch.end() == ordinal);
                 debug_assert_eq!(message.id(), message_id);
                 revision = revision.next();
-                append_seeded_ledger_message(&transaction, message, revision)?;
+                append_seeded_ledger_message(&transaction, message, revision, inherited_adoption)?;
                 append_terminals(Some(message_id))?;
             }
             for item in seed.raw_tool_arguments() {
@@ -1644,6 +1655,7 @@ impl SqliteConversationStore {
         if ledger_through > actual.ledger_through {
             return Err(storage("lineage prefix beyond native Ledger"));
         }
+        let ledger_through = whole_ledger_prefix(&connection, ledger_through)?;
         let journal =
             historical_prefix_journal(&connection, &self.conversation_id, ledger_through)?;
         prefix_cut(&connection, &actual, ledger_through, journal)
@@ -1659,6 +1671,9 @@ impl SqliteConversationStore {
         let actual = observation::cut(&connection, &self.conversation_id)?;
         if ledger_through > actual.ledger_through || journal_through > actual.read.journal {
             return Err(storage("fork cut beyond native history"));
+        }
+        if ledger_through != whole_ledger_prefix(&connection, ledger_through)? {
+            return Err(storage("fork cut splits a shared adoption"));
         }
         prefix_cut(&connection, &actual, ledger_through, journal_through)
     }
@@ -1721,8 +1736,6 @@ pub(super) fn historical_prefix_journal(
         Some(start) if start > retained => Some(start),
         _ => journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained),
     };
-    // For a shared adoption, the Ledger cut filters its members while the
-    // Journal cut retains the adoption itself.
     let journal = match settled {
         Some(settled) => next.map_or(settled.max(retained), |excluded| {
             settled.max(retained).min(excluded.saturating_sub(1))
@@ -1732,6 +1745,30 @@ pub(super) fn historical_prefix_journal(
         }),
     };
     Ok(journal)
+}
+
+pub(super) fn whole_ledger_prefix(
+    connection: &Connection,
+    through: u64,
+) -> Result<u64, ConversationStoreError> {
+    // A split is possible only if the adjacent messages share an adoption.
+    // The adoption fact lists the entire placement, including context input.
+    let first: Option<u64> = connection
+        .query_row_cached(
+            "SELECT coalesce(
+                (SELECT record->>'$.inherited_adoption' FROM entries WHERE message_ordinal=?1+1),
+                (SELECT min(m.message_ordinal)
+                 FROM entries l
+                 JOIN entries r ON r.message_ordinal=?1+1 AND r.header_journal=l.header_journal
+                 JOIN entries a ON a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
+                 JOIN json_each(a.event_json,'$.event.message_ids') AS member
+                 JOIN entries m ON m.message_id=member.value
+                 WHERE l.message_ordinal=?1))",
+            [seq_to_i64(through)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read adoption boundary"))?;
+    Ok(first.map_or(through, |first| first - 1))
 }
 
 fn prefix_cut(
@@ -1767,9 +1804,19 @@ fn prefix_cut(
             super::sqlite_error(&error, format!("lineage prefix transcript count: {error}"))
         })?;
     let transcript_total = nonnegative(transcript_total, "lineage prefix transcript count")?;
+    let through: u64 = connection
+        .query_row_cached(
+            "SELECT max(
+               coalesce((SELECT position FROM entries WHERE message_ordinal=?1),0),
+               coalesce((SELECT position FROM entries WHERE wire_sequence=?2),0),?3)",
+            params![ledger_through, journal, transcript],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read lineage position"))?;
     let surface_revision = SurfaceRevision::new(ledger_through);
     let read = crate::reading::ConversationReadCut {
         conversation_id: actual.read.conversation_id.clone(),
+        through,
         journal,
         transcript,
         mutation_revision: actual.read.mutation_revision,

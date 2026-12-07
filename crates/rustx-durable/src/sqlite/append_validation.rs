@@ -273,7 +273,7 @@ impl<'a> Batch<'a> {
         allowed_pending: Option<&MessageId>,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
         self.append_with(transaction, message, allowed_pending, false, |entry| {
-            entry.insert(transaction)
+            entry.insert(transaction, None)
         })
         .map(|(cursor, ())| cursor)
     }

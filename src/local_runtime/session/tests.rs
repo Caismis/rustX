@@ -27,13 +27,17 @@ fn fixture_source_locator(
     store: &dyn crate::durable::ConversationStore,
     id: &str,
 ) -> crate::observation::content::CanonicalContentLocator {
-    let position = store
+    let position = fixture_source_position(store, id);
+    crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+}
+
+fn fixture_source_position(store: &dyn crate::durable::ConversationStore, id: &str) -> u64 {
+    store
         .message_header(&crate::runtime::identity::MessageId::new(id))
         .unwrap()
         .unwrap()
         .ledger_position
-        .unwrap();
-    crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+        .unwrap()
 }
 
 use crate::context::assembly::ContextGeneration;

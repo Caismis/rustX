@@ -16,7 +16,7 @@ export function workflowCatalogFixture(server: Server, current: RuntimeClientSna
   server.handlers.set('agent/turns', request => {
     if (request.method !== 'agent/turns') throw new Error('Unexpected request');
     const index = Number(request.params.agent_id.split('-').at(-1));
-    const cut = { conversation_id: workflowChildHeader(index).child_conversation_id, journal: '0', transcript: '0', mutation_revision: '0',
+    const cut = { conversation_id: workflowChildHeader(index).child_conversation_id, through: '0', journal: '0', transcript: '0', mutation_revision: '0',
       ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
     return { type: 'conversation_turns', page: { cut, offset: 0, total: '0', turns: [] } };
   });

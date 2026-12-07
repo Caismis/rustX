@@ -518,6 +518,10 @@ fn deletion_tree_and_children_cascade_but_fork_clone_and_external_resources_surv
                 source_message: MessageId::new("source-user-a"),
                 source_locator: fixture_source_locator(&store, "source-user-a"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &store,
+                    "source-user-a",
+                ) - 1,
             },
         )
         .unwrap();

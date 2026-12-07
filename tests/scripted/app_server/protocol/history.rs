@@ -209,7 +209,7 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
         assert_eq!(String::from_utf8(content).unwrap(), text);
         // The same historical native cut discovers deferred canonical fields
         // without attaching this reader or loading a complete conversation.
-        let source_cut = page.read_cut.source_cut.clone().unwrap();
+        let source_cut = page.read_cut.source_cut.as_ref().unwrap().read.entry_cut();
         let MethodResult::CheckpointPage { page: messages } = call(
             &connection,
             46_706,
@@ -226,7 +226,10 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
         else {
             panic!("cold canonical descriptors")
         };
-        assert_eq!(messages.read_cut.source_cut.as_ref(), Some(&source_cut));
+        assert_eq!(
+            messages.read_cut.source_cut.unwrap().read.entry_cut(),
+            source_cut
+        );
         assert!(messages.items.len() <= 32);
         let item = messages.items.first().expect("adopted user message header");
         let MethodResult::CheckpointPage { page: blocks } = call(
@@ -254,7 +257,7 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
                 .any(|binding| binding.content_ref.as_ref() == &reference)
         );
         let mut foreign_source = source_cut;
-        foreign_source.read.conversation_id = fixture.sessions[1].active_conversation_id.clone();
+        foreign_source.conversation_id = fixture.sessions[1].active_conversation_id.clone();
         assert!(matches!(
             connection
                 .handle_request(Request {

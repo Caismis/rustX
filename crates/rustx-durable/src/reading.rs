@@ -17,11 +17,20 @@ pub struct ConversationTurnId {
     pub attempt_id: AttemptId,
 }
 
-/// Inclusive Journal/transcript bounds a read was captured at, plus its semantic mutation epoch.
+/// An immutable read ends at the final entry of the published transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntryReadCut {
+    pub conversation_id: ConversationId,
+    pub through: u64,
+}
+
+/// Native bounds resolved within a read transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationReadCut {
     pub conversation_id: ConversationId,
+    pub through: u64,
     pub journal: u64,
     pub transcript: u64,
     /// Advances on every edit/removal/adoption of a mutable pending transcript body.
@@ -39,10 +48,19 @@ pub struct ConversationReadCut {
 }
 
 impl ConversationReadCut {
+    #[must_use]
+    pub fn entry_cut(&self) -> EntryReadCut {
+        EntryReadCut {
+            conversation_id: self.conversation_id.clone(),
+            through: self.through,
+        }
+    }
+
     /// Append-only growth preserves a cut; foreign, future or mutated cuts fail.
     #[must_use]
     pub fn reconstructible_from(&self, current: &Self) -> bool {
         self.conversation_id == current.conversation_id
+            && self.through <= current.through
             && self.journal <= current.journal
             && self.transcript <= current.transcript
             && self.ledger_through <= current.ledger_through
@@ -219,6 +237,8 @@ impl From<InheritedTurnOutcome> for TurnProcessOutcome {
 /// may retain a newer outcome; later source activity cannot change captured (R, C).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageReadCut {
+    /// Canonical ranges that were placed together by one adoption entry.
+    pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
     /// Source-owned Journal bound captured with the selected structural prefix.
     pub source_journal_through: u64,
     pub raw_tool_arguments: Vec<super::CanonicalRawToolArguments>,
@@ -231,4 +251,23 @@ pub struct LineageReadCut {
     pub surface_history: Vec<rustx_conversation::SurfaceOp>,
     pub completed_responses: Vec<super::response::CompletedResponseProvenance>,
     pub turns: Vec<TurnReadingProvenance>,
+}
+
+impl LineageReadCut {
+    /// Round an interior prefix down to the last complete adoption boundary.
+    #[must_use]
+    pub fn whole_prefix(&self, through: usize) -> usize {
+        whole_adoption_prefix(&self.adopted_batches, through)
+    }
+}
+
+pub(crate) fn whole_adoption_prefix(
+    batches: &[std::ops::RangeInclusive<usize>],
+    through: usize,
+) -> usize {
+    let index = batches.partition_point(|batch| *batch.end() <= through);
+    batches
+        .get(index)
+        .filter(|batch| batch.contains(&through))
+        .map_or(through, |batch| batch.start() - 1)
 }

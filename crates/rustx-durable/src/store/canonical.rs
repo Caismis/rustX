@@ -166,6 +166,7 @@ pub struct LineageSeed {
     surface: Vec<MessageId>,
     completed_responses: Vec<crate::response::CompletedResponseProvenance>,
     turns: Vec<crate::reading::TurnReadingProvenance>,
+    adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
 }
 
 impl LineageSeed {
@@ -236,6 +237,7 @@ impl LineageSeed {
             completed_responses: Vec::new(),
             turns: Vec::new(),
             raw_tool_arguments: Vec::new(),
+            adopted_batches: Vec::new(),
         }
     }
 
@@ -329,7 +331,37 @@ impl LineageSeed {
             completed_responses: Vec::new(),
             turns: Vec::new(),
             raw_tool_arguments: Vec::new(),
+            adopted_batches: Vec::new(),
         })
+    }
+
+    /// Keep the shared placement boundaries of the retained canonical messages.
+    ///
+    /// # Errors
+    /// Rejects unordered, overlapping, or out-of-range batches.
+    pub fn with_adopted_batches(
+        mut self,
+        batches: Vec<std::ops::RangeInclusive<usize>>,
+    ) -> Result<Self, ConversationStoreError> {
+        let mut prior = 0;
+        for batch in &batches {
+            if *batch.start() <= prior
+                || batch.start() >= batch.end()
+                || *batch.end() > self.canonical.len()
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "invalid inherited adoption boundary".into(),
+                ));
+            }
+            prior = *batch.end();
+        }
+        self.adopted_batches = batches;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn adopted_batches(&self) -> &[std::ops::RangeInclusive<usize>] {
+        &self.adopted_batches
     }
 
     /// Immutable destination-owned checkpoint timeline for future forks of this seed.

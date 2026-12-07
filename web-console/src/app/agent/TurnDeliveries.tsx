@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CheckpointReadCut, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v88';
+import { entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } from '../../../../protocol/app-server/delivery-observation';
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';
 import { observationSourceIdentity, readObservationValue, useObservationSource } from './ObservationSource';
@@ -37,12 +38,12 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
     const result = 'target' in source
       ? await source.client.request({ method: 'conversation/checkpointPage', params: { target: source.target, agent_id: source.agentId ?? null, cut: captured!, domain: head.domain, offset, limit: 8 } }, 'checkpoint_page', undefined, current)
       : source.historyCut
-        ? await source.client.request({ method: 'session/historyPage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: source.historyCut, domain: head.domain, offset, limit: 8 } }, 'checkpoint_page', undefined, current)
+        ? await source.client.request({ method: 'session/historyPage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: entryReadCut(source.historyCut), domain: head.domain, offset, limit: 8 } }, 'checkpoint_page', undefined, current)
         : await source.client.request({ method: 'session/tracePage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: captured!, domain: head.domain, offset, limit: 8 } }, 'checkpoint_page', undefined, current);
     if (!current()) throw new Error('Native delivery view changed.');
     const actual = result.page.read_cut;
     if (actual.conversation_id !== sourceCid || cut && JSON.stringify(actual) !== JSON.stringify(cut)
-      || 'historyCut' in source && source.historyCut && JSON.stringify(actual.source_cut) !== JSON.stringify(source.historyCut)) throw new Error('Native delivery source cut changed.');
+      || 'historyCut' in source && source.historyCut && !sameEntryReadCut(actual.source_cut, source.historyCut)) throw new Error('Native delivery source cut changed.');
     return { head: deliveryPage(head, result.page, actual, offset), cut: actual };
   };
   const continuation = shown.find(batch => batch.head?.next_offset != null);
@@ -68,7 +69,7 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
       const files = new Map<string, Awaited<ReturnType<typeof readDeliveryMetadata>>>();
       for (const item of missing) {
         const file = await readDeliveryMetadata(item, cut, async offset => {
-          if ('historyCut' in source && source.historyCut) return (await source.client.request({ method: 'session/historyValueRead', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: source.historyCut, domain: item.metadata_domain, item_offset: 0, path: [], offset, max_bytes: 65_536 } }, 'checkpoint_value_chunk', undefined, current)).chunk;
+          if ('historyCut' in source && source.historyCut) return (await source.client.request({ method: 'session/historyValueRead', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: entryReadCut(source.historyCut), domain: item.metadata_domain, item_offset: 0, path: [], offset, max_bytes: 65_536 } }, 'checkpoint_value_chunk', undefined, current)).chunk;
           return (await readObservationValue(source, cut!, item.metadata_domain, [], offset, current)).chunk;
         }, current);
         if (!current()) return; files.set(deliveryItemKey(item), file);

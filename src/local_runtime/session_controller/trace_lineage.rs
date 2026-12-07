@@ -17,7 +17,6 @@ use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionRe
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::store::LineageRequest;
 use crate::durable::{ProjectionStore, RequestStore, SqliteConversationStore};
-use crate::observation::content::CanonicalContentLocator;
 use crate::observation::cut::CheckpointReadCut;
 use crate::observation::metadata::MetadataFragment;
 use crate::observation::trace::{TraceCursor, TracePage};
@@ -199,20 +198,8 @@ impl SessionController {
             );
             let (retained, source_journal_through, parent) = if fork {
                 let read = catalog.read_origin(&current.0, &current.1)?;
-                let CanonicalContentLocator::ByLedgerPosition { position } = read.source_locator
-                else {
-                    return Err(SessionError::Catalog {
-                        detail: "Fork origin requires a finite native ledger position".into(),
-                    });
-                };
                 (
-                    position
-                        .checked_sub(u64::from(
-                            read.side == super::super::session::LineageSide::Before,
-                        ))
-                        .ok_or_else(|| SessionError::Catalog {
-                            detail: "Fork origin precedes the first native ledger position".into(),
-                        })?,
+                    read.source_retained,
                     Some(read.source_journal_through),
                     Some((read.source_session, read.source_node)),
                 )
@@ -268,7 +255,7 @@ impl SessionController {
         let mut segments = Vec::with_capacity(links.len());
         for index in (1..links.len()).rev() {
             let link = &links[index];
-            let bound = bounds[index];
+            let mut bound = bounds[index];
             if bound < link.retained {
                 continue;
             }
@@ -276,16 +263,17 @@ impl SessionController {
             let mut journal_through = child.source_journal_through.expect("fork edge");
             let access = self.acquire_read(&link.session, Some(&link.node)).await?;
             let access = if bound < child.retained {
-                let (access, historical) = tokio::task::spawn_blocking(move || {
+                let (access, retained_bound, historical) = tokio::task::spawn_blocking(move || {
                     let cut = open_store(&access)?
                         .observation_prefix_cut(bound)
                         .map_err(SessionError::Store)?;
-                    Ok::<_, SessionError>((access, cut.read.journal))
+                    Ok::<_, SessionError>((access, cut.ledger_through, cut.read.journal))
                 })
                 .await
                 .map_err(|error| SessionError::Catalog {
                     detail: error.to_string(),
                 })??;
+                bound = retained_bound;
                 journal_through = journal_through.min(historical);
                 access
             } else {

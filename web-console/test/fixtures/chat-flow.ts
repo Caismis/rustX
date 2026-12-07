@@ -29,7 +29,7 @@ export function chatFlowFixture(server: Server, current: RuntimeClientSnapshot) 
   // The outline and transcript describe the same cut, as the native owner does.
   // A zero/empty default outline would incorrectly claim this Turn is missing.
   server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
-    cut: { conversation_id: owner.conversation_id, journal: '3', transcript: server.snapshots.get('A')!.transcript.entries!.at(-1)!.cursor, mutation_revision: '0', ledger_through: '3', surface_revision: '1', transcript_total: String(server.snapshots.get('A')!.transcript.entries!.length), pending_through: '0', pending_total: '0' },
+    cut: { conversation_id: owner.conversation_id, through: '3', journal: '3', transcript: server.snapshots.get('A')!.transcript.entries!.at(-1)!.cursor, mutation_revision: '0', ledger_through: '3', surface_revision: '1', transcript_total: String(server.snapshots.get('A')!.transcript.entries!.length), pending_through: '0', pending_total: '0' },
     total: '1', offset: 0, turns: [{ id: { conversation_id: owner.conversation_id, attempt_id: owner.attempt_id, attempt_id_source: null }, ordinal: 1, cursor: '2', prompt: '梳理对话流的布局', response: '对话流已整理' }],
   } }));
   const reply = () => {

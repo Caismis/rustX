@@ -121,6 +121,7 @@ fn read_cut_shared_maps_preserve_plain_wire_schema_and_composed_size() {
         headed.source_cut = Some(crate::observation::ObservationReadCut {
             read: crate::reading::ConversationReadCut {
                 conversation_id: headed.conversation_id.clone(),
+                through: quantity,
                 journal: quantity,
                 transcript: quantity,
                 mutation_revision: quantity,

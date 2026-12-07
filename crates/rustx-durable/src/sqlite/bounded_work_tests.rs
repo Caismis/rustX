@@ -836,6 +836,7 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
         &transaction,
         &user_message("cancelled", "cancelled"),
         rustx_conversation::SurfaceRevision::new(1),
+        None,
     );
     transaction.trace_v2(TraceEventCodes::empty(), None);
     transaction

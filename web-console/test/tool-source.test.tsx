@@ -91,7 +91,7 @@ it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after liv
     const frozen = { ...deferred, state: { type: 'running' as const, arguments: '' } };
     server.handlers.set('session/historyPage', request => {
       if (request.method !== 'session/historyPage') throw Error();
-      expect(request.params.cut).toEqual(cut.source_cut);
+      expect(request.params.cut).toEqual({ conversation_id: cut.source_cut!.read.conversation_id, through: cut.source_cut!.read.through });
       const result = page(request.params.domain);
       result.page.items[0].value = frozen as never;
       return result;
@@ -109,7 +109,7 @@ it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after liv
     expect(await ui.findByText('# Native write report')).toBeTruthy();
     expect(ui.container.querySelector('[data-tool-renderer="write"] [data-state]')?.getAttribute('data-state')).toBe('running');
     const requests = server.requests.filter(({request})=>request.method === (mode === 'child' ? 'conversation/checkpointPage' : 'session/historyPage'));
-    expect(requests[0].request.params).toMatchObject(mode === 'child' ? {agent_id:'worker',cut:{activation_id:'worker-activation',revision:'0',source_cut:cut.source_cut}} : {cut:cut.source_cut});
+    expect(requests[0].request.params).toMatchObject(mode === 'child' ? {agent_id:'worker',cut:{activation_id:'worker-activation',revision:'0',source_cut:cut.source_cut}} : {cut:{conversation_id:cut.source_cut!.read.conversation_id,through:cut.source_cut!.read.through}});
   } finally { server.client.disconnect(); }
 });
 

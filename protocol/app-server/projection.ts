@@ -159,7 +159,7 @@ const entryFields = {
 const applyEntry: ItemCodec = (base, edit) => applyObjectDelta(base, edit, entryFields, ['turn_process', 'completed_response']);
 
 const readEvidenceFields = {
-  journal: 'scalar', transcript: 'scalar', mutation_revision: 'scalar', ledger_through: 'scalar',
+  through: 'scalar', journal: 'scalar', transcript: 'scalar', mutation_revision: 'scalar', ledger_through: 'scalar',
   surface_revision: 'scalar', transcript_total: 'scalar', pending_through: 'scalar', pending_total: 'scalar',
 } satisfies Record<keyof ReadEvidenceDelta, FieldCodec>;
 const applyReadEvidence: ItemCodec = (base, edit) => applyObjectDelta(base, edit, readEvidenceFields);

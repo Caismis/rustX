@@ -5,7 +5,7 @@ import { HISTORY_PAGE_MAX_BYTES, turnKey } from '../src/client/transcript';
 const owner=(n:number)=>({attempt_id_source:null, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,conversation_id:'conversation-A',attempt_id:`attempt-${n}`,control_cursor:String(n),message_count:1,tool_call_count:0,outcome:'completed' as const});
 const entry=(n:number):RuntimeClientTranscriptEntry=>({cursor:String(n),item:{type:'message',message:{role:'assistant',id:`m${n}`,content:[{type:'text',text:`answer-${n}`}]}},turn_process:owner(n)});
 const turn=(n:number):ObservedTurn=>({id:{conversation_id:'conversation-A',attempt_id:`attempt-${n}`},ordinal:n,cursor:String(n),prompt:`prompt-${n}`,response:''});
-const cut={conversation_id:'conversation-A',journal:'6063',transcript:'6063',mutation_revision: '0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+const cut={conversation_id:'conversation-A',through:'6063', journal:'6063',transcript:'6063',mutation_revision: '0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
 const outline:ObservedTurnPage={cut,offset:0,total:"6063",turns:Array.from({length:64},(_,i)=>turn(i+1))};
 const cursors=()=>server.client.getSnapshot().views.A.history?.page.entries?.map(row=>Number(row.cursor));
 const reads=()=>server.requests.filter(row=>row.request.method==='session/transcript');

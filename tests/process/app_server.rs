@@ -5254,7 +5254,7 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
             },
         ).await else { panic!("cold history") };
         assert_eq!(owner, conversation_id);
-        let cut = window.page.source_cut.expect("cold history source cut");
+        let cut = window.page.source_cut.expect("cold history source cut").read.entry_cut();
         let bindings: Vec<_> = window.page.content.iter().filter(|binding| {
             binding.content_ref.representation == rustx::observation::content::ContentRepresentation::BinaryBytes
         }).collect();

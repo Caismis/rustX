@@ -2677,6 +2677,10 @@ cold-read path for trajectory pages and inspection details. They return
 use `session/tracePage` and `session/traceValueRead` with the captured cut. Pages are bounded to
 1..=32 records; detail identities to 256 bytes. Both retain allocation access and
 reuse the native durable TraceProjection without loading configuration or tools.
+For `session/historyPage`, `session/historyContentRead` and `session/historyValueRead`,
+pass `{ conversation_id, through }` from the returned `source_cut.read`. The
+position identifies an immutable entry prefix. A shared input adoption is one
+boundary. Pending input remains editable and is available at the live head.
 The root `trace.records` domain is also available at that exact cut. Its page
 offset is an exclusive Journal-sequence boundary (`0` starts at latest), and
 deferred headers use `traceValueRead` with their advertised sequence as

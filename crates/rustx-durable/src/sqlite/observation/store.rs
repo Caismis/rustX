@@ -16,6 +16,27 @@ use rusqlite::{Connection, params};
 use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
 impl SqliteConversationStore {
+    /// Resolve an immutable history coordinate without admitting mutable submissions.
+    #[allow(clippy::missing_errors_doc)]
+    pub fn observation_entry_cut(
+        &self,
+        requested: &crate::reading::EntryReadCut,
+    ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| storage(error.to_string()))?;
+        let actual = observation::cut(&transaction, &self.conversation_id)?;
+        let read = reading::at_entry(&transaction, &actual.read, requested)?;
+        Ok(crate::observation::ObservationReadCut {
+            ledger_through: read.ledger_through,
+            transcript_total: read.transcript_total,
+            surface_revision: read.surface_revision,
+            inherited_through: actual.inherited_through,
+            read,
+        })
+    }
+
     fn request_inspection<T>(
         &self,
         connection: &Connection,

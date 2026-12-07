@@ -81,6 +81,7 @@ pub(crate) struct SessionReadAccess {
 #[derive(Debug, Clone)]
 pub(crate) struct SessionReadOrigin {
     pub(crate) source_journal_through: u64,
+    pub(crate) source_retained: u64,
     pub(crate) source_session: SessionId,
     pub(crate) source_node: SessionNodeId,
     pub(crate) source_surface_revision: crate::conversation::SurfaceRevision,

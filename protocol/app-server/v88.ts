@@ -869,7 +869,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: ObservationReadCut;
+        cut: EntryReadCut;
         content_ref: ContentRef;
         offset: number;
         max_bytes: number;
@@ -880,7 +880,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: ObservationReadCut;
+        cut: EntryReadCut;
         domain: string;
         offset: number;
         limit: number;
@@ -891,7 +891,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: ObservationReadCut;
+        cut: EntryReadCut;
         domain: string;
         item_offset: number;
         /**
@@ -10283,13 +10283,14 @@ export interface TraceToolLocator {
   tool_id?: ToolId | null;
 }
 /**
- * Inclusive Journal/transcript bounds a read was captured at, plus its semantic mutation epoch.
+ * Native bounds resolved within a read transaction.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ConversationReadCut".
  */
 export interface ConversationReadCut {
   conversation_id: ConversationId;
+  through: string;
   journal: string;
   transcript: string;
   /**
@@ -10796,6 +10797,16 @@ export interface WorkflowDefinitionPath {
    * Pairs of Loop owner node and the fixed child key `body`; empty for root.
    */
   blocks: string[];
+}
+/**
+ * An immutable read ends at the final entry of the published transaction.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "EntryReadCut".
+ */
+export interface EntryReadCut {
+  conversation_id: ConversationId;
+  through: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -12355,10 +12366,11 @@ export interface ArchiveDownloadDescriptor {
   loopback_port?: number | null;
 }
 /**
- * Inclusive Journal/transcript bounds a read was captured at, plus its semantic mutation epoch.
+ * Native bounds resolved within a read transaction.
  */
 export interface ConversationReadCut1 {
   conversation_id: ConversationId;
+  through: string;
   journal: string;
   transcript: string;
   /**
@@ -18527,6 +18539,7 @@ export interface Changed4 {
  * via the `definition` "ReadEvidenceDelta".
  */
 export interface ReadEvidenceDelta {
+  through?: Changed2 | null;
   journal?: Changed2 | null;
   transcript?: Changed2 | null;
   mutation_revision?: Changed2 | null;

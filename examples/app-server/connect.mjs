@@ -25,6 +25,12 @@ try {
   console.log(JSON.stringify(await call('server/info', {}), null, 2));
   if (sessionId) {
     const { page } = await call('session/traceHistory', { session_id: sessionId, limit: 16 });
+    const source = page.read_cut.source_cut?.read;
+    if (source) {
+      const cut = { conversation_id: source.conversation_id, through: source.through };
+      const { page: history } = await call('session/historyPage', { session_id: sessionId, cut, domain: 'messages', offset: 0, limit: 1 });
+      console.log(JSON.stringify({ cut, messages: history.total }));
+    }
     for (const record of page.records) {
       if (record.context) console.log(JSON.stringify({ id: record.id, context: record.context }));
       if (record.configuration?.domains.includes('instructions')) {

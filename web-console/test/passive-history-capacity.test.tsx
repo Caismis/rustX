@@ -26,7 +26,7 @@ const message = (cursor: string, text: string, role: 'user' | 'assistant' = 'ass
   } };
 const historyOf = (entries: RuntimeClientTranscriptEntry[], next: string | null) => ({
   type: 'session_history' as const, conversation_id: 'conversation-A',
-  window: { cut: { conversation_id: 'conversation-A', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
+  window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
     page: { entries, next_cursor: next } },
 });
 const mutations = (server: Server) => server.requests.filter(row => ['thread/resume', 'thread/start', 'session/detach', 'session/switchNode', 'inbound/queue', 'turn/interrupt', 'session/checkpoint', 'session/subscribe'].includes(row.request.method)).map(row => row.request.method);

@@ -110,6 +110,10 @@ fn clone_and_fork_with_empty_destinations_are_still_resume_visible() {
                 source_message: MessageId::new("only-prompt"),
                 source_locator: fixture_source_locator(&clone_store, "only-prompt"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &clone_store,
+                    "only-prompt",
+                ) - 1,
             },
         )
         .expect("publish empty fork");
@@ -347,6 +351,10 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
                 source_message: MessageId::new("after-B"),
                 source_locator: fixture_source_locator(&source_store, "after-B"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "after-B",
+                ) - 1,
             },
         )
         .unwrap();
@@ -586,6 +594,10 @@ fn failed_clone_and_fork_publication_is_not_visible() {
                 source_message: MessageId::new("source-user-c"),
                 source_locator: fixture_source_locator(&source_store, "source-user-c"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "source-user-c"
+                ) - 1,
             },
         ),
         Err(SessionError::CatalogCommit {
@@ -827,6 +839,10 @@ async fn tree_branch_is_a_distinct_linear_node_and_failed_publication_is_invisib
                 source_message: MessageId::new("source-user-c"),
                 source_locator: fixture_source_locator(&source_store, "source-user-c"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "source-user-c",
+                ) - 1,
             },
         )
         .expect("publish tree node");
@@ -928,6 +944,10 @@ fn tree_nodes_switch_between_independent_lineages_without_rewind() {
                 source_message: MessageId::new("source-user-a"),
                 source_locator: fixture_source_locator(&source_store, "source-user-a"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "source-user-a",
+                ) - 1,
             },
         )
         .expect("publish branch A");
@@ -953,6 +973,10 @@ fn tree_nodes_switch_between_independent_lineages_without_rewind() {
                 source_message: MessageId::new("source-user-c"),
                 source_locator: fixture_source_locator(&source_store, "source-user-c"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "source-user-c",
+                ) - 1,
             },
         )
         .expect("publish branch B");

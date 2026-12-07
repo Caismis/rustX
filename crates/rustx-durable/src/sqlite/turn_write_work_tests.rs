@@ -152,7 +152,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 241,
             prepares: 24,
-            steps: 11_611,
+            steps: 11_511,
             commits: 7,
             wal_frames: 136,
             event_index_entries: 32,
@@ -160,7 +160,7 @@ fn warmed_turn_write_work_is_fixed() {
         TurnWork {
             calls: 613,
             prepares: 47,
-            steps: 26_534,
+            steps: 26_329,
             commits: 13,
             wal_frames: 325,
             event_index_entries: 65,

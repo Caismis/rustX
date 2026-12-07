@@ -17,7 +17,7 @@ use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
 pub(super) mod attempt_facts;
 
 pub const CUT_SQL: &str = "SELECT record,
-    (SELECT message_ordinal FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC)
+    (SELECT position FROM entries ORDER BY position DESC)
     FROM conversations WHERE rowid=1";
 
 #[derive(serde::Deserialize)]
@@ -65,7 +65,7 @@ fn read_cut(
     conversation: &ConversationId,
     with_inherited_transcript: bool,
 ) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
-    let (coordinates, ledger_through): (String, Option<i64>) = connection
+    let (coordinates, through): (String, Option<i64>) = connection
         .query_row_cached(CUT_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let ConversationCoordinates {
@@ -88,10 +88,11 @@ fn read_cut(
     Ok((
         ConversationReadCut {
             conversation_id: conversation.clone(),
+            through: nonnegative(through.unwrap_or(0), "read entry position")?,
             journal: nonnegative(journal, "read journal")?,
             transcript: nonnegative(transcript, "read transcript")?,
             mutation_revision: nonnegative(mutation_revision, "read mutation")?,
-            ledger_through: nonnegative(ledger_through.unwrap_or(0), "read canonical ledger")?,
+            ledger_through: nonnegative(surface_revision.unwrap_or(0), "read canonical ledger")?,
             surface_revision: rustx_conversation::SurfaceRevision::new(nonnegative(
                 surface_revision.unwrap_or(0),
                 "read surface revision",
@@ -102,6 +103,55 @@ fn read_cut(
         },
         inherited_through,
     ))
+}
+
+pub(super) fn at_entry(
+    connection: &Connection,
+    actual: &ConversationReadCut,
+    requested: &crate::reading::EntryReadCut,
+) -> Result<ConversationReadCut, ConversationStoreError> {
+    let expired = ConversationStoreError::ObservationCutExpired;
+    if requested.conversation_id != actual.conversation_id || requested.through > actual.through {
+        return Err(expired);
+    }
+    let mut read = actual.clone();
+    // Pending input is current-only. Historical entries never grant access to
+    // its editable bodies, even when the entry cut is at the current head.
+    read.pending_through = 0;
+    read.pending_total = 0;
+    if requested.through == actual.through {
+        return Ok(read);
+    }
+    let through = seq_to_i64(requested.through)?;
+    let (exists, journal, ledger, transcript, total): (bool, u64, u64, u64, u64) = connection
+        .query_row_cached(
+            "SELECT ?1=0 OR EXISTS(SELECT 1 FROM entries WHERE position=?1),
+                    coalesce((SELECT wire_sequence FROM entries WHERE position<=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+                    coalesce((SELECT message_ordinal FROM entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+                    coalesce((SELECT position FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+                    coalesce((SELECT transcript_rank FROM entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)",
+            [through],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read entry cut"))?;
+    if !exists || super::canonical::whole_ledger_prefix(connection, ledger)? != ledger {
+        return Err(expired);
+    }
+    let placed: bool = connection.query_row_cached(
+        "SELECT NOT EXISTS(SELECT 1 FROM entries WHERE message_ordinal=?1 AND header_journal>?2)",
+        params![ledger, journal],
+        |row| row.get(0),
+    ).map_err(|error| super::sqlite_error(&error, "read entry placement"))?;
+    if !placed {
+        return Err(expired);
+    }
+    read.through = requested.through;
+    read.journal = journal;
+    read.ledger_through = ledger;
+    read.surface_revision = rustx_conversation::SurfaceRevision::new(ledger);
+    read.transcript = transcript;
+    read.transcript_total = total;
+    Ok(read)
 }
 
 pub fn window_cut(

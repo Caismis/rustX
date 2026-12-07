@@ -852,6 +852,9 @@ fn clone_and_fork_carry_the_seed_projection_into_the_visibility_commit() {
                 source_message: MessageId::new("u1"),
                 source_locator: fixture_source_locator(&store, "u1"),
                 side: LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &store, "u1",
+                ) - 1,
             },
         )
         .expect("publish pre-input fork");
@@ -1080,6 +1083,10 @@ fn tree_and_history_projections_are_bounded_and_continuable() {
                 source_message: MessageId::new("source-user-c"),
                 source_locator: fixture_source_locator(&source_store, "source-user-c"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "source-user-c",
+                ) - 1,
             },
         )
         .expect("publish tree node");

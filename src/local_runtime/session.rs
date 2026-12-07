@@ -113,7 +113,9 @@ pub enum SessionNodeOrigin {
         source_surface_revision: SurfaceRevision,
         /// Inclusive Journal position in the immediate source Conversation.
         source_journal_through: u64,
-        /// Exact selected source message; `side` determines the retained prefix.
+        /// Last retained canonical position at a whole adoption boundary.
+        source_retained: u64,
+        /// Exact selected source message.
         source_message: MessageId,
         /// Exact immutable canonical location, captured by the Fork owner before publication.
         source_locator: crate::observation::content::CanonicalContentLocator,
@@ -653,6 +655,7 @@ impl SessionCatalog {
             source_surface_revision,
             source_locator,
             source_journal_through,
+            source_retained,
             side,
             ..
         } = &node.origin
@@ -673,6 +676,7 @@ impl SessionCatalog {
             source_surface_revision: *source_surface_revision,
             source_locator: source_locator.clone(),
             source_journal_through: *source_journal_through,
+            source_retained: *source_retained,
             side: *side,
         })
     }

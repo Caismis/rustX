@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CanonicalContentLocator, ContentBinding, ForegroundToolExecution } from '../../../../protocol/app-server/v88';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
-import { canonicalLocatorKey, checkpointReadCutKey, observationReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { readContentText } from '../../client/content-text';
 import { childHistoryReadCut, observationSourceIdentity, useContentSource, useObservationSource } from './ObservationSource';
 
@@ -16,7 +16,7 @@ export async function readToolOccurrence(source: Source, locator: CanonicalConte
   const childHistory = history && 'target' in source && source.agentId;
   const cut = childHistory ? childHistoryReadCut(source, history) : source.cut();
   const result = history && !('target' in source && source.agentId)
-    ? await source.client.request({ method: 'session/historyPage', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: history, domain, offset: blockIndex, limit: 1 } }, 'checkpoint_page', undefined, current)
+    ? await source.client.request({ method: 'session/historyPage', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: entryReadCut(history), domain, offset: blockIndex, limit: 1 } }, 'checkpoint_page', undefined, current)
     : 'target' in source && cut
       ? await source.client.request({ method: 'conversation/checkpointPage', params: { target: source.target, agent_id: source.agentId ?? null, cut, domain, offset: blockIndex, limit: 1 } }, 'checkpoint_page', undefined, current)
       : !('target' in source) && cut
@@ -25,7 +25,7 @@ export async function readToolOccurrence(source: Source, locator: CanonicalConte
   if (!current()) throw Error('Tool view changed.');
   const page = result?.page, item = page?.items[0];
   if (!page || page.domain !== domain || page.items.length !== 1 || item?.offset !== String(blockIndex)
-    || (history && !childHistory ? (!page.read_cut.source_cut || observationReadCutKey(page.read_cut.source_cut) !== observationReadCutKey(history)) : checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut!))) throw Error('Original Tool occurrence is unavailable.');
+    || (history && !childHistory ? !sameEntryReadCut(page.read_cut.source_cut, history) : checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut!))) throw Error('Original Tool occurrence is unavailable.');
   const tool = item.value as ForegroundToolExecution | undefined;
   if (!tool || tool.block_index !== blockIndex || tool.occurrence?.block_index !== blockIndex || typeof tool.name !== 'string'
     || !['assembled', 'running', 'settled'].includes(tool.state?.type) || typeof tool.state.arguments !== 'string') throw Error('Original Tool descriptor is unavailable.');

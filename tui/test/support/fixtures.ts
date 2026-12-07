@@ -600,7 +600,7 @@ export function jobReceipt(job:Pick<import('../../../protocol/app-server/v88.ts'
 export function goalReceipt(view:import('../../../protocol/app-server/v88.ts').RuntimeClientGoalView):Extract<import('../../../protocol/app-server/v88.ts').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
 export function compactReceipt(context:Partial<import('../../../protocol/app-server/v88.ts').RuntimeClientContextView>):Extract<import('../../../protocol/app-server/v88.ts').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}
 
-export function readCut(conversation_id=snapshot().conversation_id):import('../../../protocol/app-server/v88.ts').ConversationReadCut {return {conversation_id,journal:'0',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};}
+export function readCut(conversation_id=snapshot().conversation_id):import('../../../protocol/app-server/v88.ts').ConversationReadCut {return {conversation_id,through:'0', journal:'0',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};}
 
 export function applicationReceipt(value:import('../../../protocol/app-server/v88.ts').ConfigurationApplication):import('../../../protocol/app-server/v88.ts').BoundedSessionApplication;
 export function applicationReceipt(value:null|undefined):null;

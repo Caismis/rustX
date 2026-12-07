@@ -1,6 +1,6 @@
 //! One native lineage linearization point, never a destination execution replay.
 use super::{Connection, ConversationStoreError, decode, seq_to_i64, storage};
-use crate::reading::LineageReadCut;
+use crate::reading::{LineageReadCut, whole_adoption_prefix};
 use crate::response::{AttemptEvidence, CompletedResponseProvenance, ResponseOrigin, add_usage};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
@@ -28,6 +28,18 @@ pub fn read_at(
     // owns structure, not execution time; the same R at a newer C may observe
     // newer outcomes. Later commits cannot alter this captured (R, C).
     let read_cut = super::reading::cut(connection, conversation)?;
+    let mut adopted_batches = inherited_adopted_batches(connection)?;
+    adopted_batches.extend(native_adopted_batches(connection)?);
+    let revision = if boundary.is_none() {
+        let through = usize::try_from(revision.get()).map_err(|_| {
+            ConversationStoreError::InvalidReference(
+                "lineage revision exceeds platform size".into(),
+            )
+        })?;
+        SurfaceRevision::new(whole_adoption_prefix(&adopted_batches, through) as u64)
+    } else {
+        revision
+    };
     let (ids, surface_history) =
         super::canonical::ledger::replay_surface_history(connection, revision)?;
     let referenced: BTreeSet<_> = surface_history
@@ -78,7 +90,10 @@ pub fn read_at(
     } else {
         canonical.len()
     };
-    let ledger = rustx_types::context::resources::LedgerFrontier(projection_len as u64);
+    let ledger = rustx_types::context::resources::LedgerFrontier(whole_adoption_prefix(
+        &adopted_batches,
+        projection_len,
+    ) as u64);
     let projections = selected_projections(
         connection,
         conversation,
@@ -92,6 +107,7 @@ pub fn read_at(
         super::canonical::historical_prefix_journal(connection, conversation, ledger.0)?
     };
     Ok(LineageReadCut {
+        adopted_batches,
         source_journal_through,
         projections,
         raw_tool_arguments,
@@ -104,6 +120,39 @@ pub fn read_at(
         completed_responses,
         turns,
     })
+}
+
+pub(super) fn inherited_adopted_batches(
+    connection: &Connection,
+) -> Result<Vec<std::ops::RangeInclusive<usize>>, ConversationStoreError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT record->>'$.inherited_adoption',max(message_ordinal) FROM entries
+         WHERE message_ordinal<=coalesce((SELECT record->>'$.seed.messages' FROM conversations WHERE rowid=1),0)
+           AND record->>'$.inherited_adoption' IS NOT NULL
+         GROUP BY record->>'$.inherited_adoption' ORDER BY record->>'$.inherited_adoption'",
+    ).map_err(|error| super::sqlite_error(&error, "prepare inherited adoption boundaries"))?;
+    statement
+        .query_map([], |row| Ok(row.get::<_, usize>(0)?..=row.get(1)?))
+        .and_then(Iterator::collect)
+        .map_err(|error| super::sqlite_error(&error, "read inherited adoption boundaries"))
+}
+
+fn native_adopted_batches(
+    connection: &Connection,
+) -> Result<Vec<std::ops::RangeInclusive<usize>>, ConversationStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT min(m.message_ordinal),max(m.message_ordinal)
+             FROM entries a, json_each(a.event_json,'$.event.message_ids') AS member
+             JOIN entries m ON m.message_id=member.value
+             WHERE a.event_kind='inbound_turn_adopted' AND a.wire_sequence IS NOT NULL
+             GROUP BY a.wire_sequence HAVING count(*)>1 ORDER BY min(m.message_ordinal)",
+        )
+        .map_err(|error| super::sqlite_error(&error, "prepare lineage adoption boundaries"))?;
+    statement
+        .query_map([], |row| Ok(row.get::<_, usize>(0)?..=row.get(1)?))
+        .and_then(Iterator::collect)
+        .map_err(|error| super::sqlite_error(&error, "read lineage adoption boundaries"))
 }
 
 fn selected_projections(

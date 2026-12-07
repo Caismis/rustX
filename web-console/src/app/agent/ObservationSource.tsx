@@ -1,6 +1,6 @@
 import { createContext, useContext, useCallback, useRef, type ReactNode } from 'react';
 import type { AttachmentTarget, CheckpointReadCut, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v88';
-import { messageSource } from '../../../../protocol/app-server/content-identity';
+import { entryReadCut, messageSource } from '../../../../protocol/app-server/content-identity';
 import type { AppServerClient } from '../../client/app-server';
 
 type Source = { client: AppServerClient; cut: () => CheckpointReadCut | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
@@ -41,7 +41,7 @@ export function useContentSource() {
     const captured = latest.current;
     if (!captured || !captured.owned()) throw Error('Content source is unavailable.');
     if ('target' in captured) return captured.client.reads.readContent(captured.target, captured.agentId, content_ref, offset, current);
-    if (captured.historyCut) return (await captured.client.request({ method: 'session/historyContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut: captured.historyCut, content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
+    if (captured.historyCut) return (await captured.client.request({ method: 'session/historyContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut: entryReadCut(captured.historyCut), content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
     const cut = captured.cut();
     if (!cut) throw Error('Content source is unavailable.');
     return (await captured.client.request({ method: 'session/traceContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut, content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;

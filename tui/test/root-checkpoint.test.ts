@@ -7,7 +7,7 @@ import { checkpoint, sessionView, snapshot } from './support/fixtures.ts';
 
 function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
   value.read_cut.source_cut = {
-    read: { conversation_id: value.snapshot.conversation_id, journal: value.read_cut.through,
+    read: { conversation_id: value.snapshot.conversation_id, through: value.read_cut.through, journal: value.read_cut.through,
       transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0',
       transcript_total: '0', pending_through: '0', pending_total: '0' },
     ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0',

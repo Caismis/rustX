@@ -780,7 +780,7 @@ pub enum Method {
     SessionHistoryContentRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::observation::ObservationReadCut,
+        cut: crate::durable::reading::EntryReadCut,
         content_ref: crate::observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -792,7 +792,7 @@ pub enum Method {
     SessionHistoryPage {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::observation::ObservationReadCut,
+        cut: crate::durable::reading::EntryReadCut,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -804,7 +804,7 @@ pub enum Method {
     SessionHistoryValueRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::observation::ObservationReadCut,
+        cut: crate::durable::reading::EntryReadCut,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,

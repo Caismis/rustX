@@ -707,12 +707,14 @@ fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
 }
 
 #[test]
-fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
+fn lineage_prefix_cut_keeps_shared_adoption_whole() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.accept_inbound(draft("batch one")).unwrap();
     let second = store.accept_inbound(draft("batch two")).unwrap();
     let attempt = response_start(&store, "batch");
+    let queued = store.observation_read_cut().unwrap();
+    assert_eq!(queued.read.pending_total, 2);
     let adopted = store
         .adopt_pending_batch(second.sequence, Some(attempt.clone()))
         .unwrap();
@@ -736,13 +738,60 @@ fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
             "adopted batch member {position} must keep its shared Attempt"
         );
     }
+    let mut statement = connection
+        .prepare("SELECT position FROM entries WHERE message_ordinal IS NOT NULL ORDER BY position")
+        .unwrap();
+    let member_positions = statement
+        .query_map([], |row| row.get::<_, u64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    drop(statement);
     drop(connection);
-    let cut = store.observation_prefix_cut(1).unwrap();
-    assert_eq!(cut.ledger_through, 1);
-    assert!(
-        cut.read.journal >= adoption,
-        "shared adoption {adoption} stays inside the retained prefix"
+    for through in member_positions {
+        let cut = crate::reading::EntryReadCut {
+            conversation_id: store.conversation_id().clone(),
+            through,
+        };
+        assert!(matches!(
+            store.observation_entry_cut(&cut),
+            Err(ConversationStoreError::ObservationCutExpired)
+        ));
+    }
+    let queued = store
+        .observation_entry_cut(&queued.read.entry_cut())
+        .unwrap();
+    assert_eq!(queued.ledger_through, 0);
+    assert_eq!(queued.read.pending_total, 0);
+    let before = store.observation_prefix_cut(1).unwrap();
+    assert_eq!(before.ledger_through, 0);
+    assert!(before.read.journal < adoption);
+    let after = store.observation_prefix_cut(2).unwrap();
+    assert_eq!(after.ledger_through, 2);
+    assert!(after.read.journal >= adoption);
+    assert_eq!(
+        store
+            .observation_entry_cut(&after.read.entry_cut())
+            .unwrap()
+            .ledger_through,
+        2
     );
+    let interior = store.read_lineage_cut(SurfaceRevision::new(1)).unwrap();
+    assert_eq!(interior.canonical, [] as [MessageBlock; 0]);
+    let full = store.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    assert_eq!(full.whole_prefix(1), 0);
+    assert_eq!(full.whole_prefix(2), 2);
+
+    let inherited = crate::LineageSeed::replayed(full.canonical, full.surface_history)
+        .unwrap()
+        .with_adopted_batches(full.adopted_batches)
+        .unwrap();
+    let child = crate::sqlite::test_support::store();
+    child.initialize_lineage(&inherited).unwrap();
+    child.initialize(inherited.canonical()).unwrap();
+    assert_eq!(child.observation_prefix_cut(1).unwrap().ledger_through, 0);
+    let copied = child.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    assert_eq!(copied.whole_prefix(1), 0);
 }
 
 #[test]

@@ -40,6 +40,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
     };
     let reading_cut = crate::durable::reading::ConversationReadCut {
         conversation_id: target.conversation_id.clone(),
+        through: EXACT,
         journal: EXACT,
         transcript: EXACT,
         mutation_revision: EXACT,
@@ -694,6 +695,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             window: crate::runtime_client::snapshot::ConversationWindow {
                 cut: crate::durable::reading::ConversationReadCut {
                     conversation_id: target.conversation_id.clone(),
+                    through: 0,
                     journal: 0,
                     transcript: 0,
                     mutation_revision: 0,

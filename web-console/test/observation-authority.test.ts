@@ -100,7 +100,7 @@ it('resync keeps observation proof while controls wait for Snapshot and subscrip
 });
 it.each(['release', 'switch', 'delete'] as const)('held Turn outline and History navigation retire on %s', async kind => {
   const s = await setup();
-  const cut = { conversation_id: 'conversation-A', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+  const cut = { conversation_id: 'conversation-A', through: '10', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
   const turn = { id: { conversation_id: 'conversation-A', attempt_id: 'old-attempt' }, ordinal: 1, cursor: '1', prompt: '', response: '' };
   s.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "1", turns: [turn] } }));
   await s.client.readTurns('A');
@@ -201,7 +201,7 @@ it('final async validation cannot dispatch a revoked Snapshot or retain its rese
 });
 
 it.each([true, false])('pending inbound invalidation rechecks after synchronous publication (Release=%s)', async releaseDuringInvalidation => {
-  const s = await setup(), cut = { conversation_id: 'conversation-A', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+  const s = await setup(), cut = { conversation_id: 'conversation-A', through: '10', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
   s.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "0", turns: [] } }));
   await s.client.readTurns('A'); s.held.add('session/transcript'); s.held.add('session/detach');
   const page = s.client.loadEarlier('A'), read = await s.waitFor('session/transcript', 1);
@@ -246,7 +246,7 @@ it('pending inbound replay during resync observes without restoring control befo
 
 it.each(['outline', 'navigation'] as const)('reentrant %s freshness cannot publish after releasing its observation', async kind => {
   const s = await setup();
-  const cut = { conversation_id: 'conversation-A', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+  const cut = { conversation_id: 'conversation-A', through: '10', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
   const turn = { id: { conversation_id: 'conversation-A', attempt_id: 'old-attempt' }, ordinal: 1, cursor: '1', prompt: '', response: '' };
   s.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "1", turns: [turn] } }));
   await s.client.readTurns('A'); s.held.add('session/detach');

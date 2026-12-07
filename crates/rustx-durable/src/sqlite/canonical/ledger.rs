@@ -489,7 +489,7 @@ pub fn append_message_and_surface(
         None,
         append_head(transaction)?,
         false,
-        |entry| entry.insert(transaction),
+        |entry| entry.insert(transaction, None),
     )
     .map(|(cursor, ())| cursor)
 }
@@ -501,9 +501,10 @@ pub fn append_seeded_ledger_message(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
     revision: SurfaceRevision,
+    inherited_adoption: Option<usize>,
 ) -> Result<(), ConversationStoreError> {
     append_message_entry(transaction, message, revision, None, false, |entry| {
-        entry.insert(transaction)
+        entry.insert(transaction, inherited_adoption)
     })
     .map(|_| ())
 }
@@ -551,6 +552,8 @@ struct MessageRecord<'a> {
     id: &'a MessageId,
     message_ordinal: i64,
     surface_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inherited_adoption: Option<usize>,
     message: &'a MessageBlock,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_result: Option<&'a super::tools::ExecutionResultReference>,
@@ -584,12 +587,14 @@ impl PendingMessage<'_> {
         &self,
         producing_request_id: Option<&str>,
         raw_tool_arguments: Option<&std::collections::BTreeMap<u32, String>>,
+        inherited_adoption: Option<usize>,
     ) -> Result<String, ConversationStoreError> {
         encode(
             &MessageRecord {
                 id: self.message.id(),
                 message_ordinal: seq_to_i64(self.ordinal)?,
                 surface_revision: self.revision.get(),
+                inherited_adoption,
                 message: self.message,
                 tool_result: self.tool_result.as_ref(),
                 producing_request_id,
@@ -599,14 +604,18 @@ impl PendingMessage<'_> {
         )
     }
 
-    pub fn insert(&self, transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
+    pub fn insert(
+        &self,
+        transaction: &Transaction<'_>,
+        inherited_adoption: Option<usize>,
+    ) -> Result<(), ConversationStoreError> {
         transaction.execute_cached("INSERT INTO entries(conversation_id,position,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,transcript_kind,transcript_rank,observation_identity_digest)
              SELECT s.id,?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
                     CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
                     ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,
                     CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14
              FROM conversations s WHERE s.rowid=1",
-            params![self.context,self.record(None, None)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
+            params![self.context,self.record(None, None, inherited_adoption)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
         ).map_err(|error| map_insert_error(&error, self.message.id()))?;
         Ok(())
     }

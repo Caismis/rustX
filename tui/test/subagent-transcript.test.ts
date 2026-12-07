@@ -68,7 +68,7 @@ test('parent detach fences historical continuation and reads name the exact pare
   const h = await harness(); const reading = h.session.agentTranscriptPage('A', '12'); const read = await nextRequest(h, 'agent/transcript', 0);
   assert.deepEqual(read.params, { target: h.target, agent_id: 'A', at: { type: 'older', before: '12', cut: null }, limit: 32 });
   const detached = h.session.detach(); const detach = await nextRequest(h, 'session/detach', 0); h.transport.respond(detach.id, { type: 'detached' }); await detached;
-  h.transport.respond(read.id, { type: 'transcript_window', window: { cut: { conversation_id: snapshot().conversation_id, journal: '20', transcript: '20', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: page('10') } });
+  h.transport.respond(read.id, { type: 'transcript_window', window: { cut: { conversation_id: snapshot().conversation_id, through: '20', journal: '20', transcript: '20', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: page('10') } });
   assert.equal(await reading, undefined);
   for (const method of ['inbound/queue', 'turn/steer', 'agent/interrupt', 'interaction/respond'] as const) assert.equal(h.transport.transportCount(method), 0); h.client.close();
 });

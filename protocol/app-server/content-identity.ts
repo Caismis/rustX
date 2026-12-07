@@ -1,4 +1,4 @@
-import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, ObservationReadCut } from './v88.ts';
+import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v88.ts';
 
 /** Closed native identities are independent of JSON object property order. */
 export function canonicalLocatorKey(locator: CanonicalContentLocator): string {
@@ -43,10 +43,18 @@ export function sameContentRef(left: ContentRef, right: ContentRef): boolean {
   return contentRefKey(left) === contentRefKey(right);
 }
 
+export function entryReadCut({ read }: ObservationReadCut): EntryReadCut {
+  return { conversation_id: read.conversation_id, through: read.through };
+}
+
+export function sameEntryReadCut(actual: ObservationReadCut | null | undefined, expected: ObservationReadCut): boolean {
+  return actual?.read.conversation_id === expected.read.conversation_id && actual.read.through === expected.read.through;
+}
+
 /** Exact durable frontier, independent of transport object property order. */
 export function observationReadCutKey(cut: ObservationReadCut): string {
   const read = cut.read;
-  return JSON.stringify([read.conversation_id, read.journal, read.transcript, read.mutation_revision,
+  return JSON.stringify([read.conversation_id, read.through, read.journal, read.transcript, read.mutation_revision,
     read.ledger_through, read.surface_revision, read.transcript_total, read.pending_through, read.pending_total,
     cut.ledger_through, cut.transcript_total, cut.surface_revision, cut.inherited_through]);
 }
