@@ -63,3 +63,4 @@ time	unit	decision_or_result	evidence
 2026-12-08T05:45	unread indexes	9 unread indexes dropped (no plan changes); text 3/55,240 tool 6/120,096 busy 6/113,664; C8 11,602/26,662	0589a2f0f
 2026-12-08T06:10	review-fg finding 2	rolled-back child retired through writer queue, zero-row error; failing-then-passing test	790c1ea0d
 2026-12-08T06:40	UI walkthrough	Web 15 checks + TUI 7 checks match main side by side (/clone absent); scheduler "some tasks could not be loaded" also on main (pre-existing); warmed turn outside model: text median 35.30 ms (main 35.31), tool 115.20 ms (main 120.66); SQLite syscall time text 1.80 vs 4.88 ms, tool 5.54 vs 11.02 ms	0589a2f0f
+2026-12-08T07:40	PR authorization	operator: open PR after fixes, watch CI, fix CI failures, fix every flake at its root (no retry-to-pass), until mergeable (merge itself not authorized)	chat
