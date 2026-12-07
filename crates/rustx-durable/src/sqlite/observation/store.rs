@@ -450,7 +450,29 @@ impl ObservationStore for SqliteConversationStore {
         messages: &[MessageId],
     ) -> Result<crate::observation::InheritedObservation, ConversationStoreError> {
         let connection = self.lock()?;
-        provenance::observation_native_oracle(&connection, messages)
+        let mut selected = provenance::observation_native_oracle(&connection, messages)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            selected
+                .turns
+                .extend(parent.turns.into_iter().filter_map(|mut turn| {
+                    turn.process_message_ids.retain(|id| messages.contains(id));
+                    (!turn.process_message_ids.is_empty()).then_some(turn)
+                }));
+            for (ordinal, response) in parent.completed_responses.iter().enumerate() {
+                if response
+                    .process_message_ids
+                    .iter()
+                    .any(|id| messages.contains(id))
+                {
+                    selected.responses.push(provenance::response_header(
+                        &connection,
+                        super::super::seq_to_i64(ordinal as u64)?,
+                        response,
+                    )?);
+                }
+            }
+        }
+        Ok(selected)
     }
     fn observation_inherited_models(
         &self,
@@ -536,6 +558,11 @@ impl ObservationStore for SqliteConversationStore {
                 "response source beyond native transcript cut".into(),
             ));
         }
+        if transcript_cursor <= cut.inherited_through.get()
+            && super::super::forks::is_fork(&connection)?
+        {
+            return super::super::forks::response_at(&connection, transcript_cursor);
+        }
         let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
             let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
@@ -567,6 +594,9 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::observation::InheritedResponseHeader>, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
+        if super::super::forks::is_fork(&connection)? {
+            return super::super::forks::response_header(&connection, ordinal, cut.ledger_through);
+        }
         let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
@@ -865,7 +895,11 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<crate::observation::AttemptMemberCounts>, ConversationStoreError> {
         let connection = self.lock()?;
-        observation_members::message_members(&connection, message_id, through)
+        let local = observation_members::message_members(&connection, message_id, through)?;
+        if local.is_some() {
+            return Ok(local);
+        }
+        super::super::forks::message_members(&connection, message_id)
     }
     fn observation_attempt_members(
         &self,
@@ -1160,7 +1194,7 @@ impl ObservationStore for SqliteConversationStore {
                 position,
             } => connection
                 .query_row(
-                    "SELECT ordinary_user FROM conversation_entries WHERE message_ordinal=?1",
+                    "SELECT ordinary_user FROM ledger_entries WHERE message_ordinal=?1",
                     [position],
                     |row| row.get(0),
                 )
@@ -1208,7 +1242,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -1632,6 +1666,22 @@ fn response_identity_text(
             }
         }
         crate::observation::ResponseIdentitySource::Inherited { ordinal } => {
+            if super::super::forks::is_fork(connection)? {
+                let response = super::super::forks::response(connection, *ordinal)?
+                    .ok_or_else(|| storage("inherited response identity unavailable"))?;
+                let locator =
+                    rustx_types::observation::content::CanonicalContentLocator::ByMessageId {
+                        message_id: response.closing_message_id.clone(),
+                    };
+                if content::canonical_position(connection, &locator)? > cut.ledger_through {
+                    return Err(storage("inherited response identity outside cut"));
+                }
+                return Ok(match field {
+                    0 => Some(response.closing_message_id.to_string()),
+                    1 => response.retry_message_id.map(|id| id.to_string()),
+                    _ => Some(response.origin.closing_message_id.to_string()),
+                });
+            }
             let exists: bool = connection
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",

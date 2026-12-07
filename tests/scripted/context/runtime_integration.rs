@@ -4608,7 +4608,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     );
     let reopened = rustx::durable::SqliteConversationStore::open(
         conversation(),
-        &tool_runtime.artifacts().root().join("conversation.sqlite"),
+        &tool_runtime.storage_root().join("conversation.sqlite"),
     )
     .unwrap();
     assert_eq!(

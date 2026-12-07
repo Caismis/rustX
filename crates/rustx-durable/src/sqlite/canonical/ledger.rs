@@ -16,19 +16,7 @@ use rustx_types::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId, T
 use std::collections::BTreeSet;
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
-    let (has_revision, has_generation): (bool, bool) = transaction
-        .query_row_cached(
-            "SELECT (record->>'$.surface_revision') IS NOT NULL,(record->>'$.surface_generation') IS NOT NULL FROM conversations WHERE rowid=rustx_conversation_row()",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    if has_revision != has_generation {
-        return Err(ConversationStoreError::InvalidReference(
-            "canonical frontier metadata is incomplete".into(),
-        ));
-    }
-    if has_revision {
+    if read_surface_head(transaction)?.is_some() {
         return Ok(());
     }
     let ledger: i64 = transaction
@@ -55,16 +43,22 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
 pub fn read_surface_head(
     connection: &Connection,
 ) -> Result<Option<(i64, i64)>, ConversationStoreError> {
-    connection
-        .query_row(
-            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=rustx_conversation_row() AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
+    let (revision, generation): (Option<i64>, Option<i64>) = connection
+        .query_row_cached(
+            "SELECT record->>'$.surface_revision',record->>'$.surface_generation' FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("load Surface head: {error}"))
-        })
+        })?;
+    match (revision, generation) {
+        (Some(revision), Some(generation)) => Ok(Some((revision, generation))),
+        (None, None) => Ok(None),
+        _ => Err(ConversationStoreError::InvalidReference(
+            "canonical frontier metadata is incomplete".into(),
+        )),
+    }
 }
 
 pub fn head_frontier(
@@ -72,22 +66,12 @@ pub fn head_frontier(
 ) -> Result<(i64, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(message_ordinal),0) FROM ledger_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
         .map_err(|e| storage(e.to_string()))?;
-    let revision: Option<i64> = connection
-        .query_row_cached(
-            "SELECT (record->>'$.surface_revision'),(record->>'$.surface_generation') FROM conversations WHERE rowid=rustx_conversation_row() AND ((record->>'$.surface_revision') IS NOT NULL OR (record->>'$.surface_generation') IS NOT NULL)",
-            [],
-            |row| {
-                let _: i64 = row.get(1)?;
-                row.get(0)
-            },
-        )
-        .optional()
-        .map_err(|e| storage(e.to_string()))?;
+    let revision = read_surface_head(connection)?.map(|(revision, _)| revision);
     if revision.is_none_or(|revision| revision != ledger) && ledger != 0 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical frontier metadata is missing or inconsistent".into(),
@@ -112,7 +96,7 @@ pub fn load_head(
     materialize_head(connection, ledger, checkpoint)
 }
 
-pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM conversation_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
+pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM ledger_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
 
 pub fn materialize_head(
     connection: &Connection,
@@ -298,7 +282,7 @@ fn ledger_position_exists(
 ) -> Result<bool, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal=?1)",
+            "SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_ordinal=?1)",
             [position],
             |row| row.get(0),
         )
@@ -640,7 +624,8 @@ pub(super) fn append_message_entry<T>(
     super::tools::validate_message(transaction, message)?;
     let (position, ordinal): (u64, i64) = transaction
         .query_row_cached(
-            "SELECT (SELECT coalesce(max(id),0)+1 FROM entries), (SELECT coalesce(max(message_ordinal),0)+1 FROM conversation_entries WHERE message_ordinal IS NOT NULL)",
+            "SELECT coalesce((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1,
+                    coalesce((SELECT message_ordinal FROM ledger_entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC LIMIT 1),0)+1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -753,7 +738,7 @@ pub fn load_transcript_reference(
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
     let position = match reference_kind {
         "message" => connection.query_row_cached(
-            "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message'",
+            "SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message'",
             [reference_id],
             |row| row.get(0),
         ).optional(),
@@ -882,7 +867,7 @@ pub fn load_surface_history(
     let mut statement = connection
         .prepare_cached(
             "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
-             FROM conversation_entries WHERE wire_conversation_id=rustx_conversation()
+             FROM ledger_entries WHERE wire_conversation_id=rustx_conversation()
              AND surface_revision<=?1 ORDER BY surface_revision",
         )
         .map_err(|error| {
@@ -928,7 +913,7 @@ pub fn validate_canonical_frontier(
 ) -> Result<(), ConversationStoreError> {
     let head: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
+            "SELECT coalesce(max(message_ordinal),0) FROM ledger_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -946,7 +931,7 @@ pub fn ledger_message_exists(
     message_id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_id=?1)")
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_id=?1)")
         .and_then(|mut statement| statement.query_row([message_id.as_str()], |row| row.get(0)))
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event Ledger reference: {error}"))

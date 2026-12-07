@@ -931,10 +931,20 @@ pub fn tool_runtime_with_store(
     let temp = tempfile::tempdir().expect("tool runtime temp dir");
     let dir = temp.path();
     std::fs::create_dir_all(dir.join("workspace")).expect("workspace root");
+    let conversation = rustx::runtime::identity::ConversationId::new(conversation_id);
+    let store = store.unwrap_or_else(|| {
+        Arc::new(
+            rustx::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &dir.join("conversation.sqlite"),
+            )
+            .expect("fixture store"),
+        )
+    });
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        rustx::runtime::identity::ConversationId::new(conversation_id),
+        conversation,
         rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: store.map(rustx::durable::ConversationStoreBinding::new),
+            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
             ..rustx::tools::runtime::ConversationRuntimeConfig::new(
                 dir.join("workspace"),
                 dir.join("artifacts"),
@@ -975,6 +985,16 @@ pub fn tool_runtime_with_store_and_execution(
     store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> ToolRuntimeFixture {
     let mut fixture = tool_runtime_with_store(conversation_id, store.clone());
+    let conversation = fixture.runtime.conversation_id().clone();
+    let store = store.unwrap_or_else(|| {
+        Arc::new(
+            rustx::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &fixture.storage_root().join("conversation.sqlite"),
+            )
+            .expect("reopen fixture store"),
+        )
+    });
     let workspace = fixture
         .storage_root()
         .join("workspace")
@@ -982,9 +1002,9 @@ pub fn tool_runtime_with_store_and_execution(
         .unwrap();
     let execution = session_execution::ExecutionFixture::new(&workspace);
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        fixture.runtime.conversation_id().clone(),
+        conversation,
         rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: store.map(rustx::durable::ConversationStoreBinding::new),
+            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
             execution_scope: Some(execution.scope.clone()),
             ..rustx::tools::runtime::ConversationRuntimeConfig::new(
                 workspace,

@@ -115,8 +115,11 @@ pub(super) fn source(
     let store = store_for(catalog, &session, &conversation);
     let mut content = vec![text("First prompt")];
     if artifact {
-        let allocation = catalog.allocation_path(&session, &conversation);
-        let artifacts = ArtifactStore::new(conversation.clone(), &allocation).unwrap();
+        let artifacts = ArtifactStore::new(
+            conversation.clone(),
+            ArtifactStore::session_root(&catalog.database_path(&session)),
+        )
+        .unwrap();
         artifacts.put_bounded(b"unused object").unwrap();
         let id = artifacts
             .put_bounded(b"immutable artifact evidence")
@@ -497,8 +500,11 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             };
             assert_eq!(reference.artifact_id, ArtifactId::new("artifact_2"));
             reference.artifact_id = ArtifactId::new("artifact_1");
-            let owner =
-                ArtifactStore::new(copy.conversation_id.clone(), &copy.allocation_path).unwrap();
+            let owner = ArtifactStore::new(
+                copy.conversation_id.clone(),
+                ArtifactStore::session_root(&copy.database_path),
+            )
+            .unwrap();
             assert_eq!(
                 owner.read_bounded(&reference.artifact_id).unwrap(),
                 b"immutable artifact evidence"
@@ -511,9 +517,12 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
             );
         } else {
             assert!(
-                ArtifactStore::archive_lengths(&copy.allocation_path, || Ok(()))
-                    .unwrap()
-                    .is_empty()
+                ArtifactStore::archive_lengths(
+                    &ArtifactStore::session_root(&copy.database_path),
+                    || Ok(())
+                )
+                .unwrap()
+                .is_empty()
             );
         }
         assert_eq!(inherited.canonical, canonical);
@@ -700,24 +709,37 @@ fn artifact_tree_preserves_selected_occupancy_and_native_history_after_restart()
                 )
                 .unwrap();
             assert_eq!(draft, [] as [crate::message::types::UserContentBlock; 0]);
-            let expected = super::super::lineage_cut(
-                &copy.conversation_id,
-                &selected,
-                None,
-                super::super::LineageSide::After,
-            )
-            .unwrap();
+            drop(store_for(&catalog, &session_id, &copy.conversation_id));
+            let node = store_for(&catalog, &session_id, &copy.conversation_id);
+            let inherited = node
+                .read_lineage_cut(node.load_head().unwrap().revision)
+                .unwrap();
+            assert_eq!(inherited.canonical, selected.canonical);
+            assert_eq!(inherited.turns, selected.turns);
+            assert_eq!(inherited.completed_responses, selected.completed_responses);
+            assert_eq!(inherited.surface_history, selected.surface_history);
+            assert_eq!(inherited.projections, selected.projections);
+            let occupancy = crate::context::occupancy::read(&node, 0).unwrap().unwrap();
+            assert_eq!(occupancy.input_tokens, count as u64 * 32);
             assert_eq!(
-                crate::context::occupancy::inherit(
-                    expected.turns(),
-                    expected.canonical(),
-                    expected.projections()
+                node.read_events(None, 64).unwrap().events,
+                [] as [crate::events::types::RuntimeEventEnvelope; 0]
+            );
+            let outline = node.conversation_turns(0, 64).unwrap();
+            assert_eq!(outline.total, count);
+            assert_eq!(
+                outline.turns[count - 1].response,
+                format!("Response {count}")
+            );
+            assert_eq!(
+                ArtifactStore::archive_lengths(
+                    &ArtifactStore::session_root(&copy.database_path),
+                    || Ok(())
                 )
                 .unwrap()
-                .input_tokens,
-                count as u64 * 32
+                .len(),
+                if artifact { 2 } else { 0 }
             );
-            verify_copy(&copy, &expected, artifact, count);
         }
     }
 }

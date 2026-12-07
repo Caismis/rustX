@@ -214,6 +214,12 @@ impl CleanupWork {
                 Err(error) => return Err(error),
             }
         }
+        let artifacts = self.root.confined(&session.join("artifacts"))?;
+        match fs::remove_dir_all(artifacts) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         if session.exists() {
             File::open(session)?.sync_all()?;
         }

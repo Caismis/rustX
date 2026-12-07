@@ -24,11 +24,55 @@ pub fn read_at(
     activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
     boundary: Option<(&MessageId, bool)>,
 ) -> Result<LineageReadCut, ConversationStoreError> {
+    read_at_cut(
+        connection,
+        conversation,
+        revision,
+        activation,
+        boundary,
+        None,
+    )
+}
+
+pub(super) fn read_frozen(
+    connection: &Connection,
+    conversation: &ConversationId,
+    ledger: u64,
+    through: u64,
+    journal: u64,
+) -> Result<LineageReadCut, ConversationStoreError> {
+    read_at_cut(
+        connection,
+        conversation,
+        SurfaceRevision::new(ledger),
+        None,
+        None,
+        Some((through, journal)),
+    )
+}
+
+#[allow(clippy::too_many_lines)] // Ledger and provenance are selected under the same immutable cut.
+fn read_at_cut(
+    connection: &Connection,
+    conversation: &ConversationId,
+    revision: SurfaceRevision,
+    activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
+    boundary: Option<(&MessageId, bool)>,
+    frozen: Option<(u64, u64)>,
+) -> Result<LineageReadCut, ConversationStoreError> {
     // This first SELECT linearizes temporal cut C. Selected revision R below
     // owns structure, not execution time; the same R at a newer C may observe
     // newer outcomes. Later commits cannot alter this captured (R, C).
-    let read_cut = super::reading::cut(connection, conversation)?;
-    let mut adopted_batches = inherited_adopted_batches(connection)?;
+    let mut read_cut = super::reading::cut(connection, conversation)?;
+    if let Some((through, journal)) = frozen {
+        read_cut.through = through;
+        read_cut.journal = journal;
+    }
+    let inherited = super::forks::history(connection)?;
+    let mut adopted_batches = inherited
+        .as_ref()
+        .map_or_else(Vec::new, |parent| parent.adopted_batches.clone());
+    adopted_batches.extend(inherited_adopted_batches(connection)?);
     adopted_batches.extend(native_adopted_batches(connection)?);
     let revision = if boundary.is_none() {
         let through = usize::try_from(revision.get()).map_err(|_| {
@@ -55,7 +99,14 @@ pub fn read_at(
         .iter()
         .map(|id| super::canonical::ledger::load_message(connection, id))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut turns = super::reading::lineage_turns(connection, conversation, read_cut.journal)?;
+    let mut turns = inherited
+        .as_ref()
+        .map_or_else(Vec::new, |parent| parent.turns.clone());
+    turns.extend(super::reading::lineage_turns(
+        connection,
+        conversation,
+        read_cut.journal,
+    )?);
     // Member presence selects message-backed history. A terminal-only predecessor
     // controls structural prefix membership only AFTER the Journal cut filtered time.
     turns.retain_mut(|turn| {
@@ -78,7 +129,15 @@ pub fn read_at(
             .as_ref()
             .is_none_or(|id| referenced.contains(id))
     });
-    let completed_responses = responses(connection, conversation, read_cut.journal, &canonical)?;
+    let completed_responses = responses(
+        connection,
+        conversation,
+        read_cut.journal,
+        &canonical,
+        inherited
+            .as_ref()
+            .map_or_else(Vec::new, |parent| parent.completed_responses.clone()),
+    )?;
     let raw_tool_arguments =
         crate::sqlite::content::canonical_raw_arguments(connection, &canonical)?;
     let projection_len = if let Some((id, include)) = boundary {
@@ -94,13 +153,20 @@ pub fn read_at(
         &adopted_batches,
         projection_len,
     ) as u64);
-    let projections = selected_projections(
+    let mut projections: Vec<_> = inherited
+        .as_ref()
+        .into_iter()
+        .flat_map(|parent| &parent.projections)
+        .filter(|item| item.activation.ledger <= ledger)
+        .cloned()
+        .collect();
+    projections.extend(selected_projections(
         connection,
         conversation,
         ledger,
         read_cut.journal,
         activation,
-    )?;
+    )?);
     let source_journal_through = if ledger.0 == read_cut.ledger_through {
         read_cut.journal
     } else {
@@ -232,6 +298,7 @@ fn responses(
     conversation: &ConversationId,
     through: u64,
     canonical: &[MessageBlock],
+    mut inherited: Vec<CompletedResponseProvenance>,
 ) -> Result<Vec<CompletedResponseProvenance>, ConversationStoreError> {
     let wanted: BTreeSet<_> = canonical
         .iter()
@@ -240,12 +307,12 @@ fn responses(
             _ => None,
         })
         .collect();
-    let mut completed: BTreeMap<MessageId, CompletedResponseProvenance> =
-        super::provenance::responses(connection)?
-            .into_iter()
-            .filter(|response| wanted.contains(&response.closing_message_id))
-            .map(|response| (response.closing_message_id.clone(), response))
-            .collect();
+    inherited.extend(super::provenance::responses(connection)?);
+    let mut completed: BTreeMap<MessageId, CompletedResponseProvenance> = inherited
+        .into_iter()
+        .filter(|response| wanted.contains(&response.closing_message_id))
+        .map(|response| (response.closing_message_id.clone(), response))
+        .collect();
     let mut attempts: BTreeMap<AttemptId, AttemptEvidence> = BTreeMap::new();
     let mut statement = connection.prepare("SELECT event_json FROM conversation_entries WHERE wire_sequence<=?1 AND event_kind IN ('attempt_started','assistant_message_committed','model_request_started','model_request_completed','model_request_failed','attempt_completed','attempt_cancelled','attempt_failed','attempt_timed_out','attempt_limit_exceeded') AND (event_kind NOT IN ('model_request_started','model_request_completed','model_request_failed') OR event_owner_kind='agent') ORDER BY wire_sequence")
         .map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;

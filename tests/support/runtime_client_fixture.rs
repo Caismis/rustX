@@ -271,15 +271,16 @@ impl RuntimeClientFixtureBuilder {
         for write in self.workspace_fixtures {
             write(&workspace_root);
         }
-        if !self.durable_history.is_empty() {
-            let artifacts = workspace.path().join("artifacts");
-            std::fs::create_dir_all(&artifacts).expect("artifact root");
-            let store = rustx::durable::SqliteConversationStore::open(
-                ConversationId::new(&self.conversation),
-                &artifacts.join("conversation.sqlite"),
+        let conversation = ConversationId::new(&self.conversation);
+        let store = Arc::new(
+            rustx::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &workspace.path().join("conversation.sqlite"),
             )
-            .expect("durable lineage");
-            rustx::durable::CanonicalStore::initialize(&store, &self.durable_history)
+            .expect("fixture store"),
+        );
+        if !self.durable_history.is_empty() {
+            rustx::durable::CanonicalStore::initialize(&*store, &self.durable_history)
                 .expect("seed the durable lineage");
         }
         // One frozen composition for this fixture's runtime (Issue #259). The
@@ -294,12 +295,15 @@ impl RuntimeClientFixtureBuilder {
             .clone()
             .and_agent_status(self.status_engine.config().clone());
         let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-            ConversationId::new(&self.conversation),
-            rustx::tools::runtime::ConversationRuntimeConfig::new(
-                &workspace_root,
-                workspace.path().join("artifacts"),
-            )
-            .with_extensions(extensions.clone()),
+            conversation,
+            rustx::tools::runtime::ConversationRuntimeConfig {
+                durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
+                ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+                    &workspace_root,
+                    workspace.path().join("artifacts"),
+                )
+                .with_extensions(extensions.clone())
+            },
         )
         .expect("tool runtime");
         let mut base_tools = self.base_tools;

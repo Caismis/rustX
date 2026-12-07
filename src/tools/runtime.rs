@@ -181,8 +181,10 @@ impl std::error::Error for ConversationRuntimeClaimError {}
 pub struct ConversationRuntimeConfig {
     /// The model-visible workspace root.
     pub workspace_root: PathBuf,
-    /// The runtime-private artifact root, disjoint from the workspace.
+    /// The Conversation-private managed output root, disjoint from the workspace.
     pub artifacts_dir: PathBuf,
+    /// The Session's shared artifact bytes when running under a Session.
+    pub session_artifacts_dir: Option<PathBuf>,
     /// The one durable authority binding. Its narrow inbound capability is
     /// derived here for the mailbox; the full handle is passed only to the
     /// owning conversation runtime.
@@ -234,6 +236,7 @@ impl ConversationRuntimeConfig {
         Self {
             workspace_root: workspace_root.as_ref().to_path_buf(),
             artifacts_dir: artifacts_dir.as_ref().to_path_buf(),
+            session_artifacts_dir: None,
             durable_binding: None,
             lifecycle: None,
             clock: None,
@@ -419,9 +422,23 @@ impl ConversationToolRuntime {
                     ))
                 })?;
             }
+            if let Some(path) = &config.session_artifacts_dir {
+                root.confined(path).map_err(|error| {
+                    ConversationRuntimeError::Artifacts(ArtifactError::RootUnavailable(
+                        error.to_string(),
+                    ))
+                })?;
+            }
         }
-        let artifacts_root = prepare_artifact_root(&config.artifacts_dir)
+        let output_root = prepare_artifact_root(&config.artifacts_dir)
             .map_err(ConversationRuntimeError::Artifacts)?;
+        let artifacts_root = match &config.session_artifacts_dir {
+            Some(path) => {
+                prepare_artifact_root(path).map_err(ConversationRuntimeError::Artifacts)?
+            }
+            None => output_root.clone(),
+        };
+        validate_disjoint_storage(workspace.root(), &output_root)?;
         validate_disjoint_storage(workspace.root(), &artifacts_root)?;
         // Compose the durable authority once. The mailbox receives only the
         // narrow capability derived from this binding, while the owning
@@ -441,11 +458,10 @@ impl ConversationToolRuntime {
                     "a Session tool runtime requires its Session store binding".to_owned(),
                 ));
             }
-            let store = SqliteConversationStore::open(
-                conversation_id.clone(),
-                &artifacts_root.join("conversation.sqlite"),
-            )
-            .map_err(|error| ConversationRuntimeError::DurableConversation(error.to_string()))?;
+            let store =
+                SqliteConversationStore::in_memory(conversation_id.clone()).map_err(|error| {
+                    ConversationRuntimeError::DurableConversation(error.to_string())
+                })?;
             ConversationStoreBinding::new(Arc::new(store))
         };
         let mailbox = ConversationInboundMailbox::over_inbound_capability(
@@ -459,7 +475,7 @@ impl ConversationToolRuntime {
                 }));
         // Temporary output has explicit Conversation-local ownership metadata;
         // the artifact region and OS temporary root grant no output authority.
-        let tool_output = ManagedToolOutput::new(conversation_id.clone(), &artifacts_root)
+        let tool_output = ManagedToolOutput::new(conversation_id.clone(), &output_root)
             .map_err(ConversationRuntimeError::ManagedOutput)?
             .with_workspace_root(workspace.root())
             .with_lifecycle(config.lifecycle.clone());

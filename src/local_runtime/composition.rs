@@ -843,6 +843,9 @@ impl LocalConversationCore {
                     detail: error.to_string(),
                 }
             })?;
+            tool_runtime_config.session_artifacts_dir = Some(
+                crate::tools::artifacts::ArtifactStore::session_root(&database),
+            );
             let store =
                 crate::durable::SqliteConversationStore::open(conversation_id.clone(), &database)
                     .map_err(|error| LocalRuntimeError::ToolRuntime {

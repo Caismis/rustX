@@ -457,17 +457,11 @@ async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_open
 
     for extensions in [NativeAgentExtensions::none(), enabled] {
         let composed_goal = extensions.goal().is_some();
-        let tools = rustx::tools::runtime::ConversationToolRuntime::from_config(
-            rustx::runtime::identity::ConversationId::new(
-                "conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831",
-            ),
-            rustx::tools::runtime::ConversationRuntimeConfig::new(
-                dir.path().join("workspace"),
-                dir.path().join("artifacts"),
-            )
-            .with_extensions(extensions.clone()),
-        )
-        .unwrap();
+        let tools = extension_tool_runtime_at(
+            dir.path(),
+            "conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831",
+            &extensions,
+        );
         // Reading durable state is not a start authority.
         assert_eq!(
             tools.durable_store().load_goal().unwrap(),
@@ -2170,18 +2164,37 @@ fn todo_tool_runtime(
     rustx::tools::runtime::ConversationToolRuntime,
 ) {
     let dir = tempfile::tempdir().expect("lab");
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        rustx::runtime::identity::ConversationId::new(label),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(
-            &workspace,
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(extensions.clone()),
-    )
-    .expect("tool runtime");
+    let runtime = extension_tool_runtime_at(dir.path(), label, extensions);
     (dir, runtime)
+}
+
+fn extension_tool_runtime_at(
+    root: &std::path::Path,
+    label: &str,
+    extensions: &NativeAgentExtensions,
+) -> rustx::tools::runtime::ConversationToolRuntime {
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let conversation = rustx::runtime::identity::ConversationId::new(label);
+    let store = Arc::new(
+        rustx::durable::SqliteConversationStore::open(
+            conversation.clone(),
+            &root.join("conversation.sqlite"),
+        )
+        .expect("fixture store"),
+    );
+    rustx::tools::runtime::ConversationToolRuntime::from_config(
+        conversation,
+        rustx::tools::runtime::ConversationRuntimeConfig {
+            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
+            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+                workspace,
+                root.join("artifacts"),
+            )
+            .with_extensions(extensions.clone())
+        },
+    )
+    .expect("tool runtime")
 }
 
 /// Issue #259 regressions 1 and 4: one frozen composition decides Todo
@@ -4186,15 +4199,8 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
         .unwrap();
     let committed = initial.durable_store().load_goal().unwrap().unwrap();
     drop(initial);
-    let tools = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        rustx::runtime::identity::ConversationId::new(label),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(
-            dir.path().join("workspace"),
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(NativeAgentExtensions::none().and_goal()),
-    )
-    .unwrap();
+    let tools =
+        extension_tool_runtime_at(dir.path(), label, &NativeAgentExtensions::none().and_goal());
     let capability =
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
             .published()

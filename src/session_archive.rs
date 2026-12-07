@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -38,7 +39,7 @@ struct ConversationCut {
     store: SqliteConversationStore,
     root: PathBuf,
     _access: ConversationAccess,
-    artifact_lengths: BTreeMap<ArtifactId, Option<u64>>,
+    artifact_lengths: Arc<BTreeMap<ArtifactId, Option<u64>>>,
 }
 #[derive(Serialize)]
 struct ArtifactManifest {
@@ -118,6 +119,9 @@ impl SessionArchiveProducer {
         )?
         .select(session)?;
         let nodes = selected.nodes;
+        let artifact_root = root.confined(&ArtifactStore::session_root(
+            &catalog.database_path(session),
+        ))?;
         let mut conversations = Vec::new();
         // Global ownership is fully validated before acquiring any archive barrier.
         // The archive consumes these facts; it never rediscovers descendants.
@@ -141,10 +145,10 @@ impl SessionArchiveProducer {
                     parent_conversation: owned.parent_conversation,
                     frontiers: ConversationArchiveFrontiers::default(),
                 },
-                root: owned.private_root,
+                root: artifact_root.clone(),
                 store,
                 _access: access,
-                artifact_lengths: BTreeMap::new(),
+                artifact_lengths: Arc::default(),
             });
         }
         conversations.sort_by(|a, b| a.manifest.conversation_id.cmp(&b.manifest.conversation_id));
@@ -157,12 +161,14 @@ impl SessionArchiveProducer {
             .clone();
         // One lock excludes all writers to the Session SQLite file.
         barrier.archive_barrier()?;
+        let artifact_lengths = Arc::new(ArtifactStore::archive_lengths(&artifact_root, || {
+            check_cancel(cancel)
+        })?);
         for conversation in &mut conversations {
             check_cancel(cancel)?;
             let (frontiers, _) = conversation.store.archive_frontiers()?;
             conversation.manifest.frontiers = frontiers;
-            conversation.artifact_lengths =
-                ArtifactStore::archive_lengths(&conversation.root, || check_cancel(cancel))?;
+            conversation.artifact_lengths = artifact_lengths.clone();
             #[cfg(test)]
             capture_probe::observed(&conversation.manifest.conversation_id);
         }

@@ -452,6 +452,52 @@ fn take_database_initialization_fault() -> bool {
     })
 }
 
+pub(super) fn create_fork_allocation(
+    product: &crate::runtime::local_storage::ProductRoot,
+    path: &Path,
+    allocation: &Path,
+    conversation_id: &ConversationId,
+    parent: &crate::durable::reading::LineageReadCut,
+    retained: usize,
+) -> Result<(), SessionError> {
+    product.confined(path).map_err(|error| SessionError::Io {
+        path: path.to_path_buf(),
+        detail: error.to_string(),
+    })?;
+    let _ownership = product
+        .ownership_mutation()
+        .map_err(|error| SessionError::Io {
+            path: allocation.to_path_buf(),
+            detail: error.to_string(),
+        })?;
+    SessionCatalog::create_conversation_allocation(product, allocation).map_err(|error| {
+        SessionError::Io {
+            path: allocation.to_path_buf(),
+            detail: error.to_string(),
+        }
+    })?;
+    #[cfg(test)]
+    if take_database_initialization_fault() {
+        return Err(SessionError::Io {
+            path: path.to_path_buf(),
+            detail: "deterministic Conversation initialization fault".to_owned(),
+        });
+    }
+    SqliteConversationStore::create_fork(
+        path,
+        conversation_id,
+        &parent.conversation_id,
+        retained as u64,
+        parent.read_cut.through,
+        parent.read_cut.journal,
+        parent
+            .projections
+            .last()
+            .map_or(0, |checkpoint| checkpoint.activation.activation.0),
+    )
+    .map_err(SessionError::Store)
+}
+
 pub(super) fn initialize_database(
     product: &crate::runtime::local_storage::ProductRoot,
     path: &Path,
@@ -492,9 +538,17 @@ pub(super) fn initialize_database(
         detail: error.to_string(),
     })?;
     let access = Arc::new(access);
+    let artifacts = crate::tools::artifacts::ArtifactStore::session_root(path);
+    product
+        .confined(&artifacts)
+        .and_then(|_| fs::create_dir(&artifacts))
+        .map_err(|error| SessionError::Io {
+            path: artifacts.clone(),
+            detail: error.to_string(),
+        })?;
     let materialized = source_artifacts
         .map(|source| {
-            artifacts::materialize(source, conversation_id, allocation, access.clone(), seed)
+            artifacts::materialize(source, conversation_id, &artifacts, access.clone(), seed)
         })
         .transpose()?;
     let seed = materialized.as_ref().unwrap_or(seed);

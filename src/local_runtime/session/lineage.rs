@@ -35,7 +35,7 @@ use super::SessionNode;
 use super::SessionNodeOrigin;
 use super::SessionPersistentState;
 use super::SessionSnapshot;
-use super::creation::initialize_database;
+use super::creation::{create_fork_allocation, initialize_database};
 use super::projection::seed_preview;
 use super::uploads;
 use crate::conversation::SurfaceOp;
@@ -270,8 +270,14 @@ impl SessionCatalog {
             chosen.ok_or_else(|| SessionError::Catalog {
                 detail: "identity reservation exhausted".into(),
             })?;
-        let seed = lineage_cut(&conversation_id, source, Some(message_id), side)?;
-        let source_artifacts = self.lineage_artifacts(source, &seed)?;
+        let selected = source
+            .canonical
+            .iter()
+            .position(|message| message.id() == message_id)
+            .ok_or_else(|| SessionError::UnknownBoundary {
+                message_id: message_id.clone(),
+            })?;
+        let retained = source.whole_prefix(selected + usize::from(side == LineageSide::After));
         let prepared = PreparedLineage {
             start_hooks: false,
             dynamic_tools: Vec::new(),
@@ -288,13 +294,13 @@ impl SessionCatalog {
             database_path: self.database_path(session_id),
             allocation_path,
         };
-        if let Err(error) = initialize_database(
+        if let Err(error) = create_fork_allocation(
             &self.product,
             &prepared.database_path,
             &prepared.allocation_path,
             &prepared.conversation_id,
-            &seed,
-            source_artifacts.as_ref(),
+            source,
+            retained,
         ) {
             self.discard_prepared_node(&prepared)?;
             return Err(error);

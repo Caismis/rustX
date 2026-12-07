@@ -207,6 +207,7 @@ fn run(queue: &mpsc::Receiver<Batch>) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One transaction owns scope changes, savepoints and batch replies.
 fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
     // Reuse the first batch's connection so ordinary turns retain prepared
     // plans and native validation evidence across writes and request reads.
@@ -221,7 +222,8 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
     let mut replies = Vec::with_capacity(batches.len());
     let mut pending = batches.drain(..);
     let durability = (|| -> Result<(), ConversationStoreError> {
-        let (scope, primary_row) = primary.scope.as_ref().expect("bound SQLite connection");
+        let (scope, primary_row, primary_forked) =
+            primary.scope.as_ref().expect("bound SQLite connection");
         let mut connection = primary.lock()?;
         #[cfg(any(test, feature = "test-hooks"))]
         {
@@ -231,6 +233,7 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
             }
         }
         let result = (|| {
+            let mut forked = *primary_forked;
             let transaction = rusqlite::Connection::transaction_with_behavior(
                 &mut connection,
                 TransactionBehavior::Immediate,
@@ -250,7 +253,12 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
                     batch.store.conn.history_cache.invalidate();
                     batch.store.conn.append_validation.invalidate();
                 }
-                let (_, row) = batch.store.scope.as_ref().expect("bound SQLite batch");
+                let (_, row, batch_forked) =
+                    batch.store.scope.as_ref().expect("bound SQLite batch");
+                if forked != *batch_forked {
+                    super::forks::select_views(&transaction, *batch_forked)?;
+                    forked = *batch_forked;
+                }
                 if selected != *row {
                     scope.bind(&batch.store.conversation_id, *row);
                     selected = *row;
@@ -277,6 +285,9 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), Failure> {
             #[cfg(any(test, feature = "test-hooks"))]
             if let Some(trace) = &group_trace {
                 super::query_work::WriterTrace::select(Some(trace));
+            }
+            if forked != *primary_forked {
+                super::forks::select_views(&transaction, *primary_forked)?;
             }
             transaction.commit().map_err(|error| sql(&error))
         })();

@@ -123,7 +123,7 @@ fn member_identity(
     } else {
         connection
             .query_row_cached(
-                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                 [message.as_str()],
                 |row| row.get(0),
             )
@@ -268,20 +268,36 @@ pub fn inherited_members(
     ordinal: u64,
 ) -> Result<Captured, ConversationStoreError> {
     let turn = super::provenance::turn_at(connection, super::seq_to_i64(ordinal)?)?;
+    let closing: Option<String> = connection.query_row_cached(
+        "SELECT provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
+        params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str()],
+        |row| row.get(0),
+    ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let source = if turn.id.attempt_id.as_str().len() > 512 {
+        Some(super::observation_identity::inherited(
+            connection,
+            crate::observation::turn::InheritedAttemptIdentityKind::Turn,
+            ordinal,
+        )?)
+    } else {
+        None
+    };
+    inherited_turn_members(connection, &turn, closing.as_deref(), source)
+}
+
+pub(super) fn inherited_turn_members(
+    connection: &Connection,
+    turn: &crate::reading::TurnReadingProvenance,
+    closing: Option<&str>,
+    attempt_id_source: Option<crate::observation::turn::AttemptIdentitySource>,
+) -> Result<Captured, ConversationStoreError> {
     let mut counts = crate::observation::AttemptMemberCounts {
         process: Some(crate::observation::MemberProcessHeader {
             conversation_id: turn.id.conversation_id.clone(),
-            attempt_id: (turn.id.attempt_id.as_str().len() <= 512)
+            attempt_id: attempt_id_source
+                .is_none()
                 .then(|| turn.id.attempt_id.clone()),
-            attempt_id_source: if turn.id.attempt_id.as_str().len() > 512 {
-                Some(super::observation_identity::inherited(
-                    connection,
-                    crate::observation::turn::InheritedAttemptIdentityKind::Turn,
-                    ordinal,
-                )?)
-            } else {
-                None
-            },
+            attempt_id_source,
             event_id: None,
             outcome: turn.outcome.clone().into(),
             started_at: turn.started_at,
@@ -305,7 +321,7 @@ pub fn inherited_members(
             .ok_or_else(|| storage("native member Tool count exhausted"))?;
         let cursor: Option<u64> = connection
             .query_row_cached(
-                "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message'",
+                "SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message'",
                 [id.as_str()],
                 |row| row.get(0),
             )
@@ -321,12 +337,10 @@ pub fn inherited_members(
             );
         }
     }
-    let closing: Option<(String, String)> = connection.query_row_cached(
-            "SELECT rustx_conversation(),provenance_payload->>'$.closing_message_id' FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 LIMIT 1",
-            params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    if let Some((conversation, closing)) = closing {
+    if let Some(closing) = closing {
+        let conversation: String = connection
+            .query_row_cached("SELECT rustx_conversation()", [], |row| row.get(0))
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
         member_identity(
             connection,
             &rustx_types::runtime::identity::ConversationId::new(conversation),
@@ -449,6 +463,9 @@ pub fn transcript_process(
         return Err(ConversationStoreError::InvalidReference(
             "member beyond native transcript cut".into(),
         ));
+    }
+    if transcript <= cut.inherited_through.get() && super::forks::is_fork(connection)? {
+        return super::forks::process(connection, cut, transcript);
     }
     let position: Option<u64> = connection.query_row(
         "SELECT message_ordinal FROM entries WHERE conversation_id=rustx_conversation_row() AND id=?1 AND transcript_kind='message' AND message_ordinal<=?2",

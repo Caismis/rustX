@@ -39,7 +39,9 @@ use crate::{
     TranscriptItem, TranscriptPage,
 };
 use chrono::Utc;
-use rusqlite::{Connection, TransactionBehavior, params};
+#[cfg(any(test, feature = "test-hooks"))]
+use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::RuntimeEventEnvelope;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -229,7 +231,17 @@ impl CanonicalStore for SqliteConversationStore {
         }
     }
     fn initialize(&self, messages: &[MessageBlock]) -> Result<(), ConversationStoreError> {
-        let bootstrap = read_seed(&*self.lock()?)?;
+        let connection = self.lock()?;
+        if super::forks::is_fork(&connection)? {
+            drop(connection);
+            return if self.load_bootstrap_history()? == messages {
+                Ok(())
+            } else {
+                Err(ConversationStoreError::InitialHistoryMismatch)
+            };
+        }
+        let bootstrap = read_seed(&connection)?;
+        drop(connection);
         let seed = if let Some(bootstrap) = bootstrap {
             let count = bootstrap.messages;
             if count != messages.len() as u64
@@ -484,13 +496,13 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError>
     {
         let connection = self.lock()?;
-        read_inherited_occupancy(&connection)
+        read_lineage_occupancy(&connection)
     }
     fn load_bootstrap_history(&self) -> Result<Vec<MessageBlock>, ConversationStoreError> {
         let connection = self.lock()?;
         let count: Option<i64> = connection
             .query_row(
-                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
+                "SELECT coalesce(record->>'$.parent_ledger',record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -571,7 +583,7 @@ impl CanonicalStore for SqliteConversationStore {
                     json_extract(message_json, '$.role') = 'user'
                     AND json_extract(message_json, '$.source') = 'human'
                     AND json_extract(message_json, '$.kind') = 'message'
-             FROM conversation_entries WHERE message_id = ?1",
+             FROM ledger_entries WHERE message_id = ?1",
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("Ledger input authorship: {error}"))
@@ -626,7 +638,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let revision: Option<u64> = connection
             .query_row(
-                "SELECT message_ordinal FROM conversation_entries WHERE wire_conversation_id=rustx_conversation() AND surface_revision=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE surface_revision=?1",
                 [position],
                 |row| row.get(0),
             )
@@ -641,7 +653,7 @@ impl CanonicalStore for SqliteConversationStore {
         let revision: Option<i64> = self
             .lock()?
             .query_row(
-                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1 AND surface_revision IS NOT NULL",
+                "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -693,7 +705,7 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<MessageId, ConversationStoreError> {
         let connection = self.lock()?;
         let position = content::canonical_position(&connection, locator)?;
-        let id:Option<String>=connection.query_row("SELECT message_id FROM conversation_entries WHERE ordinary_user=1 AND message_ordinal<=?1 AND message_ordinal=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let id:Option<String>=connection.query_row("SELECT message_id FROM ledger_entries WHERE ordinary_user=1 AND message_ordinal<=?1 AND message_ordinal=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "Surface boundary locator/revision mismatch".into(),
@@ -709,7 +721,7 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT message_id FROM conversation_entries WHERE message_ordinal<=?1 AND message_ordinal=?2",
+                "SELECT message_id FROM ledger_entries WHERE message_ordinal<=?1 AND message_ordinal=?2",
                 params![seq_to_i64(boundary_revision.get())?, position],
                 |row| row.get(0),
             )
@@ -1319,7 +1331,7 @@ pub fn ordinary_user_by_id(
     id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT ordinary_user FROM conversation_entries WHERE message_id=?1")
+        .prepare_cached("SELECT ordinary_user FROM ledger_entries WHERE message_id=?1")
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
         .query_row([id.as_str()], |row| row.get(0))
         .optional()
@@ -1455,6 +1467,19 @@ pub fn inherited_occupancy_digest(count: u64, history_digest: &str, occupancy: &
     digest
 }
 
+pub(super) fn read_lineage_occupancy(
+    connection: &Connection,
+) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError> {
+    if let Some(parent) = super::forks::history(connection)? {
+        return Ok(crate::context_resources::inherit(
+            &parent.turns,
+            &parent.canonical,
+            &parent.projections,
+        ));
+    }
+    read_inherited_occupancy(connection)
+}
+
 pub fn read_inherited_occupancy(
     connection: &Connection,
 ) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError> {
@@ -1555,15 +1580,15 @@ impl SqliteConversationStore {
         match locator {
             CanonicalContentLocator::ByMessageId { message_id } => select_ordinary_human_boundary(
                 &connection,
-                "SELECT message_id,message_ordinal,surface_revision FROM conversation_entries
+                "SELECT message_id,message_ordinal,surface_revision FROM ledger_entries
                  WHERE message_id=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
             ),
             CanonicalContentLocator::ByLedgerPosition { position } => {
                 select_ordinary_human_boundary(
                     &connection,
-                    "SELECT message_id,message_ordinal,surface_revision FROM conversation_entries
-                 WHERE message_ordinal=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
+                    "SELECT message_id,message_ordinal,surface_revision FROM ledger_entries
+                     WHERE message_ordinal=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                     [position],
                 )
             }
@@ -1580,7 +1605,7 @@ impl SqliteConversationStore {
             &connection,
             "SELECT message_id,message_ordinal,surface_revision
              FROM entries INDEXED BY entries_first_human_idx
-             WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)
+             WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal>(SELECT coalesce(record->>'$.parent_ledger',record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)
                  AND surface_revision IS NOT NULL
              ORDER BY message_ordinal LIMIT 1",
         [],
@@ -1591,16 +1616,8 @@ impl SqliteConversationStore {
         &self,
         retained_through: u64,
     ) -> Result<(), ConversationStoreError> {
-        let connection = self.lock()?;
-        let count: Option<u64> = connection
-            .query_row_cached(
-                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| super::sqlite_error(&error, format!("native branch seed: {error}")))?;
-        if count != Some(retained_through) {
+        let count = self.lineage_seed_count()?;
+        if count != retained_through {
             return Err(storage(
                 "native branch seed disagrees with the retained prefix",
             ));
@@ -1608,13 +1625,12 @@ impl SqliteConversationStore {
         Ok(())
     }
 
-    /// The committed bootstrap prefix length: positions at or below it were
-    /// seeded by lineage and carry no local journal facts of their own.
+    /// The committed inherited prefix, with no local Journal facts of its own.
     pub fn lineage_seed_count(&self) -> Result<u64, ConversationStoreError> {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
+                "SELECT coalesce(record->>'$.parent_ledger', record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -1695,7 +1711,7 @@ pub(super) fn historical_prefix_journal(
     let journal_at = |position| -> Result<Option<u64>, ConversationStoreError> {
         connection
             .query_row_cached(
-                "SELECT header_journal FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
+                "SELECT CASE WHEN conversation_id=rustx_conversation_row() THEN header_journal ELSE 0 END FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
                 [position],
                 |row| row.get(0),
             )
@@ -1776,7 +1792,7 @@ fn prefix_cut(
     // Pending frontier; presentation pins the mutable-body epoch.
     let transcript: Option<i64> = connection
         .query_row_cached(
-            "SELECT position FROM conversation_entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
+            "SELECT position FROM ledger_entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
             [seq_to_i64(ledger_through)?],
             |row| row.get(0),
         ).optional()
@@ -1800,7 +1816,7 @@ fn prefix_cut(
     let through: u64 = connection
         .query_row_cached(
             "SELECT max(
-               coalesce((SELECT position FROM conversation_entries WHERE message_ordinal=?1),0),
+               coalesce((SELECT position FROM ledger_entries WHERE message_ordinal=?1),0),
                coalesce((SELECT position FROM conversation_entries WHERE wire_sequence=?2),0),?3)",
             params![ledger_through, journal, transcript],
             |row| row.get(0),
@@ -1830,7 +1846,7 @@ fn prefix_cut(
 
 /// The canonical message identity and recorded Journal frontier of one Ledger
 /// position. Both lookups are primary/unique index seeks.
-const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM conversation_entries WHERE message_ordinal=?1";
+const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM ledger_entries WHERE message_ordinal=?1";
 
 /// Direct message facts carry the exact Attempt identity in an indexed
 /// generated column.

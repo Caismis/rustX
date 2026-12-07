@@ -248,6 +248,12 @@ impl Reader<'_> {
         if let Some(header) = self.inherited.get(&ordinal) {
             return Ok(header.clone());
         }
+        if super::forks::is_fork(self.connection)? {
+            let header =
+                super::forks::response_header(self.connection, ordinal, self.cut.ledger_through)?;
+            self.inherited.insert(ordinal, header.clone());
+            return Ok(header);
+        }
         let bytes: Option<Vec<u8>> = self.connection.prepare_cached("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2").and_then(|mut statement| statement.query_row(params![ordinal, self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let header: Option<InheritedResponseHeader> = bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
@@ -288,6 +294,13 @@ impl Reader<'_> {
         let mut deps = self.dependencies.get();
         deps.transcript = deps.transcript.max(cursor);
         self.dependencies.set(deps);
+        if cursor <= self.cut.inherited_through.get() && super::forks::is_fork(self.connection)? {
+            self.fully_proven = false;
+            return Ok((
+                super::forks::process(self.connection, self.cut, cursor)?,
+                super::forks::response_at(self.connection, cursor)?,
+            ));
+        }
         let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(position) = position else {
             // This delegated reader does not return its native-terminal
@@ -372,7 +385,7 @@ impl Reader<'_> {
         )?;
         let revision: Option<u64> = self
             .connection
-            .prepare_cached("SELECT message_ordinal FROM conversation_entries WHERE surface_revision=?1 AND wire_conversation_id=rustx_conversation()")
+            .prepare_cached("SELECT message_ordinal FROM ledger_entries WHERE surface_revision=?1")
             .and_then(|mut statement| statement.query_row([position], |row| row.get(0)))
             .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -619,7 +632,7 @@ impl Reader<'_> {
                     let position: u64 = self
                         .connection
                         .prepare_cached(
-                            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                            "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                         )
                         .and_then(|mut statement| {
                             statement.query_row([id.as_str()], |row| row.get(0))

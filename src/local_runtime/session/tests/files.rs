@@ -18,8 +18,11 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     use std::sync::Arc;
     let (_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
-    let allocation = catalog.allocation_path(&session, &conversation);
-    let artifacts = ArtifactStore::new(conversation.clone(), &allocation).unwrap();
+    let artifacts = ArtifactStore::new(
+        conversation.clone(),
+        ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap();
     artifacts.put_bounded(b"irrelevant").unwrap();
     // Native Read dispatches only through the Session's admitted
     // Execution Client — the fixture binds the real route, like
@@ -163,9 +166,11 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         )
         .unwrap();
     assert!(
-        ArtifactStore::archive_lengths(&empty.allocation_path, || Ok(()))
-            .unwrap()
-            .is_empty()
+        ArtifactStore::archive_lengths(&ArtifactStore::session_root(&empty.database_path), || Ok(
+            ()
+        ))
+        .unwrap()
+        .is_empty()
     );
     catalog.discard_prepared_session(&empty).unwrap();
     catalog
@@ -188,7 +193,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         crate::model::images::project(&mut messages, true);
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
-            &destination.allocation_path,
+            ArtifactStore::session_root(&destination.database_path),
         )
         .unwrap();
         let resolved = crate::model::images::resolve(&messages, |id| {
@@ -197,12 +202,14 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved.values().next().unwrap().as_bytes(), bytes);
-        assert_eq!(resolved.keys().next().unwrap().as_str(), "artifact_1");
+        let shared = destination.session_id == session;
+        let artifact_id = if shared { "artifact_2" } else { "artifact_1" };
+        assert_eq!(resolved.keys().next().unwrap().as_str(), artifact_id);
         assert_eq!(
             ArtifactStore::archive_lengths(owner.root(), || Ok(()))
                 .unwrap()
                 .len(),
-            1
+            if shared { 2 } else { 1 }
         );
     };
     verify(&clone);
@@ -226,7 +233,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     for destination in [&clone, &fork] {
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
-            &destination.allocation_path,
+            ArtifactStore::session_root(&destination.database_path),
         )
         .unwrap();
         assert_eq!(
@@ -310,9 +317,12 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         assert_eq!(deliveries, vec![&reference]);
         assert_ne!(destination.conversation_id, reference.scope.conversation_id);
         assert!(
-            crate::tools::ArtifactStore::archive_lengths(&destination.allocation_path, || Ok(()))
-                .unwrap()
-                .is_empty()
+            crate::tools::ArtifactStore::archive_lengths(
+                &crate::tools::ArtifactStore::session_root(&destination.database_path),
+                || Ok(())
+            )
+            .unwrap()
+            .is_empty()
         );
     }
     assert_eq!(

@@ -33,6 +33,7 @@ struct ConversationCoordinates {
     surface_compaction_generation: Option<i64>,
     #[serde(rename = "transcript_count")]
     transcript_total: i64,
+    parent_position: Option<i64>,
     #[serde(rename = "inbound_seq")]
     next_inbound_sequence: i64,
     #[serde(rename = "pending_count")]
@@ -70,25 +71,44 @@ fn read_cut(
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let ConversationCoordinates {
         next_event_sequence: journal,
-        transcript_through: transcript,
+        transcript_through: mut transcript,
         reading_mutation_revision: mutation_revision,
         surface_revision,
         surface_compaction_generation: compaction_generation,
-        transcript_total,
+        mut transcript_total,
+        parent_position,
         next_inbound_sequence: pending_through,
         pending_observation_count: pending_total,
         seed,
     } = super::decode(&coordinates, "conversation coordinates")?;
-    let inherited_through = seed
-        .filter(|_| with_inherited_transcript)
-        .map_or(0, |seed| seed.inherited_transcript_through);
+    let inherited_through = if parent_position.is_some() {
+        let (last, count): (i64, i64) = connection
+            .query_row_cached(
+                "SELECT coalesce(max(position),0),count(*) FROM temp.fork_transcript",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| super::sqlite_error(&error, "read fork transcript boundary"))?;
+        transcript = transcript.max(last);
+        transcript_total += count;
+        u64::try_from(last).map_err(|error| storage(error.to_string()))?
+    } else {
+        seed.filter(|_| with_inherited_transcript)
+            .map_or(0, |seed| seed.inherited_transcript_through)
+    };
     if surface_revision.is_some() != compaction_generation.is_some() {
         return Err(storage("read surface revision fields disagree"));
     }
     Ok((
         ConversationReadCut {
             conversation_id: conversation.clone(),
-            through: nonnegative(through.unwrap_or(0), "read entry position")?,
+            through: nonnegative(
+                through
+                    .unwrap_or(0)
+                    .max(transcript)
+                    .max(parent_position.unwrap_or(0)),
+                "read entry position",
+            )?,
             journal: nonnegative(journal, "read journal")?,
             transcript: nonnegative(transcript, "read transcript")?,
             mutation_revision: nonnegative(mutation_revision, "read mutation")?,
@@ -269,7 +289,7 @@ fn message_preview(
 ) -> Result<String, ConversationStoreError> {
     let position: u64 = connection
         .query_row_cached(
-            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+            "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -447,7 +467,7 @@ fn inherited_previews(
     // Never scan the normalized inherited response directory for a preview.
     let mut statement = connection
         .prepare_cached(&format!(
-            "SELECT l.message_id FROM json_each(?1) i JOIN conversation_entries l ON l.message_id=i.value
+            "SELECT l.message_id FROM json_each(?1) i JOIN ledger_entries l ON l.message_id=i.value
              WHERE {OPENING_PROMPT_FILTER} ORDER BY l.message_ordinal"
         ))
         .map_err(|error| {
@@ -520,6 +540,36 @@ fn inherited_turn_header(
     super::provenance::validate_turn_cursor(connection, header.cursor)?;
     Ok(header)
 }
+pub(super) fn fork_turn_header(
+    connection: &Connection,
+    turn: &TurnReadingProvenance,
+    ordinal: usize,
+    cut: &ConversationReadCut,
+) -> Result<ConversationTurn, ConversationStoreError> {
+    let cursor: Option<u64> = if turn.process_message_ids.is_empty() {
+        connection.query_row_cached(
+            "SELECT id FROM temp.fork_terminals WHERE conversation=?1 AND attempt=?2 AND id<=?3",
+            params![turn.id.conversation_id.as_str(), turn.id.attempt_id.as_str(), cut.transcript],
+            |row| row.get(0),
+        ).optional()
+    } else {
+        connection.query_row_cached(
+            "SELECT min(e.position) FROM json_each(?1) m JOIN ledger_entries e ON e.message_id=m.value
+             WHERE e.transcript_kind='message' AND e.position<=?2",
+            params![super::encode(&turn.process_message_ids, "turn members")?, cut.transcript],
+            |row| row.get(0),
+        )
+    }.map_err(|error| super::sqlite_error(&error, "read inherited turn location"))?;
+    let (prompt, response) = inherited_previews(connection, turn)?;
+    Ok(ConversationTurn {
+        id: turn.id.clone(),
+        ordinal,
+        cursor: cursor.map(crate::TranscriptCursor::new),
+        prompt,
+        response,
+    })
+}
+
 pub fn turns(
     connection: &Connection,
     conversation: &ConversationId,
@@ -530,6 +580,7 @@ pub fn turns(
         return Err(storage("turn page limit must be between 1 and 64"));
     }
     let cut = cut(connection, conversation)?;
+    let fork_turns = super::forks::history(connection)?.map_or_else(Vec::new, |cut| cut.turns);
     let inherited_count = super::provenance::turn_count(connection)?;
     let (total, count, first, last): (usize,i64,Option<i64>,Option<i64>) = connection
         .query_row(
@@ -541,23 +592,34 @@ pub fn turns(
     if count != inherited_count || (count > 0 && (first != Some(0) || last != Some(count - 1))) {
         return Err(storage("inconsistent inherited Turn directory metadata"));
     }
+    let total = total + fork_turns.len();
     let offset = offset.min(total.saturating_sub(1) / limit * limit);
+    let mut turns = fork_turns
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(limit)
+        .map(|(index, turn)| fork_turn_header(connection, turn, index + 1, &cut))
+        .collect::<Result<Vec<_>, _>>()?;
+    let local_offset = offset.saturating_sub(fork_turns.len());
+    let local_limit = limit - turns.len();
     let mut statement = connection
         .prepare(&format!(
             "{OWNERS}SELECT source,ordering FROM owners ORDER BY source,ordering LIMIT ?2 OFFSET ?3"
         ))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let rows = statement
-        .query_map(params![seq_to_i64(cut.journal)?, limit, offset], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })
+        .query_map(
+            params![seq_to_i64(cut.journal)?, local_limit, local_offset],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut turns = Vec::with_capacity(limit);
+    let local_start = offset + turns.len();
     for (index, row) in rows.enumerate() {
         let (source, start) = row.map_err(|error| storage(error.to_string()))?;
         if source == 0 {
             let mut header = inherited_turn_header(connection, start)?;
-            header.ordinal = offset + index + 1;
+            header.ordinal = local_start + index + 1;
             if header
                 .cursor
                 .is_some_and(|cursor| cursor.get() > cut.transcript)
@@ -591,7 +653,7 @@ pub fn turns(
         };
         turns.push(ConversationTurn {
             id,
-            ordinal: offset + index + 1,
+            ordinal: local_start + index + 1,
             cursor: cursor.map(crate::TranscriptCursor::new),
             prompt,
             response,
@@ -611,7 +673,7 @@ fn message_location(
     cut: &ConversationReadCut,
 ) -> Result<u64, ConversationStoreError> {
     let cursor: Option<i64> = connection.query_row(
-        "SELECT position FROM conversation_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2",
+        "SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2",
         params![id.as_str(),seq_to_i64(cut.transcript)?], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let cursor = cursor.ok_or_else(|| {
@@ -678,7 +740,7 @@ pub fn select_window(
                     "canonical locator is outside native cut".into(),
                 ));
             }
-            let cursor:Option<u64>=connection.query_row("SELECT CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_ordinal=?1 AND transcript_kind='message' AND position<=?2",params![ledger,cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+            let cursor:Option<u64>=connection.query_row("SELECT CASE WHEN transcript_kind='message' THEN position END FROM ledger_entries WHERE message_ordinal=?1 AND transcript_kind='message' AND position<=?2",params![ledger,cut.transcript],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
             let cursor = cursor.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
                     "canonical locator has no visible native position".into(),
@@ -1005,7 +1067,7 @@ pub fn lineage_turns(
             }
             if !matches!(turn.outcome, InheritedTurnOutcome::IncompleteAtCut) {
                 turn.ended_at = Some(event.timestamp);
-                turn.preceding_message_id = connection.query_row("SELECT message_id FROM conversation_entries WHERE transcript_kind='message' AND position<(SELECT position FROM conversation_entries WHERE wire_sequence=?1) ORDER BY position DESC LIMIT 1", [event.sequence], |row| row.get::<_,String>(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(MessageId::new);
+                turn.preceding_message_id = connection.query_row("SELECT message_id FROM ledger_entries WHERE transcript_kind='message' AND position<(SELECT position FROM conversation_entries WHERE wire_sequence=?1) ORDER BY position DESC LIMIT 1", [event.sequence], |row| row.get::<_,String>(0)).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.map(MessageId::new);
             }
         }
         if !turn.process_message_ids.is_empty()

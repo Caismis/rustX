@@ -19,8 +19,11 @@ async fn resource_blob_model_references_follow_real_clone_and_fork_remapping() {
 fn verify_resource_lineage(uri: &str) {
     let (root, mut catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
-    let allocation = catalog.allocation_path(&session, &conversation);
-    let artifacts = ArtifactStore::new(conversation.clone(), &allocation).unwrap();
+    let artifacts = ArtifactStore::new(
+        conversation.clone(),
+        ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap();
     let fixture = common::native_fixture();
     let progress = common::NoopProgress;
     let context = ToolExecutionContext::new(
@@ -95,7 +98,7 @@ fn verify_copied_references(result: &ToolExecutionResult, destination: &Prepared
     assert_eq!(result.artifacts[9].artifact_id.as_str(), "artifact_2");
     let owner = ArtifactStore::new(
         destination.conversation_id.clone(),
-        &destination.allocation_path,
+        ArtifactStore::session_root(&destination.database_path),
     )
     .unwrap();
     let projection = result.model_facing_projection().as_text();

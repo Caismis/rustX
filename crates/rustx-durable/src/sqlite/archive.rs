@@ -131,8 +131,8 @@ impl SqliteConversationStore {
         Ok((
             ConversationArchiveFrontiers {
                 journal: max("conversation_entries", "wire_sequence")?,
-                messages: max("conversation_entries", "message_ordinal")?,
-                surface: max("conversation_entries", "surface_revision")?,
+                messages: max("ledger_entries", "message_ordinal")?,
+                surface: max("ledger_entries", "surface_revision")?,
                 // Request starts reserve both cursors together, so their position and wire order agree.
                 requests: conn.query_row(
                     "SELECT coalesce((SELECT wire_sequence FROM request_documents
@@ -160,7 +160,7 @@ impl SqliteConversationStore {
             let selected: Option<(i64, String, Option<String>)> = connection
                 .query_row(
                     "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
-                 FROM conversation_entries WHERE surface_revision>?1 AND surface_revision<=?2
+                 FROM ledger_entries WHERE surface_revision>?1 AND surface_revision<=?2
                  ORDER BY surface_revision LIMIT 1",
                     params![after, through],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

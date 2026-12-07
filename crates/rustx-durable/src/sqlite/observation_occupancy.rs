@@ -182,7 +182,7 @@ pub fn read(
         }
         reading(connection, &event)?
     } else {
-        super::canonical::read_inherited_occupancy(connection)?
+        super::canonical::read_lineage_occupancy(connection)?
             .as_ref()
             .map(|value| {
                 RuntimeClientContextOccupancy::from_native(

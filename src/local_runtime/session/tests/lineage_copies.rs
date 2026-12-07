@@ -248,7 +248,6 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
         )
         .unwrap();
     for (destination, expected) in [(&clone, 2), (&early, 1), (&late, 2), (&tree, 2)] {
-        // prepare_* has already called the real remap_seed -> initialize_lineage.
         let store = store_for(
             &catalog,
             &destination.session_id,
@@ -267,9 +266,11 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
         for (index, tool) in results.iter().enumerate() {
             assert_eq!(tool.tool_call_id, ToolCallId::new("call-1"));
             assert_eq!(tool.occurrence.block_index.get() as usize, index + 1);
-            assert_ne!(
-                tool.occurrence.assistant_message_id.as_str(),
-                ["assistant-A", "assistant-B"][index]
+            assert_eq!(
+                tool.occurrence.assistant_message_id.as_str()
+                    == ["assistant-A", "assistant-B"][index],
+                destination.conversation_id == tree.conversation_id,
+                "only tree nodes share canonical message identities"
             );
             let owner = copied
                 .iter()

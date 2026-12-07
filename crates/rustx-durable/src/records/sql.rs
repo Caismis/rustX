@@ -12,13 +12,18 @@ CREATE TABLE IF NOT EXISTS conversations (
     id                    INTEGER PRIMARY KEY,
     owner_conversation_id INTEGER REFERENCES conversations(id),
     owner_task_id         INTEGER,
+    parent_id             INTEGER REFERENCES conversations(id),
+    parent_through        INTEGER CHECK(parent_through >= 0),
     retired_at            INTEGER,
     record                TEXT NOT NULL CHECK(json_valid(record)),
     key                   TEXT NOT NULL UNIQUE,
+    CHECK((parent_id IS NULL) = (parent_through IS NULL)),
+    CHECK(parent_id IS NULL OR parent_id < id),
     UNIQUE(id,key)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS conversations_by_owner_conversation ON conversations(owner_conversation_id,id);
 CREATE INDEX IF NOT EXISTS conversations_by_owner_task ON conversations(owner_task_id,id);
+CREATE INDEX IF NOT EXISTS conversations_by_parent ON conversations(parent_id) WHERE parent_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS entries (
     id               INTEGER PRIMARY KEY CHECK(id > 0),
@@ -75,6 +80,10 @@ CREATE INDEX IF NOT EXISTS entry_heads_by_conversation ON entries(conversation_i
 CREATE VIEW IF NOT EXISTS conversation_entries AS
     SELECT id AS position, coalesce(wire_conversation_id,rustx_conversation()) AS wire_conversation_id, entries.*
     FROM entries WHERE conversation_id=rustx_conversation_row();
+CREATE VIEW IF NOT EXISTS ledger_entries AS SELECT * FROM conversation_entries;
+CREATE VIEW IF NOT EXISTS ledger_message_headers AS
+    SELECT message_ordinal,header_json FROM entries INDEXED BY entries_message_ordinal
+    WHERE conversation_id=rustx_conversation_row();
 CREATE UNIQUE INDEX IF NOT EXISTS entries_checkpoint_activation
     ON entries(conversation_id,CAST(record->>'$.activation.activation' AS INTEGER)) WHERE context=3;
 CREATE INDEX IF NOT EXISTS entries_checkpoint_ledger

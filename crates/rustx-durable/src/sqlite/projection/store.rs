@@ -91,20 +91,41 @@ impl ProjectionStore for SqliteConversationStore {
         messages: &[MessageId],
     ) -> Result<Vec<crate::response::CompletedResponseProvenance>, ConversationStoreError> {
         let connection = self.lock()?;
-        provenance::selected_responses(&connection, messages)
+        let mut selected = provenance::selected_responses(&connection, messages)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            selected.extend(parent.completed_responses.into_iter().filter(|response| {
+                response
+                    .process_message_ids
+                    .iter()
+                    .any(|id| messages.contains(id))
+            }));
+        }
+        Ok(selected)
     }
     fn load_inherited_turns(
         &self,
     ) -> Result<Vec<crate::reading::TurnReadingProvenance>, ConversationStoreError> {
         let connection = self.lock()?;
-        reading::inherited_turns(&connection)
+        let mut turns = reading::inherited_turns(&connection)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            turns.extend(parent.turns);
+        }
+        Ok(turns)
     }
     fn inherited_turns_for(
         &self,
         messages: &[MessageId],
     ) -> Result<Vec<crate::reading::TurnReadingProvenance>, ConversationStoreError> {
         let connection = self.lock()?;
-        provenance::selected_turns(&connection, messages)
+        let mut turns = provenance::selected_turns(&connection, messages)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            turns.extend(parent.turns.into_iter().filter(|turn| {
+                turn.process_message_ids
+                    .iter()
+                    .any(|id| messages.contains(id))
+            }));
+        }
+        Ok(turns)
     }
     fn read_projection_lineage_cut(
         &self,

@@ -238,7 +238,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
     let later_retry = branch(&controller, &retry.id, &later).await;
     append(&controller, &later_retry, user("later replacement")).await;
     let inherited = boundary(&controller, &later_retry, 3).await;
-    assert_ne!(inherited.message_id, replacement.message_id);
+    assert_eq!(inherited.message_id, replacement.message_id);
     let second_retry = branch(&controller, &later_retry.id, &inherited).await;
     append(&controller, &second_retry, user("second replacement")).await;
     let second_replacement = boundary(&controller, &second_retry, 3).await;

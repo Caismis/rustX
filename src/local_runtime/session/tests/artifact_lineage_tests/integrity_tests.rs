@@ -18,7 +18,7 @@ enum CopyKind {
     Tree,
 }
 
-const KINDS: [CopyKind; 3] = [CopyKind::Clone, CopyKind::Fork, CopyKind::Tree];
+const COPIES: [CopyKind; 2] = [CopyKind::Clone, CopyKind::Fork];
 
 impl CopyKind {
     fn prepare(
@@ -123,16 +123,16 @@ fn allocation_paths(root: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
 }
 
 #[test]
-fn clone_fork_tree_reject_equal_length_artifact_tamper_without_catalog_or_allocation_leaks() {
-    for kind in KINDS {
+fn clone_and_fork_reject_equal_length_artifact_tamper_without_catalog_or_allocation_leaks() {
+    for kind in COPIES {
         let (_root, catalog, _) = open_catalog();
         let (store, cut) = source(&catalog, true);
         assert_original(&store);
         let reference = binary_reference(&store);
-        let source_allocation =
-            catalog.allocation_path(&first_session(&catalog), &cut.conversation_id);
+        let source_artifacts =
+            ArtifactStore::session_root(&catalog.database_path(&first_session(&catalog)));
         fs::write(
-            source_allocation.join("artifact_2.bin"),
+            source_artifacts.join("artifact_2.bin"),
             vec![b'B'; ORIGINAL.len()],
         )
         .unwrap();
@@ -160,16 +160,16 @@ fn clone_fork_tree_reject_equal_length_artifact_tamper_without_catalog_or_alloca
 }
 
 #[test]
-fn clone_fork_tree_own_original_binary_bytes_after_source_artifact_removal_and_cold_reopen() {
-    for kind in KINDS {
+fn clone_and_fork_own_original_binary_bytes_after_source_artifact_removal_and_cold_reopen() {
+    for kind in COPIES {
         let (root, mut catalog, _) = open_catalog();
         let (store, cut) = source(&catalog, true);
-        let source_allocation =
-            catalog.allocation_path(&first_session(&catalog), &cut.conversation_id);
+        let source_artifacts =
+            ArtifactStore::session_root(&catalog.database_path(&first_session(&catalog)));
         let prepared = kind.prepare(&catalog, &cut).unwrap();
         kind.publish(&mut catalog, &prepared);
         drop(store);
-        fs::remove_file(source_allocation.join("artifact_2.bin")).unwrap();
+        fs::remove_file(source_artifacts.join("artifact_2.bin")).unwrap();
         drop(catalog);
 
         let reopened_catalog = reopen_catalog(root.path());
@@ -185,6 +185,28 @@ fn clone_fork_tree_own_original_binary_bytes_after_source_artifact_removal_and_c
         assert!(reopened_catalog.snapshot(&prepared.session_id).is_ok());
         assert_eq!(copied.presentation_frontier().unwrap(), 0);
     }
+}
+
+#[test]
+fn tree_reads_original_binary_bytes_from_its_session_after_cold_reopen() {
+    let (root, mut catalog, _) = open_catalog();
+    let (store, cut) = source(&catalog, true);
+    let branch = CopyKind::Tree.prepare(&catalog, &cut).unwrap();
+    CopyKind::Tree.publish(&mut catalog, &branch);
+    drop(store);
+    drop(catalog);
+
+    let reopened = reopen_catalog(root.path());
+    let branch_store = store_for(&reopened, &branch.session_id, &branch.conversation_id);
+    assert_original(&branch_store);
+    assert_eq!(
+        ArtifactStore::archive_lengths(&ArtifactStore::session_root(&branch.database_path), || Ok(
+            ()
+        ))
+        .unwrap()
+        .len(),
+        2
+    );
 }
 
 #[test]

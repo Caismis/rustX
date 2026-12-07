@@ -19,7 +19,7 @@ use super::{
     history_cache, projection, seq_to_i64, storage, writer_busy_policy,
 };
 use crate::ConversationStoreError;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, params};
 use rustx_types::runtime::identity::ConversationId;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -132,11 +132,12 @@ pub fn configure_connection(
 fn conversation_row(
     connection: &Connection,
     conversation_id: &ConversationId,
+    include_retired: bool,
 ) -> Result<i64, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT id FROM conversations WHERE key=?1 AND retired_at IS NULL AND json_type(record,'$.event_seq')='integer'",
-            [conversation_id.as_str()],
+            "SELECT id FROM conversations WHERE key=?1 AND (retired_at IS NULL OR ?2) AND json_type(record,'$.event_seq')='integer'",
+            params![conversation_id.as_str(), include_retired],
             |row| row.get(0),
         )
         .map_err(|error| match error {
@@ -555,7 +556,7 @@ pub fn bind_identity(
         .map_err(|error| {
             super::sqlite_error(&error, format!("bind conversation record: {error}"))
         })?;
-    conversation_row(&transaction, conversation_id)?;
+    conversation_row(&transaction, conversation_id, false)?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("bind conversation commit: {error}"))
     })?;
@@ -619,6 +620,62 @@ impl SqliteConversationStore {
         }
         Ok(())
     }
+    /// Create a tree fork in the parent's Session store. The row is ready for
+    /// catalog publication once the writer commits the immutable parent cut.
+    pub fn create_fork(
+        path: &Path,
+        conversation: &ConversationId,
+        parent: &ConversationId,
+        retained: u64,
+        observed_through: u64,
+        observed_journal: u64,
+        observed_projection: u64,
+    ) -> Result<(), ConversationStoreError> {
+        let source = Self::open_bound_existing(
+            parent.clone(),
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        let conversation = conversation.clone();
+        source.write_batch(move |tx| {
+            let parent_through = if retained == 0 {
+                0
+            } else {
+                tx.query_row_cached(
+                    "SELECT position FROM ledger_entries WHERE message_ordinal=?1 AND position<=?2",
+                    params![retained, observed_through],
+                    |row| row.get::<_, u64>(0),
+                )
+                .map_err(|error| super::sqlite_error(&error, "read tree fork point"))?
+            };
+            let inserted = tx.execute(
+                concat!(
+                    "INSERT INTO conversations(key,parent_id,parent_through,record)
+                     SELECT ?1,id,?2,json_set(",
+                    initial_record!(),
+                    ",'$.initialized',1,'$.seed',json(?3),'$.surface_revision',?4,
+                       '$.surface_generation',0,'$.parent_position',?2,
+                       '$.parent_ledger',?4,'$.parent_observed_through',?5,'$.parent_journal',?6,'$.parent_projection',?7)
+                     FROM conversations WHERE id=rustx_conversation_row() AND retired_at IS NULL"
+                ),
+                params![
+                    conversation.as_str(),
+                    parent_through,
+                    super::canonical::EMPTY_SEED,
+                    retained,
+                    observed_through,
+                    observed_journal,
+                    observed_projection
+                ],
+            )
+            .map_err(|error| super::sqlite_error(&error, "create tree fork"))?;
+            if inserted != 1 {
+                return Err(storage("tree fork parent was retired"));
+            }
+            Ok(())
+        })
+    }
+
     pub fn retire_unowned_conversation(
         path: &Path,
         conversation: &ConversationId,
@@ -751,7 +808,7 @@ impl SqliteConversationStore {
         writer_busy_policy(&connection)
             .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
         register_integrity_function(&connection)?;
-        conversation_row(&connection, &conversation_id)?;
+        conversation_row(&connection, &conversation_id, false)?;
         connection
             .set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -790,13 +847,43 @@ impl SqliteConversationStore {
         bind_identity(&mut connection, &conversation_id)?;
         Self::from_validated_connection(conversation_id, connection)
     }
+    pub(super) fn open_fork_parent(
+        conversation_id: ConversationId,
+        database: &Path,
+    ) -> Result<Self, ConversationStoreError> {
+        let connection =
+            Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| super::sqlite_error(&error, "open tree fork parent"))?;
+        register_integrity_function(&connection)?;
+        let row = conversation_row(&connection, &conversation_id, true)?;
+        Self::from_bound_connection(conversation_id, connection, row)
+    }
+
     pub fn from_validated_connection(
         conversation_id: ConversationId,
         connection: Connection,
     ) -> Result<Self, ConversationStoreError> {
+        let row = conversation_row(&connection, &conversation_id, false)?;
+        Self::from_bound_connection(conversation_id, connection, row)
+    }
+
+    fn from_bound_connection(
+        conversation_id: ConversationId,
+        connection: Connection,
+        row: i64,
+    ) -> Result<Self, ConversationStoreError> {
         let scope = ConversationScope::install(&connection)?;
-        let row = conversation_row(&connection, &conversation_id)?;
         scope.bind(&conversation_id, row);
+        let forked: bool = connection
+            .query_row(
+                "SELECT parent_id IS NOT NULL FROM conversations WHERE id=?1",
+                [row],
+                |row| row.get(0),
+            )
+            .map_err(|error| super::sqlite_error(&error, "read Conversation parent"))?;
+        if forked {
+            super::forks::select_views(&connection, true)?;
+        }
         // Native capture, receipts and publication alternate on one connection.
         // A repeated-turn trace observed 171 distinct prepared shapes even with
         // the old 64-entry cache. Give that fixed workload 256 bounded slots;
@@ -849,7 +936,7 @@ impl SqliteConversationStore {
                 active_interrupt: Mutex::new(None),
             }),
         );
-        store.scope = Some((scope, row));
+        store.scope = Some((scope, row, forked));
         Ok(store)
     }
 }

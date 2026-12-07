@@ -15,7 +15,7 @@ use crate::{ConversationStoreError, sqlite::statements::FixedStatements as _};
 
 use super::super::{seq_to_i64, sqlite_error, storage};
 
-pub const RESULT_POSITION: &str = "SELECT message_ordinal FROM conversation_entries
+pub const RESULT_POSITION: &str = "SELECT message_ordinal FROM ledger_entries
     WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
     AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
     AND json_extract(message_json,'$.occurrence.block_index')=?2";
@@ -285,7 +285,7 @@ pub fn result_transcript(
 ) -> Result<Option<(String, u64)>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT message_id,CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries
+            "SELECT message_id,CASE WHEN transcript_kind='message' THEN position END FROM ledger_entries
              WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json,'$.role') END='tool'
                AND json_extract(message_json,'$.occurrence.assistant_message_id')=?1
                AND json_extract(message_json,'$.occurrence.block_index')=?2
@@ -303,8 +303,8 @@ pub fn result_assistant_position(
 ) -> Result<Option<u64>, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT a.message_ordinal FROM conversation_entries r
-             JOIN conversation_entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+            "SELECT a.message_ordinal FROM ledger_entries r
+             JOIN ledger_entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
              WHERE r.message_ordinal=?1 AND json_extract(r.message_json,'$.role')='tool'",
             [result_position],
             |row| row.get(0),

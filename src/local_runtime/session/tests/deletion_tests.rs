@@ -907,10 +907,12 @@ fn deletion_detached_private_stores_and_writers_retain_target_access() {
     let allocation = catalog.allocation_path(&session, &node.conversation_id);
     let identity = ProductRoot::existing(root.path()).unwrap();
     let access = std::sync::Arc::new(ConversationAccess::existing(&identity, &allocation).unwrap());
-    let artifacts =
-        crate::tools::artifacts::ArtifactStore::new(node.conversation_id.clone(), &allocation)
-            .unwrap()
-            .with_lifecycle(Some(access.clone()));
+    let artifacts = crate::tools::artifacts::ArtifactStore::new(
+        node.conversation_id.clone(),
+        crate::tools::artifacts::ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap()
+    .with_lifecycle(Some(access.clone()));
     let output = crate::tools::managed_output::ManagedToolOutput::new(
         node.conversation_id.clone(),
         allocation.join("tool-output"),

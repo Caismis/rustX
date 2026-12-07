@@ -109,7 +109,7 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
             .workspace_root()
             .parent()
             .unwrap()
-            .join("artifacts/conversation.sqlite"),
+            .join("conversation.sqlite"),
     )
     .unwrap();
     let original_coverage = store

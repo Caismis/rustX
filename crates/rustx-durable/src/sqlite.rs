@@ -168,7 +168,7 @@ pub struct SqliteConversationStore {
     journal_observer: Arc<Mutex<JournalObserverBinding>>,
     lifecycle: Option<Arc<dyn crate::sqlite::OwnershipLock>>,
     session_writer: Option<Arc<writer::SessionWriter>>,
-    scope: Option<(schema::ConversationScope, i64)>,
+    scope: Option<(schema::ConversationScope, i64, bool)>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_accept_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -1240,6 +1240,7 @@ pub mod canonical;
 pub mod compaction_resources;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod compaction_resources;
+mod forks;
 mod hooks;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod inbox;

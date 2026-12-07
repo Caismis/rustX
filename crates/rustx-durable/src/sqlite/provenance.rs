@@ -748,7 +748,7 @@ fn display_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, ConversationS
     rustx_types::observation::bounded::bounded_bytes(value, crate::observation::HEADER_ENCODED_MAX)
         .ok_or_else(|| storage("inherited native display header exceeds bound"))
 }
-fn response_header(
+pub(super) fn response_header(
     connection: &Connection,
     ordinal: i64,
     response: &CompletedResponseProvenance,
@@ -776,7 +776,7 @@ fn response_header(
                 .then(|| response.closing_message_id.clone()),
             closing_ledger_position: connection
                 .query_row_cached(
-                    "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                    "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                     [response.closing_message_id.as_str()],
                     |row| row.get(0),
                 )
@@ -792,7 +792,7 @@ fn response_header(
                 .map(|id| {
                     connection
                         .query_row_cached(
-                            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                            "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                             [id.as_str()],
                             |row| row.get(0),
                         )
@@ -806,11 +806,23 @@ fn response_header(
                 attempt_id: (response.origin.attempt_id.as_str().len() <= 512)
                     .then(|| response.origin.attempt_id.clone()),
                 attempt_id_source: if response.origin.attempt_id.as_str().len() > 512 {
-                    Some(super::observation_identity::response_owner(
-                        connection,
-                        &response.origin.conversation_id,
-                        &response.origin.attempt_id,
-                    )?)
+                    Some(if super::forks::is_fork(connection)? {
+                        crate::observation::turn::AttemptIdentitySource::Inherited {
+                            kind: crate::observation::turn::InheritedAttemptIdentityKind::Response,
+                            ordinal: u64::try_from(ordinal)
+                                .map_err(|_| storage("negative inherited ordinal"))?,
+                            domain: format!("transcript.responses.{ordinal}.identity"),
+                            encoded_bytes: super::observation_request_summary::serialized_bytes(
+                                &response.origin.attempt_id,
+                            )?,
+                        }
+                    } else {
+                        super::observation_identity::response_owner(
+                            connection,
+                            &response.origin.conversation_id,
+                            &response.origin.attempt_id,
+                        )?
+                    })
                 } else {
                     None
                 },

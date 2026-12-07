@@ -215,6 +215,15 @@ pub fn load_transcript_item(
             )?,
         }),
 
+        "fork_terminal" => Ok(TranscriptItem::InheritedTurn {
+            provenance: super::super::forks::terminal(
+                connection,
+                reference_id
+                    .parse::<u64>()
+                    .map_err(|error| storage(error.to_string()))?,
+            )?,
+        }),
+
         "message" => {
             let ledger_json: Option<String> = connection
                 .query_row(

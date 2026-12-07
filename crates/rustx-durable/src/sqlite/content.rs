@@ -66,7 +66,7 @@ pub fn canonical_position(
     let position = match locator {
         CanonicalContentLocator::ByMessageId { message_id } => connection
             .query_row_cached(
-                "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get::<_, u64>(0),
             )
@@ -79,7 +79,7 @@ pub fn canonical_position(
             }
             let exists: bool = connection
                 .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE message_ordinal=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_ordinal=?1)",
                     [*position],
                     |row| row.get(0),
                 )
@@ -244,15 +244,15 @@ fn descriptor_resolved(
     position: Option<u64>,
 ) -> Result<Option<ContentRef>, ConversationStoreError> {
     Ok(
-        representation_value(connection, conversation, source, representation, position)?.map(
-            |value| ContentRef {
+        representation_value(connection, source, representation, position)?.map(|value| {
+            ContentRef {
                 conversation_id: conversation.clone(),
                 source: source.clone(),
                 representation,
                 content_revision: 1,
                 readable_end: value.len(),
-            },
-        ),
+            }
+        }),
     )
 }
 
@@ -349,7 +349,6 @@ fn read_bytes_at_position(
     };
     let value = representation_value(
         connection,
-        conversation,
         &reference.source,
         reference.representation,
         position,
@@ -475,7 +474,6 @@ pub(crate) fn message_at(
 
 fn representation_value(
     connection: &Connection,
-    conversation: &ConversationId,
     source: &Source,
     rep: Rep,
     position: Option<u64>,
@@ -533,7 +531,7 @@ fn representation_value(
                     let Some(id) = artifact_id(&message, index) else {
                         return Ok(None);
                     };
-                    return Ok(artifact_root(connection, conversation)
+                    return Ok(artifact_root(connection)
                         .and_then(|root| {
                             crate::artifacts::ArtifactStore::open_archive_reader(&root, id).ok()
                         })
@@ -567,11 +565,8 @@ fn representation_value(
     Ok(Some(Value::Bytes(bytes)))
 }
 
-fn artifact_root(
-    connection: &Connection,
-    conversation: &ConversationId,
-) -> Option<std::path::PathBuf> {
-    use std::path::{Component, Path};
+fn artifact_root(connection: &Connection) -> Option<std::path::PathBuf> {
+    use std::path::Path;
 
     let database = Path::new(connection.path()?);
     let root = database
@@ -580,15 +575,9 @@ fn artifact_root(
     if database.file_name()? != "store.sqlite" || root.parent()?.file_name()? != "sessions" {
         return Some(root.to_owned());
     }
-    let mut components = Path::new(conversation.as_str()).components();
-    let (Some(Component::Normal(conversation)), None) = (components.next(), components.next())
-    else {
-        return None;
-    };
-    let allocation = root.join("conversations").join(conversation);
-    let canonical_root = root.canonicalize().ok()?;
-    (allocation.canonicalize().ok()? == canonical_root.join("conversations").join(conversation))
-        .then_some(allocation)
+    let artifacts = crate::artifacts::ArtifactStore::session_root(database);
+    (artifacts.canonicalize().ok()? == root.canonicalize().ok()?.join("artifacts"))
+        .then_some(artifacts)
 }
 
 fn payload(
@@ -670,7 +659,7 @@ fn raw_at(
 ) -> Result<BTreeMap<u32, String>, ConversationStoreError> {
     let json: String = connection
         .query_row_cached(
-            "SELECT raw_tool_arguments FROM conversation_entries WHERE message_ordinal=?1",
+            "SELECT raw_tool_arguments FROM ledger_entries WHERE message_ordinal=?1",
             [position],
             |row| row.get(0),
         )
@@ -771,7 +760,7 @@ pub fn validate_source_cut(
     let allowed = match &reference.source {
         Source::CanonicalMessageBlock { locator, .. } => {
             let position = canonical_position(connection, locator)?;
-            position<=cut.ledger_through && connection.query_row("SELECT header_journal<=?2 AND (transcript_kind IS NULL OR position<=?3) FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
+            position<=cut.ledger_through && connection.query_row("SELECT (header_journal<=?2 OR conversation_id<>rustx_conversation_row()) AND (transcript_kind IS NULL OR position<=?3) FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
         }
         Source::LivePublicationPrefix { .. } => true,
         Source::ConfigurationInstructions { journal_sequence }

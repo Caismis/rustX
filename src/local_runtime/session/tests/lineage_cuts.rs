@@ -10,6 +10,106 @@ use crate::durable::ObservationStore;
 use crate::durable::ProjectionStore;
 use crate::durable::RequestStore;
 
+#[test]
+fn preparing_tree_node_inserts_one_row_regardless_of_history_length() {
+    let mut writes = Vec::new();
+    for length in [10, 1_000] {
+        let (_directory, catalog, _config) = open_catalog();
+        let history = (0..length)
+            .map(|index| user(&format!("message-{index}"), "history"))
+            .collect::<Vec<_>>();
+        let (conversation, session, _) = append_history(&catalog, &history);
+        let store = store_for(&catalog, &session, &conversation);
+        let cut = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
+        let sqlite = rusqlite::Connection::open(catalog.database_path(&session)).unwrap();
+        let rows = || {
+            sqlite
+                .query_row(
+                    "SELECT (SELECT count(*) FROM conversations) + (SELECT count(*) FROM entries)
+                         + (SELECT count(*) FROM submissions) + (SELECT count(*) FROM tasks)
+                         + (SELECT count(*) FROM documents) + (SELECT count(*) FROM document_revisions)",
+                    [],
+                    |row| row.get::<_, usize>(0),
+                )
+                .unwrap()
+        };
+        let before = rows();
+        let (node, _) = catalog
+            .prepare_tree_node(
+                &session,
+                &state(),
+                &cut,
+                history.last().unwrap().id(),
+                LineageSide::Before,
+            )
+            .unwrap();
+        let inserted = rows() - before;
+        eprintln!("tree node at {length} history entries: {inserted} rows inserted");
+        writes.push(inserted);
+        let child =
+            SqliteConversationStore::open_existing(node.conversation_id, &node.database_path)
+                .unwrap();
+        assert_eq!(child.load_canonical().unwrap().len(), length - 1);
+    }
+    assert_eq!(writes, [1, 1]);
+}
+
+#[test]
+fn retiring_tree_parent_preserves_descendant_history() {
+    let (_directory, catalog, _) = open_catalog();
+    let history = [
+        user("one", "one"),
+        user("two", "two"),
+        user("three", "three"),
+    ];
+    let (root, session, _) = append_history(&catalog, &history);
+    let source = store_for(&catalog, &session, &root);
+    let cut = lineage_at(&source, &root, source.load_head().unwrap().revision);
+    let (parent, _) = catalog
+        .prepare_tree_node(
+            &session,
+            &state(),
+            &cut,
+            history[2].id(),
+            LineageSide::Before,
+        )
+        .unwrap();
+    let store = store_for(&catalog, &session, &parent.conversation_id);
+    let cut = lineage_at(
+        &store,
+        &parent.conversation_id,
+        store.load_head().unwrap().revision,
+    );
+    let (child, _) = catalog
+        .prepare_tree_node(
+            &session,
+            &state(),
+            &cut,
+            history[1].id(),
+            LineageSide::Before,
+        )
+        .unwrap();
+    drop(store);
+    SqliteConversationStore::retire_unowned_conversation(
+        &parent.database_path,
+        &parent.conversation_id,
+    )
+    .unwrap();
+    assert!(
+        SqliteConversationStore::open_existing(parent.conversation_id, &parent.database_path)
+            .is_err()
+    );
+    let child = store_for(&catalog, &session, &child.conversation_id);
+    assert_eq!(child.load_canonical().unwrap(), history[..1]);
+    assert_eq!(
+        child
+            .read_lineage_cut(child.load_head().unwrap().revision)
+            .unwrap()
+            .canonical,
+        history[..1]
+    );
+}
+
 /// Native coverage belongs to the source execution domain. Clone and Fork
 /// retain the checkpoint's content but establish a new opaque coverage root.
 #[tokio::test]

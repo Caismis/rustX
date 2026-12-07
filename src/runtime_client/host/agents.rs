@@ -322,14 +322,13 @@ impl ClientInner {
             .map_err(|_| RuntimeClientError::InvalidState {
                 message: "child history unavailable".into(),
             })?;
-        let root =
-            registry
-                .agent_artifact_root(id)
-                .ok_or_else(|| RuntimeClientError::UnknownAgent {
-                    agent_id: id.clone(),
-                })?;
-        let bytes = crate::tools::artifacts::ArtifactStore::read_bounded_from(&root, artifact_id)
-            .map_err(|_| RuntimeClientError::InvalidState {
+        let root = registry.agent_artifact_root();
+        let bytes = crate::tools::artifacts::ArtifactStore::read_owned_bounded_from(
+            &root,
+            &agent.child_conversation_id,
+            artifact_id,
+        )
+        .map_err(|_| RuntimeClientError::InvalidState {
             message: "child artifact unavailable or exceeds 256 KiB".into(),
         })?;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))

@@ -643,6 +643,9 @@ impl LocalConversationCore {
                 .map_err(|e| LocalRuntimeError::ToolRuntime {
                     detail: e.to_string(),
                 })?;
+            runtime_config.session_artifacts_dir = Some(
+                crate::tools::artifacts::ArtifactStore::session_root(&durable_store_path),
+            );
             runtime_config.lifecycle = Some(lifecycle);
             runtime_config.environment = Some(base_environment.clone());
             runtime_config.execution_scope = preparation.execution_scope.clone();

@@ -367,7 +367,7 @@ pub(super) fn occupancy_model(
         };
         occupancy
     } else {
-        super::canonical::read_inherited_occupancy(connection)?
+        super::canonical::read_lineage_occupancy(connection)?
     }
     .ok_or_else(unavailable)?;
     layout(&occupancy)?.read(&["model".into()], offset, max_bytes)

@@ -87,7 +87,22 @@ fn validate_canonical_provenance(
     if expected.ledger_through == 0 {
         return Ok(());
     }
-    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN id END FROM entries WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
+    let local: Option<(Option<u64>, Option<u64>)> = connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN id END FROM entries WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let (journal, transcript) = if let Some(local) = local {
+        local
+    } else {
+        connection
+            .query_row_cached(
+                "SELECT CASE WHEN header_json IS NOT NULL THEN 0 END,
+                        CASE WHEN transcript_kind='message' THEN id END
+                 FROM ledger_entries WHERE message_ordinal=?1",
+                [expected.ledger_through],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+            .ok_or_else(|| storage("native canonical source position missing"))?
+    };
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)
@@ -189,7 +204,7 @@ pub fn enrich_message_header(
 // Both the access path and the physical window are part of the read contract.
 // Filtering by kind must never make SQLite scan/sort that kind's entire history,
 // or walk beyond the requested ledger window when a descriptor is missing.
-pub const MESSAGE_HEADERS_SQL: &str = "SELECT header_json FROM entries INDEXED BY entries_message_ordinal WHERE conversation_id=rustx_conversation_row() AND message_ordinal>?1 AND message_ordinal<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal";
+pub const MESSAGE_HEADERS_SQL: &str = "SELECT header_json FROM ledger_message_headers WHERE message_ordinal>?1 AND message_ordinal<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal";
 
 pub fn messages(
     connection: &Connection,
@@ -567,7 +582,7 @@ pub fn message(
 ) -> Result<Option<MessageHeader>, ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT header_json FROM conversation_entries WHERE message_id=?1 AND header_json IS NOT NULL",
+            "SELECT header_json FROM ledger_entries WHERE message_id=?1 AND header_json IS NOT NULL",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -896,7 +911,7 @@ fn tool_owner(
     offset: u64,
     known: Option<(&[u8], &ToolOwner)>,
 ) -> Result<ToolOwner, ConversationStoreError> {
-    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND header_journal<=?2 AND header_json IS NOT NULL",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM ledger_entries WHERE message_ordinal=?1 AND (header_journal<=?2 OR conversation_id<>rustx_conversation_row()) AND header_json IS NOT NULL",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if bytes.len() > HEADER_ENCODED_MAX {
         return Err(storage("oversized canonical Tool owner header"));
     }
@@ -990,7 +1005,7 @@ fn tools_by_locator_at(
             result_position.filter(|position| *position <= at.ledger_through)
         {
             connection.query_row_cached(
-                "SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND position<=?2 AND header_journal<=?3",
+                "SELECT header_json FROM ledger_entries WHERE message_ordinal=?1 AND position<=?2 AND (header_journal<=?3 OR conversation_id<>rustx_conversation_row())",
                 params![position, seq_to_i64(at.read.transcript)?, seq_to_i64(at.read.journal)?],
                 |row| row.get(0),
             ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?.flatten()
@@ -1358,7 +1373,7 @@ pub fn surface_boundaries(
     }
     let total: u64 = connection
         .query_row_cached(
-            "SELECT COUNT(message_ordinal) FROM conversation_entries WHERE ordinary_user=1 AND message_ordinal<=?1",
+            "SELECT COUNT(message_ordinal) FROM ledger_entries WHERE ordinary_user=1 AND message_ordinal<=?1",
             [through.get()],
             |row| row.get(0),
         )
@@ -1370,7 +1385,7 @@ pub fn surface_boundaries(
     }
     let mut statement = connection
         .prepare_cached(
-            "SELECT m.message_ordinal, m.header_json FROM conversation_entries m
+            "SELECT m.message_ordinal, m.header_json FROM ledger_entries m
              WHERE m.ordinary_user=1 AND m.message_ordinal<=?1
              ORDER BY m.message_ordinal LIMIT ?2 OFFSET ?3",
         )
@@ -1555,7 +1570,8 @@ mod tool_owner_work_tests {
         let bytes = serde_json::to_vec(&header).unwrap();
         let known = ToolOwner::from_header(&header);
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE entries(message_ordinal INTEGER, header_journal INTEGER, header_json BLOB); CREATE VIEW conversation_entries AS SELECT * FROM entries;").unwrap();
+        super::super::schema::ConversationScope::install(&connection).unwrap();
+        connection.execute_batch("CREATE TABLE entries(message_ordinal INTEGER, header_journal INTEGER, header_json BLOB); CREATE VIEW ledger_entries AS SELECT 0 AS conversation_id, * FROM entries;").unwrap();
         connection
             .execute("INSERT INTO entries VALUES(1, 1, ?1)", [&bytes])
             .unwrap();

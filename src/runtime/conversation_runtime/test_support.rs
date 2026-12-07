@@ -400,14 +400,21 @@ pub(super) async fn headless_runtime_with_options(
     let conversation_id = ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e");
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
-    let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
-        &workspace,
-        dir.path().join("artifacts"),
-    )
-    .with_extensions(
-        crate::extensions::NativeAgentExtensions::with_todo()
-            .and_agent_status(options.status_engine.config().clone()),
+    let artifacts = dir.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).expect("artifacts");
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::open(
+            conversation_id.clone(),
+            &artifacts.join("conversation.sqlite"),
+        )
+        .expect("fixture store"),
     );
+    let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(&workspace, &artifacts)
+        .with_extensions(
+            crate::extensions::NativeAgentExtensions::with_todo()
+                .and_agent_status(options.status_engine.config().clone()),
+        );
+    config.durable_binding = Some(crate::durable::ConversationStoreBinding::new(store));
     config.execution_scope = options.execution_scope;
     let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
@@ -1775,12 +1782,22 @@ pub(super) async fn runtime_with_model_probe_at(
     std::fs::create_dir_all(&workspace).expect("workspace");
     let artifacts = dir.path().join("artifacts");
     std::fs::create_dir_all(&artifacts).expect("artifacts");
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::open(
+            conversation_id.clone(),
+            &artifacts.join("conversation.sqlite"),
+        )
+        .expect("fixture store"),
+    );
     let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
-        crate::tools::runtime::ConversationRuntimeConfig::new(&workspace, &artifacts)
-            .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
-                crate::context::AgentStatusConfig::default(),
-            )),
+        crate::tools::runtime::ConversationRuntimeConfig {
+            durable_binding: Some(crate::durable::ConversationStoreBinding::new(store)),
+            ..crate::tools::runtime::ConversationRuntimeConfig::new(&workspace, &artifacts)
+                .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
+                    crate::context::AgentStatusConfig::default(),
+                ))
+        },
     )
     .expect("tool runtime");
     let coordinator = crate::capabilities::CapabilityCoordinator::new(

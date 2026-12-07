@@ -19,7 +19,9 @@ use super::{
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
 use crate::{ConversationStoreError, PublicationStore, TranscriptCommitReceipt};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+#[cfg(any(test, feature = "test-hooks"))]
+use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, Transaction, params};
 use rustx_publication::{
     PublicationFrame, PublicationSettlement, PublicationStreamRecord, PublicationStreamStart,
 };

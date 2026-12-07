@@ -124,11 +124,12 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: "lineage artifact source is not owned by this catalog".into(),
             })?;
-        let root = self.allocation_path(&session.id, &source.conversation_id);
+        let allocation = self.allocation_path(&session.id, &source.conversation_id);
+        let root = ArtifactStore::session_root(&self.database_path(&session.id));
         let access =
-            crate::runtime::local_storage::ConversationAccess::existing(&self.product, &root)
+            crate::runtime::local_storage::ConversationAccess::existing(&self.product, &allocation)
                 .map_err(|e| SessionError::Io {
-                    path: root.clone(),
+                    path: allocation,
                     detail: e.to_string(),
                 })?;
         ArtifactStore::new(source.conversation_id.clone(), &root)
