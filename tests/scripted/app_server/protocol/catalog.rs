@@ -57,9 +57,9 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
             if index == 0 {
                 // Global ownership is required even when exporting another Session.
                 // Repair the missing child before independently exercising artifacts.
-                let path = catalog.allocation_path(&f.sessions[0].id, &child).join("conversation.sqlite");
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                SqliteConversationStore::open(child.clone(), &path).unwrap().initialize(&[]).unwrap();
+                let session = &f.sessions[0].id;
+                std::fs::create_dir_all(catalog.allocation_path(session, &child)).unwrap();
+                SqliteConversationStore::open(child.clone(), &catalog.database_path(session)).unwrap().initialize(&[]).unwrap();
             }
         }
         assert_eq!(connection.attachment_counts(), (0, 0));

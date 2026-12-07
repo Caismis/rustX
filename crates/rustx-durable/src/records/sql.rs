@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     id                    INTEGER PRIMARY KEY,
     owner_conversation_id INTEGER REFERENCES conversations(id),
     owner_task_id         INTEGER,
+    retired_at            INTEGER,
     record                TEXT NOT NULL CHECK(json_valid(record)),
     key                   TEXT NOT NULL UNIQUE,
     UNIQUE(id,key)

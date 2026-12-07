@@ -93,11 +93,8 @@ fn deletion_before_visibility_preserves_every_source_and_live_authority() {
         })
     ));
     assert_eq!(before, fs::read(&catalog.path).unwrap());
-    assert!(
-        residue(dir.path(), &preview)
-            .iter()
-            .all(|p| p.join("conversation.sqlite").exists())
-    );
+    assert!(residue(dir.path(), &preview).iter().all(|p| p.is_dir()));
+    assert!(catalog.database_path(&preview.session_id).is_file());
     assert!(catalog.snapshot(&preview.session_id).is_ok());
     assert!(catalog.document.deletions.is_empty());
 }
@@ -749,11 +746,7 @@ fn deletion_retired_native_domains_reject_stale_allocation_access() {
                 conversation_id, ..
             } => conversation_id,
         };
-        let alternate = catalog
-            .database_path(&survivor)
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let alternate = catalog.allocation_path(&survivor, conversation);
         fs::create_dir_all(&alternate).unwrap();
         assert!(
             ConversationAccess::existing(&root, &alternate).is_err(),
@@ -1098,11 +1091,7 @@ fn temporary_outputs_keep_writer_exclusion_and_cleanup_only_the_owned_session() 
     let temporary = dir.path().join("temporary root with spaces");
     std::fs::create_dir(&temporary).unwrap();
     let conversation = preview.scopes[0].conversation().clone();
-    let private = catalog
-        .database_path(&preview.session_id)
-        .parent()
-        .unwrap()
-        .to_owned();
+    let private = catalog.allocation_path(&preview.session_id, &conversation);
     let access = Arc::new(ConversationAccess::existing(&catalog.product, &private).unwrap());
     let output = ManagedToolOutput::new_in_temp_root(conversation.clone(), &private, &temporary)
         .unwrap()
@@ -1116,11 +1105,7 @@ fn temporary_outputs_keep_writer_exclusion_and_cleanup_only_the_owned_session() 
         .find(|id| id != &preview.session_id)
         .unwrap();
     let other = catalog.snapshot(&other_session).unwrap();
-    let other_private = catalog
-        .database_path(&other_session)
-        .parent()
-        .unwrap()
-        .to_owned();
+    let other_private = catalog.allocation_path(&other_session, &other.active_conversation_id);
     let other_output = ManagedToolOutput::new_in_temp_root(
         other.active_conversation_id.clone(),
         &other_private,
@@ -1195,11 +1180,7 @@ fn temporary_cleanup_failure_stays_pending_and_missing_namespace_is_idempotent()
     let temporary = dir.path().join("temporary");
     std::fs::create_dir(&temporary).unwrap();
     let conversation = preview.scopes[0].conversation().clone();
-    let private = catalog
-        .database_path(&preview.session_id)
-        .parent()
-        .unwrap()
-        .to_owned();
+    let private = catalog.allocation_path(&preview.session_id, &conversation);
     let output =
         ManagedToolOutput::new_in_temp_root(conversation.clone(), &private, &temporary).unwrap();
     let namespace = output.root().unwrap();
@@ -1251,11 +1232,7 @@ fn cloned_history_keeps_source_locator_without_transferring_namespace_ownership(
     let source_session = first_session(&catalog);
     let source_node = catalog.snapshot(&source_session).unwrap();
     let conversation = source_node.active_conversation_id.clone();
-    let private = catalog
-        .database_path(&source_session)
-        .parent()
-        .unwrap()
-        .to_owned();
+    let private = catalog.allocation_path(&source_session, &conversation);
     let temporary = dir.path().join("temporary");
     std::fs::create_dir(&temporary).unwrap();
     let output =

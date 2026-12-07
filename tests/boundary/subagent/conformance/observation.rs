@@ -73,12 +73,7 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
     )
     .await;
     let conversation = ConversationId::new("conv_01900000-0000-7000-8000-000000000468");
-    let store_path = crate::runtime::subagent::child_conversation_store_path(
-        &parent.plane.runtime_root,
-        &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
-        &conversation,
-    );
-    let artifacts = store_path.parent().unwrap().to_path_buf();
+
     let (release, released) = support::fake::model_release();
     let child = child_fixture_scoped_at(
         &directory,
@@ -86,7 +81,7 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
         vec![parking_answer_script("retained answer", released)],
         ToolRegistry::new(),
         Vec::new(),
-        artifacts.clone(),
+        ChildFixtureStorage::session(&parent.plane, &conversation),
         Some(SubagentId::for_conversation(
             parent.runtime.conversation_id(),
             1,
@@ -157,16 +152,7 @@ async fn t18_live_durable_only_and_reactivation_preserve_source_and_execution_id
 
     let retained =
         assert_embedded_durable_trace(&host, &agent, &checkpoint, child.store.as_ref()).await;
-    assert_reactivation(
-        &directory,
-        &parent,
-        &attachment,
-        artifacts,
-        old,
-        &host,
-        retained,
-    )
-    .await;
+    assert_reactivation(&directory, &parent, &attachment, old, &host, retained).await;
     parent.runtime.shutdown().await.unwrap();
 }
 
@@ -182,11 +168,6 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
     )
     .await;
     let conversation = ConversationId::new("conv_01900000-0000-7000-8000-000000000462");
-    let store_path = crate::runtime::subagent::child_conversation_store_path(
-        &parent.plane.runtime_root,
-        &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
-        &conversation,
-    );
     let (release, released) = support::fake::model_release();
     let child = child_fixture_scoped_at(
         &directory,
@@ -194,7 +175,7 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
         vec![parking_answer_script("retained closing answer", released)],
         ToolRegistry::new(),
         Vec::new(),
-        store_path.parent().unwrap().to_path_buf(),
+        ChildFixtureStorage::session(&parent.plane, &conversation),
         Some(SubagentId::for_conversation(
             parent.runtime.conversation_id(),
             1,
@@ -512,7 +493,6 @@ async fn assert_reactivation(
     directory: &tempfile::TempDir,
     parent: &ParentRuntimePlane,
     attachment: &crate::runtime_client::RuntimeAttachment,
-    artifacts: std::path::PathBuf,
     old: crate::runtime_client::agent_observation::AgentObservationCursor,
     host: &crate::runtime_client::RuntimeClientHost,
     retained: RetainedTraceField,
@@ -524,7 +504,7 @@ async fn assert_reactivation(
         vec![parking_answer_script("second answer", next_model_gate)],
         ToolRegistry::new(),
         Vec::new(),
-        artifacts,
+        ChildFixtureStorage::session(&parent.plane, &old.conversation_id),
         Some(SubagentId::for_conversation(
             parent.runtime.conversation_id(),
             2,
@@ -1428,10 +1408,9 @@ async fn t18_child_source_failure_recovers_over_unix_at_the_same_activation_with
     )
     .await;
     let conversation = ConversationId::new("conv_01900000-0000-7000-8000-000000000479");
-    let store_path = crate::runtime::subagent::child_conversation_store_path(
+    let store_path = crate::runtime::subagent::session_store_path(
         &parent.plane.runtime_root,
         &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
-        &conversation,
     );
     let (release, released) = support::fake::model_release();
     let child = child_fixture_scoped_at(
@@ -1443,7 +1422,7 @@ async fn t18_child_source_failure_recovers_over_unix_at_the_same_activation_with
         )],
         ToolRegistry::new(),
         Vec::new(),
-        store_path.parent().unwrap().to_path_buf(),
+        ChildFixtureStorage::session(&parent.plane, &conversation),
         Some(SubagentId::for_conversation(
             parent.runtime.conversation_id(),
             1,
@@ -1590,11 +1569,7 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
     )
     .await;
     let conversation = ConversationId::new("conv_01900000-0000-7000-8000-000000000602");
-    let path = crate::runtime::subagent::child_conversation_store_path(
-        &parent.plane.runtime_root,
-        &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
-        &conversation,
-    );
+
     let suffix = "Original frozen child instruction. ".repeat(4096);
     let mut message = support::fake::inbound_message("frozen-instruction", "", UserSource::Human);
     message.content = (0..32)
@@ -1619,7 +1594,7 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
         ],
         ToolRegistry::new(),
         vec![MessageBlock::User(message)],
-        path.parent().unwrap().to_path_buf(),
+        ChildFixtureStorage::session(&parent.plane, &conversation),
         Some(SubagentId::for_conversation(
             parent.runtime.conversation_id(),
             1,

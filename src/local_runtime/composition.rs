@@ -776,6 +776,11 @@ impl LocalConversationCore {
             if cancellation.is_cancelled() {
                 return Err(LocalRuntimeError::Cancelled);
             }
+            let execution_lease = conversation_access.execution_lease().map_err(|error| {
+                LocalRuntimeError::ToolRuntime {
+                    detail: error.to_string(),
+                }
+            })?;
             let product_root = conversation_access.root().to_path_buf(); // The current runtime default was validated by the composition
             // caller before any first-Session publication. Validate it here too
             // for direct low-level callers, while the selected durable Session
@@ -1150,6 +1155,7 @@ impl LocalConversationCore {
                     subagents: Some(subagents),
                     role: ConversationRole::Root,
                 })?;
+                runtime.retain_execution_lease(execution_lease);
                 runtime.install_initialization_cancellation(cancellation.clone());
                 let catalog_loader = resource_loader.clone();
                 runtime.install_runtime_catalog_preparer(Arc::new(move |capability, adopted| {

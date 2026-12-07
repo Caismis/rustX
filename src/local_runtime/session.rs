@@ -738,8 +738,7 @@ impl SessionCatalog {
             .map(|store| store.with_lifecycle(std::sync::Arc::new(access)))
     }
 
-    /// Recover graph-owned stores before startup performs read-only selection.
-    /// Child references come only from existing typed durable ownership commits.
+    /// Recover the Session file and validate every catalog-owned allocation.
     pub(crate) fn recover_session_storage(
         &self,
         session_id: &SessionId,
@@ -756,44 +755,50 @@ impl SessionCatalog {
         let mut pending: Vec<_> = record
             .nodes
             .values()
-            .map(|node| (node.conversation_id.clone(), database.clone()))
+            .map(|node| (node.conversation_id.clone(), None))
             .collect();
-        let mut seen = BTreeSet::new();
-        while let Some((id, path)) = pending.pop() {
+        let root = &pending
+            .first()
+            .ok_or_else(|| SessionError::Catalog {
+                detail: "Session has no Conversation".into(),
+            })?
+            .0;
+        let access = |id: &ConversationId| {
+            crate::runtime::local_storage::ConversationAccess::existing_for_controller(
+                guard.clone(),
+                &self.allocation_path(session_id, id),
+            )
+            .map_err(|error| {
+                SessionError::Store(ConversationStoreError::Storage(error.to_string()))
+            })
+        };
+        let store = SqliteConversationStore::recover_existing(
+            root.clone(),
+            &database,
+            std::sync::Arc::new(access(root)?),
+        )
+        .map_err(SessionError::Store)?;
+        let mut parents = BTreeMap::new();
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for row in store.session_conversations().map_err(SessionError::Store)? {
+            if let Some(parent) = &row.parent {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(row.id.clone());
+            }
+            parents.insert(row.id, row.parent);
+        }
+        while let Some((id, parent)) = pending.pop() {
             validate_id(id.as_str(), "conversation")?;
-            if !seen.insert(id.clone()) {
+            if parents.remove(&id) != Some(parent) {
                 return Err(SessionError::Catalog {
-                    detail: "ambiguous or cyclic durable ownership".into(),
+                    detail: "missing, ambiguous or cyclic durable ownership".into(),
                 });
             }
-            let access =
-                crate::runtime::local_storage::ConversationAccess::existing_for_controller(
-                    guard.clone(),
-                    &self.allocation_path(session_id, &id),
-                )
-                .map_err(|e| SessionError::Store(ConversationStoreError::Storage(e.to_string())))?;
-            let store =
-                SqliteConversationStore::recover_existing(id, &path, std::sync::Arc::new(access))
-                    .map_err(SessionError::Store)?;
-            // Child references are the ownership facts alone, read through
-            // the Journal kind index.
-            for event in
-                crate::durable::presentation::all_facts(&store, &["subagent_ownership_committed"])
-                    .map_err(SessionError::Store)?
-            {
-                if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
-                    child_conversation_id,
-                    ..
-                } = event.event
-                {
-                    validate_id(child_conversation_id.as_str(), "child conversation")?;
-                    let path = crate::runtime::subagent::child_conversation_store_path(
-                        guard.root(),
-                        session_id,
-                        &child_conversation_id,
-                    );
-                    pending.push((child_conversation_id, path));
-                }
+            drop(access(&id)?);
+            if let Some(owned) = children.remove(&id) {
+                pending.extend(owned.into_iter().map(|child| (child, Some(id.clone()))));
             }
         }
         Ok(())

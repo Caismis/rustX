@@ -148,14 +148,16 @@ impl SessionArchiveProducer {
             });
         }
         conversations.sort_by(|a, b| a.manifest.conversation_id.cmp(&b.manifest.conversation_id));
-        // Ownership is already frozen, so lineage traversal above needed no
-        // execution read barriers. Only bounded frontier/identity reads occur
-        // while all included databases simultaneously exclude writers.
         #[cfg(test)]
         before_capture();
+        let barrier = conversations
+            .first()
+            .ok_or(SessionArchivePrepareError::Storage)?
+            .store
+            .clone();
+        // One lock excludes all writers to the Session SQLite file.
+        barrier.archive_barrier()?;
         for conversation in &mut conversations {
-            check_cancel(cancel)?;
-            conversation.store.archive_barrier()?;
             check_cancel(cancel)?;
             let (frontiers, _) = conversation.store.archive_frontiers()?;
             conversation.manifest.frontiers = frontiers;
@@ -165,12 +167,8 @@ impl SessionArchiveProducer {
             capture_probe::observed(&conversation.manifest.conversation_id);
         }
         check_cancel(cancel)?;
-        // LINEARIZATION: all database prefixes still equal these frontiers;
-        // captured settled artifact bytes are immutable native facts. The
-        // reference set is a function of the frozen prefixes, resolved below.
-        for conversation in &conversations {
-            conversation.store.archive_release()?;
-        }
+        // The settled artifact reference set follows from these frozen prefixes.
+        barrier.archive_release()?;
         drop(ownership);
         let mut cut = SessionArchiveCut {
             session: snapshot,

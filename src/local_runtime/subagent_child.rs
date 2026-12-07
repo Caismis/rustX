@@ -2056,13 +2056,11 @@ pub(crate) mod tests {
         // child allocation tree, so composition's own root admission accepts it.
         let product =
             crate::runtime::local_storage::ProductRoot::create(&spec.product_root).unwrap();
-        let allocation = crate::runtime::subagent::child_conversation_store_path(
+        let allocation = crate::runtime::subagent::child_conversation_allocation_path(
             product.root(),
             &spec.session_id,
             &spec.child_conversation_id,
         )
-        .parent()
-        .unwrap()
         .join(&spec.incarnation);
         std::fs::create_dir_all(&allocation).unwrap();
         (spec, product)
@@ -2196,13 +2194,11 @@ pub(crate) mod tests {
         // consumed; the guarded owner still cannot complete before release.
         gate.cancellation().cancelled().await;
         assert!(!child.is_finished());
-        let receipt = crate::runtime::subagent::child_conversation_store_path(
+        let receipt = crate::runtime::subagent::child_conversation_allocation_path(
             product.root(),
             &session,
             &conversation,
         )
-        .parent()
-        .unwrap()
         .join("physical-settlement")
         .join(activation.as_str())
         .join("physical-settlement.json");

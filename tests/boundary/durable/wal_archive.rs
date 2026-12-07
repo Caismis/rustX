@@ -37,11 +37,7 @@ impl Fixture {
         // macOS temporary roots can be /var aliases of canonical /private/var.
         let canonical_root = root.path().canonicalize().unwrap();
         let descendant = child(&canonical_root, &store, 1, false);
-        let child_path = crate::runtime::subagent::child_conversation_store_path(
-            &canonical_root,
-            &session,
-            &descendant,
-        );
+        let child_path = crate::runtime::subagent::session_store_path(&canonical_root, &session);
         let mut members = vec![(node.conversation_id, database), (descendant, child_path)];
         members.sort_by(|a, b| a.0.cmp(&b.0));
         Self {
@@ -53,14 +49,19 @@ impl Fixture {
     fn assert_released(&self) {
         let root = ProductRoot::existing(self.root.path()).unwrap();
         let _ownership = root.freeze_ownership().unwrap();
-        for (_, path) in &self.members {
-            let _exclusive = ConversationExclusion::acquire(&root, path.parent().unwrap()).unwrap();
-            let connection = rusqlite::Connection::open(path).unwrap();
-            connection.busy_timeout(std::time::Duration::ZERO).unwrap();
-            connection
-                .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
-                .unwrap();
+        for (id, _) in &self.members {
+            let allocation = crate::runtime::subagent::child_conversation_allocation_path(
+                root.root(),
+                &self.session,
+                id,
+            );
+            let _exclusive = ConversationExclusion::acquire(&root, &allocation).unwrap();
         }
+        let connection = rusqlite::Connection::open(&self.members[0].1).unwrap();
+        connection.busy_timeout(std::time::Duration::ZERO).unwrap();
+        connection
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+            .unwrap();
     }
 }
 
@@ -96,8 +97,7 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
     let _probe = capture_probe::observe(move |id| {
         if *id == first {
             start.send(()).unwrap();
-            // The first commit is blocked by the already-captured first store.
-            // Hence its later second-store commit cannot appear in this cut.
+            // The file-level barrier blocks writers to either conversation.
             wait_blocked.recv().unwrap();
         }
     });
@@ -126,17 +126,12 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
 }
 
 #[test]
-fn wal_archive_partial_failure_releases_prior_barriers_and_pins() {
+fn wal_archive_cannot_capture_any_frontier_while_session_file_is_busy() {
     let fixture = Fixture::new();
-    let first = fixture.members[0].0.clone();
-    let blocked = rusqlite::Connection::open(&fixture.members[1].1).unwrap();
+    let blocked = rusqlite::Connection::open(&fixture.members[0].1).unwrap();
     blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let observed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = observed.clone();
-    let _probe = capture_probe::observe(move |id| {
-        assert_eq!(*id, first);
-        seen.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
+    let _probe =
+        capture_probe::observe(|_| panic!("frontier captured without the Session barrier"));
     assert!(matches!(
         SessionArchiveProducer::prepare(
             fixture.root.path(),
@@ -145,7 +140,6 @@ fn wal_archive_partial_failure_releases_prior_barriers_and_pins() {
         ),
         Err(SessionArchivePrepareError::Storage)
     ));
-    assert!(observed.load(std::sync::atomic::Ordering::SeqCst));
     blocked.execute_batch("ROLLBACK").unwrap();
     fixture.assert_released();
 }

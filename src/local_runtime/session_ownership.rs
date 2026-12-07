@@ -1,12 +1,10 @@
 //! Native Session/Conversation ownership facts shared by inspection and deletion.
 //! One global identity map, derived only under the product ownership freeze.
-use crate::durable::JournalStore;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use super::session::{SessionCatalog, SessionId, SessionNode};
-use crate::durable::{ConversationStore, SqliteConversationStore};
-use crate::events::types::RuntimeEvent;
+use crate::durable::SqliteConversationStore;
 use crate::runtime::identity::{AgentId, ConversationId};
 use crate::runtime::local_storage::{OwnershipSnapshot, ProductRoot};
 
@@ -58,6 +56,33 @@ pub(crate) struct SessionOwnership {
     nodes: BTreeMap<SessionId, Vec<SessionNode>>,
     conversations: BTreeMap<ConversationId, (SessionId, OwnedConversation)>,
 }
+struct SessionDirectory {
+    parents: BTreeMap<ConversationId, Option<ConversationId>>,
+    children: BTreeMap<ConversationId, Vec<(ConversationId, AgentId)>>,
+}
+
+impl SessionDirectory {
+    fn read(store: &SqliteConversationStore) -> Result<Self, Error> {
+        let mut directory = Self {
+            parents: BTreeMap::new(),
+            children: BTreeMap::new(),
+        };
+        for row in store.session_conversations().map_err(|_| Error::Invalid)? {
+            match (&row.parent, row.agent) {
+                (Some(parent), Some(agent)) => directory
+                    .children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push((row.id.clone(), agent)),
+                (None, None) => {}
+                _ => return Err(Error::Invalid),
+            }
+            directory.parents.insert(row.id, row.parent);
+        }
+        Ok(directory)
+    }
+}
+
 impl SessionOwnership {
     /// Every root/child claim enters one global map before it is visited. The
     /// borrowed freeze must cover catalog reading, traversal and the caller's
@@ -70,9 +95,22 @@ impl SessionOwnership {
     ) -> Result<Self, Error> {
         let nodes = catalog.ownership_nodes();
         let mut pending = VecDeque::new();
-        for (owner, roots) in &nodes {
+        let mut directories = BTreeMap::new();
+        for (session, roots) in &nodes {
             for node in roots {
-                pending.push_back((owner.clone(), node.conversation_id.clone(), None));
+                pending.push_back((session.clone(), node.conversation_id.clone(), None));
+            }
+            let Some(root_node) = roots.first() else {
+                continue;
+            };
+            check().map_err(|_| Error::Cancelled)?;
+            let path = root
+                .confined(&catalog.database_path(session))
+                .map_err(|_| Error::Invalid)?;
+            if let Ok(store) =
+                SqliteConversationStore::open_existing(root_node.conversation_id.clone(), &path)
+            {
+                directories.insert(session.clone(), SessionDirectory::read(&store)?);
             }
         }
         let mut conversations = BTreeMap::new();
@@ -88,12 +126,9 @@ impl SessionOwnership {
                 return Err(Error::Invalid);
             }
             let descendant = parent.is_some();
-            let database = if descendant {
-                crate::runtime::subagent::child_conversation_store_path(root.root(), &owner, &id)
-            } else {
-                catalog.database_path(&owner)
-            };
-            let database = root.confined(&database).map_err(|_| Error::Invalid)?;
+            let database = root
+                .confined(&catalog.database_path(&owner))
+                .map_err(|_| Error::Invalid)?;
             let private_root = root
                 .confined(&catalog.allocation_path(&owner, &id))
                 .map_err(|_| Error::Invalid)?;
@@ -116,32 +151,36 @@ impl SessionOwnership {
                     owner.clone(),
                     OwnedConversation {
                         conversation_id: id.clone(),
-                        parent_conversation: parent,
+                        parent_conversation: parent.clone(),
                         private_root: private_root.clone(),
                         database: database.clone(),
                         inspection_socket,
                     },
                 ),
             );
-            let Ok(store) = SqliteConversationStore::open_existing(id.clone(), &database) else {
-                // Continue validating other reachable claims: ambiguity must not
-                // depend on which Session's unavailable allocation was visited first.
+            let Some(directory) = directories.get(&owner) else {
                 unavailable.get_or_insert(Error::ConversationUnavailable { descendant });
                 continue;
             };
-            // Required canonical storage owns the unavailable/descendant
-            // classification. Auxiliary metadata must not turn a missing
-            // Conversation allocation into an invalid-ownership diagnostic.
-            crate::tools::managed_output::storage::ownership_revision(&private_root, &id)
-                .map_err(|_| Error::Invalid)?;
-            for (child, agent) in read_children(&store, &check)? {
+            match directory.parents.get(&id) {
+                Some(stored) if *stored != parent => return Err(Error::Invalid),
+                Some(_) if private_root.is_dir() => {
+                    crate::tools::managed_output::storage::ownership_revision(&private_root, &id)
+                        .map_err(|_| Error::Invalid)?;
+                }
+                _ => {
+                    unavailable.get_or_insert(Error::ConversationUnavailable { descendant });
+                }
+            }
+            for (child, agent) in directory.children.get(&id).into_iter().flatten() {
+                check().map_err(|_| Error::Cancelled)?;
                 if agent_owners
-                    .insert(agent, (id.clone(), child.clone()))
+                    .insert(agent.clone(), (id.clone(), child.clone()))
                     .is_some()
                 {
                     return Err(Error::Invalid);
                 }
-                pending.push_back((owner.clone(), child, Some(id.clone())));
+                pending.push_back((owner.clone(), child.clone(), Some(id.clone())));
             }
         }
         if let Some(error) = unavailable {
@@ -202,85 +241,4 @@ fn safe_identity(id: &ConversationId) -> Result<(), Error> {
         return Err(Error::Invalid);
     }
     Ok(())
-}
-
-/// Native child ownership commits only. Origin references, authored content and
-/// disposal state cannot add or remove Conversation ownership.
-fn read_children(
-    store: &SqliteConversationStore,
-    check: &impl Fn() -> std::io::Result<()>,
-) -> Result<BTreeMap<ConversationId, AgentId>, Error> {
-    let mut children = BTreeMap::new();
-    let mut agents = BTreeMap::new();
-    let through = store.event_high_watermark().map_err(|_| Error::Invalid)?;
-    let mut cursor = None;
-    while cursor.unwrap_or(0) < through {
-        check().map_err(|_| Error::Cancelled)?;
-        let page = store.read_events(cursor, 256).map_err(|_| Error::Invalid)?;
-        if page.events.is_empty() || page.next_sequence <= cursor {
-            return Err(Error::Invalid);
-        }
-        cursor = page.next_sequence;
-        for envelope in page.events {
-            if envelope.sequence > through {
-                break;
-            }
-            if envelope.conversation_id != *store.conversation_id() {
-                return Err(Error::Invalid);
-            }
-            if let RuntimeEvent::SubagentOwnershipCommitted {
-                subagent_id,
-                child_agent_id,
-                parent_agent_id,
-                child_conversation_id,
-                ownership,
-                admitted_authority,
-                ..
-            } = envelope.event
-            {
-                safe_identity(&child_conversation_id)?;
-                if envelope.event_id
-                    != crate::runtime::subagent::subagent_ownership_event_id(&subagent_id)
-                {
-                    return Err(Error::Invalid);
-                }
-                if let Some((owner, parent, durable)) = children.get(&child_conversation_id) {
-                    // Activation admission is another fact about the SAME
-                    // child Conversation, never another ownership edge.
-                    if owner != &child_agent_id
-                        || parent != &parent_agent_id
-                        || !durable
-                        || ownership != crate::events::types::SubagentOwnershipKind::Normal
-                        || admitted_authority.is_some()
-                    {
-                        return Err(Error::Invalid);
-                    }
-                } else {
-                    if (ownership == crate::events::types::SubagentOwnershipKind::Normal)
-                        != admitted_authority.is_some()
-                    {
-                        return Err(Error::Invalid);
-                    }
-                    if agents
-                        .insert(child_agent_id.clone(), child_conversation_id.clone())
-                        .is_some()
-                    {
-                        return Err(Error::Invalid);
-                    }
-                    children.insert(
-                        child_conversation_id,
-                        (
-                            child_agent_id,
-                            parent_agent_id,
-                            admitted_authority.is_some(),
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    Ok(children
-        .into_iter()
-        .map(|(conversation, (agent, _, _))| (conversation, agent))
-        .collect())
 }

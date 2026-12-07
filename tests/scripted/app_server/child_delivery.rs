@@ -86,10 +86,10 @@ impl ChildDelivery {
         // intentionally read-only and must retain that contract.
         let store = crate::durable::SqliteConversationStore::open(
             agent.conversation_id.clone(),
-            &registry
-                .agent_artifact_root(&agent.agent_id)
-                .unwrap()
-                .join("conversation.sqlite"),
+            &crate::runtime::subagent::session_store_path(
+                &fixture.archive_root,
+                &fixture.sessions[0].id,
+            ),
         )
         .unwrap();
         eprintln!("ChildDelivery setup: native Child Store opened");

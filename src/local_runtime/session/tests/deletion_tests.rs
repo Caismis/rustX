@@ -77,6 +77,14 @@ pub(crate) fn child(
             .unwrap();
     let subagent = SubagentId::for_conversation(parent.conversation_id(), ordinal);
     let id = ConversationId::generate();
+    let allocation =
+        crate::runtime::subagent::child_conversation_allocation_path(root, &session, &id);
+    std::fs::create_dir_all(&allocation).unwrap();
+    let database = crate::runtime::subagent::session_store_path(root, &session);
+    SqliteConversationStore::open(id.clone(), &database)
+        .unwrap()
+        .initialize(&[])
+        .unwrap();
     let workspace = root.join("external-project");
     let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(
         crate::runtime::subagent::ownership_event(
@@ -117,12 +125,6 @@ pub(crate) fn child(
         );
         parent.accept_subagent_terminal(None, draft, event).unwrap();
     }
-    let database = crate::runtime::subagent::child_conversation_store_path(root, &session, &id);
-    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
-    SqliteConversationStore::open(id.clone(), &database)
-        .unwrap()
-        .initialize(&[])
-        .unwrap();
     id
 }
 
@@ -236,21 +238,13 @@ fn deletion_nested_durable_children_restart_without_owning_the_shared_workspace(
     let child_id = child(directory.path(), &parent, 1, true);
     let child_store = SqliteConversationStore::open(
         child_id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(
-            directory.path(),
-            &session,
-            &child_id,
-        ),
+        &crate::runtime::subagent::session_store_path(directory.path(), &session),
     )
     .unwrap();
     let grandchild = child(directory.path(), &child_store, 1, false);
     // Unreferenced child storage is not an ownership edge.
     let unrelated = ConversationId::new("conv_924dfff8-a386-7858-88ff-2bfe3c6f79cd");
-    let path = crate::runtime::subagent::child_conversation_store_path(
-        directory.path(),
-        &session,
-        &unrelated,
-    );
+    let path = crate::runtime::subagent::session_store_path(directory.path(), &session);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     SqliteConversationStore::open(unrelated.clone(), &path)
         .unwrap()
@@ -326,7 +320,7 @@ fn deletion_tampered_catalog_and_symlink_escape_fail_closed() {
     std::fs::rename(database.parent().unwrap(), outside.path().join("lineage")).unwrap();
     std::os::unix::fs::symlink(outside.path().join("lineage"), database.parent().unwrap()).unwrap();
     assert!(DeletionTargetSnapshot::inspect(directory.path(), &session).is_err());
-    assert!(outside.path().join("lineage/conversation.sqlite").exists());
+    assert!(outside.path().join("lineage/store.sqlite").exists());
     std::fs::remove_file(database.parent().unwrap()).unwrap();
     std::fs::rename(outside.path().join("lineage"), database.parent().unwrap()).unwrap();
     let catalog_path = directory.path().join("sessions/catalog.json");
@@ -395,13 +389,13 @@ fn deletion_process_writer_gate() {
     let identity = crate::runtime::local_storage::ProductRoot::existing(root).unwrap();
     let _access = crate::runtime::local_storage::ConversationAccess::existing(
         &identity,
-        catalog.database_path(&session).parent().unwrap(),
+        &catalog.allocation_path(&session, &node.conversation_id),
     )
     .unwrap();
     let child_id = child(root, &store, 1, false);
     let child_store = SqliteConversationStore::open(
         child_id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(root, &session, &child_id),
+        &crate::runtime::subagent::session_store_path(root, &session),
     )
     .unwrap();
     child(root, &child_store, 1, false);
@@ -471,7 +465,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
     let id = child(root.path(), &parent, 1, false);
     let child_store = SqliteConversationStore::open(
         id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(root.path(), &session, &id),
+        &crate::runtime::subagent::session_store_path(root.path(), &session),
     )
     .unwrap();
     let subagent = SubagentId::for_conversation(&id, 1);
@@ -502,22 +496,22 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
         .unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
     // Simulate a tampered durable child reference without following or creating it.
-    let path = crate::runtime::subagent::child_conversation_store_path(root.path(), &session, &id);
+    let path = crate::runtime::subagent::session_store_path(root.path(), &session);
     drop(child_store);
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let json: String = connection
-        .query_row("SELECT event_json FROM entries LIMIT 1", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // Keep the stored envelope shape and modify its typed payload.
-    value["event"] = serde_json::to_value(event.event).unwrap();
-    value["event"]["child_conversation_id"] = serde_json::json!("../../outside");
     connection
         .execute(
-            "UPDATE entries SET event_json=?1 WHERE wire_sequence IS NOT NULL",
-            [serde_json::to_string(&value).unwrap()],
+            "UPDATE conversations SET owner_conversation_id=NULL,record=json_remove(record,'$.owner_agent') WHERE key=?1",
+            [node.conversation_id.as_str()],
+        )
+        .unwrap();
+    connection
+        .pragma_update(None, "foreign_keys", false)
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE conversations SET key='../../outside' WHERE key=?1",
+            [id.as_str()],
         )
         .unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
@@ -555,7 +549,7 @@ fn deletion_hot_journal_reads_are_nonmutating_and_startup_recovers_owned_stores(
     let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
     let session = catalog.snapshot(&first_session(&catalog)).unwrap();
     let database = catalog.database_path(&session.id);
-    let journal = database.with_file_name("conversation.sqlite-journal");
+    let journal = database.with_file_name("store.sqlite-journal");
     let before = std::fs::read(&database).unwrap();
     let journal_before = std::fs::read(&journal).unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &first_session(&catalog)).is_err());
@@ -586,7 +580,7 @@ fn deletion_wal_management_reads_preserve_application_state() {
     // Include committed, uncheckpointed WAL frames while the writer stays open.
     assert!(
         database
-            .with_file_name("conversation.sqlite-wal")
+            .with_file_name("store.sqlite-wal")
             .metadata()
             .unwrap()
             .len()
@@ -740,7 +734,7 @@ fn deletion_revision_changes_for_target_nodes_children_and_nested_children() {
     assert_ne!(with_node, with_child, "a durable child adds owned scope");
     let nested_parent = SqliteConversationStore::open(
         id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(root.path(), &session, &id),
+        &crate::runtime::subagent::session_store_path(root.path(), &session),
     )
     .unwrap();
     child(root.path(), &nested_parent, 1, false);
@@ -768,25 +762,21 @@ fn deletion_target_child_access_blocks_but_unrelated_child_access_does_not() {
     let identity = ProductRoot::existing(root.path()).unwrap();
     let _unrelated = ConversationAccess::existing(
         &identity,
-        crate::runtime::subagent::child_conversation_store_path(
+        &crate::runtime::subagent::child_conversation_allocation_path(
             identity.root(),
             &other.session_id,
             &unrelated,
-        )
-        .parent()
-        .unwrap(),
+        ),
     )
     .unwrap();
     assert!(destructive_target(root.path(), &target).is_ok());
     let target_access = ConversationAccess::existing(
         &identity,
-        crate::runtime::subagent::child_conversation_store_path(
+        &crate::runtime::subagent::child_conversation_allocation_path(
             identity.root(),
             &target,
             &target_child,
-        )
-        .parent()
-        .unwrap(),
+        ),
     )
     .unwrap();
     assert_eq!(
@@ -914,11 +904,7 @@ fn deletion_detached_private_stores_and_writers_retain_target_access() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
-    let allocation = catalog
-        .database_path(&session)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let allocation = catalog.allocation_path(&session, &node.conversation_id);
     let identity = ProductRoot::existing(root.path()).unwrap();
     let access = std::sync::Arc::new(ConversationAccess::existing(&identity, &allocation).unwrap());
     let artifacts =
@@ -955,12 +941,12 @@ fn deletion_target_process_gate() {
         .expect("fixture parent must provide its environment");
     let root = ProductRoot::existing(std::path::Path::new(&root)).unwrap();
     let _owner: Box<dyn std::any::Any> = if let Ok(id) = std::env::var("RUSTX_260_TARGET_CHILD") {
-        let database = crate::runtime::subagent::child_conversation_store_path(
+        let allocation = crate::runtime::subagent::child_conversation_allocation_path(
             root.root(),
             &SessionId::new(std::env::var("RUSTX_260_TARGET_SESSION").unwrap()),
             &ConversationId::new(id),
         );
-        Box::new(ConversationAccess::existing(&root, database.parent().unwrap()).unwrap())
+        Box::new(ConversationAccess::existing(&root, &allocation).unwrap())
     } else {
         Box::new(
             destructive_target(
@@ -1084,11 +1070,7 @@ fn deletion_alias_startup_authors_one_canonical_session_allocation() {
     let preflight = destructive_target(&alias, &session).unwrap();
     assert_eq!(preflight.0.conversations()[0].database, database);
     assert!(
-        ConversationAccess::existing(
-            &ProductRoot::existing(&alias).unwrap(),
-            database.parent().unwrap()
-        )
-        .is_err()
+        ConversationAccess::existing(&ProductRoot::existing(&alias).unwrap(), &allocation).is_err()
     );
     let revision = *preflight.0.ownership_revision();
     drop(preflight);

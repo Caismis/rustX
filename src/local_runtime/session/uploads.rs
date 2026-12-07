@@ -906,6 +906,17 @@ impl SessionCatalog {
                 detail: "cannot discard a published node".into(),
             });
         }
+        let database = self
+            .product
+            .confined(&prepared.database_path)
+            .map_err(|error| SessionError::Catalog {
+                detail: error.to_string(),
+            })?;
+        crate::durable::SqliteConversationStore::retire_unowned_conversation(
+            &database,
+            &prepared.conversation_id,
+        )
+        .map_err(SessionError::Store)?;
         let directory = self
             .product
             .confined(&prepared.allocation_path)

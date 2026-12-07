@@ -135,12 +135,15 @@ fn conversation_row(
 ) -> Result<i64, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT id FROM conversations WHERE key=?1 AND json_type(record,'$.event_seq')='integer'",
+            "SELECT id FROM conversations WHERE key=?1 AND retired_at IS NULL AND json_type(record,'$.event_seq')='integer'",
             [conversation_id.as_str()],
             |row| row.get(0),
         )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read conversation {conversation_id}: {error}"))
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => ConversationStoreError::InvalidReference(
+                format!("Conversation {conversation_id} is absent from the Session store"),
+            ),
+            error => super::sqlite_error(&error, format!("read conversation {conversation_id}: {error}")),
         })
 }
 
@@ -523,6 +526,14 @@ pub fn create_schema(connection: &mut Connection) -> Result<(), ConversationStor
     })
 }
 
+macro_rules! initial_record {
+    () => {
+        "json_object('inbound_seq',0,'event_seq',0,'transcript',0,
+        'transcript_count',0,'pending_count',0,'mutation',0,'step_seq',0,
+        'initialized',0,'identity_through',0,'identity_count',0,'open_tools',0)"
+    };
+}
+
 pub fn bind_identity(
     connection: &mut Connection,
     conversation_id: &ConversationId,
@@ -534,22 +545,54 @@ pub fn bind_identity(
         })?;
     transaction
         .execute(
-            "INSERT INTO conversations(key,record)
-             VALUES(?1,json_object(
-               'inbound_seq',0,'event_seq',0,'transcript',0,
-               'transcript_count',0,'pending_count',0,'mutation',0,
-               'step_seq',0,'initialized',0,'identity_through',0,
-               'identity_count',0,'open_tools',0))
-             ON CONFLICT(key) DO NOTHING",
+            concat!(
+                "INSERT INTO conversations(key,record) VALUES(?1,",
+                initial_record!(),
+                ") ON CONFLICT(key) DO NOTHING"
+            ),
             [conversation_id.as_str()],
         )
         .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("bind conversation record: {error}"))
+            super::sqlite_error(&error, format!("bind conversation record: {error}"))
         })?;
     conversation_row(&transaction, conversation_id)?;
     transaction.commit().map_err(|error| {
         crate::sqlite::sqlite_error(&error, format!("bind conversation commit: {error}"))
     })?;
+    Ok(())
+}
+
+pub(super) fn bind_child(
+    transaction: &rusqlite::Transaction<'_>,
+    child: &ConversationId,
+    agent: &rustx_types::runtime::identity::AgentId,
+) -> Result<(), ConversationStoreError> {
+    let changed = transaction
+        .execute_cached(
+            concat!(
+                "INSERT INTO conversations(key,owner_conversation_id,record)
+            VALUES(?1,rustx_conversation_row(),json_set(",
+                initial_record!(),
+                ",'$.owner_agent',?2))
+            ON CONFLICT(key) DO UPDATE SET
+                owner_conversation_id=excluded.owner_conversation_id,
+                record=json_set(conversations.record,'$.owner_agent',?2)
+            WHERE conversations.retired_at IS NULL
+                AND conversations.id!=excluded.owner_conversation_id
+                AND (conversations.owner_conversation_id IS NULL
+                    OR (conversations.owner_conversation_id=excluded.owner_conversation_id
+                        AND conversations.record->>'$.owner_agent'=?2))"
+            ),
+            rusqlite::params![child.as_str(), agent.as_str()],
+        )
+        .map_err(|error| {
+            super::sqlite_error(&error, format!("bind child Conversation: {error}"))
+        })?;
+    if changed != 1 {
+        return Err(ConversationStoreError::InvalidReference(
+            "child Conversation is retired or has a different owner".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -576,6 +619,26 @@ impl SqliteConversationStore {
         }
         Ok(())
     }
+    pub fn retire_unowned_conversation(
+        path: &Path,
+        conversation: &ConversationId,
+    ) -> Result<(), ConversationStoreError> {
+        if !path.is_file() {
+            return Ok(());
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(|error| {
+                    super::sqlite_error(&error, format!("open Session store for rollback: {error}"))
+                })?;
+        writer_busy_policy(&connection).map_err(|error| storage(error.to_string()))?;
+        connection.execute(
+            "UPDATE conversations SET retired_at=unixepoch() WHERE key=?1 AND owner_conversation_id IS NULL AND retired_at IS NULL",
+            [conversation.as_str()],
+        ).map_err(|error| super::sqlite_error(&error, format!("retire private Conversation: {error}")))?;
+        Ok(())
+    }
+
     /// Opens a durable store at `path`, creating any missing schema objects.
     ///
     /// # Errors

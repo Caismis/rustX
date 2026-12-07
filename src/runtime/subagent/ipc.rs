@@ -189,13 +189,11 @@ impl SubagentChildSpec {
         {
             return Err(std::io::Error::other("invalid child allocation identity"));
         }
-        let allocation = super::child_conversation_store_path(
+        let allocation = super::child_conversation_allocation_path(
             root.root(),
             &self.session_id,
             &self.child_conversation_id,
         )
-        .parent()
-        .unwrap()
         .join(&self.incarnation);
         let path = root.confined(&allocation)?;
         if !path.is_dir() {
@@ -1196,13 +1194,11 @@ mod tests {
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         let mut spec = allocation_spec();
         spec.product_root = alias;
-        let expected = crate::runtime::subagent::child_conversation_store_path(
+        let expected = crate::runtime::subagent::child_conversation_allocation_path(
             root.root(),
             &spec.session_id,
             &spec.child_conversation_id,
         )
-        .parent()
-        .unwrap()
         .join("incarnation-test");
         assert!(
             spec.runtime_root().is_err(),

@@ -244,15 +244,15 @@ fn descriptor_resolved(
     position: Option<u64>,
 ) -> Result<Option<ContentRef>, ConversationStoreError> {
     Ok(
-        representation_value(connection, source, representation, position)?.map(|value| {
-            ContentRef {
+        representation_value(connection, conversation, source, representation, position)?.map(
+            |value| ContentRef {
                 conversation_id: conversation.clone(),
                 source: source.clone(),
                 representation,
                 content_revision: 1,
                 readable_end: value.len(),
-            }
-        }),
+            },
+        ),
     )
 }
 
@@ -349,6 +349,7 @@ fn read_bytes_at_position(
     };
     let value = representation_value(
         connection,
+        conversation,
         &reference.source,
         reference.representation,
         position,
@@ -474,6 +475,7 @@ pub(crate) fn message_at(
 
 fn representation_value(
     connection: &Connection,
+    conversation: &ConversationId,
     source: &Source,
     rep: Rep,
     position: Option<u64>,
@@ -531,13 +533,9 @@ fn representation_value(
                     let Some(id) = artifact_id(&message, index) else {
                         return Ok(None);
                     };
-                    let root = connection
-                        .path()
-                        .filter(|path| !path.is_empty())
-                        .and_then(|path| std::path::Path::new(path).parent());
-                    return Ok(root
+                    return Ok(artifact_root(connection, conversation)
                         .and_then(|root| {
-                            crate::artifacts::ArtifactStore::open_archive_reader(root, id).ok()
+                            crate::artifacts::ArtifactStore::open_archive_reader(&root, id).ok()
                         })
                         .map(Value::Artifact));
                 }
@@ -567,6 +565,30 @@ fn representation_value(
         }
     };
     Ok(Some(Value::Bytes(bytes)))
+}
+
+fn artifact_root(
+    connection: &Connection,
+    conversation: &ConversationId,
+) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path};
+
+    let database = Path::new(connection.path()?);
+    let root = database
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())?;
+    if database.file_name()? != "store.sqlite" || root.parent()?.file_name()? != "sessions" {
+        return Some(root.to_owned());
+    }
+    let mut components = Path::new(conversation.as_str()).components();
+    let (Some(Component::Normal(conversation)), None) = (components.next(), components.next())
+    else {
+        return None;
+    };
+    let allocation = root.join("conversations").join(conversation);
+    let canonical_root = root.canonicalize().ok()?;
+    (allocation.canonicalize().ok()? == canonical_root.join("conversations").join(conversation))
+        .then_some(allocation)
 }
 
 fn payload(

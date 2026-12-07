@@ -235,7 +235,7 @@ pub(crate) struct PhysicalChildRuntimeRoot {
     path: PathBuf,
     /// The stable child Message Ledger/Event Journal database, when this is a
     /// production-allocated root. Test-only roots do not own a durable store.
-    durable_store: Option<(ConversationId, PathBuf, PathBuf)>,
+    durable_store: Option<(ConversationId, PathBuf, PathBuf, PathBuf)>,
     physical_owner: Option<std::sync::Arc<super::physical_recovery::ParentPhysicalLease>>,
     execution_relay: Option<ChildExecutionSettlement>,
 }
@@ -270,22 +270,36 @@ impl PhysicalChildRuntimeRoot {
         }
         let parent = product.root();
         let semantic_root =
-            super::child_conversation_store_path(parent, session_id, conversation_id)
-                .parent()
-                .expect("a child conversation database has a semantic parent")
-                .to_path_buf();
+            super::child_conversation_allocation_path(parent, session_id, conversation_id);
         product
             .confined(&semantic_root)
             .map_err(|error| SpawnError::WorkspaceSetup {
                 detail: error.to_string(),
             })?;
-        let durable_store =
-            super::child_conversation_store_path(parent, session_id, conversation_id);
+        let durable_store = product
+            .confined(&super::session_store_path(parent, session_id))
+            .map_err(|error| SpawnError::WorkspaceSetup {
+                detail: error.to_string(),
+            })?;
         if existing {
-            if !durable_store.is_file() {
-                return Err(SpawnError::WorkspaceSetup {
-                    detail: "admitted Agent conversation history is missing".into(),
-                });
+            crate::durable::SqliteConversationStore::open_existing(
+                conversation_id.clone(),
+                &durable_store,
+            )
+            .map_err(|error| SpawnError::WorkspaceSetup {
+                detail: format!("open admitted Agent conversation: {error}"),
+            })?;
+            match crate::local_runtime::session::SessionCatalog::create_conversation_allocation(
+                product,
+                &semantic_root,
+            ) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(SpawnError::WorkspaceSetup {
+                        detail: error.to_string(),
+                    });
+                }
             }
         } else {
             // Identity consumption is the storage owner's exclusive reservation and
@@ -306,17 +320,16 @@ impl PhysicalChildRuntimeRoot {
                         }
                     }
                 })?;
-            for path in [
-                durable_store.clone(),
-                PathBuf::from(format!("{}-wal", durable_store.display())),
-                PathBuf::from(format!("{}-shm", durable_store.display())),
-            ] {
-                if path.exists() {
-                    return Err(SpawnError::ConversationIdentityInUse {
-                        conversation_id: conversation_id.clone(),
-                        path,
-                    });
-                }
+            if crate::durable::SqliteConversationStore::open_existing(
+                conversation_id.clone(),
+                &durable_store,
+            )
+            .is_ok()
+            {
+                return Err(SpawnError::ConversationIdentityInUse {
+                    conversation_id: conversation_id.clone(),
+                    path: semantic_root.clone(),
+                });
             }
             crate::local_runtime::session::SessionCatalog::create_conversation_allocation(
                 product,
@@ -353,6 +366,7 @@ impl PhysicalChildRuntimeRoot {
                         durable_store: (!existing).then_some((
                             conversation_id.clone(),
                             durable_store,
+                            semantic_root,
                             product.root().to_owned(),
                         )),
                         physical_owner: None,
@@ -418,38 +432,15 @@ impl PhysicalChildRuntimeRoot {
     /// committed child never calls this method: its durable conversation is
     /// retained after the physical execution root is settled.
     fn remove_durable_store(&self) -> std::io::Result<()> {
-        let Some((conversation_id, database, product)) = &self.durable_store else {
+        let Some((conversation_id, database, allocation, product)) = &self.durable_store else {
             return Ok(());
         };
-        let mut failures = Vec::new();
-        for path in [
-            database.clone(),
-            PathBuf::from(format!("{}-wal", database.display())),
-            PathBuf::from(format!("{}-shm", database.display())),
-        ] {
-            if let Err(error) = std::fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                failures.push(format!("{}: {error}", path.display()));
-            }
-        }
-        // This Conversation never crossed ownership admission. Its staged
-        // model-readable outputs have the same rollback owner as its database.
-        // Retain the Conversation directory itself as the no-overwrite reservation.
-        if let Some(conversation) = database.parent()
-            && let Err(error) = crate::tools::managed_output::storage::rollback(
-                product,
-                conversation,
-                conversation_id,
-            )
-        {
-            failures.push(format!("temporary outputs for {conversation_id}: {error}"));
-        }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(failures.join("; ")))
-        }
+        crate::durable::SqliteConversationStore::retire_unowned_conversation(
+            database,
+            conversation_id,
+        )
+        .map_err(std::io::Error::other)?;
+        crate::tools::managed_output::storage::rollback(product, allocation, conversation_id)
     }
 
     /// Wraps a test-created directory in the same lifecycle owner used by a
@@ -2737,13 +2728,14 @@ mod tests {
             !runtime_root.exists(),
             "the disposable child-private root is removed independently"
         );
-        let receipt_path =
-            super::super::child_conversation_store_path(product.root(), &session, &conversation)
-                .parent()
-                .unwrap()
-                .join("physical-settlement")
-                .join(activation.as_str())
-                .join("physical-settlement.json");
+        let receipt_path = super::super::child_conversation_allocation_path(
+            product.root(),
+            &session,
+            &conversation,
+        )
+        .join("physical-settlement")
+        .join(activation.as_str())
+        .join("physical-settlement.json");
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(receipt_path).unwrap()).unwrap();
         assert_eq!(
@@ -3449,14 +3441,11 @@ mod tests {
         let runtime_root = dir.path().join("runtime");
         let plan = allocation_plan(runtime_root);
         let semantic_id = ConversationId::generate();
-        let semantic_root = crate::runtime::subagent::child_conversation_store_path(
+        let semantic_root = crate::runtime::subagent::child_conversation_allocation_path(
             plan.product_root.root(),
             &plan.session_id,
             &semantic_id,
-        )
-        .parent()
-        .unwrap()
-        .to_owned();
+        );
         let stale_root = semantic_root.join("incarnation-crashed-earlier");
         let stale_environment = stale_root.join("environments").join("stale");
         std::fs::create_dir_all(&stale_environment).expect("the stale tree");
@@ -3515,10 +3504,9 @@ mod tests {
             )
             .await
             .expect("first physical incarnation");
-        let durable_path = crate::runtime::subagent::child_conversation_store_path(
+        let durable_path = crate::runtime::subagent::session_store_path(
             plan.product_root.root(),
             &plan.session_id,
-            &conversation_id,
         );
         std::fs::write(&durable_path, b"durable child state").expect("durable marker");
 
@@ -3572,17 +3560,13 @@ mod tests {
             std::io::ErrorKind::AlreadyExists,
             "child allocation left the Conversation identity reusable"
         );
-        // The semantic allocation directory is the child's durable store
-        // parent; the child process initializes `conversation.sqlite` there.
-        let durable = crate::runtime::subagent::child_conversation_store_path(
+        let allocation = crate::runtime::subagent::child_conversation_allocation_path(
             plan.product_root.root(),
             &plan.session_id,
             &conversation_id,
         );
-        assert!(
-            durable.parent().expect("semantic allocation").is_dir(),
-            "child allocation did not materialize its semantic destination"
-        );
+        assert!(allocation.is_dir());
+        assert_eq!(runtime_root.path().parent(), Some(allocation.as_path()));
         runtime_root.remove().expect("remove the fresh incarnation");
     }
 
@@ -3603,19 +3587,15 @@ mod tests {
             .await
             .expect("physical child incarnation");
         let physical_path = runtime_root.path().to_path_buf();
-        let durable_path = crate::runtime::subagent::child_conversation_store_path(
+        let durable_path = crate::runtime::subagent::session_store_path(
             plan.product_root.root(),
             &plan.session_id,
-            &conversation_id,
         );
-        assert_eq!(
-            durable_path,
-            physical_path
-                .parent()
-                .expect("semantic child grouping")
-                .join("conversation.sqlite")
-        );
-        std::fs::write(&durable_path, b"durable child state").expect("durable marker");
+        let store =
+            crate::durable::SqliteConversationStore::open(conversation_id.clone(), &durable_path)
+                .expect("open child in the Session store");
+        crate::durable::CanonicalStore::initialize(&store, &[]).expect("initialize child");
+        drop(store);
 
         let mut retained = RetainedProcessUnits::default();
         let settlement = settle_nested(
@@ -3633,10 +3613,8 @@ mod tests {
             !physical_path.exists(),
             "only the physical incarnation is removed"
         );
-        assert_eq!(
-            std::fs::read(&durable_path).expect("durable store survives"),
-            b"durable child state"
-        );
+        crate::durable::SqliteConversationStore::open_existing(conversation_id, &durable_path)
+            .expect("the settled child remains in the Session store");
     }
 
     /// A real old process is blocked immediately before its delayed

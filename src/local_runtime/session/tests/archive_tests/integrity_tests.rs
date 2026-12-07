@@ -19,11 +19,7 @@ impl Fixture {
         let (directory, catalog, _) = open_catalog();
         let (conversation, session, _) = append_history(&catalog, &[]);
         let store = store_for(&catalog, &session, &conversation);
-        let root = catalog
-            .database_path(&session)
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let root = catalog.allocation_path(&session, &conversation);
         let artifacts = ArtifactStore::new(conversation.clone(), &root).unwrap();
         let id = artifacts.create_artifact().unwrap();
         let mut writer = artifacts.open_writer(&id).unwrap();

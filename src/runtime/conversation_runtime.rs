@@ -989,6 +989,7 @@ impl CoordinatorState {
 /// The shared state of one conversation runtime.
 pub(crate) struct RuntimeInner {
     recovered_submissions: Mutex<Vec<(String, crate::durable::hooks::HookSubmission)>>,
+    execution_lease: Mutex<Option<super::local_storage::ExecutionLease>>,
     activity: activity::TaskActivity,
     configuration_owner: Arc<()>,
     /// The first configuration commit this allocation published but could

@@ -46,26 +46,30 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
-/// Returns the durable database path of one child conversation.
-///
-/// The semantic child directory is stable for the lifetime of the durable
-/// conversation. Its sibling `incarnation-*` directories are only physical
-/// spawn namespaces and may be removed after execution settles. Keeping this
-/// layout rule here gives the child runtime, the local inspection launcher,
-/// and the process owner one identity-based lookup without exposing a path to
-/// the Runtime Client protocol or TUI.
+/// The durable database shared by all Conversations in a Session.
 #[must_use]
-pub(crate) fn child_conversation_store_path(
-    parent_runtime_root: &Path,
+pub(crate) fn session_store_path(
+    product_root: &Path,
+    session_id: &crate::runtime::identity::SessionId,
+) -> PathBuf {
+    product_root
+        .join("sessions")
+        .join(session_id.as_str())
+        .join("store.sqlite")
+}
+
+/// A child's private physical allocation. The Conversation history lives in the Session file.
+#[must_use]
+pub(crate) fn child_conversation_allocation_path(
+    product_root: &Path,
     session_id: &crate::runtime::identity::SessionId,
     conversation_id: &ConversationId,
 ) -> PathBuf {
-    parent_runtime_root
+    product_root
         .join("sessions")
         .join(session_id.as_str())
         .join("conversations")
         .join(conversation_id.as_str())
-        .join("conversation.sqlite")
 }
 
 /// Returns the local live Runtime Client inspection endpoint of one child
@@ -97,9 +101,7 @@ pub(crate) fn child_conversation_inspection_liveness_path(
     session_id: &crate::runtime::identity::SessionId,
     conversation_id: &ConversationId,
 ) -> PathBuf {
-    child_conversation_store_path(parent_runtime_root, session_id, conversation_id)
-        .parent()
-        .expect("a child conversation database has a semantic parent")
+    child_conversation_allocation_path(parent_runtime_root, session_id, conversation_id)
         .join(".inspection-live")
 }
 

@@ -204,15 +204,11 @@ impl SubagentRegistry {
                 self.workflow_inspection_snapshot(id)
                     .map(|child| child.child_conversation_id)
             })?;
-        Some(
-            super::super::child_conversation_store_path(
-                self.config.spawn.product_root.root(),
-                &self.config.spawn.session_id,
-                &conversation_id,
-            )
-            .parent()?
-            .to_path_buf(),
-        )
+        Some(super::super::child_conversation_allocation_path(
+            self.config.spawn.product_root.root(),
+            &self.config.spawn.session_id,
+            &conversation_id,
+        ))
     }
     pub(crate) fn agent_workspace(&self, id: &AgentId) -> Option<std::path::PathBuf> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

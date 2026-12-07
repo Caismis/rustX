@@ -635,12 +635,14 @@ pub fn persist_agent_authority_tx(
         (
             RuntimeEvent::SubagentOwnershipCommitted {
                 child_agent_id,
+                child_conversation_id,
                 admitted_authority: Some(reference),
                 ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
                 ..
             },
             Some(authority),
         ) if reference == child_agent_id => {
+            super::schema::bind_child(transaction, child_conversation_id, child_agent_id)?;
             let encoded = serde_json::to_string(authority)
                 .map_err(|_| storage("encode private Agent authority"))?;
             // Write-once: one Agent authority is admitted exactly once.
@@ -664,6 +666,14 @@ pub fn persist_agent_authority_tx(
         | (_, Some(_)) => Err(ConversationStoreError::InvalidReference(
             "Agent admission requires matching private authority and public identity".to_owned(),
         )),
+        (
+            RuntimeEvent::SubagentOwnershipCommitted {
+                child_agent_id,
+                child_conversation_id,
+                ..
+            },
+            None,
+        ) => super::schema::bind_child(transaction, child_conversation_id, child_agent_id),
         (_, None) => Ok(()),
     }
 }

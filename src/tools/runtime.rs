@@ -410,7 +410,6 @@ impl ConversationToolRuntime {
         if let Some(root) = &config.lifecycle {
             for path in [
                 config.artifacts_dir.clone(),
-                config.artifacts_dir.join("conversation.sqlite"),
                 config.artifacts_dir.join("output-namespaces.json"),
                 config.artifacts_dir.join("output-namespaces.lock"),
             ] {
@@ -437,16 +436,16 @@ impl ConversationToolRuntime {
             }
             binding
         } else {
+            if config.lifecycle.is_some() {
+                return Err(ConversationRuntimeError::DurableConversation(
+                    "a Session tool runtime requires its Session store binding".to_owned(),
+                ));
+            }
             let store = SqliteConversationStore::open(
                 conversation_id.clone(),
                 &artifacts_root.join("conversation.sqlite"),
             )
             .map_err(|error| ConversationRuntimeError::DurableConversation(error.to_string()))?;
-            let store = if let Some(guard) = &config.lifecycle {
-                store.with_lifecycle(guard.clone())
-            } else {
-                store
-            };
             ConversationStoreBinding::new(Arc::new(store))
         };
         let mailbox = ConversationInboundMailbox::over_inbound_capability(

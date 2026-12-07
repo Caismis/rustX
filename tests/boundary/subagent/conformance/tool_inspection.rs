@@ -137,11 +137,7 @@ async fn t08_t12_t18_t19_tool_inspection_uses_real_child_live_and_cold_original_
     )
     .await;
     let conversation = ConversationId::new("conv_01900000-0000-7000-8000-000000000507");
-    let path = crate::runtime::subagent::child_conversation_store_path(
-        &parent.plane.runtime_root,
-        &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
-        &conversation,
-    );
+
     let mut tools = ToolRegistry::new();
     FakeTool::new(
         common::tool_policies(
@@ -168,7 +164,7 @@ async fn t08_t12_t18_t19_tool_inspection_uses_real_child_live_and_cold_original_
         ],
         tools,
         Vec::new(),
-        path.parent().unwrap().to_path_buf(),
+        ChildFixtureStorage::session(&parent.plane, &conversation),
         Some(SubagentId::for_conversation(
             parent.runtime.conversation_id(),
             1,

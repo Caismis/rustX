@@ -171,10 +171,9 @@ async fn staged_rollback_uncertainty_survives_prepare_and_durable_admission_roll
         .wait_until_settled(&accepted.subagent_id)
         .await
         .unwrap();
-    let child_store = super::super::super::child_conversation_store_path(
+    let child_store = super::super::super::session_store_path(
         plane.registry.config.spawn.product_root.root(),
         &plane.registry.config.spawn.session_id,
-        &accepted.child_conversation_id,
     );
     std::fs::create_dir_all(child_store.parent().unwrap()).unwrap();
     let _child_store = crate::durable::SqliteConversationStore::open(

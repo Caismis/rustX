@@ -1,8 +1,15 @@
 //! Read barriers and immutable prefixes of the existing `SQLite` authorities.
 use super::SqliteConversationStore;
 use rusqlite::params;
+use rustx_types::runtime::identity::{AgentId, ConversationId};
 use serde::Serialize;
 use std::io;
+
+pub struct SessionConversation {
+    pub id: ConversationId,
+    pub parent: Option<ConversationId>,
+    pub agent: Option<AgentId>,
+}
 
 /// Native immutable append frontiers. Request/audit rowids are insertion order,
 /// not a new persisted identity; only their immutable bodies are exported.
@@ -22,6 +29,30 @@ pub fn error(e: impl std::fmt::Display) -> io::Error {
 }
 
 impl SqliteConversationStore {
+    /// Read the Session directory with one SQLite snapshot.
+    pub fn session_conversations(
+        &self,
+    ) -> Result<Vec<SessionConversation>, super::ConversationStoreError> {
+        let connection = self.lock()?;
+        let sql =
+            "SELECT child.key,parent.key,child.record->>'$.owner_agent' FROM conversations child
+            LEFT JOIN conversations parent ON parent.id=child.owner_conversation_id
+            WHERE child.retired_at IS NULL AND json_type(child.record,'$.event_seq')='integer'";
+        let mut statement = connection
+            .prepare(sql)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        statement
+            .query_map([], |row| {
+                Ok(SessionConversation {
+                    id: ConversationId::new(row.get::<_, String>(0)?),
+                    parent: row.get::<_, Option<String>>(1)?.map(ConversationId::new),
+                    agent: row.get::<_, Option<String>>(2)?.map(AgentId::new),
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))
+    }
+
     /// Existing, bound WAL access solely for short archive writer exclusion.
     /// No creation, journal conversion or application recovery is permitted.
     pub fn open_for_archive(
@@ -45,10 +76,8 @@ impl SqliteConversationStore {
         Ok(store)
     }
 
-    /// Exclude every SQLite writer, including other processes. Acquire in
-    /// `ConversationId` order and retain all barriers through the final frontier.
-    /// Contention fails immediately, allowing cancellation/partial cleanup
-    /// without an unbounded wait while earlier databases remain excluded.
+    /// Exclude every writer to the Session file, including other processes.
+    /// Contention fails immediately.
     pub fn archive_barrier(&self) -> io::Result<()> {
         let conn = self.lock().map_err(error)?;
         conn.busy_timeout(std::time::Duration::ZERO)
@@ -88,10 +117,7 @@ impl SqliteConversationStore {
             ConversationArchiveFrontiers {
                 journal: max("conversation_entries", "wire_sequence")?,
                 messages: max("conversation_entries", "message_ordinal")?,
-                surface: conn.query_row(
-                    "SELECT coalesce(max(surface_revision),0) FROM conversation_entries WHERE wire_conversation_id=?1",
-                    [self.conversation_id.as_str()], |row| row.get(0),
-                ).map_err(error)?,
+                surface: max("conversation_entries", "surface_revision")?,
                 // Request starts reserve both cursors together, so their position and wire order agree.
                 requests: conn.query_row(
                     "SELECT coalesce((SELECT wire_sequence FROM request_documents
@@ -119,9 +145,9 @@ impl SqliteConversationStore {
             let selected: Option<(i64, String, Option<String>)> = connection
                 .query_row(
                     "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
-                 FROM conversation_entries WHERE wire_conversation_id=?1
-                 AND surface_revision>?2 AND surface_revision<=?3 ORDER BY surface_revision LIMIT 1",
-                    params![self.conversation_id.as_str(), after, through],
+                 FROM conversation_entries WHERE surface_revision>?1 AND surface_revision<=?2
+                 ORDER BY surface_revision LIMIT 1",
+                    params![after, through],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()

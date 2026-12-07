@@ -267,13 +267,45 @@ async fn child_fixture_with_activation_for_approval(
     .await
 }
 
+struct ChildFixtureStorage {
+    artifacts: std::path::PathBuf,
+    database: Option<std::path::PathBuf>,
+}
+
+impl From<std::path::PathBuf> for ChildFixtureStorage {
+    fn from(artifacts: std::path::PathBuf) -> Self {
+        Self {
+            artifacts,
+            database: None,
+        }
+    }
+}
+
+impl ChildFixtureStorage {
+    fn session(plane: &ParentPlane, conversation: &ConversationId) -> Self {
+        let plan = test_spawn_plan(&plane.runtime_root);
+        let root = plan.product_root.root();
+        Self {
+            artifacts: rustx::runtime::subagent::child_conversation_allocation_path(
+                root,
+                &plan.session_id,
+                conversation,
+            ),
+            database: Some(rustx::runtime::subagent::session_store_path(
+                root,
+                &plan.session_id,
+            )),
+        }
+    }
+}
+
 async fn child_fixture_scoped_at(
     dir: &tempfile::TempDir,
     conversation_id: &ConversationId,
     scripts: Vec<Vec<FakeStep>>,
     tools: ToolRegistry,
     initial_messages: Vec<MessageBlock>,
-    artifacts_dir: std::path::PathBuf,
+    storage: impl Into<ChildFixtureStorage>,
     activation: Option<SubagentId>,
 ) -> ChildFixture {
     child_fixture_scoped_at_with_mode(
@@ -282,7 +314,7 @@ async fn child_fixture_scoped_at(
         scripts,
         tools,
         initial_messages,
-        artifacts_dir,
+        storage,
         activation,
         rustx::runtime::ApprovalMode::FullAccess,
     )
@@ -296,18 +328,29 @@ async fn child_fixture_scoped_at_with_mode(
     scripts: Vec<Vec<FakeStep>>,
     tools: ToolRegistry,
     initial_messages: Vec<MessageBlock>,
-    artifacts_dir: std::path::PathBuf,
+    storage: impl Into<ChildFixtureStorage>,
     activation: Option<SubagentId>,
     approval_mode: rustx::runtime::ApprovalMode,
 ) -> ChildFixture {
     let workspace = dir.path().join("child-workspace");
     std::fs::create_dir_all(&workspace).expect("child workspace");
-    let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        conversation_id.clone(),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(&workspace, artifacts_dir)
+    let storage = storage.into();
+    let mut config =
+        rustx::tools::runtime::ConversationRuntimeConfig::new(&workspace, storage.artifacts)
             .with_extensions(rustx::extensions::NativeAgentExtensions::with_agent_status(
                 rustx::context::AgentStatusConfig::default(),
-            )),
+            ));
+    if let Some(path) = storage.database {
+        std::fs::create_dir_all(path.parent().unwrap()).expect("Session directory");
+        let store = rustx::durable::SqliteConversationStore::open(conversation_id.clone(), &path)
+            .expect("child Conversation in the Session store");
+        config.durable_binding = Some(rustx::durable::ConversationStoreBinding::new(Arc::new(
+            store,
+        )));
+    }
+    let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
+        conversation_id.clone(),
+        config,
     )
     .expect("child tool runtime");
     let capability = rustx::capabilities::CapabilityCoordinator::new(
@@ -5084,12 +5127,10 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let mut phased_started = phased.started();
     phased.register(&mut tools);
     let (answer_release, answer_released) = support::fake::model_release();
-    let child_artifacts = catalog
-        .allocation_path(&session, &child_conversation_id)
-        .join("conversation.sqlite")
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let child_artifacts = ChildFixtureStorage {
+        artifacts: catalog.allocation_path(&session, &child_conversation_id),
+        database: Some(catalog.database_path(&session)),
+    };
     let child = child_fixture_scoped_at(
         &dir,
         &child_conversation_id,

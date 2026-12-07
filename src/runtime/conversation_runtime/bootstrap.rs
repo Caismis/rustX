@@ -1084,6 +1084,7 @@ impl ConversationRuntime {
             .map_err(|e| ConversationRuntimeError::Storage(e.to_string()))?;
         let inner = Arc::new(RuntimeInner {
             recovered_submissions: Mutex::new(recovered_submissions),
+            execution_lease: Mutex::new(None),
             configuration_owner: Arc::new(()),
             unrecorded_configuration: Arc::default(),
             initialization_cancellation: std::sync::OnceLock::new(),
@@ -1336,6 +1337,15 @@ impl ConversationRuntime {
     pub(crate) fn release_client_binding(&self) {
         self.inner.tool_runtime.release_runtime_client_claim();
         self.inner.capability.release_runtime_client_claim();
+    }
+
+    pub(crate) fn retain_execution_lease(
+        &self,
+        lease: crate::runtime::local_storage::ExecutionLease,
+    ) {
+        let mut retained = self.inner.execution_lease.lock().expect("execution lease");
+        assert!(retained.is_none());
+        *retained = Some(lease);
     }
 
     /// Bind the loading owner's cancellation before the native activation cut.

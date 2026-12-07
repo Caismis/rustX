@@ -18,8 +18,9 @@ use crate::runtime::conversation_runtime::ConversationRuntime;
 use crate::runtime::conversation_runtime::RuntimeConversationConfig;
 use crate::runtime::interaction::InteractionRoute;
 use crate::runtime::resources::RuntimeResourceSnapshot;
-use crate::runtime::subagent::ResolvedSubagentTool;
-use crate::runtime::subagent::child_conversation_store_path;
+use crate::runtime::subagent::{
+    ResolvedSubagentTool, child_conversation_allocation_path, session_store_path,
+};
 use crate::runtime::workflow::{WorkflowChildTerminal, WorkflowOutputLatch};
 use crate::runtime_client::host::RuntimeClientHost;
 use crate::runtime_client::host::RuntimeClientHostConfig;
@@ -546,9 +547,8 @@ impl LocalConversationCore {
     ///   runtime-owned terminal-mode-aware final-report rule (Issue #192),
     ///   is the immutable `AgentProfile` System authority and canonical
     ///   history starts empty;
-    /// - the durable authority is the stable child store beside the physical
-    ///   spawn-incarnation directory, disjoint from the parent's store. The
-    ///   physical root remains disposable execution/artifact state.
+    /// - the child uses its own Conversation in the shared Session store.
+    ///   Its physical root remains disposable execution state.
     ///
     /// The caller (the child driver) still owns activation: the returned
     /// core is inert until `into_subagent_child_with_route` or `into_headless`.
@@ -575,19 +575,23 @@ impl LocalConversationCore {
                     .and_then(|root| {
                         crate::runtime::local_storage::ConversationAccess::existing(
                             &root,
-                            child_conversation_store_path(
+                            &child_conversation_allocation_path(
                                 root.root(),
                                 &spec.session_id,
                                 &spec.child_conversation_id,
-                            )
-                            .parent()
-                            .unwrap(),
+                            ),
                         )
                     })
                     .map_err(|e| LocalRuntimeError::ToolRuntime {
                         detail: e.to_string(),
                     })?,
             );
+            let execution_lease =
+                lifecycle
+                    .execution_lease()
+                    .map_err(|error| LocalRuntimeError::ToolRuntime {
+                        detail: error.to_string(),
+                    })?;
             lifecycle
                 .confined(&runtime_root)
                 .map_err(|e| LocalRuntimeError::ToolRuntime {
@@ -614,22 +618,18 @@ impl LocalConversationCore {
             // 5-6. The child conversation tool runtime over the authoritative
             // project workspace selected by the parent and the exact
             // spawn-incarnation-private runtime root. The frozen entries are
-            // the configured native baseline, including PATH and HOME. Its
-            // durable Message Ledger/Event Journal is deliberately one level
-            // above that physical root: execution artifacts can be discarded
-            // after settlement while the conversation identity remains
-            // inspectable.
+            // the configured native baseline, including PATH and HOME. The
+            // shared Session store and Conversation artifacts outlive the
+            // physical incarnation.
             let base_environment = configured_child_environment(spec.resolved.environment.clone())
                 .map_err(LocalRuntimeError::RuntimeConfig)?;
             let mut runtime_config = crate::tools::runtime::ConversationRuntimeConfig::new(
                 &spec.workspace,
-                child_conversation_store_path(
+                child_conversation_allocation_path(
                     lifecycle.root(),
                     &spec.session_id,
                     &spec.child_conversation_id,
-                )
-                .parent()
-                .expect("child Conversation directory"),
+                ),
             )
             // The child's frozen composition, handed to its materialization
             // owner, from exactly the extension set its invoking generation froze
@@ -639,11 +639,7 @@ impl LocalConversationCore {
             // or a concurrent sibling's, and why no child list merges upward.
             .with_extensions(spec.resolved.extensions.clone());
             let durable_store_path = lifecycle
-                .confined(&child_conversation_store_path(
-                    lifecycle.root(),
-                    &spec.session_id,
-                    &spec.child_conversation_id,
-                ))
+                .confined(&session_store_path(lifecycle.root(), &spec.session_id))
                 .map_err(|e| LocalRuntimeError::ToolRuntime {
                     detail: e.to_string(),
                 })?;
@@ -877,6 +873,7 @@ impl LocalConversationCore {
                 },
             })?;
 
+            runtime.retain_execution_lease(execution_lease);
             Ok(Self {
                 runtime,
                 tool_runtime,

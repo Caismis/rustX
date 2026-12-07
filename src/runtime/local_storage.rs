@@ -572,6 +572,7 @@ pub(crate) struct OwnershipMutation {
 #[derive(Debug)]
 pub struct ConversationAccess {
     root: ProductRoot,
+    allocation: PathBuf,
     _lock: Flock<File>,
     controller: Option<Arc<ProductController>>,
 }
@@ -599,6 +600,7 @@ impl ConversationAccess {
         let access = Self {
             root: root.clone(),
             _lock: lock(directory(&path)?, FlockArg::LockSharedNonblock)?,
+            allocation: path.clone(),
             controller: None,
         };
         // Acquire private access BEFORE consulting catalog visibility. A delete
@@ -620,6 +622,7 @@ impl ConversationAccess {
         validate()?;
         Ok(Self {
             root: controller.root.clone(),
+            allocation: path,
             _lock: retained,
             controller: Some(controller),
         })
@@ -633,6 +636,19 @@ impl ConversationAccess {
         Ok(access)
     }
 
+    pub(crate) fn execution_lease(&self) -> io::Result<ExecutionLease> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(self.allocation.join(".writer.lock"))?;
+        Ok(ExecutionLease {
+            _lock: lock(file, FlockArg::LockExclusiveNonblock)?,
+        })
+    }
+
     /// Explicit runtime startup reserves an allocation before any private writes.
     /// # Errors
     /// Unsafe paths or a destructive owner are rejected.
@@ -644,6 +660,12 @@ impl ConversationAccess {
         Self::existing_for_controller(controller, &path)
     }
 }
+/// Exclusive execution authority for one Conversation.
+#[derive(Debug)]
+pub(crate) struct ExecutionLease {
+    _lock: Flock<File>,
+}
+
 /// Exclusive access acquired in sorted authoritative `ConversationId` order.
 #[derive(Debug)]
 pub(crate) struct ConversationExclusion {
@@ -976,6 +998,27 @@ mod tests {
         assert!(root.confined(&root.root().join("escape/unknown")).is_err());
         assert!(root.confined(&root.root().join("../outside")).is_err());
     }
+    #[test]
+    fn execution_leases_exclude_only_the_same_conversation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = ProductRoot::existing(directory.path()).unwrap();
+        let first = root.root().join("conversation-a");
+        let second = root.root().join("conversation-b");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let first_access = ConversationAccess::existing(&root, &first).unwrap();
+        let contender = ConversationAccess::existing(&root, &first).unwrap();
+        let second_access = ConversationAccess::existing(&root, &second).unwrap();
+        let first_writer = first_access.execution_lease().unwrap();
+        let _second_writer = second_access.execution_lease().unwrap();
+        assert_eq!(
+            contender.execution_lease().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(first_writer);
+        let _new_first_writer = contender.execution_lease().unwrap();
+    }
+
     #[test]
     fn native_private_storage_rejects_symlinks_before_creating_stores() {
         use crate::runtime::identity::ConversationId;

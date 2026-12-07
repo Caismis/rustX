@@ -36,7 +36,9 @@ impl SqliteConversationStore {
             .take();
         match (outcome, rejection) {
             (Ok(Some(value)), _) => Ok(value),
-            (Ok(None), Some((error, _))) | (Err(_), Some((error, true))) => {
+            (Ok(None), Some((error, _)))
+            | (Err(_), Some((error, true)))
+            | (Err(error @ ConversationStoreError::OperationCancelled), _) => {
                 Err(AuxiliaryWriteFailure::known(error))
             }
             (Err(error), _) => Err(AuxiliaryWriteFailure::unknown(error)),

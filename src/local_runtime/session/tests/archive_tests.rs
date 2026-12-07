@@ -326,8 +326,7 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
         .append_canonical(&user("after", "EXCLUDED_AFTER_CUT"))
         .unwrap();
     let later = super::deletion_tests::child(directory.path(), &store, 2, false);
-    let child_path =
-        crate::runtime::subagent::child_conversation_store_path(directory.path(), &session, &child);
+    let child_path = crate::runtime::subagent::session_store_path(directory.path(), &session);
     let child_store = SqliteConversationStore::open(child.clone(), &child_path).unwrap();
     child_store
         .append_canonical(&user("child-later", "CHILD_AFTER_CUT"))
@@ -411,11 +410,7 @@ async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes()
     let (directory, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
-    let root = catalog
-        .database_path(&session)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let root = catalog.allocation_path(&session, &conversation);
     let artifacts = ArtifactStore::new(conversation.clone(), &root).unwrap();
     let id = artifacts.create_artifact().unwrap();
     let mut writer = artifacts.open_writer(&id).unwrap();
@@ -507,9 +502,7 @@ fn archive_missing_required_child_and_cancellation_fail_preparation() {
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(directory.path(), &store, 1, false);
-    let path =
-        crate::runtime::subagent::child_conversation_store_path(directory.path(), &session, &child);
-    fs::remove_file(path).unwrap();
+    fs::remove_dir_all(catalog.allocation_path(&session, &child)).unwrap();
     assert!(
         SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
             .is_err()
@@ -752,7 +745,10 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
     }
 }
 
-fn claim_child(parent: &SqliteConversationStore, child: &ConversationId) {
+fn claim_child(
+    parent: &SqliteConversationStore,
+    child: &ConversationId,
+) -> Result<(), crate::durable::ConversationStoreError> {
     use crate::runtime::identity::{AgentId, SubagentId};
     let subagent = SubagentId::for_conversation(parent.conversation_id(), 1);
     let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(
@@ -777,7 +773,7 @@ fn claim_child(parent: &SqliteConversationStore, child: &ConversationId) {
             Utc::now(),
         ),
     );
-    parent.append_agent_admission(event, &authority).unwrap();
+    parent.append_agent_admission(event, &authority).map(|_| ())
 }
 
 fn assert_ownership_rejected_before_archive_capture(root: &std::path::Path, session: &SessionId) {
@@ -807,16 +803,10 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
     let other_store = store_for(&catalog, &other.session_id, &other.conversation_id);
-    claim_child(&other_store, &child);
-    // Deliberately materialize both invalid private allocations. Neither export
-    // may appear successful merely because its local child bytes exist.
-    let foreign_path = crate::runtime::subagent::child_conversation_store_path(
-        root.path(),
-        &other.session_id,
-        &child,
-    );
-    fs::create_dir_all(foreign_path.parent().unwrap()).unwrap();
-    SqliteConversationStore::open(child.clone(), &foreign_path)
+    claim_child(&other_store, &child).unwrap();
+    let foreign_path = catalog.allocation_path(&other.session_id, &child);
+    fs::create_dir_all(&foreign_path).unwrap();
+    SqliteConversationStore::open(child.clone(), &catalog.database_path(&other.session_id))
         .unwrap()
         .initialize(&[])
         .unwrap();
@@ -824,7 +814,7 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
         assert_ownership_rejected_before_archive_capture(root.path(), selected);
     }
     // Ambiguity still wins if traversal sees an unavailable allocation first.
-    fs::remove_file(foreign_path).unwrap();
+    fs::remove_dir_all(foreign_path).unwrap();
     for selected in [&session, &other.session_id] {
         assert_ownership_rejected_before_archive_capture(root.path(), selected);
     }
@@ -840,14 +830,16 @@ fn archive_global_ownership_rejects_two_parents_and_cycles_before_cut() {
     let first_store = store_for(&catalog, &session, &first);
     let second_store = store_for(&catalog, &session, &second);
     let shared = super::deletion_tests::child(root.path(), &first_store, 1, false);
-    claim_child(&second_store, &shared);
-    assert_ownership_rejected_before_archive_capture(root.path(), &session);
+    assert!(claim_child(&second_store, &shared).is_err());
+    assert!(
+        SessionArchiveProducer::prepare(root.path(), &session, &CancellationToken::new()).is_ok()
+    );
 
     let (root, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(root.path(), &store, 1, false);
-    claim_child(&store_for(&catalog, &session, &child), &conversation);
+    claim_child(&store_for(&catalog, &session, &child), &conversation).unwrap();
     assert_ownership_rejected_before_archive_capture(root.path(), &session);
 }
 

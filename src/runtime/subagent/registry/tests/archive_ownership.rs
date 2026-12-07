@@ -47,12 +47,12 @@ impl ArchivePlane {
         }
     }
 
-    fn child_path(&self, conversation: &ConversationId) -> std::path::PathBuf {
-        crate::runtime::subagent::child_conversation_store_path(
-            self.root.path(),
-            &self.session,
-            conversation,
-        )
+    fn database(&self) -> std::path::PathBuf {
+        self.catalog.database_path(&self.session)
+    }
+
+    fn allocation(&self, conversation: &ConversationId) -> std::path::PathBuf {
+        self.catalog.allocation_path(&self.session, conversation)
     }
 
     async fn prepare(&self) -> (PreparedSubagent, ScriptedChild) {
@@ -71,8 +71,9 @@ impl ArchivePlane {
         // The scripted staged process stands in for Ready; materialize the
         // durable child store that real child startup creates before Ready.
         // No ownership event is forged: only registry.commit can publish it.
-        let path = self.child_path(&prepared.child_conversation_id);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let path = self.database();
+        let allocation = self.allocation(&prepared.child_conversation_id);
+        std::fs::create_dir_all(&allocation).unwrap();
         crate::durable::SqliteConversationStore::open(
             prepared.child_conversation_id.clone(),
             &path,
@@ -389,10 +390,13 @@ async fn archive_wins_before_production_child_reservation() {
         .await
         .expect("inspection cannot fail runtime reservation");
     let child_id = prepared.child_conversation_id.clone();
-    let path = fixture.child_path(&child_id);
-    assert!(path.parent().unwrap().is_dir());
+    assert!(fixture.allocation(&child_id).is_dir());
     assert!(
-        !path.exists(),
+        crate::durable::SqliteConversationStore::open_existing(
+            child_id.clone(),
+            &fixture.database()
+        )
+        .is_err(),
         "reservation does not fabricate child history"
     );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
@@ -464,7 +468,7 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
     let (prepared, child) = fixture.prepare().await;
     let id = prepared.subagent_id.clone();
     let conversation = prepared.child_conversation_id.clone();
-    let path = fixture.child_path(&conversation);
+    let path = fixture.database();
     let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     for index in 0..5 {
         store
@@ -545,15 +549,17 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
     );
     drop(terminal);
     drop(store);
-    std::fs::remove_file(&path).unwrap();
+    let allocation = fixture.allocation(&conversation);
+    std::fs::remove_dir_all(&allocation).unwrap();
     assert!(matches!(
         fixture.plane.registry.transcript_store(&id),
         Err(SubagentTranscriptError::Unavailable(_))
     ));
     assert!(
-        !path.exists(),
-        "a failed inspection never creates an empty database"
+        !allocation.exists(),
+        "inspection never recreates an allocation"
     );
+    assert!(path.is_file(), "the Session file is shared");
 }
 
 #[tokio::test]
@@ -567,7 +573,7 @@ async fn failed_and_cancelled_children_keep_exact_transcript_authority() {
         let spec = start_spec("retained history");
         let (prepared, child) = fixture.prepare_spec(&spec).await;
         let id = prepared.subagent_id.clone();
-        let path = fixture.child_path(&prepared.child_conversation_id);
+        let path = fixture.database();
         let store = crate::durable::SqliteConversationStore::open(
             prepared.child_conversation_id.clone(),
             &path,
