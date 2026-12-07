@@ -59,3 +59,4 @@ time	unit	decision_or_result	evidence
 2026-12-08T02:10	schema slimming scope	operator chose low-risk steps only: pi-shape-plan slices 1,2,5,6; skip slice 4 (journal/trajectory) and slice 3 unless trivially safe. Measured: keeping 5 hot indexes saves 8.4% WAL/text turn	chat
 2026-12-08T04:00	L6-01..03	/tree pointer nodes (1 row at 10 or 1000 entries), session-owned artifacts, /fork copies into new session (bulk insert), /clone removed (v88 amended); full matrix green; C8 11,709/26,845	701e5ab8e
 2026-12-08T05:00	slimming result	all four low-risk slices raised C1 WAL (JSON keys + expression indexes cost more than the columns they replaced); premise "pi shape is cheaper for rustX" false. Keep only the measured win: drop unread indexes (slice 6 partial: -3/-6/-6 frames). Stop further slimming.	chat
+2026-12-08T05:20	old data	operator: "旧数据不做兼容" - no compatibility, no export tool; sessions from main are not readable on this branch	chat
