@@ -1,0 +1,74 @@
+diff --git a/src/local_runtime/session/tests/lineage_cuts.rs b/src/local_runtime/session/tests/lineage_cuts.rs
+index e72659a30..2354ea61f 100644
+--- a/src/local_runtime/session/tests/lineage_cuts.rs
++++ b/src/local_runtime/session/tests/lineage_cuts.rs
+@@ -53,6 +53,69 @@ fn preparing_tree_node_inserts_one_row_regardless_of_history_length() {
+     assert_eq!(writes, [1, 1]);
+ }
+ 
++#[test]
++fn adversary_tree_inherited_entry_cut_remains_readable() {
++    let (_directory, catalog, _) = open_catalog();
++    let history = [user("one", "one"), user("two", "two"), user("three", "three")];
++    let (root, session, _) = append_history(&catalog, &history);
++    let source = store_for(&catalog, &session, &root);
++    let cut = lineage_at(&source, &root, source.load_head().unwrap().revision);
++    let (node, _) = catalog
++        .prepare_tree_node(
++            &session,
++            &state(),
++            &cut,
++            history[2].id(),
++            LineageSide::Before,
++        )
++        .unwrap();
++    let child = store_for(&catalog, &session, &node.conversation_id);
++    let inherited = child
++        .lock()
++        .unwrap()
++        .query_row(
++            "SELECT min(position) FROM visible_transcript",
++            [],
++            |row| row.get::<_, u64>(0),
++        )
++        .unwrap();
++    let current = child.observation_read_cut().unwrap();
++    assert!(inherited < current.read.through);
++    child
++        .observation_entry_cut(&crate::durable::reading::EntryReadCut {
++            conversation_id: node.conversation_id.clone(),
++            through: inherited,
++        })
++        .unwrap();
++}
++
++#[test]
++fn adversary_tree_transcript_reports_inherited_frontier() {
++    let (_directory, catalog, _) = open_catalog();
++    let history = [user("one", "one"), user("two", "two"), user("three", "three")];
++    let (root, session, _) = append_history(&catalog, &history);
++    let source = store_for(&catalog, &session, &root);
++    let cut = lineage_at(&source, &root, source.load_head().unwrap().revision);
++    let (node, _) = catalog
++        .prepare_tree_node(
++            &session,
++            &state(),
++            &cut,
++            history[2].id(),
++            LineageSide::Before,
++        )
++        .unwrap();
++    let child = store_for(&catalog, &session, &node.conversation_id);
++    let window = child
++        .conversation_window(&crate::durable::reading::ConversationWindowAt::Latest, 8)
++        .unwrap();
++    assert_eq!(window.page.entries.len(), 2);
++    assert_eq!(
++        window.page.inherited_through,
++        crate::durable::TranscriptCursor::new(2)
++    );
++}
++
+ #[test]
+ fn retiring_tree_parent_preserves_descendant_history() {
+     let (_directory, catalog, _) = open_catalog();
