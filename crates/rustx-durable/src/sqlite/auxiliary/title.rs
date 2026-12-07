@@ -4,8 +4,8 @@ use super::rows::{call_request_ids, read_call_task};
 use super::{
     AuxiliaryBusinessSource, AuxiliaryCallId, AuxiliaryCallOutcome, AuxiliaryCallStart,
     AuxiliaryWriteFailure, Connection, ConversationId, ConversationStoreError, DateTime, MessageId,
-    RuntimeEvent, SqliteConversationStore, Transaction, Utc, call_row_query, commit,
-    persist_event_tx, storage,
+    RuntimeEvent, SqliteConversationStore, Transaction, Utc, call_row_query, persist_event_tx,
+    storage,
 };
 use crate::auxiliary::AuxiliaryTitleSourceBinding;
 use crate::records::documents::{put_document_current, read_document};
@@ -98,15 +98,16 @@ impl SqliteConversationStore {
                 "Title recovery source belongs to another Conversation",
             )));
         }
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        commit::run_auxiliary_write(&mut connection, |transaction| {
+        let store = self.clone();
+        let source = source.clone();
+        self.run_auxiliary_write(move |transaction| {
             let Some((call_id, false)) =
-                reservation(transaction, &self.conversation_id, &source.message_id)?
+                reservation(transaction, &store.conversation_id, &source.message_id)?
             else {
                 return Ok(());
             };
             let settled = crate::auxiliary::auxiliary_settlement_envelope(
-                self.conversation_id.clone(),
+                store.conversation_id.clone(),
                 timestamp,
                 RuntimeEvent::AuxiliaryCallSettled {
                     call_id,
@@ -115,9 +116,9 @@ impl SqliteConversationStore {
                 },
             )?;
             persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 settled,
             )?;
             Ok(())

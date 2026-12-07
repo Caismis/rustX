@@ -196,10 +196,7 @@ fn t14_t19_validated_fresh_start_cannot_cross_transaction_or_request_identity() 
             foreign_store.conversation_id(),
             foreign,
             false,
-            Some(&ValidatedRequestStart {
-                transaction: &transaction,
-                snapshot: &snapshot
-            }),
+            Some(&ValidatedRequestStart::new(&transaction, &snapshot)),
         ),
         Err(ConversationStoreError::InvalidReference(message))
             if message == "fresh request validation belongs to a different transaction"
@@ -219,10 +216,7 @@ fn t14_t19_validated_fresh_start_cannot_cross_transaction_or_request_identity() 
             store.conversation_id(),
             different_request,
             false,
-            Some(&ValidatedRequestStart {
-                transaction: &transaction,
-                snapshot: &snapshot
-            }),
+            Some(&ValidatedRequestStart::new(&transaction, &snapshot)),
         )
         .is_err()
     );

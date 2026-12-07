@@ -4,7 +4,7 @@ use super::storage;
 
 use super::{
     ConversationStoreError, RuntimeEvent, RuntimeEventEnvelope, SqliteConversationStore,
-    TransactionBehavior, observation_receipt, process_death,
+    observation_receipt, process_death,
 };
 use crate::sqlite::journal::persist_event_tx_deferred;
 use rustx_types::events::types::EphemeralObservation;
@@ -14,19 +14,9 @@ pub fn commit(
     attempt: RuntimeEventEnvelope,
     turn: RuntimeEventEnvelope,
 ) -> Result<[RuntimeEventEnvelope; 2], ConversationStoreError> {
-    let mut connection = store.lock()?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("attempt and first turn transaction: {error}"),
-            )
-        })?;
-    let events = insert(store, &transaction, attempt, turn)?;
-    transaction
-        .commit()
-        .map_err(|e| super::sqlite_error(&e, "commit attempt start"))?;
+    let owner = store.clone();
+    let events =
+        store.write_batch(move |transaction| insert(&owner, transaction, attempt, turn))?;
     after_commit(&events);
     Ok(events)
 }

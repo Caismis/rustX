@@ -33,45 +33,40 @@ impl PublicationStore for SqliteConversationStore {
         &self,
         start: &PublicationStreamStart,
     ) -> Result<(), ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("publication open transaction: {error}"),
-                )
-            })?;
-        // The first open is the publication generation admission boundary.
-        // Prove the complete Request Snapshot/start-event identity before an
-        // idempotent reopen probe or any publication row can be written.
-        let (snapshot, _, _) =
-            require_started_request_tx(&transaction, &self.conversation_id, &start.request_id)?;
-        validate_publication_generation(&snapshot, start)?;
-        if let Some(existing) = read_publication_stream(&transaction, &start.stream_id)? {
-            // Re-opening is idempotent only for the identical frozen identity:
-            // a stream may never be re-associated with another request,
-            // attempt, turn, or provisional message.
-            if existing.start != *start {
-                return Err(ConversationStoreError::PublicationViolation(format!(
-                    "publication stream {} is already open under a different request generation",
-                    start.stream_id
-                )));
+        let store = self.clone();
+        let start = start.clone();
+        let opened = self.write_batch_if(true, move |transaction| {
+            // The first open is the publication generation admission boundary.
+            // Prove the complete Request Snapshot/start-event identity before an
+            // idempotent reopen probe or any publication row can be written.
+            let (snapshot, _, _) =
+                require_started_request_tx(transaction, &store.conversation_id, &start.request_id)?;
+            validate_publication_generation(&snapshot, &start)?;
+            if let Some(existing) = read_publication_stream(transaction, &start.stream_id)? {
+                // Re-opening is idempotent only for the identical frozen identity:
+                // a stream may never be re-associated with another request,
+                // attempt, turn, or provisional message.
+                if existing.start != start {
+                    return Err(ConversationStoreError::PublicationViolation(format!(
+                        "publication stream {} is already open under a different request generation",
+                        start.stream_id
+                    )));
+                }
+                if existing.settlement.is_some() {
+                    return Err(ConversationStoreError::PublicationViolation(format!(
+                        "publication stream {} already settled and cannot reopen",
+                        start.stream_id
+                    )));
+                }
+                return Ok(None);
             }
-            if existing.settlement.is_some() {
-                return Err(ConversationStoreError::PublicationViolation(format!(
-                    "publication stream {} already settled and cannot reopen",
-                    start.stream_id
-                )));
-            }
-            return Ok(());
-        }
-        document::create(&transaction, &self.conversation_id, start)?;
-        process_death::reach("before:open_publication_stream");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("publication open commit: {error}"))
+            document::create(transaction, &store.conversation_id, &start)?;
+            process_death::reach("before:open_publication_stream");
+            Ok(Some(()))
         })?;
-        process_death::reach("after:open_publication_stream");
+        if opened.is_some() {
+            process_death::reach("after:open_publication_stream");
+        }
         Ok(())
     }
     fn hold_publication_frames(
@@ -112,23 +107,27 @@ impl PublicationStore for SqliteConversationStore {
         &self,
         start: &PublicationStreamStart,
     ) -> Result<(), ConversationStoreError> {
-        let mut connection = self.lock()?;
-        if !self
-            .conn
-            .held_publication
-            .lock()
-            .expect("held publication")
-            .as_ref()
-            .is_some_and(|live| live.matches(start) && !live.pending.is_empty())
-        {
-            return Ok(());
+        let store = self.clone();
+        let start = start.clone();
+        let staged = self.write_batch_if(false, move |transaction| {
+            let held = store
+                .conn
+                .held_publication
+                .lock()
+                .expect("held publication");
+            let Some(live) = held
+                .as_ref()
+                .filter(|live| live.matches(&start) && !live.pending.is_empty())
+            else {
+                return Ok(None);
+            };
+            live.persist(transaction, &store.conversation_id)?;
+            process_death::reach("before:stage_publication_frames");
+            Ok(Some(()))
+        })?;
+        if staged.is_some() {
+            process_death::reach("after:stage_publication_frames");
         }
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| storage(e.to_string()))?;
-        process_death::reach("before:stage_publication_frames");
-        tx.commit().map_err(|e| storage(e.to_string()))?;
-        process_death::reach("after:stage_publication_frames");
         Ok(())
     }
     #[cfg(any(test, feature = "test-hooks"))]
@@ -189,19 +188,13 @@ impl PublicationStore for SqliteConversationStore {
         start: &PublicationStreamStart,
         frames: &[PublicationFrame],
     ) -> Result<Vec<rustx_publication::PublicationFrameReceipt>, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("publication terminal transaction: {error}"),
-                )
-            })?;
-        let receipts = self.publication_terminal_tx(&transaction, start, frames)?;
-        process_death::reach("before:commit_publication_terminal");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("publication terminal commit: {error}"))
+        let store = self.clone();
+        let start = start.clone();
+        let frames = frames.to_vec();
+        let receipts = self.write_batch(move |transaction| {
+            let receipts = store.publication_terminal_tx(transaction, &start, &frames)?;
+            process_death::reach("before:commit_publication_terminal");
+            Ok(receipts)
         })?;
         process_death::reach("after:commit_publication_terminal");
         Ok(receipts)
@@ -220,36 +213,30 @@ impl PublicationStore for SqliteConversationStore {
         message: &MessageBlock,
         event: RuntimeEventEnvelope,
     ) -> Result<(RuntimeEventEnvelope, TranscriptCommitReceipt), ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("canonical publication transaction: {error}"),
-                )
-            })?;
-        let (mut persisted, receipt) = self.canonical_publication_tx(
-            &mut configuration::Validation::new(&transaction),
-            &mut validation,
-            stream_id,
-            message,
-            event,
-            &[],
-        )?;
-        persisted.event.observation = observation_receipt::canonical(
-            &transaction,
-            &self.conversation_id,
-            &persisted.event,
-            Arc::clone(&receipt.observation),
-        )
-        .map(EphemeralObservation::new);
-        process_death::reach("before:commit_canonical_publication");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("canonical publication commit: {error}"))
+        let store = self.clone();
+        let stream_id = stream_id.clone();
+        let message = message.clone();
+        let (persisted, receipt, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            let (mut persisted, receipt) = store.canonical_publication_tx(
+                &mut configuration::Validation::new(transaction),
+                &mut validation,
+                &stream_id,
+                &message,
+                event,
+                &[],
+            )?;
+            persisted.event.observation = observation_receipt::canonical(
+                transaction,
+                &store.conversation_id,
+                &persisted.event,
+                Arc::clone(&receipt.observation),
+            )
+            .map(EphemeralObservation::new);
+            process_death::reach("before:commit_canonical_publication");
+            Ok((persisted, receipt, validation))
         })?;
-        validation.committed(&connection);
+        validation.after_commit();
         process_death::reach("after:commit_canonical_publication");
         Ok((persisted.event, receipt))
     }
@@ -266,91 +253,89 @@ impl PublicationStore for SqliteConversationStore {
         ConversationStoreError,
     > {
         process_death::reach("before:abort_publication");
-        let mut connection = self.lock()?;
-        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let failure = failure
-            .map(|event| {
-                super::journal::persist_event_tx(
-                    &self.conn.event_guard,
-                    &transaction,
-                    &self.conversation_id,
-                    event,
-                )
-                .map(|persisted| persisted.event)
-            })
-            .transpose()?;
-        let aborted = if let Some((message, arguments)) = abort_stream(&transaction, start)? {
-            let message = MessageBlock::Assistant(message);
-            super::canonical::ledger::ensure_surface_head(&transaction)?;
-            let arguments = arguments
-                .into_iter()
-                .map(|argument| {
-                    String::from_utf8(argument.bytes)
-                        .map(|bytes| (argument.block_index.get(), bytes))
-                        .map_err(|error| storage(error.to_string()))
-                })
-                .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
-            let envelope = RuntimeEventEnvelope {
-                event_id: EventId::new(String::new()),
-                sequence: 0,
-                tool_occurrence: None,
-                observation: None,
-                conversation_id: self.conversation_id.clone(),
-                attempt_id: Some(start.attempt_id.clone()),
-                turn_id: Some(start.turn_id.clone()),
-                timestamp,
-                event: RuntimeEvent::AssistantMessageCommitted {
-                    message_id: start.message_id.clone(),
-                    aborted: true,
-                },
-            };
-            let (cursor, persisted) =
-                validation.append_with(&transaction, &message, None, true, |entry| {
-                    super::journal::persist_canonical_event_tx(
-                        &self.conn.event_guard,
-                        &transaction,
-                        &self.conversation_id,
-                        envelope,
-                        super::journal::CanonicalCommit {
-                            message: entry,
-                            raw_arguments: Some(&arguments),
-                        },
+        let store = self.clone();
+        let start = start.clone();
+        let (aborted, failure, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            let failure = failure
+                .map(|event| {
+                    super::journal::persist_event_tx(
+                        &store.conn.event_guard,
+                        transaction,
+                        &store.conversation_id,
+                        event,
                     )
-                })?;
-            let mut event = persisted.event;
-            let mut receipt = super::canonical::canonical_observation_receipt(
-                &transaction,
-                &self.conversation_id,
-                &message,
-                cursor,
-                None,
-            )?;
-            super::canonical::set_canonical_range(
-                &mut receipt,
-                Some((event.sequence, event.sequence)),
-            );
-            event.observation = observation_receipt::canonical(
-                &transaction,
-                &self.conversation_id,
-                &event,
-                Arc::clone(&receipt.observation),
-            )
-            .map(EphemeralObservation::new);
-            Some(crate::AbortedPublication {
-                message,
-                event,
-                receipt,
-            })
-        } else {
-            None
-        };
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        validation.committed(&connection);
+                    .map(|persisted| persisted.event)
+                })
+                .transpose()?;
+            let aborted = if let Some((message, arguments)) = abort_stream(transaction, &start)? {
+                let message = MessageBlock::Assistant(message);
+                super::canonical::ledger::ensure_surface_head(transaction)?;
+                let arguments = arguments
+                    .into_iter()
+                    .map(|argument| {
+                        String::from_utf8(argument.bytes)
+                            .map(|bytes| (argument.block_index.get(), bytes))
+                            .map_err(|error| storage(error.to_string()))
+                    })
+                    .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
+                let envelope = RuntimeEventEnvelope {
+                    event_id: EventId::new(String::new()),
+                    sequence: 0,
+                    tool_occurrence: None,
+                    observation: None,
+                    conversation_id: store.conversation_id.clone(),
+                    attempt_id: Some(start.attempt_id.clone()),
+                    turn_id: Some(start.turn_id.clone()),
+                    timestamp,
+                    event: RuntimeEvent::AssistantMessageCommitted {
+                        message_id: start.message_id.clone(),
+                        aborted: true,
+                    },
+                };
+                let (cursor, persisted) =
+                    validation.append_with(transaction, &message, None, true, |entry| {
+                        super::journal::persist_canonical_event_tx(
+                            &store.conn.event_guard,
+                            transaction,
+                            &store.conversation_id,
+                            envelope,
+                            super::journal::CanonicalCommit {
+                                message: entry,
+                                raw_arguments: Some(&arguments),
+                            },
+                        )
+                    })?;
+                let mut event = persisted.event;
+                let mut receipt = super::canonical::canonical_observation_receipt(
+                    transaction,
+                    &store.conversation_id,
+                    &message,
+                    cursor,
+                    None,
+                )?;
+                super::canonical::set_canonical_range(
+                    &mut receipt,
+                    Some((event.sequence, event.sequence)),
+                );
+                event.observation = observation_receipt::canonical(
+                    transaction,
+                    &store.conversation_id,
+                    &event,
+                    Arc::clone(&receipt.observation),
+                )
+                .map(EphemeralObservation::new);
+                Some(crate::AbortedPublication {
+                    message,
+                    event,
+                    receipt,
+                })
+            } else {
+                None
+            };
+            Ok((aborted, failure, validation))
+        })?;
+        validation.after_commit();
         process_death::reach("after:abort_publication");
         Ok((aborted, failure))
     }

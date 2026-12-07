@@ -10,7 +10,7 @@ use crate::hooks::{
     HookStore, HookSubmissionReservation,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction};
 use rustx_types::hooks::{HookDisposition, HookOutcome, HookPhase};
 use rustx_types::runtime::identity::ConversationId;
 
@@ -435,17 +435,12 @@ impl SqliteConversationStore {
         Ok(())
     }
 
-    fn hook_write<T>(
+    fn hook_write<T: Send + 'static>(
         &self,
-        write: impl FnOnce(&Transaction<'_>) -> Result<T, Error>,
+        write: impl FnOnce(&Self, &Transaction<'_>) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        let mut connection = self.lock()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let receipt = write(&tx)?;
-        tx.commit().map_err(sql)?;
-        Ok(receipt)
+        let store = self.clone();
+        self.write_batch(move |tx| write(&store, tx))
     }
 }
 
@@ -473,7 +468,13 @@ impl HookStore for SqliteConversationStore {
 
         crate::process_death::reach("before:hook_continuation_queued");
 
-        let result = self.hook_write(|tx| {
+        let boundary = boundary.clone();
+        let gates = gates.to_vec();
+        let reason = reason.to_owned();
+        let result = self.hook_write(move |store, tx| {
+            let boundary = &boundary;
+            let gates = &gates;
+            let reason = reason.as_str();
             let frontier = super::recovery_frontier::read(tx)?;
             if frontier.stop_boundary.as_ref() != Some(boundary)
                 || boundary.state != StopBoundaryState::PendingHooks
@@ -515,7 +516,7 @@ impl HookStore for SqliteConversationStore {
                         }
                         found = true;
                     }
-                    _ => self.hook_journal().apply(tx, fence, *disposition)?,
+                    _ => store.hook_journal().apply(tx, fence, *disposition)?,
                 }
             }
             if !found {
@@ -525,7 +526,8 @@ impl HookStore for SqliteConversationStore {
             next.state = StopBoundaryState::ContinuationQueued {
                 reason: reason.into(),
             };
-            self.hook_journal()
+            store
+                .hook_journal()
                 .stop_transition(tx, &boundary.attempt_id, Some(next.clone()))?;
             Ok(next)
         })?;
@@ -542,8 +544,12 @@ impl HookStore for SqliteConversationStore {
         if plan.phase != HookPhase::UserPromptSubmit || submission.correlation.is_empty() {
             return Err(Error::InvalidReference("invalid hook submission".into()));
         }
-        self.hook_write(|tx| {
-            if let Some(existing) = self.submission_by_key(tx, &submission.correlation)? {
+        let plan = plan.clone();
+        let submission = submission.clone();
+        self.hook_write(move |store, tx| {
+            let plan = &plan;
+            let submission = &submission;
+            if let Some(existing) = store.submission_by_key(tx, &submission.correlation)? {
                 if existing.submission != *submission {
                     return Err(Error::CorrelationConflict {
                         correlation: submission.correlation.clone(),
@@ -565,14 +571,14 @@ impl HookStore for SqliteConversationStore {
                     return Ok(HookSubmissionReservation::IneligibleEdit);
                 }
             }
-            reserve(tx, plan, Some(now), &self.conn.hook_clock)?;
+            reserve(tx, plan, Some(now), &store.conn.hook_clock)?;
             let record = SubmissionRecord {
                 submission: submission.clone(),
                 key: plan.key.clone(),
                 status: HookSubmissionStatus::Checking,
                 gates: vec![],
             };
-            self.put_submission(tx, &submission.correlation, &record)?;
+            store.put_submission(tx, &submission.correlation, &record)?;
             Ok(HookSubmissionReservation::Reserved)
         })
     }
@@ -584,11 +590,17 @@ impl HookStore for SqliteConversationStore {
         gates: &[(HookFence, HookDisposition)],
     ) -> Result<(), Error> {
         use crate::hooks::HookSubmissionStatus as Status;
-        self.hook_write(|tx| {
+        let key = key.to_owned();
+        let reason = reason.map(str::to_owned);
+        let gates = gates.to_vec();
+        self.hook_write(move |store, tx| {
+            let key = key.as_str();
+            let reason = reason.as_deref();
+            let gates = &gates;
             let status = reason.map_or(Status::Authorized, |reason| Status::Rejected {
                 reason: reason.into(),
             });
-            let Some(mut record) = self.submission_by_key(tx, key)? else {
+            let Some(mut record) = store.submission_by_key(tx, key)? else {
                 return Err(Error::TransactionInvalid(
                     "submission decision already settled".into(),
                 ));
@@ -598,12 +610,12 @@ impl HookStore for SqliteConversationStore {
                     "submission decision already settled".into(),
                 ));
             }
-            record.gates = gates.to_vec();
+            record.gates.clone_from(gates);
             record.status = status;
-            self.put_submission(tx, key, &record)?;
+            store.put_submission(tx, key, &record)?;
             if reason.is_some() {
                 for (fence, receipt) in gates {
-                    self.hook_journal().apply(tx, fence, *receipt)?;
+                    store.hook_journal().apply(tx, fence, *receipt)?;
                 }
             }
             Ok(())
@@ -611,7 +623,11 @@ impl HookStore for SqliteConversationStore {
     }
 
     fn displace_submission(&self, key: &str, disposition: HookDisposition) -> Result<(), Error> {
-        self.hook_write(|tx| self.finish_submission(tx, key, None, None, Some(disposition)))
+        let key = key.to_owned();
+        self.hook_write(move |store, tx| {
+            let key = key.as_str();
+            store.finish_submission(tx, key, None, None, Some(disposition))
+        })
     }
 
     fn hook_submission_status(
@@ -648,16 +664,22 @@ impl HookStore for SqliteConversationStore {
         plan: &HookOccurrence,
         now: Option<DateTime<Utc>>,
     ) -> Result<(), Error> {
-        self.hook_write(|tx| reserve(tx, plan, now, &self.conn.hook_clock))
+        let plan = plan.clone();
+        self.hook_write(move |store, tx| {
+            let plan = &plan;
+            reserve(tx, plan, now, &store.conn.hook_clock)
+        })
     }
 
     fn start_hook_budget(&self, key: &str, now: DateTime<Utc>) -> Result<(), Error> {
-        self.hook_write(|tx| {
+        let key = key.to_owned();
+        self.hook_write(move |store, tx| {
+            let key = key.as_str();
             let mut record = occurrence_of(tx, key)?;
             if record.budget.started.is_none() {
                 record
                     .budget
-                    .start(now.timestamp_millis(), &self.conn.hook_clock);
+                    .start(now.timestamp_millis(), &store.conn.hook_clock);
                 put_occurrence(tx, key, &record)?;
             }
             Budget::read(tx, key)?;
@@ -677,7 +699,11 @@ impl HookStore for SqliteConversationStore {
             return Err(Error::InvalidReference("empty hook owner".into()));
         }
         crate::process_death::reach("before:hook_dispatch_claim");
-        let result = self.hook_write(|tx| {
+        let key = key.to_owned();
+        let owner = owner.to_owned();
+        let result = self.hook_write(move |store, tx| {
+            let key = key.as_str();
+            let owner = owner.as_str();
             let Some((mut run, _)) = run_of(tx, key, ordinal)? else {
                 return Err(Error::InvalidReference("hook phase is not runnable".into()));
             };
@@ -688,7 +714,7 @@ impl HookStore for SqliteConversationStore {
             let remaining = budget.charge(
                 tx,
                 key,
-                &self.conn.hook_clock,
+                &store.conn.hook_clock,
                 now.timestamp_millis(),
                 monotonic_elapsed_ms,
             )?;
@@ -711,7 +737,8 @@ impl HookStore for SqliteConversationStore {
                     run.outcome = (!skipped).then_some(HookOutcome::PhaseBudgetExhausted);
                     run.disposition = Some(disposition);
                     put_run(tx, key, item, &run)?;
-                    self.hook_journal()
+                    store
+                        .hook_journal()
                         .append_hook_fact(tx, key, item, Some(disposition))?;
                 }
                 return Ok(HookClaimResult::BudgetExhausted);
@@ -722,7 +749,8 @@ impl HookStore for SqliteConversationStore {
             run.epoch = run.epoch.saturating_add(1);
             let epoch = run.epoch;
             put_run(tx, key, ordinal, &run)?;
-            self.hook_journal()
+            store
+                .hook_journal()
                 .append_hook_fact(tx, key, ordinal, None)?;
             Ok(HookClaimResult::Claimed(HookClaim {
                 deadline_ms,
@@ -746,7 +774,13 @@ impl HookStore for SqliteConversationStore {
         elapsed_ms: u64,
     ) -> Result<(), Error> {
         crate::process_death::reach("before:hook_result_recorded");
-        self.hook_write(|tx| {
+        let fence = fence.clone();
+        let outcome = outcome.clone();
+        let evidence = evidence.cloned();
+        self.hook_write(move |store, tx| {
+            let fence = &fence;
+            let outcome = &outcome;
+            let evidence = evidence.as_ref();
             let changed = update_run(
                 tx,
                 &fence.occurrence_key,
@@ -769,7 +803,7 @@ impl HookStore for SqliteConversationStore {
             Budget::read(tx, &fence.occurrence_key)?.charge(
                 tx,
                 &fence.occurrence_key,
-                &self.conn.hook_clock,
+                &store.conn.hook_clock,
                 Utc::now().timestamp_millis(),
                 elapsed_ms,
             )?;
@@ -784,7 +818,11 @@ impl HookStore for SqliteConversationStore {
         fence: &HookFence,
         disposition: HookDisposition,
     ) -> Result<(), Error> {
-        self.hook_write(|tx| self.hook_journal().apply(tx, fence, disposition))
+        let fence = fence.clone();
+        self.hook_write(move |store, tx| {
+            let fence = &fence;
+            store.hook_journal().apply(tx, fence, disposition)
+        })
     }
 
     fn retire_hook_run(
@@ -793,14 +831,21 @@ impl HookStore for SqliteConversationStore {
         ordinal: usize,
         disposition: HookDisposition,
     ) -> Result<(), Error> {
-        self.hook_write(|tx| {
-            self.hook_journal()
+        let key = key.to_owned();
+        self.hook_write(move |store, tx| {
+            let key = key.as_str();
+            store
+                .hook_journal()
                 .retire_hook_in_tx(tx, key, ordinal, disposition)
         })
     }
 
     fn recover_hook_owner(&self, key: &str, owner: &str) -> Result<(), Error> {
-        self.hook_write(|tx| {
+        let key = key.to_owned();
+        let owner = owner.to_owned();
+        self.hook_write(move |_, tx| {
+            let key = key.as_str();
+            let owner = owner.as_str();
             let phase = occurrence_of(tx, key)?.plan.phase;
             if matches!(phase, HookPhase::PreToolUse | HookPhase::PostToolUse) || owner.is_empty() {
                 return Err(Error::InvalidReference(
@@ -826,8 +871,16 @@ impl HookStore for SqliteConversationStore {
         // Recovery must checkpoint the wall-clock estimate before waiting for
         // readiness. Subsequent time belongs to this writer's monotonic clock;
         // another wall-clock sample cannot grant that wait back to the phase.
-        self.hook_write(|tx| {
-            Budget::read(tx, key)?.charge(tx, key, &self.conn.hook_clock, now.timestamp_millis(), 0)
+        let key = key.to_owned();
+        self.hook_write(move |store, tx| {
+            let key = key.as_str();
+            Budget::read(tx, key)?.charge(
+                tx,
+                key,
+                &store.conn.hook_clock,
+                now.timestamp_millis(),
+                0,
+            )
         })
     }
 

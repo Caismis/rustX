@@ -36,7 +36,7 @@ pub struct DocumentValue {
 /// document's value. An as-of read before that position sees no value, exactly
 /// as a singleton row admitted at that position does.
 pub fn put_document_current(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     scope: &str,
     kind: &str,
     key: &str,
@@ -132,7 +132,7 @@ pub fn append_document_revision(
 /// Retire a document and drop its revisions. A retired key reads as absent and
 /// keeps its revision counter, so a later base never reuses a revision.
 pub fn retire_document(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     scope: &str,
     kind: &str,
     key: &str,
@@ -161,7 +161,7 @@ pub fn retire_document(
 
 /// Delete a document and its revisions from a namespace that never reuses keys.
 pub fn delete_document(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     scope: &str,
     kind: &str,
     key: &str,

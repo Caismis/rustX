@@ -13,7 +13,7 @@ use crate::workflow::scheduled::{
     },
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, params};
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::runtime::identity::ConversationId;
 use rustx_types::runtime::workflow::{WorkflowNodeInstance, WorkflowRunId, WorkflowRunOrigin};
@@ -133,7 +133,7 @@ fn conversation_of(c: &Connection) -> Result<ConversationId, ConversationStoreEr
     ))
 }
 
-fn save(tx: &Transaction<'_>, h: &ScheduledWorkflowHead) -> Result<(), ConversationStoreError> {
+fn save(tx: &Connection, h: &ScheduledWorkflowHead) -> Result<(), ConversationStoreError> {
     let conversation = &h.binding.conversation_id;
     let json = encode(h, "scheduled start header")?;
     if json.len() > 16384 {
@@ -235,7 +235,7 @@ fn raw(json: String) -> Box<serde_json::value::RawValue> {
 /// Drop the payload and effects of one settled start, keeping its head so the
 /// start keeps its lifetime identity, and return how many items went away.
 pub fn prune_start(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     conversation: &ConversationId,
     id: &str,
 ) -> Result<usize, ConversationStoreError> {
@@ -366,10 +366,11 @@ fn read_effects(
 
 fn require_claim(
     c: &Connection,
-    claim: &ClaimedScheduledWorkflow,
+    id: &ScheduledWorkflowStartId,
+    claimant: &str,
 ) -> Result<ScheduledWorkflowHead, ConversationStoreError> {
-    let h = head(c, &claim.start.head.id)?.ok_or_else(|| storage("scheduled claim disappeared"))?;
-    if !matches!(&h.state,ScheduledWorkflowState::Claimed{owner,..} if owner==claim.owner()) {
+    let h = head(c, id)?.ok_or_else(|| storage("scheduled claim disappeared"))?;
+    if !matches!(&h.state,ScheduledWorkflowState::Claimed{owner,..} if owner==claimant) {
         return Err(ConversationStoreError::InvalidReference(
             "scheduled execution no longer owns its claim".into(),
         ));
@@ -444,57 +445,63 @@ impl SqliteConversationStore {
                 "invalid scheduled execution owner".into(),
             ));
         }
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let Some(mut h) = head(&tx, id)? else {
-            return Ok(None);
-        };
-        if !matches!(h.state, ScheduledWorkflowState::Accepted { .. })
-            || h.cancellation_requested_at.is_some()
-        {
-            return Ok(None);
-        }
-        let (contract, args) = match payload(&tx, &self.conversation_id, id)? {
-            Some((
-                Payload {
-                    contract,
-                    arguments,
-                },
-                _,
-            )) => (contract.to_string(), arguments.to_string()),
-            None => {
-                return Err(storage(
-                    "nonterminal scheduled start lost its bounded contract",
+        let conversation = self.conversation_id.clone();
+        let id = id.clone();
+        let expected = expected.clone();
+        let owner = owner.to_owned();
+        let result = self.write_batch(move |tx| {
+            let id = &id;
+            let expected = &expected;
+            let Some(mut h) = head(tx, id)? else {
+                return Ok(None);
+            };
+            if !matches!(h.state, ScheduledWorkflowState::Accepted { .. })
+                || h.cancellation_requested_at.is_some()
+            {
+                return Ok(None);
+            }
+            let (contract, args) = match payload(tx, &conversation, id)? {
+                Some((
+                    Payload {
+                        contract,
+                        arguments,
+                    },
+                    _,
+                )) => (contract.to_string(), arguments.to_string()),
+                None => {
+                    return Err(storage(
+                        "nonterminal scheduled start lost its bounded contract",
+                    ));
+                }
+            };
+            let persisted: PinnedScheduledWorkflow = decode(&contract, "scheduled contract")?;
+            let mut left = persisted.clone();
+            left.observed_resource_revision = expected.observed_resource_revision;
+            if left != *expected || persisted.binding.conversation_id != conversation {
+                return Err(ConversationStoreError::InvalidReference(
+                    "scheduled contract changed before claim".into(),
                 ));
             }
-        };
-        let persisted: PinnedScheduledWorkflow = decode(&contract, "scheduled contract")?;
-        let mut left = persisted.clone();
-        left.observed_resource_revision = expected.observed_resource_revision;
-        if left != *expected || persisted.binding.conversation_id != self.conversation_id {
-            return Err(ConversationStoreError::InvalidReference(
-                "scheduled contract changed before claim".into(),
-            ));
+            h.state = ScheduledWorkflowState::Claimed {
+                owner,
+                claimed_at: now,
+                effects_started: false,
+            };
+            save(tx, &h)?;
+            crate::process_death::reach("before:scheduled_workflow_claim");
+            Ok(Some(ClaimedScheduledWorkflow {
+                start: ScheduledWorkflowStart {
+                    head: h,
+                    contract: Some(persisted),
+                    arguments: Some(decode(&args, "scheduled arguments")?),
+                    result: None,
+                },
+            }))
+        })?;
+        if result.is_some() {
+            crate::process_death::reach("after:scheduled_workflow_claim");
         }
-        h.state = ScheduledWorkflowState::Claimed {
-            owner: owner.into(),
-            claimed_at: now,
-            effects_started: false,
-        };
-        save(&tx, &h)?;
-        crate::process_death::reach("before:scheduled_workflow_claim");
-        tx.commit().map_err(sql)?;
-        crate::process_death::reach("after:scheduled_workflow_claim");
-        Ok(Some(ClaimedScheduledWorkflow {
-            start: ScheduledWorkflowStart {
-                head: h,
-                contract: Some(persisted),
-                arguments: Some(decode(&args, "scheduled arguments")?),
-                result: None,
-            },
-        }))
+        Ok(result)
     }
 
     pub fn scheduled_workflow_wait(
@@ -503,20 +510,20 @@ impl SqliteConversationStore {
         reason: &str,
         retry_after: DateTime<Utc>,
     ) -> Result<(), ConversationStoreError> {
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        if let Some(mut h) = head(&tx, id)?
-            && matches!(h.state, ScheduledWorkflowState::Accepted { .. })
-        {
-            h.state = ScheduledWorkflowState::Accepted {
-                waiting: Some(bounded_reason(reason)),
-                retry_after: Some(retry_after),
-            };
-            save(&tx, &h)?;
-        }
-        tx.commit().map_err(sql)
+        let id = id.clone();
+        let reason = bounded_reason(reason);
+        self.write_batch(move |tx| {
+            if let Some(mut h) = head(tx, &id)?
+                && matches!(h.state, ScheduledWorkflowState::Accepted { .. })
+            {
+                h.state = ScheduledWorkflowState::Accepted {
+                    waiting: Some(reason),
+                    retry_after: Some(retry_after),
+                };
+                save(tx, &h)?;
+            }
+            Ok(())
+        })
     }
     pub fn scheduled_workflow_reject(
         &self,
@@ -524,52 +531,47 @@ impl SqliteConversationStore {
         reason: &str,
         now: DateTime<Utc>,
     ) -> Result<bool, ConversationStoreError> {
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let Some(mut h) = head(&tx, id)? else {
-            return Ok(false);
-        };
-        if !matches!(h.state, ScheduledWorkflowState::Accepted { .. }) {
-            return Ok(false);
-        }
-        h.state = ScheduledWorkflowState::Settled {
-            outcome: ScheduledWorkflowOutcome::RejectedBeforeStart {
-                reason: bounded_reason(reason),
-            },
-            settled_at: now,
-        };
-        h.native_quiescence_proven = true;
-        save(&tx, &h)?;
-        tx.commit().map_err(sql)?;
-        Ok(true)
+        let id = id.clone();
+        let reason = bounded_reason(reason);
+        self.write_batch(move |tx| {
+            let Some(mut h) = head(tx, &id)? else {
+                return Ok(false);
+            };
+            if !matches!(h.state, ScheduledWorkflowState::Accepted { .. }) {
+                return Ok(false);
+            }
+            h.state = ScheduledWorkflowState::Settled {
+                outcome: ScheduledWorkflowOutcome::RejectedBeforeStart { reason },
+                settled_at: now,
+            };
+            h.native_quiescence_proven = true;
+            save(tx, &h)?;
+            Ok(true)
+        })
     }
     pub fn scheduled_workflow_cancel(
         &self,
         id: &ScheduledWorkflowStartId,
         now: DateTime<Utc>,
     ) -> Result<Option<ScheduledWorkflowHead>, ConversationStoreError> {
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let Some(mut h) = head(&tx, id)? else {
-            return Ok(None);
-        };
-        if !matches!(h.state, ScheduledWorkflowState::Settled { .. }) {
-            h.cancellation_requested_at.get_or_insert(now);
-            if matches!(h.state, ScheduledWorkflowState::Accepted { .. }) {
-                h.state = ScheduledWorkflowState::Settled {
-                    outcome: ScheduledWorkflowOutcome::Cancelled,
-                    settled_at: now,
-                };
-                h.native_quiescence_proven = true;
+        let id = id.clone();
+        self.write_batch(move |tx| {
+            let Some(mut h) = head(tx, &id)? else {
+                return Ok(None);
+            };
+            if !matches!(h.state, ScheduledWorkflowState::Settled { .. }) {
+                h.cancellation_requested_at.get_or_insert(now);
+                if matches!(h.state, ScheduledWorkflowState::Accepted { .. }) {
+                    h.state = ScheduledWorkflowState::Settled {
+                        outcome: ScheduledWorkflowOutcome::Cancelled,
+                        settled_at: now,
+                    };
+                    h.native_quiescence_proven = true;
+                }
+                save(tx, &h)?;
             }
-            save(&tx, &h)?;
-        }
-        tx.commit().map_err(sql)?;
-        Ok(Some(h))
+            Ok(Some(h))
+        })
     }
     pub fn scheduled_workflow_begin_effect(
         &self,
@@ -577,73 +579,76 @@ impl SqliteConversationStore {
         node: &WorkflowNodeInstance,
         kind: ScheduledEffectKind,
     ) -> Result<(), ConversationStoreError> {
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let mut h = require_claim(&tx, claim)?;
-        if h.cancellation_requested_at.is_some() {
-            return Err(ConversationStoreError::OperationCancelled);
-        }
-        if node.block.run != h.run_id {
-            return Err(ConversationStoreError::InvalidReference(
-                "foreign scheduled node".into(),
-            ));
-        }
-        let conversation = &self.conversation_id;
-        let (from, before) = effect_range(&h.id);
-        // The last id of the range carries the highest ordinal.
-        let ordinal = crate::records::tasks::read_last_due_between(
-            &tx,
-            conversation,
-            EFFECT_KIND,
-            &from,
-            &before,
-        )?
-        .map(|key| ordinal_of_key(&key))
-        .transpose()?
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or(ConversationStoreError::SequenceExhausted)?;
-        if ordinal > 4096 {
-            return Err(ConversationStoreError::ResourceBoundExceeded(
-                "scheduled effect count".into(),
-            ));
-        }
-        let effect = ScheduledWorkflowEffect {
-            ordinal,
-            node: node.clone(),
-            kind,
-            owner: ScheduledEffectOwner::Preparing,
-            physical_settlement_proven: false,
-            diagnostic: None,
-        };
-        let json = encode(&effect, "scheduled effect")?;
-        if json.len() > 4096 {
-            return Err(ConversationStoreError::ResourceBoundExceeded(
-                "scheduled effect identity".into(),
-            ));
-        }
-        if effect_at(&tx, conversation, &h.id, node)?.is_some() {
-            return Err(storage("scheduled effect identity differs"));
-        }
-        crate::records::tasks::create_task(
-            &tx,
-            conversation,
-            EFFECT_KIND,
-            &effect_id(&h.id, &node_key(node)),
-            crate::records::tasks::TERMINAL,
-            Some(&ordinal_key(ordinal)),
-            &effect,
-        )?;
-        if let ScheduledWorkflowState::Claimed {
-            effects_started, ..
-        } = &mut h.state
-        {
-            *effects_started = true;
-        }
-        save(&tx, &h)?;
-        tx.commit().map_err(sql)
+        let store = self.clone();
+        let id = claim.start.head.id.clone();
+        let claimant = claim.owner().to_owned();
+        let node = node.clone();
+        self.write_batch(move |tx| {
+            let node = &node;
+            let mut h = require_claim(tx, &id, &claimant)?;
+            if h.cancellation_requested_at.is_some() {
+                return Err(ConversationStoreError::OperationCancelled);
+            }
+            if node.block.run != h.run_id {
+                return Err(ConversationStoreError::InvalidReference(
+                    "foreign scheduled node".into(),
+                ));
+            }
+            let conversation = &store.conversation_id;
+            let (from, before) = effect_range(&h.id);
+            // The last id of the range carries the highest ordinal.
+            let ordinal = crate::records::tasks::read_last_due_between(
+                tx,
+                conversation,
+                EFFECT_KIND,
+                &from,
+                &before,
+            )?
+            .map(|key| ordinal_of_key(&key))
+            .transpose()?
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(ConversationStoreError::SequenceExhausted)?;
+            if ordinal > 4096 {
+                return Err(ConversationStoreError::ResourceBoundExceeded(
+                    "scheduled effect count".into(),
+                ));
+            }
+            let effect = ScheduledWorkflowEffect {
+                ordinal,
+                node: node.clone(),
+                kind,
+                owner: ScheduledEffectOwner::Preparing,
+                physical_settlement_proven: false,
+                diagnostic: None,
+            };
+            let json = encode(&effect, "scheduled effect")?;
+            if json.len() > 4096 {
+                return Err(ConversationStoreError::ResourceBoundExceeded(
+                    "scheduled effect identity".into(),
+                ));
+            }
+            if effect_at(tx, conversation, &h.id, node)?.is_some() {
+                return Err(storage("scheduled effect identity differs"));
+            }
+            crate::records::tasks::create_task(
+                tx,
+                conversation,
+                EFFECT_KIND,
+                &effect_id(&h.id, &node_key(node)),
+                crate::records::tasks::TERMINAL,
+                Some(&ordinal_key(ordinal)),
+                &effect,
+            )?;
+            if let ScheduledWorkflowState::Claimed {
+                effects_started, ..
+            } = &mut h.state
+            {
+                *effects_started = true;
+            }
+            save(tx, &h)?;
+            Ok(())
+        })
     }
 
     pub fn scheduled_workflow_effect_owner(
@@ -652,9 +657,15 @@ impl SqliteConversationStore {
         node: &WorkflowNodeInstance,
         owner: ScheduledEffectOwner,
     ) -> Result<(), ConversationStoreError> {
-        update_effect(self, &claim.start.head.id, claim.owner(), node, |effect| {
-            effect.owner = owner;
-        })
+        update_effect(
+            self,
+            &claim.start.head.id,
+            claim.owner(),
+            node,
+            move |effect| {
+                effect.owner = owner;
+            },
+        )
     }
     pub fn scheduled_workflow_effect_settled(
         &self,
@@ -663,10 +674,17 @@ impl SqliteConversationStore {
         proven: bool,
         diagnostic: Option<&str>,
     ) -> Result<(), ConversationStoreError> {
-        update_effect(self, &claim.start.head.id, claim.owner(), node, |effect| {
-            effect.physical_settlement_proven = proven;
-            effect.diagnostic = diagnostic.map(bounded_reason);
-        })
+        let diagnostic = diagnostic.map(bounded_reason);
+        update_effect(
+            self,
+            &claim.start.head.id,
+            claim.owner(),
+            node,
+            move |effect| {
+                effect.physical_settlement_proven = proven;
+                effect.diagnostic = diagnostic;
+            },
+        )
     }
     pub fn scheduled_workflow_recovery(
         &self,
@@ -848,20 +866,19 @@ impl SqliteConversationStore {
         id: &ScheduledWorkflowStartId,
         reason: &str,
     ) -> Result<(), ConversationStoreError> {
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        if let Some(mut h) = head(&tx, id)?
-            && matches!(h.state, ScheduledWorkflowState::Claimed { .. })
-        {
-            let reason = bounded_reason(reason);
-            if h.recovery_blocked.as_ref() != Some(&reason) {
+        let id = id.clone();
+        let reason = bounded_reason(reason);
+        self.write_batch(move |tx| {
+            let id = &id;
+            if let Some(mut h) = head(tx, id)?
+                && matches!(h.state, ScheduledWorkflowState::Claimed { .. })
+                && h.recovery_blocked.as_ref() != Some(&reason)
+            {
                 h.recovery_blocked = Some(reason);
-                save(&tx, &h)?;
+                save(tx, &h)?;
             }
-        }
-        tx.commit().map_err(sql)
+            Ok(())
+        })
     }
     pub fn scheduled_workflow_settle(
         &self,
@@ -871,79 +888,84 @@ impl SqliteConversationStore {
         result: Option<&serde_json::Value>,
         now: DateTime<Utc>,
     ) -> Result<ScheduledWorkflowSettlement, ConversationStoreError> {
-        let mut c = self.lock()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let Some(mut h) = head(&tx, id)? else {
-            return Ok(ScheduledWorkflowSettlement::AlreadySettled);
-        };
-        let ScheduledWorkflowState::Claimed {
-            effects_started, ..
-        } = h.state
-        else {
-            return Ok(ScheduledWorkflowSettlement::AlreadySettled);
-        };
-        let (from, before) = effect_range(id);
-        let unproven: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND task_key>=?3 AND task_key<?4
-                              AND coalesce(json_extract(record,'$.physical_settlement_proven'),0)!=1)",
-                params![self.conversation_id.as_str(), EFFECT_KIND, from, before],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        let ScheduledWorkflowQuiescence { source } = proof;
-        match source {
-            QuiescenceSource::RecoveredNoEffects if effects_started => {
+        let store = self.clone();
+        let id = id.clone();
+        let result = result.cloned();
+        let result = self.write_batch(move |tx| {
+            let id = &id;
+            let result = result.as_ref();
+            let Some(mut h) = head(tx, id)? else {
+                return Ok(ScheduledWorkflowSettlement::AlreadySettled);
+            };
+            let ScheduledWorkflowState::Claimed {
+                effects_started, ..
+            } = h.state
+            else {
+                return Ok(ScheduledWorkflowSettlement::AlreadySettled);
+            };
+            let (from, before) = effect_range(id);
+            let unproven: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND task_key>=?3 AND task_key<?4
+                                  AND coalesce(json_extract(record,'$.physical_settlement_proven'),0)!=1)",
+                    params![store.conversation_id.as_str(), EFFECT_KIND, from, before],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            let ScheduledWorkflowQuiescence { source } = proof;
+            match source {
+                QuiescenceSource::RecoveredNoEffects if effects_started => {
+                    return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
+                }
+                QuiescenceSource::RecoveredOwners | QuiescenceSource::NativeExecutor if unproven => {
+                    return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
+                }
+                _ => {}
+            }
+            let pending_interactions:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.conversation_id=rustx_conversation_row() AND r.event_id != r.wire_conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.conversation_id=rustx_conversation_row() AND s.event_id != s.wire_conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')))",[format!("interaction-requested-event:scheduled:{id}:*")],|r|r.get(0)).map_err(sql)?;
+            if pending_interactions {
                 return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
             }
-            QuiescenceSource::RecoveredOwners | QuiescenceSource::NativeExecutor if unproven => {
-                return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
+            if matches!(outcome, ScheduledWorkflowOutcome::Completed) {
+                if !matches!(source, QuiescenceSource::NativeExecutor) {
+                    return Err(storage(
+                        "recovery cannot manufacture successful Workflow output",
+                    ));
+                }
+                let value =
+                    result.ok_or_else(|| storage("completed Workflow lost its Return value"))?;
+                let json = encode(value, "scheduled Workflow result")?;
+                if json.len() > 65536 {
+                    return Err(ConversationStoreError::ResourceBoundExceeded(
+                        "scheduled Return value".into(),
+                    ));
+                }
+                h.result_digest = Some(format!("{:x}", Sha256::digest(json.as_bytes())));
+                // The Return is one append revision of the payload document.
+                crate::records::documents::append_document_revision(
+                    tx,
+                    store.conversation_id.as_str(),
+                    PAYLOAD_KIND,
+                    id.as_str(),
+                    &json,
+                )?;
+            } else if result.is_some() {
+                return Err(storage("failed Workflow cannot publish a Return value"));
             }
-            _ => {}
+            h.state = ScheduledWorkflowState::Settled {
+                outcome,
+                settled_at: now,
+            };
+            h.native_quiescence_proven = true;
+            h.recovery_blocked = None;
+            save(tx, &h)?;
+            crate::process_death::reach("before:scheduled_workflow_settle");
+            Ok(ScheduledWorkflowSettlement::Settled)
+        })?;
+        if matches!(result, ScheduledWorkflowSettlement::Settled) {
+            crate::process_death::reach("after:scheduled_workflow_settle");
         }
-        let pending_interactions:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM entries r INDEXED BY entries_journal_alias_idx WHERE r.conversation_id=rustx_conversation_row() AND r.event_id != r.wire_conversation_id || '-event-' || r.wire_sequence AND r.event_id GLOB ?1 AND NOT EXISTS(SELECT 1 FROM entries s INDEXED BY entries_journal_alias_idx WHERE s.conversation_id=rustx_conversation_row() AND s.event_id != s.wire_conversation_id || '-event-' || s.wire_sequence AND s.event_id=replace(r.event_id,'interaction-requested-event:','interaction-settled-event:')))",[format!("interaction-requested-event:scheduled:{id}:*")],|r|r.get(0)).map_err(sql)?;
-        if pending_interactions {
-            return Ok(ScheduledWorkflowSettlement::AwaitingNativeProof);
-        }
-        if matches!(outcome, ScheduledWorkflowOutcome::Completed) {
-            if !matches!(source, QuiescenceSource::NativeExecutor) {
-                return Err(storage(
-                    "recovery cannot manufacture successful Workflow output",
-                ));
-            }
-            let value =
-                result.ok_or_else(|| storage("completed Workflow lost its Return value"))?;
-            let json = encode(value, "scheduled Workflow result")?;
-            if json.len() > 65536 {
-                return Err(ConversationStoreError::ResourceBoundExceeded(
-                    "scheduled Return value".into(),
-                ));
-            }
-            h.result_digest = Some(format!("{:x}", Sha256::digest(json.as_bytes())));
-            // The Return is one append revision of the payload document.
-            crate::records::documents::append_document_revision(
-                &tx,
-                self.conversation_id.as_str(),
-                PAYLOAD_KIND,
-                id.as_str(),
-                &json,
-            )?;
-        } else if result.is_some() {
-            return Err(storage("failed Workflow cannot publish a Return value"));
-        }
-        h.state = ScheduledWorkflowState::Settled {
-            outcome,
-            settled_at: now,
-        };
-        h.native_quiescence_proven = true;
-        h.recovery_blocked = None;
-        save(&tx, &h)?;
-        crate::process_death::reach("before:scheduled_workflow_settle");
-        tx.commit().map_err(sql)?;
-        crate::process_death::reach("after:scheduled_workflow_settle");
-        Ok(ScheduledWorkflowSettlement::Settled)
+        Ok(result)
     }
 }
 fn update_effect(
@@ -951,39 +973,44 @@ fn update_effect(
     id: &ScheduledWorkflowStartId,
     owner: &str,
     node: &WorkflowNodeInstance,
-    change: impl FnOnce(&mut ScheduledWorkflowEffect),
+    change: impl FnOnce(&mut ScheduledWorkflowEffect) + Send + 'static,
 ) -> Result<(), ConversationStoreError> {
-    let mut c = store.lock()?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(sql)?;
-    let h = head(&tx, id)?.ok_or_else(|| storage("scheduled owner disappeared"))?;
-    if !matches!(&h.state,ScheduledWorkflowState::Claimed{owner:held,..} if held==owner) {
-        return Err(storage("scheduled effect owner changed"));
-    }
-    let task = effect_at(&tx, &store.conversation_id, &h.id, node)?
-        .ok_or_else(|| storage("scheduled effect identity differs"))?;
-    if task.record.len() > 4096 {
-        return Err(storage("scheduled effect exceeds native bound"));
-    }
-    let mut effect: ScheduledWorkflowEffect = decode(&task.record, "scheduled effect")?;
-    change(&mut effect);
-    let json = encode(&effect, "scheduled effect")?;
-    if json.len() > 4096 {
-        return Err(ConversationStoreError::ResourceBoundExceeded(
-            "scheduled effect".into(),
-        ));
-    }
-    crate::records::tasks::put_task(
-        &tx,
-        &store.conversation_id,
-        EFFECT_KIND,
-        &task.id,
-        crate::records::tasks::TERMINAL,
-        task.due_at.as_deref(),
-        &effect,
-    )?;
-    tx.commit().map_err(sql)
+    let conversation = store.conversation_id.clone();
+    let id = id.clone();
+    let owner = owner.to_owned();
+    let node = node.clone();
+    store.write_batch(move |tx| {
+        let id = &id;
+        let owner = owner.as_str();
+        let node = &node;
+        let h = head(tx, id)?.ok_or_else(|| storage("scheduled owner disappeared"))?;
+        if !matches!(&h.state,ScheduledWorkflowState::Claimed{owner:held,..} if held==owner) {
+            return Err(storage("scheduled effect owner changed"));
+        }
+        let task = effect_at(tx, &conversation, &h.id, node)?
+            .ok_or_else(|| storage("scheduled effect identity differs"))?;
+        if task.record.len() > 4096 {
+            return Err(storage("scheduled effect exceeds native bound"));
+        }
+        let mut effect: ScheduledWorkflowEffect = decode(&task.record, "scheduled effect")?;
+        change(&mut effect);
+        let json = encode(&effect, "scheduled effect")?;
+        if json.len() > 4096 {
+            return Err(ConversationStoreError::ResourceBoundExceeded(
+                "scheduled effect".into(),
+            ));
+        }
+        crate::records::tasks::put_task(
+            tx,
+            &conversation,
+            EFFECT_KIND,
+            &task.id,
+            crate::records::tasks::TERMINAL,
+            task.due_at.as_deref(),
+            &effect,
+        )?;
+        Ok(())
+    })
 }
 
 /// Durable Claim and required effect receipt, never best-effort Workflow events,

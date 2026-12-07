@@ -210,7 +210,7 @@ impl Owner {
             .map_err(|error| storage(format!("install history observer: {error}")))?;
         Ok(owner)
     }
-    fn invalidate(&self) {
+    pub(super) fn invalidate(&self) {
         let _ = self
             .epoch
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1));
@@ -220,11 +220,17 @@ impl Owner {
         // before sampling the external-connection invalidation token. In WAL,
         // data_version follows the pinned read snapshot; a concurrent commit is
         // observed after that transaction ends, at the next snapshot capture.
-        connection
-            .query_row_cached("SELECT rootpage FROM sqlite_schema LIMIT 1", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        if connection
+            .transaction_state(Some(rusqlite::MAIN_DB))
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+            == rusqlite::TransactionState::None
+        {
+            connection
+                .query_row_cached("SELECT rootpage FROM sqlite_schema LIMIT 1", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        }
         let actual = (
             connection
                 .query_row_cached("PRAGMA main.data_version", [], |r| r.get::<_, u64>(0))

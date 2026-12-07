@@ -1102,9 +1102,9 @@ impl AgentExecution<'_> {
         let gates = gates.into_inner().expect("hook gate receipts");
         let post = hooks.post.as_ref().filter(|p| !p.rules.is_empty());
         let effects = crate::durable::hooks::ToolBatchHooks::Live {
-            pre: hooks.pre.as_ref(),
-            gates: &gates,
-            observations: post,
+            pre: hooks.pre.clone().map(Box::new),
+            gates,
+            observations: post.cloned().map(Box::new),
             cancelled: self.cancellation.is_cancelled(),
             now: chrono::Utc::now(),
         };

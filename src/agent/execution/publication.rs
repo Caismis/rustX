@@ -126,7 +126,7 @@ impl AgentExecution<'_> {
         &mut self,
         blocks: Vec<MessageBlock>,
         todos: Option<crate::tools::todo::TodoBatch>,
-        hooks: crate::durable::hooks::ToolBatchHooks<'_>,
+        hooks: crate::durable::hooks::ToolBatchHooks,
         handover: crate::durable::ToolRoundHandover,
     ) -> Result<Option<TranscriptCursor>, CanonicalCommitError> {
         let prepared = self.conversation.prepare_owned_batch(blocks)?;

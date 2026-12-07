@@ -42,39 +42,55 @@ pub fn register_integrity_function(connection: &Connection) -> Result<(), Conver
         .map_err(|e| storage(e.to_string()))
 }
 
-fn register_conversation(
-    connection: &Connection,
-    conversation: &ConversationId,
-) -> Result<(), ConversationStoreError> {
-    use rusqlite::functions::FunctionFlags;
-    let row = conversation_row(connection, conversation)?;
-    let id = conversation.to_string();
-    let flags = FunctionFlags::SQLITE_UTF8
-        | FunctionFlags::SQLITE_DETERMINISTIC
-        | FunctionFlags::SQLITE_INNOCUOUS;
-    connection
-        .create_scalar_function("rustx_conversation", 0, flags, move |_| Ok(id.clone()))
-        .and_then(|()| {
-            connection.create_scalar_function("rustx_conversation_row", 0, flags, move |_| Ok(row))
-        })
-        .and_then(|()| {
-            use rusqlite::types::Value;
-            let prefix = format!("{conversation}-attempt-");
-            connection.create_scalar_function("rustx_attempt_key", 1, flags, move |context| {
-                let value = context.get_raw(0);
-                if value == rusqlite::types::ValueRef::Null {
-                    return Ok(Value::Null);
-                }
-                let id = value.as_str()?;
-                let number = id.strip_prefix(&prefix).and_then(|tail| {
-                    tail.parse::<i64>()
-                        .ok()
-                        .filter(|number| number.to_string() == tail)
-                });
-                Ok(number.map_or_else(|| Value::Text(id.to_owned()), Value::Integer))
+#[derive(Clone, Default)]
+pub(super) struct ConversationScope(Arc<std::sync::RwLock<(String, i64)>>);
+
+impl ConversationScope {
+    pub(super) fn install(connection: &Connection) -> Result<Self, ConversationStoreError> {
+        use rusqlite::functions::FunctionFlags;
+        let scope = Self::default();
+        let by_id = scope.clone();
+        let by_row = scope.clone();
+        let by_attempt = scope.clone();
+        let flags = FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS;
+        connection
+            .create_scalar_function("rustx_conversation", 0, flags, move |_| {
+                Ok(by_id.0.read().expect("conversation scope").0.clone())
             })
-        })
-        .map_err(|error| storage(format!("register conversation scope: {error}")))
+            .and_then(|()| {
+                connection.create_scalar_function("rustx_conversation_row", 0, flags, move |_| {
+                    Ok(by_row.0.read().expect("conversation scope").1)
+                })
+            })
+            .and_then(|()| {
+                use rusqlite::types::{Value, ValueRef};
+                connection.create_scalar_function("rustx_attempt_key", 1, flags, move |context| {
+                    let value = context.get_raw(0);
+                    if value == ValueRef::Null {
+                        return Ok(Value::Null);
+                    }
+                    let id = value.as_str()?;
+                    let scope = by_attempt.0.read().expect("conversation scope");
+                    let number = id
+                        .strip_prefix(scope.0.as_str())
+                        .and_then(|tail| tail.strip_prefix("-attempt-"))
+                        .and_then(|tail| {
+                            tail.parse::<i64>()
+                                .ok()
+                                .filter(|number| number.to_string() == tail)
+                        });
+                    Ok(number.map_or_else(|| Value::Text(id.to_owned()), Value::Integer))
+                })
+            })
+            .map_err(|error| storage(format!("register conversation scope: {error}")))?;
+        Ok(scope)
+    }
+
+    pub(super) fn bind(&self, conversation: &ConversationId, row: i64) {
+        *self.0.write().expect("conversation scope") = (conversation.to_string(), row);
+    }
 }
 
 pub(super) fn record_field<'a, T: serde::Deserialize<'a>>(
@@ -593,7 +609,9 @@ impl SqliteConversationStore {
             )
             .map_err(|error| storage(format!("restore SQLite checkpoint on close: {error}")))?;
         configure_connection(&mut connection, false)?;
-        Self::from_connection(conversation_id, connection)
+        let mut store = Self::from_connection(conversation_id, connection)?;
+        store.session_writer = Some(super::writer::SessionWriter::new(path));
+        Ok(store)
     }
     /// Opens an existing bound store for management without initializing state.
     ///
@@ -682,7 +700,11 @@ impl SqliteConversationStore {
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("configure existing SQLite: {error}"))
             })?;
-        Self::from_validated_connection(conversation_id, connection)
+        let mut store = Self::from_validated_connection(conversation_id, connection)?;
+        if flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
+            store.session_writer = Some(super::writer::SessionWriter::new(path));
+        }
+        Ok(store)
     }
     /// Creates an in-memory store for tests and headless ephemeral runs.
     ///
@@ -709,7 +731,9 @@ impl SqliteConversationStore {
         conversation_id: ConversationId,
         connection: Connection,
     ) -> Result<Self, ConversationStoreError> {
-        register_conversation(&connection, &conversation_id)?;
+        let scope = ConversationScope::install(&connection)?;
+        let row = conversation_row(&connection, &conversation_id)?;
+        scope.bind(&conversation_id, row);
         // Native capture, receipts and publication alternate on one connection.
         // A repeated-turn trace observed 171 distinct prepared shapes even with
         // the old 64-entry cache. Give that fixed workload 256 bounded slots;
@@ -744,7 +768,7 @@ impl SqliteConversationStore {
             Arc::clone(&transaction_writes),
         )?;
         let event_guard = event_insert::Guard::new(&connection);
-        Ok(Self::from_connection_owner(
+        let mut store = Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {
                 held_publication: Mutex::default(),
@@ -761,6 +785,8 @@ impl SqliteConversationStore {
                 lease_generation: AtomicU64::new(0),
                 active_interrupt: Mutex::new(None),
             }),
-        ))
+        );
+        store.scope = Some((scope, row));
+        Ok(store)
     }
 }

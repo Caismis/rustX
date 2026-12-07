@@ -956,7 +956,7 @@ pub trait CanonicalStore: Send + Sync + 'static {
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
-        hooks: crate::hooks::ToolBatchHooks<'_>,
+        hooks: crate::hooks::ToolBatchHooks,
         handover: Option<crate::ToolRoundHandover>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>;
     /// Canonical physical Tool occurrences still lacking a committed result.

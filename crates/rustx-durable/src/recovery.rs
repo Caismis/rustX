@@ -1362,10 +1362,12 @@ impl RecoveryPlan {
                     clock.now(),
                 ));
             }
-            let hooks = repair.attempt_id.as_ref().map_or(
-                crate::hooks::ToolBatchHooks::None,
-                crate::hooks::ToolBatchHooks::Repair,
-            );
+            let hooks = repair
+                .attempt_id
+                .as_ref()
+                .map_or(crate::hooks::ToolBatchHooks::None, |attempt| {
+                    crate::hooks::ToolBatchHooks::Repair(attempt.clone())
+                });
             let _ = store.commit_tool_result_batch(&blocks, &events, hooks, None)?;
             committed
                 .repaired_tool_results

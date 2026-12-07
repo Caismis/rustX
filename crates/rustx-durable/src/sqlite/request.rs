@@ -43,7 +43,7 @@ use crate::{
     ModelTurnStartCommitDisposition, RequestSnapshotPage, RequestStore,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, params};
 use rustx_types::events::types::{
     EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope, contribution_emission_event_id,
 };
@@ -96,123 +96,120 @@ impl RequestStore for SqliteConversationStore {
         // disagrees with what it just appended.
         validate_request_context(snapshot, context)?;
         validate_contribution_start(snapshot, context)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("request start transaction: {error}"))
-            })?;
-        let admission_epoch = self.conn.history_cache.capture(&transaction)?;
-        if document::position(&transaction, &snapshot.request_id)?.is_some() {
-            let mut verified =
-                verify_committed_start_tx(&transaction, &self.conversation_id, context, snapshot)?;
-            transaction.commit().map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("request start retry commit: {error}"))
-            })?;
-            verified.verified_snapshot = Some(Box::new(snapshot.clone()));
-            return Ok(Some(ModelStartCommit {
-                request: verified,
-                admission: None,
-            }));
-        }
-        if has_request_journal_fact_tx(&transaction, &snapshot.request_id)? {
-            if let Some(started) =
-                snapshot::find_request_start_event(&transaction, &snapshot.request_id)?
-            {
-                validate_primary_request_owner_event(&transaction, &started)?;
+        let store = self.clone();
+        let context = context.to_vec();
+        let snapshot = snapshot.clone();
+        let admission =
+            admission.map(|admission| (admission.batch.clone(), admission.attempt, admission.turn));
+        let result = self.write_batch_if(true, move |transaction| {
+            let admission_epoch = store.conn.history_cache.capture(transaction)?;
+            if document::position(transaction, &snapshot.request_id)?.is_some() {
+                let mut verified =
+                    verify_committed_start_tx(transaction, &store.conversation_id, &context, &snapshot)?;
+                verified.verified_snapshot = Some(Box::new(snapshot));
+                return Ok(Some((ModelStartCommit {
+                    request: verified,
+                    admission: None,
+                }, None, false)));
             }
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "request {} has Journal evidence without its request snapshot",
-                snapshot.request_id
-            )));
-        }
-        let mut validation = admission
-            .as_ref()
-            .map(|_| super::append_validation::Batch::begin(&self.conn.append_validation));
-        let admission = if let Some(admission) = admission {
-            let batch = admission.batch;
-            let watermark = batch.watermark();
-            let current = super::inbox::load_pending_until(&transaction, watermark)?;
-            let cut = super::compaction_resources::cut(&transaction, &self.conversation_id)?;
-            if batch.conversation_id() != &self.conversation_id
-                || cut.ledger.0.checked_add(batch.items().len() as u64)
-                    != Some(snapshot.history_cut.ledger.0)
-                || cut.projection_activation != snapshot.history_cut.activation
-                || current.len() != batch.items().len()
-                || !current.iter().zip(batch.items()).all(|(row, selected)| {
-                    row.sequence == selected.sequence
-                        && row.revision == selected.revision
-                        && row.message == selected.message
+            if has_request_journal_fact_tx(transaction, &snapshot.request_id)? {
+                if let Some(started) =
+                    snapshot::find_request_start_event(transaction, &snapshot.request_id)?
+                {
+                    validate_primary_request_owner_event(transaction, &started)?;
+                }
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "request {} has Journal evidence without its request snapshot",
+                    snapshot.request_id
+                )));
+            }
+            let mut validation = admission
+                .as_ref()
+                .map(|_| super::append_validation::Batch::begin(&store.conn.append_validation));
+            let admission = if let Some((batch, attempt, turn)) = admission {
+                let watermark = batch.watermark();
+                let current = super::inbox::load_pending_until(transaction, watermark)?;
+                let cut = super::compaction_resources::cut(transaction, &store.conversation_id)?;
+                if batch.conversation_id() != &store.conversation_id
+                    || cut.ledger.0.checked_add(batch.items().len() as u64)
+                        != Some(snapshot.history_cut.ledger.0)
+                    || cut.projection_activation != snapshot.history_cut.activation
+                    || current.len() != batch.items().len()
+                    || !current.iter().zip(batch.items()).all(|(row, selected)| {
+                        row.sequence == selected.sequence
+                            && row.revision == selected.revision
+                            && row.message == selected.message
+                    })
+                {
+                    return Ok(None);
+                }
+                let mut adopted =
+                    store.adopt_pending_tx(transaction, validation.as_mut().unwrap(), watermark, None)?;
+                store.observe_idle_adoption(transaction, &mut adopted);
+                let events = super::attempt_start::insert(
+                    &store,
+                    transaction,
+                    attempt,
+                    turn,
+                )?;
+                process_death::reach("before:adopt_pending_batch");
+                Some(ModelAdmissionCommit {
+                    adopted,
+                    events: events.into(),
                 })
-            {
-                return Ok(None);
+            } else {
+                None
+            };
+            let projection = projection::current_checkpoint_id(transaction)?;
+            if projection.as_ref() != snapshot.history_cut.checkpoint_id.as_ref() {
+                return Err(ConversationStoreError::InvalidReference(
+                    "actual request would start from a stale Projection Head".into(),
+                ));
             }
-            let mut adopted =
-                self.adopt_pending_tx(&transaction, validation.as_mut().unwrap(), watermark, None)?;
-            self.observe_idle_adoption(&transaction, &mut adopted);
-            let events = super::attempt_start::insert(
-                self,
-                &transaction,
-                admission.attempt,
-                admission.turn,
+            if snapshot.history_cut.base_frontier > snapshot.history_cut.ledger {
+                return Err(ConversationStoreError::InvalidReference(
+                    "invalid Request History Cut".into(),
+                ));
+            }
+            if snapshot.identity.retry_number != 0 {
+                verify_frozen_contributions_tx(transaction, &snapshot, &context)?;
+            }
+            // The request-scoped canonical context commits first, inside the
+            // same transaction as the snapshot and the start fact: a failure
+            // anywhere below rolls all of it back, so request-scoped context
+            // can never become canonical without its request starting.
+            let mut persisted = store.insert_fresh_start_tx(
+                transaction,
+                &context,
+                &snapshot,
+                timestamp,
+                admission_epoch,
             )?;
-            process_death::reach("before:adopt_pending_batch");
-            Some(ModelAdmissionCommit {
-                adopted,
-                events: events.into(),
-            })
-        } else {
-            None
-        };
-        let projection = projection::current_checkpoint_id(&transaction)?;
-        if projection.as_ref() != snapshot.history_cut.checkpoint_id.as_ref() {
-            return Err(ConversationStoreError::InvalidReference(
-                "actual request would start from a stale Projection Head".into(),
-            ));
-        }
-        if snapshot.history_cut.base_frontier > snapshot.history_cut.ledger {
-            return Err(ConversationStoreError::InvalidReference(
-                "invalid Request History Cut".into(),
-            ));
-        }
-        if snapshot.identity.retry_number != 0 {
-            verify_frozen_contributions_tx(&transaction, snapshot, context)?;
-        }
-        // The request-scoped canonical context commits first, inside the
-        // same transaction as the snapshot and the start fact: a failure
-        // anywhere below rolls all of it back, so request-scoped context
-        // can never become canonical without its request starting.
-        let mut persisted = self.insert_fresh_start_tx(
-            &transaction,
-            context,
-            snapshot,
-            timestamp,
-            admission_epoch,
-        )?;
-        if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_types::message::types::InboundKind::Context(rustx_types::message::types::ContextKind::HookContinuation))) {
-            let boundary=super::recovery_frontier::read(&transaction)?.stop_boundary.ok_or_else(||storage("hook continuation has no durable owner"))?;
-            if !matches!(boundary.state,crate::hooks::StopBoundaryState::ContinuationQueued{..}) || persisted.started.attempt_id.as_ref()!=Some(&boundary.attempt_id) {return Err(storage("hook continuation belongs to another Attempt"));}
-            self.hook_journal().retire_stop(&transaction,&boundary.attempt_id,rustx_types::hooks::HookDisposition::Applied,false)?;
-        }
-        process_death::reach("before:commit_model_turn_start");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("request start commit: {error}"))
+            if context.iter().any(|message|matches!(message,MessageBlock::User(user) if user.kind==rustx_types::message::types::InboundKind::Context(rustx_types::message::types::ContextKind::HookContinuation))) {
+                let boundary=super::recovery_frontier::read(transaction)?.stop_boundary.ok_or_else(||storage("hook continuation has no durable owner"))?;
+                if !matches!(boundary.state,crate::hooks::StopBoundaryState::ContinuationQueued{..}) || persisted.started.attempt_id.as_ref()!=Some(&boundary.attempt_id) {return Err(storage("hook continuation belongs to another Attempt"));}
+                store.hook_journal().retire_stop(transaction,&boundary.attempt_id,rustx_types::hooks::HookDisposition::Applied,false)?;
+            }
+            process_death::reach("before:commit_model_turn_start");
+            persisted.verified_snapshot = Some(Box::new(snapshot));
+            Ok(Some((ModelStartCommit { request: persisted, admission }, validation, true)))
         })?;
+        let Some((result, validation, fresh)) = result else {
+            return Ok(None);
+        };
         if let Some(validation) = validation {
-            validation.committed(&connection);
+            validation.after_commit();
         }
-        if let Some(admission) = &admission {
+        if let Some(admission) = &result.admission {
             process_death::reach("after:adopt_pending_batch");
             for event in &admission.events {
                 process_death::reach_event("after:event", &event.event);
             }
         }
-        process_death::reach("after:commit_model_turn_start");
-        persisted.verified_snapshot = Some(Box::new(snapshot.clone()));
-        Ok(Some(ModelStartCommit {
-            request: persisted,
-            admission,
-        }))
+        if fresh {
+            process_death::reach("after:commit_model_turn_start");
+        }
+        Ok(Some(result))
     }
 
     fn settle_model_admission(
@@ -227,37 +224,34 @@ impl RequestStore for SqliteConversationStore {
         ),
         ConversationStoreError,
     > {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| super::sqlite_error(&e, "staged admission settlement transaction"))?;
-        let mut events = if let Some(turn) = turn {
-            super::attempt_start::insert(self, &transaction, attempt, turn)?.to_vec()
-        } else {
-            vec![
+        let owner = self.clone();
+        let (events, cut) = self.write_batch(move |transaction| {
+            let mut events = if let Some(turn) = turn {
+                super::attempt_start::insert(&owner, transaction, attempt, turn)?.to_vec()
+            } else {
+                vec![
+                    persist_event_tx(
+                        &owner.conn.event_guard,
+                        transaction,
+                        &owner.conversation_id,
+                        attempt,
+                    )?
+                    .event,
+                ]
+            };
+            process_death::reach_event("before:event", &terminal.event);
+            events.push(
                 persist_event_tx(
-                    &self.conn.event_guard,
-                    &transaction,
-                    &self.conversation_id,
-                    attempt,
+                    &owner.conn.event_guard,
+                    transaction,
+                    &owner.conversation_id,
+                    terminal,
                 )?
                 .event,
-            ]
-        };
-        process_death::reach_event("before:event", &terminal.event);
-        events.push(
-            persist_event_tx(
-                &self.conn.event_guard,
-                &transaction,
-                &self.conversation_id,
-                terminal,
-            )?
-            .event,
-        );
-        let cut = super::reading::cut(&transaction, &self.conversation_id)?;
-        transaction
-            .commit()
-            .map_err(|e| super::sqlite_error(&e, "staged admission settlement commit"))?;
+            );
+            let cut = super::reading::cut(transaction, &owner.conversation_id)?;
+            Ok((events, cut))
+        })?;
         for event in &events {
             process_death::reach_event("after:event", &event.event);
         }
@@ -808,6 +802,9 @@ impl SqliteConversationStore {
                 }
             }
         }
+        // The intervening document writes can change the Journal only through
+        // a trigger. Keep the tail reserved above on the trigger-free path.
+        let trigger_free = self.conn.event_guard.can_prepare(transaction)?;
         let persisted = persist_event_tx_internal(
             &self.conn.event_guard,
             transaction,
@@ -817,6 +814,7 @@ impl SqliteConversationStore {
             Some(&ValidatedRequestStart {
                 transaction,
                 snapshot,
+                tail: trigger_free.then_some(&tail),
             }),
         )?;
         #[cfg(any(test, feature = "test-hooks"))]
@@ -824,14 +822,14 @@ impl SqliteConversationStore {
             return Err(storage("fault injected: after request-start event insert"));
         }
         if persisted.event.sequence != start_sequence
-            || document::wire_sequence(transaction, &snapshot.request_id)? != Some(start_sequence)
+            || (!trigger_free
+                && document::wire_sequence(transaction, &snapshot.request_id)?
+                    != Some(start_sequence))
         {
             return Err(ConversationStoreError::InvalidReference(
                 "request start sequence changed during admission".into(),
             ));
         }
-        // Check for trigger changes through the remaining writes.
-        let trigger_free = self.conn.event_guard.can_prepare(transaction)?;
         // Todo progress is a conversation-owned semantic coordinate, not a
         // Surface append count. Advance it only for the first request of a
         // logical primary step and do so after this start's request context
@@ -872,6 +870,13 @@ impl SqliteConversationStore {
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
     ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
+        if snapshot
+            .contributions
+            .iter()
+            .all(|contribution| contribution.emissions.is_empty())
+        {
+            return Ok(Vec::new());
+        }
         let logical_step_origin = read_logical_step_progress_tx(transaction)?;
         let mut persisted_emissions = Vec::new();
         for contribution in &snapshot.contributions {

@@ -141,19 +141,21 @@ fn warmed_turn_write_work_is_fixed() {
     // A Session can hold multiple Conversations. Row and index lookups now
     // address a Conversation explicitly, and document revisions use document IDs.
     // The append reuses the trace total from the Journal tail, saving one seek.
+    // The writer's savepoints add calls and prepares. Admission reuses the
+    // reserved Journal tail and skips empty contribution lookups, so VM work falls.
     let expected = [
         TurnWork {
-            calls: 235,
-            prepares: 24,
-            steps: 11_749,
+            calls: 244,
+            prepares: 38,
+            steps: 11_726,
             commits: 7,
             wal_frames: 143,
             event_index_entries: 32,
         },
         TurnWork {
-            calls: 601,
-            prepares: 47,
-            steps: 26_943,
+            calls: 617,
+            prepares: 73,
+            steps: 26_889,
             commits: 13,
             wal_frames: 320,
             event_index_entries: 65,

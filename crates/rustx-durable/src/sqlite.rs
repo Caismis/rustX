@@ -156,6 +156,7 @@ pub enum RequestStartFaultOperation {
 type JournalObserverBinding = Option<(Arc<dyn super::presentation::JournalObserver>, u64)>;
 
 /// The native durable conversation authority for one conversation.
+#[derive(Clone)]
 pub struct SqliteConversationStore {
     pub conversation_id: ConversationId,
     pub conn: Arc<ConnectionOwner>,
@@ -163,18 +164,20 @@ pub struct SqliteConversationStore {
     lineage_request: Option<Arc<super::store::LineageRequest>>,
     write_cancel: Option<Arc<WriteCancellation>>,
     #[cfg(any(test, feature = "test-hooks"))]
-    read_progress_entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    read_progress_entered: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
     journal_observer: Arc<Mutex<JournalObserverBinding>>,
     lifecycle: Option<Arc<dyn crate::sqlite::OwnershipLock>>,
+    session_writer: Option<Arc<writer::SessionWriter>>,
+    scope: Option<(schema::ConversationScope, i64)>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_accept_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
-    head_read_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    head_read_probe: Arc<TestProbe>,
     // Park only after SQLite has granted the writer, before reading pending rows.
     #[cfg(any(test, feature = "test-hooks"))]
-    pending_mutation_transaction_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pending_mutation_transaction_probe: Arc<TestProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
-    pending_adoption_transaction_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pending_adoption_transaction_probe: Arc<TestProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_adopt_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -182,11 +185,11 @@ pub struct SqliteConversationStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub checkpoint_read_counts: Arc<[AtomicUsize; 3]>,
     #[cfg(any(test, feature = "test-hooks"))]
-    fail_projection_history_remaining: AtomicUsize,
+    fail_projection_history_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fail_projected_history_when: Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
+    pub fail_projected_history_when: Arc<ProjectionFailureProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
-    projection_commit_return_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    projection_commit_return_probe: Arc<TestProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_event_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -212,6 +215,11 @@ pub struct SqliteConversationStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_workflow_snapshot_remaining: Arc<AtomicUsize>,
 }
+
+#[cfg(any(test, feature = "test-hooks"))]
+type TestProbe = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+#[cfg(any(test, feature = "test-hooks"))]
+type ProjectionFailureProbe = Mutex<Option<Box<dyn Fn() -> bool + Send>>>;
 
 impl std::fmt::Debug for SqliteConversationStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -370,32 +378,35 @@ fn writer_busy_delay(count: i32) -> Option<std::time::Duration> {
     (delay > 0).then(|| std::time::Duration::from_millis(delay))
 }
 
-/// Thread-local observation of `writer_busy` for deterministic contention
-/// tests: SQLite invokes the handler on the waiting writer's own thread.
+/// Observes SQLite writer contention for operations submitted on this thread.
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod busy_probe {
     use std::cell::RefCell;
-    type Probe = Box<dyn FnMut(i32)>;
+    use std::sync::{Arc, Mutex};
+    pub(super) type Probe = Arc<Mutex<dyn FnMut(i32) + Send>>;
     thread_local! {
         static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
     }
-    /// Observe this thread's writer busy waits until the returned guard drops.
-    pub fn observe(probe: impl FnMut(i32) + 'static) -> Guard {
-        PROBE.with(|slot| *slot.borrow_mut() = Some(Box::new(probe)));
-        Guard
+    /// Observe writer busy waits until the returned guard drops.
+    pub fn observe(probe: impl FnMut(i32) + Send + 'static) -> Guard {
+        select(Some(Arc::new(Mutex::new(probe))))
     }
-    pub struct Guard;
+    pub struct Guard(Option<Probe>);
     impl Drop for Guard {
         fn drop(&mut self) {
-            PROBE.with(|slot| slot.borrow_mut().take());
+            PROBE.with(|slot| slot.replace(self.0.take()));
         }
     }
+    pub(super) fn current() -> Option<Probe> {
+        PROBE.with(|slot| slot.borrow().clone())
+    }
+    pub(super) fn select(probe: Option<Probe>) -> Guard {
+        Guard(PROBE.with(|slot| slot.replace(probe)))
+    }
     pub fn invoked(count: i32) {
-        PROBE.with(|slot| {
-            if let Some(probe) = slot.borrow_mut().as_mut() {
-                probe(count);
-            }
-        });
+        if let Some(probe) = current() {
+            probe.lock().expect("writer busy probe")(count);
+        }
     }
 }
 
@@ -584,6 +595,7 @@ pub struct StoreGuard<'a> {
     connection: ConnectionLease<'a>,
     cancellable: bool,
     changes: u64,
+    external_commit: bool,
     conversation_id: &'a ConversationId,
     observer: &'a Mutex<JournalObserverBinding>,
 }
@@ -636,7 +648,9 @@ impl Drop for StoreGuard<'_> {
                 .expect("restore SQLite progress policy");
             writer_busy_policy(&self.connection).expect("restore SQLite busy policy");
         }
-        if self.connection.total_changes() == self.changes || !self.connection.is_autocommit() {
+        if (!self.external_commit && self.connection.total_changes() == self.changes)
+            || !self.connection.is_autocommit()
+        {
             return;
         }
         if publication::retire_committed_prefix(
@@ -683,15 +697,17 @@ impl SqliteConversationStore {
             lineage_request: None,
             write_cancel: None,
             #[cfg(any(test, feature = "test-hooks"))]
-            read_progress_entered: Mutex::new(None),
+            read_progress_entered: Arc::default(),
             journal_observer: Arc::new(Mutex::new(None)),
             lifecycle: None,
+            session_writer: None,
+            scope: None,
             #[cfg(any(test, feature = "test-hooks"))]
-            head_read_probe: Mutex::new(None),
+            head_read_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            pending_mutation_transaction_probe: Mutex::new(None),
+            pending_mutation_transaction_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            pending_adoption_transaction_probe: Mutex::new(None),
+            pending_adoption_transaction_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_accept_remaining: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -701,11 +717,11 @@ impl SqliteConversationStore {
             #[cfg(any(test, feature = "test-hooks"))]
             checkpoint_read_counts: Arc::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             #[cfg(any(test, feature = "test-hooks"))]
-            fail_projection_history_remaining: AtomicUsize::new(0),
+            fail_projection_history_remaining: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            fail_projected_history_when: Mutex::default(),
+            fail_projected_history_when: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            projection_commit_return_probe: Mutex::new(None),
+            projection_commit_return_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_event_remaining: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -745,6 +761,8 @@ impl SqliteConversationStore {
             Self::from_connection_owner(self.conversation_id.clone(), self.conn.clone());
         writer.write_cancel = Some(Arc::new(WriteCancellation::default()));
         writer.lifecycle.clone_from(&self.lifecycle);
+        writer.session_writer.clone_from(&self.session_writer);
+        writer.scope.clone_from(&self.scope);
         writer.journal_observer = self.journal_observer.clone();
         writer
     }
@@ -818,10 +836,68 @@ impl SqliteConversationStore {
             connection,
             cancellable,
             changes,
+            external_commit: false,
             conversation_id: &self.conversation_id,
             observer: &self.journal_observer,
         })
     }
+    fn write_batch<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError> + Send + 'static,
+    ) -> Result<T, ConversationStoreError> {
+        self.write_batch_if(true, move |transaction| write(transaction).map(Some))
+            .map(|value| value.expect("unconditional write batch"))
+    }
+    fn write_batch_without_prefix<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError> + Send + 'static,
+    ) -> Result<T, ConversationStoreError> {
+        self.write_batch_if(false, move |transaction| write(transaction).map(Some))
+            .map(|value| value.expect("unconditional write batch"))
+    }
+    fn write_batch_if<T: Send + 'static>(
+        &self,
+        persist_prefix: bool,
+        write: impl FnOnce(&Transaction<'_>) -> Result<Option<T>, ConversationStoreError>
+        + Send
+        + 'static,
+    ) -> Result<Option<T>, ConversationStoreError> {
+        if let Some(writer) = &self.session_writer {
+            let owner = self.conn.clone();
+            let conversation = self.conversation_id.clone();
+            let (result, primary) = writer.commit(self, move |transaction| {
+                if persist_prefix
+                    && let Some(live) = owner
+                        .held_publication
+                        .lock()
+                        .expect("held publication")
+                        .as_ref()
+                {
+                    live.persist(transaction, &conversation)?;
+                }
+                write(transaction)
+            })?;
+            if !primary && result.is_some() {
+                self.lock()?.external_commit = true;
+            }
+            return Ok(result);
+        }
+        let mut connection = self.lock()?;
+        let transaction = if persist_prefix {
+            connection.transaction_with_behavior(TransactionBehavior::Immediate)
+        } else {
+            Connection::transaction_with_behavior(&mut connection, TransactionBehavior::Immediate)
+        }
+        .map_err(|error| sqlite_error(&error, format!("write batch: {error}")))?;
+        let result = write(&transaction)?;
+        if result.is_some() {
+            transaction
+                .commit()
+                .map_err(|error| sqlite_error(&error, format!("commit batch: {error}")))?;
+        }
+        Ok(result)
+    }
+
     /// Runs `read` inside one native read snapshot: the leased connection opens
     /// one deferred read transaction, and dropping it rolls the snapshot back.
     fn read_transaction<T>(
@@ -1419,6 +1495,7 @@ pub use auxiliary::install_lookup_hook as install_auxiliary_lookup_hook;
 pub mod idle_cache;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod idle_cache;
+mod writer;
 
 #[cfg(test)]
 mod scoped_event_index_tests;

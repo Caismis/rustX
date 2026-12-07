@@ -1,58 +1,49 @@
 //! Auxiliary Call/request start and settlement commits; each runs in one write transaction.
 
-use super::super::sqlite_error;
-
 use super::{
     AuxiliaryAuditCut, AuxiliaryAuditFact, AuxiliaryCallId, AuxiliaryCallStart,
     AuxiliaryCallStartCommit, AuxiliaryCommitDisposition, AuxiliaryRequestStart,
-    AuxiliaryRequestStartCommit, AuxiliarySettlementCommit, AuxiliaryWriteFailure, Connection,
+    AuxiliaryRequestStartCommit, AuxiliarySettlementCommit, AuxiliaryWriteFailure,
     ConversationStoreError, DateTime, ModelRequestOwner, RequestId, RuntimeEvent,
-    RuntimeEventEnvelope, SqliteConversationStore, Transaction, TransactionBehavior, Utc,
-    audit_fact_bytes, call_audit_at_tx, call_row_tx, call_start_matches, call_started_event_id,
-    event_at_connection, has_call_journal_fact_tx, journal_prefix, owner_row_tx, persist_event_tx,
-    request_audit_at_tx, request_row_tx, request_start_matches, request_started_event_id,
-    require_audit_fact, same_terminal_envelope, storage, validate_call_start_input,
-    validate_request_start_input, validate_settlement_pair, validate_terminal_envelope_shape,
+    RuntimeEventEnvelope, SqliteConversationStore, Transaction, Utc, audit_fact_bytes,
+    call_audit_at_tx, call_row_tx, call_start_matches, call_started_event_id, event_at_connection,
+    has_call_journal_fact_tx, journal_prefix, owner_row_tx, persist_event_tx, request_audit_at_tx,
+    request_row_tx, request_start_matches, request_started_event_id, require_audit_fact,
+    same_terminal_envelope, storage, validate_call_start_input, validate_request_start_input,
+    validate_settlement_pair, validate_terminal_envelope_shape,
 };
 
-pub fn run_auxiliary_write<T>(
-    connection: &mut Connection,
-    operation: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError>,
-) -> Result<T, AuxiliaryWriteFailure> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| {
-            AuxiliaryWriteFailure::known(sqlite_error(
-                &error,
-                format!("auxiliary write transaction: {error}"),
-            ))
-        })?;
-    match operation(&transaction) {
-        Ok(value) => transaction.commit().map_or_else(
-            |error| {
-                Err(AuxiliaryWriteFailure::unknown(storage(format!(
-                    "auxiliary write commit: {error}"
-                ))))
-            },
-            |()| Ok(value),
-        ),
-        Err(error) if transaction.is_autocommit() => {
-            // No COMMIT was attempted. SQLite itself rolled this transaction
-            // back (e.g. an interrupted INSERT); absence alone is not the proof.
-            // Optional writers propagate transaction loss before issuing any
-            // later SQL, so no implicit write can escape this original owner.
-            Err(AuxiliaryWriteFailure::known(error))
-        }
-        Err(error) => match transaction.rollback() {
-            Ok(()) => Err(AuxiliaryWriteFailure::known(error)),
-            Err(rollback) => Err(AuxiliaryWriteFailure::unknown(storage(format!(
-                "auxiliary write failed before commit ({error}) and rollback also failed ({rollback})"
-            )))),
-        },
-    }
-}
-
 impl SqliteConversationStore {
+    pub(super) fn run_auxiliary_write<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError> + Send + 'static,
+    ) -> Result<T, AuxiliaryWriteFailure> {
+        // A rejected operation is definitive only after the writer confirms
+        // rollback. A failing transaction commit requires reconciliation.
+        let operation_error = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let rejected = operation_error.clone();
+        let outcome = self.write_batch_if(true, move |transaction| match operation(transaction) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                let rolled_back = transaction.is_autocommit();
+                *rejected.lock().expect("auxiliary write outcome") = Some((error, rolled_back));
+                Ok(None)
+            }
+        });
+        let rejection = operation_error
+            .lock()
+            .expect("auxiliary write outcome")
+            .take();
+        match (outcome, rejection) {
+            (Ok(Some(value)), _) => Ok(value),
+            (Ok(None), Some((error, _))) | (Err(_), Some((error, true))) => {
+                Err(AuxiliaryWriteFailure::known(error))
+            }
+            (Err(error), _) => Err(AuxiliaryWriteFailure::unknown(error)),
+            (Ok(None), None) => unreachable!("rejected auxiliary write has an error"),
+        }
+    }
+
     pub fn commit_auxiliary_call_start(
         &self,
         start: &AuxiliaryCallStart,
@@ -69,8 +60,12 @@ impl SqliteConversationStore {
         source: Option<&crate::auxiliary::AuxiliaryTitleSourceBinding>,
     ) -> Result<AuxiliaryCallStartCommit, AuxiliaryWriteFailure> {
         validate_call_start_input(start).map_err(AuxiliaryWriteFailure::known)?;
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        run_auxiliary_write(&mut connection, |transaction| {
+        let store = self.clone();
+        let start = start.clone();
+        let source = source.cloned();
+        self.run_auxiliary_write(move |transaction| {
+            let start = &start;
+            let source = source.as_ref();
             if let Some(existing) = call_row_tx(transaction, &start.call_id)? {
                 let event = event_at_connection(transaction, existing.started_sequence)?
                     .ok_or_else(|| {
@@ -97,7 +92,7 @@ impl SqliteConversationStore {
                 )?;
                 let call = call_audit_at_tx(
                     transaction,
-                    &self.conversation_id,
+                    &store.conversation_id,
                     &start.call_id,
                     AuxiliaryAuditCut {
                         journal: event.sequence,
@@ -128,7 +123,7 @@ impl SqliteConversationStore {
                 observation: None,
                 event_id: call_started_event_id(&start.call_id),
                 sequence: 0,
-                conversation_id: self.conversation_id.clone(),
+                conversation_id: store.conversation_id.clone(),
                 attempt_id: None,
                 turn_id: None,
                 timestamp,
@@ -144,17 +139,17 @@ impl SqliteConversationStore {
                 },
             };
             let persisted = persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 event,
             )?;
             if let Some(source) = source {
-                super::title::associate(transaction, &self.conversation_id, start, source)?;
+                super::title::associate(transaction, &store.conversation_id, start, source)?;
             }
             super::rows::write_call_task(
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 &start.call_id,
                 &super::rows::CallTask {
                     invocation: None,
@@ -166,12 +161,12 @@ impl SqliteConversationStore {
             let cut = AuxiliaryAuditCut {
                 journal: persisted.event.sequence,
             };
-            let call = call_audit_at_tx(transaction, &self.conversation_id, &start.call_id, cut)?
+            let call = call_audit_at_tx(transaction, &store.conversation_id, &start.call_id, cut)?
                 .ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "committed auxiliary Call is missing from its audit index".into(),
-                )
-            })?;
+                    ConversationStoreError::InvalidReference(
+                        "committed auxiliary Call is missing from its audit index".into(),
+                    )
+                })?;
             audit_fact_bytes(
                 AuxiliaryAuditFact::CallStarted(call.clone()),
                 persisted.event.sequence,
@@ -191,8 +186,10 @@ impl SqliteConversationStore {
         timestamp: DateTime<Utc>,
     ) -> Result<AuxiliaryRequestStartCommit, AuxiliaryWriteFailure> {
         validate_request_start_input(start).map_err(AuxiliaryWriteFailure::known)?;
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        run_auxiliary_write(&mut connection, |transaction| {
+        let store = self.clone();
+        let start = start.clone();
+        self.run_auxiliary_write(move |transaction| {
+            let start = &start;
             if let Some(existing) = request_row_tx(transaction, &start.request_id)? {
                 let event = event_at_connection(transaction, existing.started_sequence)?
                     .ok_or_else(|| {
@@ -237,7 +234,7 @@ impl SqliteConversationStore {
                 }
                 let request = request_audit_at_tx(
                     transaction,
-                    &self.conversation_id,
+                    &store.conversation_id,
                     &start.request_id,
                     AuxiliaryAuditCut {
                         journal: event.sequence,
@@ -266,7 +263,7 @@ impl SqliteConversationStore {
             if start.ordinal > 0 {
                 let first = super::rows::first_call_request(
                     transaction,
-                    &self.conversation_id,
+                    &store.conversation_id,
                     &start.call_id,
                 )?
                 .ok_or_else(|| storage("auxiliary retry lacks its original request identity"))?;
@@ -281,7 +278,7 @@ impl SqliteConversationStore {
                 observation: None,
                 event_id: request_started_event_id(&start.request_id),
                 sequence: 0,
-                conversation_id: self.conversation_id.clone(),
+                conversation_id: store.conversation_id.clone(),
                 attempt_id: None,
                 turn_id: None,
                 timestamp,
@@ -295,13 +292,13 @@ impl SqliteConversationStore {
                 },
             };
             let persisted = persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 event,
             )?;
             let mut task =
-                super::rows::read_call_task(transaction, &self.conversation_id, &start.call_id)?
+                super::rows::read_call_task(transaction, &store.conversation_id, &start.call_id)?
                     .ok_or_else(|| storage("auxiliary Call has no task"))?;
             if start.ordinal == 0 {
                 task.invocation = Some(start.invocation.clone());
@@ -309,7 +306,7 @@ impl SqliteConversationStore {
             task.requests.push(start.request_id.clone());
             super::rows::write_call_task(
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 &start.call_id,
                 &task,
                 crate::records::tasks::RUNNING,
@@ -318,12 +315,12 @@ impl SqliteConversationStore {
                 journal: persisted.event.sequence,
             };
             let request =
-                request_audit_at_tx(transaction, &self.conversation_id, &start.request_id, cut)?
+                request_audit_at_tx(transaction, &store.conversation_id, &start.request_id, cut)?
                     .ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(
-                            "committed auxiliary request is missing from its audit index".into(),
-                        )
-                    })?;
+                    ConversationStoreError::InvalidReference(
+                        "committed auxiliary request is missing from its audit index".into(),
+                    )
+                })?;
             audit_fact_bytes(
                 AuxiliaryAuditFact::RequestStarted(request.clone()),
                 persisted.event.sequence,
@@ -351,8 +348,8 @@ impl SqliteConversationStore {
         .map_err(AuxiliaryWriteFailure::known)?;
         let (request_id, call_id) = settlement_ids(&request_terminal, &call_settled)
             .map_err(AuxiliaryWriteFailure::known)?;
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        run_auxiliary_write(&mut connection, |transaction| {
+        let store = self.clone();
+        self.run_auxiliary_write(move |transaction| {
             let request = request_row_tx(transaction, &request_id)?.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(format!(
                     "auxiliary request settlement names unstarted request {request_id}"
@@ -389,9 +386,9 @@ impl SqliteConversationStore {
                     journal: journal_prefix(transaction)?,
                 };
                 let request_audit =
-                    request_audit_at_tx(transaction, &self.conversation_id, &request_id, cut)?;
+                    request_audit_at_tx(transaction, &store.conversation_id, &request_id, cut)?;
                 let call_audit =
-                    call_audit_at_tx(transaction, &self.conversation_id, &call_id, cut)?
+                    call_audit_at_tx(transaction, &store.conversation_id, &call_id, cut)?
                         .ok_or_else(|| {
                             ConversationStoreError::InvalidReference(
                                 "existing auxiliary Call is missing from its audit index".into(),
@@ -411,28 +408,28 @@ impl SqliteConversationStore {
                 )));
             }
             let persisted_request = persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 request_terminal,
             )?;
             let persisted_call = persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 call_settled,
             )?;
             let cut = AuxiliaryAuditCut {
                 journal: persisted_call.event.sequence,
             };
             let request_audit =
-                request_audit_at_tx(transaction, &self.conversation_id, &request_id, cut)?
+                request_audit_at_tx(transaction, &store.conversation_id, &request_id, cut)?
                     .ok_or_else(|| {
                         ConversationStoreError::InvalidReference(
                             "committed auxiliary request is missing from its audit index".into(),
                         )
                     })?;
-            let call_audit = call_audit_at_tx(transaction, &self.conversation_id, &call_id, cut)?
+            let call_audit = call_audit_at_tx(transaction, &store.conversation_id, &call_id, cut)?
                 .ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
                     "committed auxiliary Call is missing from its audit index".into(),
@@ -482,14 +479,14 @@ impl SqliteConversationStore {
             ));
         }
         let settled_call_id = call_id.clone();
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        run_auxiliary_write(&mut connection, |transaction| {
+        let store = self.clone();
+        self.run_auxiliary_write(move |transaction| {
             let call = call_row_tx(transaction, &settled_call_id)?.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(format!(
                     "auxiliary Call {settled_call_id} settled without a start"
                 ))
             })?;
-            if super::open_request_query(transaction, &self.conversation_id, &settled_call_id)?
+            if super::open_request_query(transaction, &store.conversation_id, &settled_call_id)?
                 .is_some()
             {
                 return Err(ConversationStoreError::InvalidReference(
@@ -511,12 +508,12 @@ impl SqliteConversationStore {
                     journal: journal_prefix(transaction)?,
                 };
                 let call =
-                    call_audit_at_tx(transaction, &self.conversation_id, &settled_call_id, cut)?
+                    call_audit_at_tx(transaction, &store.conversation_id, &settled_call_id, cut)?
                         .ok_or_else(|| {
-                            ConversationStoreError::InvalidReference(
-                                "existing auxiliary Call is missing from its audit index".into(),
-                            )
-                        })?;
+                        ConversationStoreError::InvalidReference(
+                            "existing auxiliary Call is missing from its audit index".into(),
+                        )
+                    })?;
                 return Ok(AuxiliarySettlementCommit {
                     disposition: AuxiliaryCommitDisposition::IdempotentReplay,
                     request: None,
@@ -526,21 +523,22 @@ impl SqliteConversationStore {
                 });
             }
             let persisted = persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 call_settled,
             )?;
 
             let cut = AuxiliaryAuditCut {
                 journal: persisted.event.sequence,
             };
-            let call = call_audit_at_tx(transaction, &self.conversation_id, &settled_call_id, cut)?
-                .ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(
-                        "committed auxiliary Call is missing from its audit index".into(),
-                    )
-                })?;
+            let call =
+                call_audit_at_tx(transaction, &store.conversation_id, &settled_call_id, cut)?
+                    .ok_or_else(|| {
+                        ConversationStoreError::InvalidReference(
+                            "committed auxiliary Call is missing from its audit index".into(),
+                        )
+                    })?;
             audit_fact_bytes(
                 AuxiliaryAuditFact::CallSettled(call.clone()),
                 persisted.event.sequence,

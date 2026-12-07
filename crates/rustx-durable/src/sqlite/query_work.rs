@@ -9,6 +9,7 @@ use rusqlite::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 pub const HISTORY_SIZES: [usize; 3] = [32, 320, 3200];
 
@@ -77,6 +78,7 @@ pub struct Executions {
 
 #[derive(Default)]
 struct Trace {
+    active: bool,
     before: BTreeMap<String, [i32; 4]>,
     completed: BTreeMap<String, Executions>,
     phase: &'static str,
@@ -92,7 +94,29 @@ pub struct PhaseWork {
     pub steps: i64,
     pub rows: usize,
 }
-thread_local! { static TRACE: RefCell<Trace> = RefCell::default(); }
+thread_local! { static TRACE: RefCell<Arc<Mutex<Trace>>> = RefCell::default(); }
+
+fn with_trace<T>(run: impl FnOnce(&mut Trace) -> T) -> T {
+    TRACE.with_borrow(|trace| run(&mut trace.lock().unwrap()))
+}
+
+/// Carry the calling workload's trace across the writer thread boundary.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Clone)]
+pub(super) struct WriterTrace(Arc<Mutex<Trace>>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl WriterTrace {
+    pub(super) fn current() -> Option<Self> {
+        TRACE.with_borrow(|trace| trace.lock().unwrap().active.then(|| Self(trace.clone())))
+    }
+
+    pub(super) fn select(trace: Option<&Self>) {
+        TRACE.with_borrow_mut(|current| {
+            *current = trace.map_or_else(Arc::default, |trace| trace.0.clone());
+        });
+    }
+}
 
 fn counters(statement: &rusqlite::trace::StmtRef<'_>) -> [i32; 4] {
     [
@@ -105,7 +129,8 @@ fn counters(statement: &rusqlite::trace::StmtRef<'_>) -> [i32; 4] {
 }
 
 fn record(event: TraceEvent<'_>) {
-    TRACE.with_borrow_mut(|trace| match event {
+    with_trace(|trace| match event {
+        _ if !trace.active => {}
         TraceEvent::Stmt(statement, text) if !text.starts_with("--") => {
             let sql = statement.sql().into_owned();
             if statement.get_status(StatementStatus::Run) == 0 && !trace.before.contains_key(&sql) {
@@ -150,7 +175,16 @@ fn record(event: TraceEvent<'_>) {
 /// direct reads/writes and SQL hidden behind helpers. Counters are per execution,
 /// not cumulative statement-cache totals. Only test builds enable SQLite trace.
 pub fn capture(connection: &Connection) {
-    TRACE.with_borrow_mut(|trace| *trace = Trace::default());
+    with_trace(|trace| {
+        *trace = Trace {
+            active: true,
+            ..Trace::default()
+        }
+    });
+    install_trace(connection);
+}
+
+pub(super) fn install_trace(connection: &Connection) {
     connection.trace_v2(
         TraceEventCodes::SQLITE_TRACE_STMT
             | TraceEventCodes::SQLITE_TRACE_PROFILE
@@ -161,7 +195,8 @@ pub fn capture(connection: &Connection) {
 
 pub fn finish(connection: &Connection) -> BTreeMap<String, Executions> {
     connection.trace_v2(TraceEventCodes::empty(), None);
-    TRACE.with_borrow_mut(|trace| {
+    with_trace(|trace| {
+        trace.active = false;
         let completed = std::mem::take(&mut trace.completed);
         for (sql, work) in &completed {
             if work.sorts > 0 || work.automatic > 0 {
@@ -174,13 +209,13 @@ pub fn finish(connection: &Connection) -> BTreeMap<String, Executions> {
 
 /// Labels the statements traced from now on; see [`finish_phases`].
 pub fn phase(label: &'static str) {
-    TRACE.with_borrow_mut(|trace| trace.phase = label);
+    with_trace(|trace| trace.phase = label);
 }
 
 /// Takes the per-phase work recorded since the last [`capture`].
 #[must_use]
 pub fn finish_phases() -> BTreeMap<(&'static str, String), PhaseWork> {
-    TRACE.with_borrow_mut(|trace| std::mem::take(&mut trace.phases))
+    with_trace(|trace| std::mem::take(&mut trace.phases))
 }
 
 /// Per-scope totals of a connection traced across every thread that uses it.

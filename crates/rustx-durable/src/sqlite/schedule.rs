@@ -13,7 +13,7 @@ use crate::scheduler::{
 };
 use crate::{ConversationStoreError, InboundDraft};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rustx_types::message::{
     content::TextBlock,
     types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource},
@@ -88,7 +88,7 @@ fn read_control(
 
 /// Store the counters as the control document's whole value.
 fn put_control(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     conversation: &ConversationId,
     control: &Control,
 ) -> Result<(), ConversationStoreError> {
@@ -106,7 +106,7 @@ fn put_control(
 /// Bump the generation. Every mutation whose durable schedule state changed
 /// calls this once, so a stale summary or due page is rejected.
 pub fn advance_generation(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     conversation: &ConversationId,
 ) -> Result<(), ConversationStoreError> {
     let mut control = control(tx, conversation)?;
@@ -203,7 +203,7 @@ fn first_date(
 /// Delete completed schedules and the payloads of settled Workflow starts
 /// that fell out of the retention window, and return how many items went away.
 pub fn prune(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     conversation: &ConversationId,
     now: DateTime<Utc>,
 ) -> Result<usize, ConversationStoreError> {
@@ -512,17 +512,16 @@ impl SqliteConversationStore {
         &self,
         clock: &dyn rustx_types::runtime::types::RuntimeClock,
     ) -> Result<(usize, u64), ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let removed = prune(&tx, &self.conversation_id, clock.now())?;
-        if removed > 0 {
-            advance_generation(&tx, &self.conversation_id)?;
-        }
-        let generation = control(&tx, &self.conversation_id)?.generation;
-        tx.commit().map_err(sql)?;
-        Ok((removed, generation))
+        let conversation = self.conversation_id.clone();
+        let now = clock.now();
+        self.write_batch(move |tx| {
+            let removed = prune(tx, &conversation, now)?;
+            if removed > 0 {
+                advance_generation(tx, &conversation)?;
+            }
+            let generation = control(tx, &conversation)?.generation;
+            Ok((removed, generation))
+        })
     }
     #[allow(clippy::too_many_lines)] // Keep the complete native transaction and its commit frontier together.
     pub fn schedule_summary(&self) -> Result<ScheduleSummary, ConversationStoreError> {
@@ -643,149 +642,153 @@ impl SqliteConversationStore {
         if id.conversation_id != self.conversation_id {
             return Ok(ScheduleAdmission::NotFound);
         }
-        let mut connection = self.lock()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let Some(mut snapshot) = read(&tx, &self.conversation_id, id.ordinal)? else {
-            return Ok(ScheduleAdmission::NotFound);
-        };
-        if snapshot.revision != expected_revision {
-            return Ok(ScheduleAdmission::AlreadyAdvanced { current: snapshot });
-        }
+        let store = self.clone();
+        let ordinal = id.ordinal;
         let now = clock.now();
-        let Some(due) = snapshot
-            .next_due_utc
-            .filter(|due| *due <= now && snapshot.state == ScheduleState::Enabled)
-        else {
-            return Ok(ScheduleAdmission::NotDue);
-        };
-        let prefix = format!("scheduler:{}:*", id.ordinal);
-        let outstanding: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?2) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
-                    OR EXISTS(SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?2) AND kind=?3 AND status<>'terminal'
-                              AND json_extract(record,'$.trigger_id.schedule_id.ordinal')=?4)",
-                params![prefix, self.conversation_id.as_str(), super::scheduled_workflow::START_KIND, id.ordinal],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        if outstanding {
-            return Ok(ScheduleAdmission::WaitingForTarget);
-        }
-        let count: u64 = tx
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' LIMIT 256))
-                      + (SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status<>'terminal' LIMIT 256))",
-                params![self.conversation_id.as_str(), super::scheduled_workflow::START_KIND],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        if count >= 256 {
-            return Ok(ScheduleAdmission::SchedulerCapacity);
-        }
-        let (occurrence_utc, next) = match snapshot.spec.occurrence(due, now) {
-            Ok(occurrence) => occurrence,
-            Err(reason) => {
-                snapshot.state = ScheduleState::Disabled;
-                snapshot.revision = increment(snapshot.revision)?;
-                snapshot.last_failure = Some(reason.chars().take(256).collect());
-                save(&tx, &snapshot)?;
-                advance_generation(&tx, &self.conversation_id)?;
-                tx.commit().map_err(sql)?;
-                return Ok(ScheduleAdmission::Disabled { current: snapshot });
+        let result = self.write_batch(move |tx| {
+            let Some(mut snapshot) = read(tx, &store.conversation_id, ordinal)? else {
+                return Ok(ScheduleAdmission::NotFound);
+            };
+            if snapshot.revision != expected_revision {
+                return Ok(ScheduleAdmission::AlreadyAdvanced { current: snapshot });
             }
-        };
-        let trigger_id = ScheduleTriggerId {
-            schedule_id: id.clone(),
-            admission_revision: expected_revision,
-            occurrence_utc,
-        };
-        let (inbound, workflow) = match &snapshot.target {
-            ScheduleTarget::ConversationInbound { text } => {
-                let inbound = super::inbox::accept_scheduled_inbound_tx(
-                    self,
-                    &tx,
-                    InboundDraft {
-                        message_id: Some(trigger_id.message_id()),
-                        source: UserSource::Runtime,
-                        kind: InboundKind::Message,
-                        content: vec![UserContentBlock::Text(TextBlock {
-                            text: format!(
-                                "Scheduled reminder ({occurrence_utc}):
-{text}"
-                            ),
-                        })],
-                        timestamp: occurrence_utc,
-                        correlation: Some(trigger_id.correlation()),
-                    },
-                )?;
-                if inbound.retried {
-                    return Err(storage(
-                        "schedule revision points at an already admitted occurrence",
-                    ));
+            let Some(due) = snapshot
+                .next_due_utc
+                .filter(|due| *due <= now && snapshot.state == ScheduleState::Enabled)
+            else {
+                return Ok(ScheduleAdmission::NotDue);
+            };
+            let prefix = format!("scheduler:{ordinal}:*");
+            let outstanding: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?2) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' AND correlation GLOB ?1)
+                        OR EXISTS(SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?2) AND kind=?3 AND status<>'terminal'
+                                  AND json_extract(record,'$.trigger_id.schedule_id.ordinal')=?4)",
+                    params![prefix, store.conversation_id.as_str(), super::scheduled_workflow::START_KIND, ordinal],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if outstanding {
+                return Ok(ScheduleAdmission::WaitingForTarget);
+            }
+            let count: u64 = tx
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM submissions WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND channel='inbound' AND status='queued' AND correlation GLOB 'scheduler:*' LIMIT 256))
+                          + (SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status<>'terminal' LIMIT 256))",
+                    params![store.conversation_id.as_str(), super::scheduled_workflow::START_KIND],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if count >= 256 {
+                return Ok(ScheduleAdmission::SchedulerCapacity);
+            }
+            let (occurrence_utc, next) = match snapshot.spec.occurrence(due, now) {
+                Ok(occurrence) => occurrence,
+                Err(reason) => {
+                    snapshot.state = ScheduleState::Disabled;
+                    snapshot.revision = increment(snapshot.revision)?;
+                    snapshot.last_failure = Some(reason.chars().take(256).collect());
+                    save(tx, &snapshot)?;
+                    advance_generation(tx, &store.conversation_id)?;
+                    return Ok(ScheduleAdmission::Disabled { current: snapshot });
                 }
-                (Some(inbound), None)
+            };
+            let trigger_id = ScheduleTriggerId {
+                schedule_id: ScheduleId { conversation_id: store.conversation_id.clone(), ordinal },
+                admission_revision: expected_revision,
+                occurrence_utc,
+            };
+            let (inbound, workflow) = match &snapshot.target {
+                ScheduleTarget::ConversationInbound { text } => {
+                    let inbound = super::inbox::accept_scheduled_inbound_tx(
+                        &store,
+                        tx,
+                        InboundDraft {
+                            message_id: Some(trigger_id.message_id()),
+                            source: UserSource::Runtime,
+                            kind: InboundKind::Message,
+                            content: vec![UserContentBlock::Text(TextBlock {
+                                text: format!(
+                                    "Scheduled reminder ({occurrence_utc}):
+    {text}"
+                                ),
+                            })],
+                            timestamp: occurrence_utc,
+                            correlation: Some(trigger_id.correlation()),
+                        },
+                    )?;
+                    if inbound.retried {
+                        return Err(storage(
+                            "schedule revision points at an already admitted occurrence",
+                        ));
+                    }
+                    (Some(inbound), None)
+                }
+                ScheduleTarget::Workflow { pinned, arguments } => {
+                    let start = super::scheduled_workflow::accept_tx(
+                        tx,
+                        &store.conversation_id,
+                        &snapshot.binding,
+                        trigger_id.clone(),
+                        pinned,
+                        arguments,
+                        now,
+                    )?;
+                    (None, Some(start))
+                }
+            };
+            snapshot.revision = increment(snapshot.revision)?;
+            snapshot.next_due_utc = next;
+            snapshot.last_failure = None;
+            let target = if let Some(inbound) = &inbound {
+                ScheduledTargetReceipt::ConversationInbound {
+                    message_id: inbound.message_id.clone(),
+                    sequence: inbound.sequence,
+                }
+            } else {
+                let start = workflow.as_ref().expect("closed native target");
+                ScheduledTargetReceipt::Workflow {
+                    start_id: start.id.clone(),
+                    run_id: start.run_id.clone(),
+                }
+            };
+            snapshot.last_trigger = Some(ScheduleTriggerReceipt {
+                trigger_id,
+                accepted_at: now,
+                target,
+            });
+            if next.is_none() {
+                snapshot.state = ScheduleState::Completed;
+                snapshot.completed_at = Some(now);
+                snapshot.completion_reason = Some(snapshot.spec.completion_reason());
             }
-            ScheduleTarget::Workflow { pinned, arguments } => {
-                let start = super::scheduled_workflow::accept_tx(
-                    &tx,
-                    &self.conversation_id,
-                    &snapshot.binding,
-                    trigger_id.clone(),
-                    pinned,
-                    arguments,
-                    now,
-                )?;
-                (None, Some(start))
+            save(tx, &snapshot)?;
+            advance_generation(tx, &store.conversation_id)?;
+            prune(tx, &store.conversation_id, now)?;
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_accept_remaining) {
+                return Err(storage("fault injected: scheduled admission commit"));
             }
-        };
-        snapshot.revision = increment(snapshot.revision)?;
-        snapshot.next_due_utc = next;
-        snapshot.last_failure = None;
-        let target = if let Some(inbound) = &inbound {
-            ScheduledTargetReceipt::ConversationInbound {
-                message_id: inbound.message_id.clone(),
-                sequence: inbound.sequence,
+            crate::process_death::reach("before:admit_scheduled_target");
+            if let Some(inbound) = inbound {
+                Ok(ScheduleAdmission::Admitted {
+                    snapshot,
+                    inbound: Box::new(inbound),
+                })
+            } else {
+                Ok(ScheduleAdmission::WorkflowAdmitted {
+                    snapshot,
+                    start: Box::new(workflow.expect("closed native target")),
+                })
             }
-        } else {
-            let start = workflow.as_ref().expect("closed native target");
-            ScheduledTargetReceipt::Workflow {
-                start_id: start.id.clone(),
-                run_id: start.run_id.clone(),
-            }
-        };
-        snapshot.last_trigger = Some(ScheduleTriggerReceipt {
-            trigger_id,
-            accepted_at: now,
-            target,
-        });
-        if next.is_none() {
-            snapshot.state = ScheduleState::Completed;
-            snapshot.completed_at = Some(now);
-            snapshot.completion_reason = Some(snapshot.spec.completion_reason());
+        })?;
+        if matches!(
+            result,
+            ScheduleAdmission::Admitted { .. } | ScheduleAdmission::WorkflowAdmitted { .. }
+        ) {
+            crate::process_death::reach("after:admit_scheduled_target");
         }
-        save(&tx, &snapshot)?;
-        advance_generation(&tx, &self.conversation_id)?;
-        prune(&tx, &self.conversation_id, now)?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_accept_remaining) {
-            return Err(storage("fault injected: scheduled admission commit"));
-        }
-        crate::process_death::reach("before:admit_scheduled_target");
-        tx.commit().map_err(sql)?;
-        crate::process_death::reach("after:admit_scheduled_target");
-        if let Some(inbound) = inbound {
-            Ok(ScheduleAdmission::Admitted {
-                snapshot,
-                inbound: Box::new(inbound),
-            })
-        } else {
-            Ok(ScheduleAdmission::WorkflowAdmitted {
-                snapshot,
-                start: Box::new(workflow.expect("closed native target")),
-            })
-        }
+        Ok(result)
     }
 }
 
@@ -1043,111 +1046,123 @@ impl SqliteConversationStore {
             return Ok(invalid(reason));
         }
         let digest = command_digest(binding, command)?;
-        let mut connection = self.lock()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let Some((scope, attempt)) = command_scope(authority) else {
-            return Ok(invalid("request identity exceeds native bounds"));
-        };
-        let conversation = &self.conversation_id;
-        if let Some(saved) = receipt(&tx, conversation, &scope, &command.command_id)? {
-            return if saved.digest == digest && saved.request_attempt_id.as_deref() == attempt {
-                Ok(saved.result)
-            } else {
-                Ok(invalid(
-                    "command identity conflicts with its committed input or request binding",
-                ))
-            };
-        }
-        let used = if let Some(attempt) = attempt {
-            // The channel's first receipt is the request's original Attempt,
-            // and its receipt count is the budget already spent.
-            let receipts = crate::records::submissions::read_submissions(
-                &tx,
-                conversation,
-                &channel(&scope),
-                None,
-                9,
-            )?;
-            if let Some(original) = receipts.first() {
-                let original: Receipt = decode(&original.record, "schedule command receipt")?;
-                if original.request_attempt_id.as_deref() != Some(attempt) {
-                    return Ok(invalid("Human request original Attempt binding conflicts"));
-                }
-            }
-            u8::try_from(receipts.len())
-                .ok()
-                .filter(|count| *count <= SCHEDULE_REQUEST_MUTATION_LIMIT)
-                .ok_or_else(|| storage("invalid native request receipt count"))?
-        } else {
-            0
-        };
-        if cancellation
-            .is_some_and(rustx_types::runtime::cancellation::ExecutionCancellation::is_cancelled)
-        {
-            return Err(ConversationStoreError::OperationCancelled);
-        }
+        let conversation = self.conversation_id.clone();
+        let binding = binding.clone();
+        let command = command.clone();
+        let authority = authority.clone();
+        let prepared = prepared.cloned();
+        let cancellation = cancellation.cloned();
         let now = clock.now();
-        let mut counters = control(&tx, conversation)?;
-        let before = tx.total_changes();
-        let mut result = apply_command(
-            &tx,
-            binding,
-            conversation,
-            &mut counters,
-            &command.mutation,
-            now,
-            prepared,
-        )?;
-        let changed = tx.total_changes() != before;
-        if changed && attempt.is_some() && used >= SCHEDULE_REQUEST_MUTATION_LIMIT {
-            return Ok(ScheduleCommandResult::MutationBudgetExhausted);
-        }
-        if let ScheduleCommandAuthority::HumanRequest {
-            message_id,
-            original_attempt_id,
-        } = authority
-        {
-            let budget = ScheduleRequestBudget {
-                human_message_id: message_id.clone(),
-                original_attempt_id: original_attempt_id.clone(),
-                mutations_used: used + u8::from(changed),
-                mutation_limit: SCHEDULE_REQUEST_MUTATION_LIMIT,
+        self.write_batch_if(true, move |tx| {
+            let binding = &binding;
+            let authority = &authority;
+            let prepared = prepared.as_ref();
+            let cancellation = cancellation.as_ref();
+            let Some((scope, attempt)) = command_scope(authority) else {
+                return Ok(Some(invalid("request identity exceeds native bounds")));
             };
-            match &mut result {
-                ScheduleCommandResult::Applied { receipt } => receipt.request_budget = Some(budget),
-                ScheduleCommandResult::Deleted { request_budget, .. } => {
-                    *request_budget = Some(budget);
-                }
-                _ => {}
+            let conversation = &conversation;
+            if let Some(saved) = receipt(tx, conversation, &scope, &command.command_id)? {
+                return if saved.digest == digest && saved.request_attempt_id.as_deref() == attempt {
+                    Ok(Some(saved.result))
+                } else {
+                    Ok(Some(invalid(
+                        "command identity conflicts with its committed input or request binding",
+                    )))
+                };
             }
-        }
-        if cancellation
-            .is_some_and(rustx_types::runtime::cancellation::ExecutionCancellation::is_cancelled)
-        {
-            return Err(ConversationStoreError::OperationCancelled);
-        }
-        if changed {
-            // One counter write: the ordinal this command allocated and the
-            // generation that invalidates every stale summary and due page.
-            counters.generation = increment(counters.generation)?;
-            put_control(&tx, conversation, &counters)?;
-            prune(&tx, conversation, now)?;
-            crate::records::submissions::put_submission(
-                &tx,
+            let used = if let Some(attempt) = attempt {
+                // The channel's first receipt is the request's original Attempt,
+                // and its receipt count is the budget already spent.
+                let receipts = crate::records::submissions::read_submissions(
+                    tx,
+                    conversation,
+                    &channel(&scope),
+                    None,
+                    9,
+                )?;
+                if let Some(original) = receipts.first() {
+                    let original: Receipt = decode(&original.record, "schedule command receipt")?;
+                    if original.request_attempt_id.as_deref() != Some(attempt) {
+                        return Ok(Some(invalid(
+                            "Human request original Attempt binding conflicts",
+                        )));
+                    }
+                }
+                u8::try_from(receipts.len())
+                    .ok()
+                    .filter(|count| *count <= SCHEDULE_REQUEST_MUTATION_LIMIT)
+                    .ok_or_else(|| storage("invalid native request receipt count"))?
+            } else {
+                0
+            };
+            if cancellation.is_some_and(
+                rustx_types::runtime::cancellation::ExecutionCancellation::is_cancelled,
+            ) {
+                return Err(ConversationStoreError::OperationCancelled);
+            }
+            let mut counters = control(tx, conversation)?;
+            let before = tx.total_changes();
+            let mut result = apply_command(
+                tx,
+                binding,
                 conversation,
-                &channel(&scope),
-                Some(&command.command_id),
-                crate::records::submissions::DONE,
-                &Receipt {
-                    digest,
-                    request_attempt_id: attempt.map(str::to_owned),
-                    result: result.clone(),
-                },
+                &mut counters,
+                &command.mutation,
+                now,
+                prepared,
             )?;
-            tx.commit().map_err(sql)?;
-        }
-        Ok(result)
+            let changed = tx.total_changes() != before;
+            if changed && attempt.is_some() && used >= SCHEDULE_REQUEST_MUTATION_LIMIT {
+                return Ok(None);
+            }
+            if let ScheduleCommandAuthority::HumanRequest {
+                message_id,
+                original_attempt_id,
+            } = authority
+            {
+                let budget = ScheduleRequestBudget {
+                    human_message_id: message_id.clone(),
+                    original_attempt_id: original_attempt_id.clone(),
+                    mutations_used: used + u8::from(changed),
+                    mutation_limit: SCHEDULE_REQUEST_MUTATION_LIMIT,
+                };
+                match &mut result {
+                    ScheduleCommandResult::Applied { receipt } => {
+                        receipt.request_budget = Some(budget);
+                    }
+                    ScheduleCommandResult::Deleted { request_budget, .. } => {
+                        *request_budget = Some(budget);
+                    }
+                    _ => {}
+                }
+            }
+            if cancellation.is_some_and(
+                rustx_types::runtime::cancellation::ExecutionCancellation::is_cancelled,
+            ) {
+                return Err(ConversationStoreError::OperationCancelled);
+            }
+            if changed {
+                // One counter write: the ordinal this command allocated and the
+                // generation that invalidates every stale summary and due page.
+                counters.generation = increment(counters.generation)?;
+                put_control(tx, conversation, &counters)?;
+                prune(tx, conversation, now)?;
+                crate::records::submissions::put_submission(
+                    tx,
+                    conversation,
+                    &channel(&scope),
+                    Some(&command.command_id),
+                    crate::records::submissions::DONE,
+                    &Receipt {
+                        digest,
+                        request_attempt_id: attempt.map(str::to_owned),
+                        result: result.clone(),
+                    },
+                )?;
+            }
+            Ok(Some(result))
+        })
+        .map(|result| result.unwrap_or(ScheduleCommandResult::MutationBudgetExhausted))
     }
 }

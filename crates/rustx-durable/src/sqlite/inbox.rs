@@ -22,7 +22,7 @@ use crate::{
     PendingInboundItem,
 };
 use rusqlite::OptionalExtension;
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, params};
 use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
@@ -92,142 +92,135 @@ impl InboxStore for SqliteConversationStore {
         ),
         ConversationStoreError,
     > {
-        let mut connection = self.lock()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("Goal transaction: {error}"))
-            })?;
-        let previous = read_goal(&tx, &self.conversation_id)?;
-        let change = write.change();
-        let result = rustx_types::goal_lifecycle::transition(previous.as_ref(), write);
-        let mut receipt = None;
-        if let Ok(goal) = &result {
-            #[cfg(any(test, feature = "test-hooks"))]
-            if Self::consume(&self.fail_event_remaining) {
-                return Err(storage("fault injected: Goal journal commit"));
+        let store = self.clone();
+        self.write_batch(move |tx| {
+            let previous = read_goal(tx, &store.conversation_id)?;
+            let change = write.change();
+            let result = rustx_types::goal_lifecycle::transition(previous.as_ref(), write);
+            let mut receipt = None;
+            if let Ok(goal) = &result {
+                #[cfg(any(test, feature = "test-hooks"))]
+                if Self::consume(&store.fail_event_remaining) {
+                    return Err(storage("fault injected: Goal journal commit"));
+                }
+                let event = persist_event_tx(
+                    &store.conn.event_guard,
+                    tx,
+                    &store.conversation_id,
+                    rustx_types::goal_lifecycle::journal_envelope(
+                        &store.conversation_id,
+                        rustx_types::goal::GoalFact::Written {
+                            previous: previous.map(|g| g.reference),
+                            current: goal.reference.clone(),
+                            phase: goal.phase,
+                            change,
+                        },
+                    ),
+                )?
+                .event;
+                save_goal(tx, &store.conversation_id, goal, event.sequence)?;
+                receipt = Some(Arc::new(crate::GoalObservationReceipt {
+                    view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(
+                        goal,
+                    )),
+                    native: event
+                        .observation
+                        .and_then(|ephemeral| ephemeral.as_arc::<NativeObservationBatch>()),
+                    pending: None,
+                }));
             }
-            let event = persist_event_tx(
-                &self.conn.event_guard,
-                &tx,
-                &self.conversation_id,
-                rustx_types::goal_lifecycle::journal_envelope(
-                    &self.conversation_id,
-                    rustx_types::goal::GoalFact::Written {
-                        previous: previous.map(|g| g.reference),
-                        current: goal.reference.clone(),
-                        phase: goal.phase,
-                        change,
-                    },
-                ),
-            )?
-            .event;
-            save_goal(&tx, &self.conversation_id, goal, event.sequence)?;
-            receipt = Some(Arc::new(crate::GoalObservationReceipt {
-                view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(
-                    goal,
-                )),
-                native: event
-                    .observation
-                    .and_then(|ephemeral| ephemeral.as_arc::<NativeObservationBatch>()),
-                pending: None,
-            }));
-            tx.commit().map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("Goal commit: {error}"))
-            })?;
-        }
-        Ok((result, receipt))
+            Ok((result, receipt))
+        })
     }
     fn accept_goal_round(
         &self,
         expected: &rustx_types::goal::GoalRef,
         draft: InboundDraft,
     ) -> Result<Option<AcceptedInbound>, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("Goal admission transaction: {error}"))
-            })?;
-        let Some(mut goal) = read_goal(&tx, &self.conversation_id)? else {
-            return Ok(None);
-        };
-        if &goal.reference != expected
-            || goal.phase != rustx_types::goal::GoalPhase::Active
-            || goal.autonomous_rounds_consumed >= goal.autonomous_round_budget
-        {
-            return Ok(None);
-        }
-        let pending: bool = tx
-            .query_row_cached(
-                concat!(
-                    "SELECT EXISTS(SELECT 1 FROM submissions INDEXED BY submissions_queued WHERE ",
-                    queued!(),
-                    ")"
+        let store = self.clone();
+        let expected = expected.clone();
+        let result = self.write_batch(move |tx| {
+            let expected = &expected;
+            let Some(mut goal) = read_goal(tx, &store.conversation_id)? else {
+                return Ok(None);
+            };
+            if &goal.reference != expected
+                || goal.phase != rustx_types::goal::GoalPhase::Active
+                || goal.autonomous_rounds_consumed >= goal.autonomous_round_budget
+            {
+                return Ok(None);
+            }
+            let pending: bool = tx
+                .query_row_cached(
+                    concat!(
+                        "SELECT EXISTS(SELECT 1 FROM submissions INDEXED BY submissions_queued WHERE ",
+                        queued!(),
+                        ")"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| {
+                    crate::sqlite::sqlite_error(&error, format!("Goal pending probe: {error}"))
+                })?;
+            if pending {
+                return Ok(None);
+            }
+            if draft.source != UserSource::Runtime
+                || draft.kind != InboundKind::GoalContinuation(expected.clone())
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "Goal admission requires its exact typed runtime trigger".to_owned(),
+                ));
+            }
+            let mut accepted = accept_inbound_tx(&store, tx, draft)?;
+            if accepted.retried {
+                return Err(ConversationStoreError::InvalidReference(
+                    "Goal round identity already accepted".to_owned(),
+                ));
+            }
+            goal.autonomous_rounds_consumed += 1;
+            goal.reference.revision = goal
+                .reference
+                .revision
+                .checked_add(1)
+                .ok_or(ConversationStoreError::SequenceExhausted)?;
+            goal.last_round_message_id = Some(accepted.message_id.clone());
+            let event = persist_event_tx(
+                &store.conn.event_guard,
+                tx,
+                &store.conversation_id,
+                rustx_types::goal_lifecycle::journal_envelope(
+                    &store.conversation_id,
+                    rustx_types::goal::GoalFact::RoundAdmitted {
+                        previous: expected.clone(),
+                        current: goal.reference.clone(),
+                        round: goal.autonomous_rounds_consumed,
+                        message_id: accepted.message_id.clone(),
+                    },
                 ),
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("Goal pending probe: {error}"))
-            })?;
-        if pending {
-            return Ok(None);
-        }
-        if draft.source != UserSource::Runtime
-            || draft.kind != InboundKind::GoalContinuation(expected.clone())
-        {
-            return Err(ConversationStoreError::InvalidReference(
-                "Goal admission requires its exact typed runtime trigger".to_owned(),
-            ));
-        }
-        let mut accepted = accept_inbound_tx(self, &tx, draft)?;
-        if accepted.retried {
-            return Err(ConversationStoreError::InvalidReference(
-                "Goal round identity already accepted".to_owned(),
-            ));
-        }
-        goal.autonomous_rounds_consumed += 1;
-        goal.reference.revision = goal
-            .reference
-            .revision
-            .checked_add(1)
-            .ok_or(ConversationStoreError::SequenceExhausted)?;
-        goal.last_round_message_id = Some(accepted.message_id.clone());
-        let event = persist_event_tx(
-            &self.conn.event_guard,
-            &tx,
-            &self.conversation_id,
-            rustx_types::goal_lifecycle::journal_envelope(
-                &self.conversation_id,
-                rustx_types::goal::GoalFact::RoundAdmitted {
-                    previous: expected.clone(),
-                    current: goal.reference.clone(),
-                    round: goal.autonomous_rounds_consumed,
-                    message_id: accepted.message_id.clone(),
-                },
-            ),
-        )?
-        .event;
-        save_goal(&tx, &self.conversation_id, &goal, event.sequence)?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_accept_remaining) {
-            return Err(storage("fault injected: Goal accept commit"));
-        }
-        refresh_pending_receipt(&tx, &self.conversation_id, &mut accepted)?;
-        accepted.goal_observation = Some(Arc::new(crate::GoalObservationReceipt {
-            view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(&goal)),
-            native: event
-                .observation
-                .and_then(|ephemeral| ephemeral.as_arc::<NativeObservationBatch>()),
-            pending: accepted.pending_observation.clone(),
-        }));
-        process_death::reach("before:accept_goal_round");
-        tx.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("Goal admission commit: {error}"))
+            )?
+            .event;
+            save_goal(tx, &store.conversation_id, &goal, event.sequence)?;
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_accept_remaining) {
+                return Err(storage("fault injected: Goal accept commit"));
+            }
+            refresh_pending_receipt(tx, &store.conversation_id, &mut accepted)?;
+            accepted.goal_observation = Some(Arc::new(crate::GoalObservationReceipt {
+                view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(&goal)),
+                native: event
+                    .observation
+                    .and_then(|ephemeral| ephemeral.as_arc::<NativeObservationBatch>()),
+                pending: accepted.pending_observation.clone(),
+            }));
+            process_death::reach("before:accept_goal_round");
+            Ok(Some(accepted))
         })?;
-        process_death::reach("after:accept_goal_round");
-        Ok(Some(accepted))
+        if result.is_some() {
+            process_death::reach("after:accept_goal_round");
+        }
+        Ok(result)
     }
     fn accept_and_start_attempt(
         &self,
@@ -236,81 +229,73 @@ impl InboxStore for SqliteConversationStore {
     ) -> Result<(AcceptedInbound, Option<crate::inbox::AttemptStart>), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
         let timestamp = draft.timestamp;
-        let mut connection = self.lock()?;
-        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| super::sqlite_error(&e, "begin inbound attempt"))?;
-        let accepted = accept_inbound_tx(self, &transaction, draft)?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_accept_remaining) {
-            return Err(storage("fault injected: accept commit"));
-        }
-        if accepted.retried && accepted.transcript_cursor.is_some() {
+        let store = self.clone();
+        let (accepted, started, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            let accepted = accept_inbound_tx(&store, transaction, draft)?;
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_accept_remaining) {
+                return Err(storage("fault injected: accept commit"));
+            }
+            if accepted.retried && accepted.transcript_cursor.is_some() {
+                process_death::reach("before:accept_inbound");
+                return Ok((accepted, None, None));
+            }
+            let mut adopted =
+                store.adopt_pending_tx(transaction, &mut validation, accepted.sequence, None)?;
+            if !adopted
+                .items
+                .iter()
+                .any(|item| item.sequence == accepted.sequence)
+            {
+                return Err(storage("accepted input was already adopted"));
+            }
+            store.observe_idle_adoption(transaction, &mut adopted);
+            let attempt = RuntimeEventEnvelope {
+                event_id: EventId::new(""),
+                sequence: 0,
+                observation: None,
+                tool_occurrence: None,
+                conversation_id: store.conversation_id.clone(),
+                attempt_id: Some(attempt_id.clone()),
+                turn_id: None,
+                timestamp,
+                event: RuntimeEvent::AttemptStarted { attempt_id },
+            };
+            let turn = RuntimeEventEnvelope {
+                turn_id: Some(rustx_types::runtime::identity::TurnId::new("1")),
+                event: RuntimeEvent::TurnStarted,
+                ..attempt.clone()
+            };
+            let events = super::attempt_start::insert(&store, transaction, attempt, turn)?;
             process_death::reach("before:accept_inbound");
-            transaction
-                .commit()
-                .map_err(|e| super::sqlite_error(&e, "commit inbound attempt retry"))?;
-            process_death::reach("after:accept_inbound");
-            return Ok((accepted, None));
+            process_death::reach("before:adopt_pending_batch");
+            Ok((accepted, Some((adopted, events)), Some(validation)))
+        })?;
+        if let Some(validation) = validation {
+            validation.after_commit();
         }
-        let mut adopted =
-            self.adopt_pending_tx(&transaction, &mut validation, accepted.sequence, None)?;
-        if !adopted
-            .items
-            .iter()
-            .any(|item| item.sequence == accepted.sequence)
-        {
-            return Err(storage("accepted input was already adopted"));
-        }
-        self.observe_idle_adoption(&transaction, &mut adopted);
-        let attempt = RuntimeEventEnvelope {
-            event_id: EventId::new(""),
-            sequence: 0,
-            observation: None,
-            tool_occurrence: None,
-            conversation_id: self.conversation_id.clone(),
-            attempt_id: Some(attempt_id.clone()),
-            turn_id: None,
-            timestamp,
-            event: RuntimeEvent::AttemptStarted { attempt_id },
-        };
-        let turn = RuntimeEventEnvelope {
-            turn_id: Some(rustx_types::runtime::identity::TurnId::new("1")),
-            event: RuntimeEvent::TurnStarted,
-            ..attempt.clone()
-        };
-        let events = super::attempt_start::insert(self, &transaction, attempt, turn)?;
-        process_death::reach("before:accept_inbound");
-        process_death::reach("before:adopt_pending_batch");
-        transaction
-            .commit()
-            .map_err(|e| super::sqlite_error(&e, "commit inbound attempt"))?;
-        validation.committed(&connection);
         process_death::reach("after:accept_inbound");
-        process_death::reach("after:adopt_pending_batch");
-        super::attempt_start::after_commit(&events);
-        Ok((accepted, Some((adopted, events))))
+        if let Some((_, events)) = &started {
+            process_death::reach("after:adopt_pending_batch");
+            super::attempt_start::after_commit(events);
+        }
+        Ok((accepted, started))
     }
     fn accept_inbound(
         &self,
         draft: InboundDraft,
     ) -> Result<AcceptedInbound, ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("accept transaction: {error}"))
-            })?;
-        let accepted = accept_inbound_tx(self, &transaction, draft)?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_accept_remaining) {
-            return Err(storage("fault injected: accept commit"));
-        }
-        process_death::reach("before:accept_inbound");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("accept commit: {error}"))
+        let owner = self.clone();
+        let accepted = self.write_batch(move |transaction| {
+            let accepted = accept_inbound_tx(&owner, transaction, draft)?;
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_accept_remaining) {
+                return Err(storage("fault injected: accept commit"));
+            }
+            process_death::reach("before:accept_inbound");
+            Ok(accepted)
         })?;
         process_death::reach("after:accept_inbound");
         Ok(accepted)
@@ -321,83 +306,78 @@ impl InboxStore for SqliteConversationStore {
         mut event: RuntimeEventEnvelope,
     ) -> Result<(AcceptedInbound, RuntimeEventEnvelope), ConversationStoreError> {
         reject_unaccounted_goal(&draft)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("accept/event transaction: {error}"))
-            })?;
-        // Issue #192: this generic compound transition owns exactly the
-        // detached background terminal domain. A normal subagent terminal
-        // fact has its own semantically closed authority
-        // (`accept_subagent_terminal`) and is rejected here, so no
-        // `SubagentTerminalPublished` can bypass the Issue #192
-        // terminal-publication contract.
-        let RuntimeEvent::BackgroundTerminalPublished {
-            execution_id,
-            message_id: event_message_id,
-            ..
-        } = &event.event
-        else {
-            return Err(ConversationStoreError::InvalidReference(
-                "inbound/event acceptance owns only a detached background terminal fact; a \
-                 subagent terminal publishes through accept_subagent_terminal"
-                    .to_owned(),
-            ));
-        };
-        if event.event_id.as_str().is_empty() {
-            event.event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
-        }
-        let mut accepted = accept_inbound_tx(self, &transaction, draft)?;
-        if *event_message_id != accepted.message_id {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "detached terminal fact references {}, accepted inbound is {}",
-                event_message_id, accepted.message_id
-            )));
-        }
-        if accepted.retried {
-            let Some(existing) = find_event_by_id(&transaction, &event.event_id)? else {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "correlated inbound {} has no durable terminal fact",
-                    accepted.message_id
-                )));
-            };
-            if existing.event != event.event {
+        let owner = self.clone();
+        let (accepted, event, appended) = self.write_batch(move |transaction| {
+            // Issue #192: this generic compound transition owns exactly the
+            // detached background terminal domain. A normal subagent terminal
+            // fact has its own semantically closed authority
+            // (`accept_subagent_terminal`) and is rejected here, so no
+            // `SubagentTerminalPublished` can bypass the Issue #192
+            // terminal-publication contract.
+            let RuntimeEvent::BackgroundTerminalPublished {
+                execution_id,
+                message_id: event_message_id,
+                ..
+            } = &event.event
+            else {
                 return Err(ConversationStoreError::InvalidReference(
-                    "correlated inbound terminal fact conflicts with the stored fact".to_owned(),
+                    "inbound/event acceptance owns only a detached background terminal fact; a \
+                     subagent terminal publishes through accept_subagent_terminal"
+                        .to_owned(),
                 ));
+            };
+            if event.event_id.as_str().is_empty() {
+                event.event_id = EventId::new(format!("background-terminal-event:{execution_id}"));
             }
-            transaction.commit().map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("accept/event retry commit: {error}"))
-            })?;
-            return Ok((accepted, existing));
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_accept_remaining) {
-            return Err(storage("fault injected: accept/event commit"));
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: accept/event journal commit"));
-        }
-        process_death::reach_event("before:event", &event.event);
-        let mut persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        refresh_pending_receipt(&transaction, &self.conversation_id, &mut accepted)?;
-        if let Some(native) = &mut persisted.event.observation
-            && let Some(batch) = native.make_mut::<NativeObservationBatch>()
-        {
-            batch.pending.clone_from(&accepted.pending_observation);
-        }
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("accept/event commit: {error}"))
+            let mut accepted = accept_inbound_tx(&owner, transaction, draft)?;
+            if *event_message_id != accepted.message_id {
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "detached terminal fact references {}, accepted inbound is {}",
+                    event_message_id, accepted.message_id
+                )));
+            }
+            if accepted.retried {
+                let Some(existing) = find_event_by_id(transaction, &event.event_id)? else {
+                    return Err(ConversationStoreError::InvalidReference(format!(
+                        "correlated inbound {} has no durable terminal fact",
+                        accepted.message_id
+                    )));
+                };
+                if existing.event != event.event {
+                    return Err(ConversationStoreError::InvalidReference(
+                        "correlated inbound terminal fact conflicts with the stored fact"
+                            .to_owned(),
+                    ));
+                }
+                return Ok((accepted, existing, false));
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_accept_remaining) {
+                return Err(storage("fault injected: accept/event commit"));
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_event_remaining) {
+                return Err(storage("fault injected: accept/event journal commit"));
+            }
+            process_death::reach_event("before:event", &event.event);
+            let mut persisted = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                event,
+            )?;
+            refresh_pending_receipt(transaction, &owner.conversation_id, &mut accepted)?;
+            if let Some(native) = &mut persisted.event.observation
+                && let Some(batch) = native.make_mut::<NativeObservationBatch>()
+            {
+                batch.pending.clone_from(&accepted.pending_observation);
+            }
+            Ok((accepted, persisted.event, true))
         })?;
-        process_death::reach_event("after:event", &persisted.event.event);
-        Ok((accepted, persisted.event))
+        if appended {
+            process_death::reach_event("after:event", &event.event);
+        }
+        Ok((accepted, event))
     }
     #[allow(clippy::too_many_lines)] // one durable linearization boundary
     fn accept_subagent_terminal(
@@ -414,96 +394,85 @@ impl InboxStore for SqliteConversationStore {
         ConversationStoreError,
     > {
         let _ownership = self.ownership_transition(&event.event)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("subagent terminal transaction: {error}"),
-                )
-            })?;
-        // The transition is semantically closed (Issue #192): every input
-        // is validated against the durable ownership fact and the canonical
-        // identities before anything is accepted, so no semantically
-        // unreachable durable state can be created.
-        validate_subagent_terminal_publication(&transaction, notice.as_ref(), &draft, &event)?;
-        if event.event_id.as_str().is_empty()
-            && let RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } = &event.event
-        {
-            event.event_id = EventId::new(format!("subagent-terminal-event:{subagent_id}"));
-        }
-        let event_message_id = match &event.event {
-            RuntimeEvent::SubagentTerminalPublished { message_id, .. } => message_id.clone(),
-            _ => unreachable!("the payload was validated above"),
-        };
-        // The notice is ordered first, so the terminal report remains the
-        // last item of the publication.
-        let notice = notice
-            .map(|notice| accept_inbound_tx(self, &transaction, notice))
-            .transpose()?;
-        let mut accepted = accept_inbound_tx(self, &transaction, draft)?;
-        if event_message_id != accepted.message_id {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "subagent terminal fact references {}, accepted inbound is {}",
-                event_message_id, accepted.message_id
-            )));
-        }
-        // The notice/report pair is one atomic publication: a retry must
-        // find both sides already accepted, never exactly one.
-        if let Some(notice) = &notice
-            && notice.retried != accepted.retried
-        {
-            return Err(ConversationStoreError::InvalidReference(
-                "a subagent terminal notice/report pair must retry together".to_owned(),
-            ));
-        }
-        if accepted.retried {
-            let Some(existing) = find_event_by_id(&transaction, &event.event_id)? else {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "correlated inbound {} has no durable terminal fact",
-                    accepted.message_id
-                )));
+        let store = self.clone();
+        let result = self.write_batch(move |transaction| {
+            // The transition is semantically closed (Issue #192): every input
+            // is validated against the durable ownership fact and the canonical
+            // identities before anything is accepted, so no semantically
+            // unreachable durable state can be created.
+            validate_subagent_terminal_publication(transaction, notice.as_ref(), &draft, &event)?;
+            if event.event_id.as_str().is_empty()
+                && let RuntimeEvent::SubagentTerminalPublished { subagent_id, .. } = &event.event
+            {
+                event.event_id = EventId::new(format!("subagent-terminal-event:{subagent_id}"));
+            }
+            let event_message_id = match &event.event {
+                RuntimeEvent::SubagentTerminalPublished { message_id, .. } => message_id.clone(),
+                _ => unreachable!("the payload was validated above"),
             };
-            if existing.event != event.event {
+            // The notice is ordered first, so the terminal report remains the
+            // last item of the publication.
+            let notice = notice
+                .map(|notice| accept_inbound_tx(&store, transaction, notice))
+                .transpose()?;
+            let mut accepted = accept_inbound_tx(&store, transaction, draft)?;
+            if event_message_id != accepted.message_id {
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "subagent terminal fact references {}, accepted inbound is {}",
+                    event_message_id, accepted.message_id
+                )));
+            }
+            // The notice/report pair is one atomic publication: a retry must
+            // find both sides already accepted, never exactly one.
+            if let Some(notice) = &notice
+                && notice.retried != accepted.retried
+            {
                 return Err(ConversationStoreError::InvalidReference(
-                    "correlated inbound terminal fact conflicts with the stored fact".to_owned(),
+                    "a subagent terminal notice/report pair must retry together".to_owned(),
                 ));
             }
-            transaction.commit().map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("subagent terminal retry commit: {error}"),
-                )
-            })?;
-            return Ok((notice, accepted, existing));
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_accept_remaining) {
-            return Err(storage("fault injected: subagent terminal accept commit"));
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: subagent terminal journal commit"));
-        }
-        process_death::reach_event("before:event", &event.event);
-        let mut persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        refresh_pending_receipt(&transaction, &self.conversation_id, &mut accepted)?;
-        if let Some(native) = &mut persisted.event.observation
-            && let Some(batch) = native.make_mut::<NativeObservationBatch>()
-        {
-            batch.pending.clone_from(&accepted.pending_observation);
-        }
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("subagent terminal commit: {error}"))
+            if accepted.retried {
+                let Some(existing) = find_event_by_id(transaction, &event.event_id)? else {
+                    return Err(ConversationStoreError::InvalidReference(format!(
+                        "correlated inbound {} has no durable terminal fact",
+                        accepted.message_id
+                    )));
+                };
+                if existing.event != event.event {
+                    return Err(ConversationStoreError::InvalidReference(
+                        "correlated inbound terminal fact conflicts with the stored fact"
+                            .to_owned(),
+                    ));
+                }
+                return Ok((notice, accepted, existing));
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_accept_remaining) {
+                return Err(storage("fault injected: subagent terminal accept commit"));
+            }
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&store.fail_event_remaining) {
+                return Err(storage("fault injected: subagent terminal journal commit"));
+            }
+            process_death::reach_event("before:event", &event.event);
+            let mut persisted = persist_event_tx(
+                &store.conn.event_guard,
+                transaction,
+                &store.conversation_id,
+                event,
+            )?;
+            refresh_pending_receipt(transaction, &store.conversation_id, &mut accepted)?;
+            if let Some(native) = &mut persisted.event.observation
+                && let Some(batch) = native.make_mut::<NativeObservationBatch>()
+            {
+                batch.pending.clone_from(&accepted.pending_observation);
+            }
+            Ok((notice, accepted, persisted.event))
         })?;
-        process_death::reach_event("after:event", &persisted.event.event);
-        Ok((notice, accepted, persisted.event))
+        if !result.1.retried {
+            process_death::reach_event("after:event", &result.2.event);
+        }
+        Ok(result)
     }
     fn select_pending_batch(&self) -> Result<Option<PendingBatch>, ConversationStoreError> {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -531,21 +500,16 @@ impl InboxStore for SqliteConversationStore {
         watermark: InboundSequence,
         attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
     ) -> Result<crate::AdoptedBatch, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("adopt transaction: {error}"))
-            })?;
-        let mut adopted =
-            self.adopt_pending_tx(&transaction, &mut validation, watermark, attempt_id)?;
-        self.observe_idle_adoption(&transaction, &mut adopted);
-        process_death::reach("before:adopt_pending_batch");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("adopt commit: {error}"))
+        let store = self.clone();
+        let (adopted, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            let mut adopted =
+                store.adopt_pending_tx(transaction, &mut validation, watermark, attempt_id)?;
+            store.observe_idle_adoption(transaction, &mut adopted);
+            process_death::reach("before:adopt_pending_batch");
+            Ok((adopted, validation))
         })?;
-        validation.committed(&connection);
+        validation.after_commit();
         process_death::reach("after:adopt_pending_batch");
         Ok(adopted)
     }
@@ -1006,91 +970,91 @@ impl SqliteConversationStore {
         submission_key: Option<&str>,
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
         use crate::PendingMutationOutcome as Outcome;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("pending mutation: {error}"))
-            })?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let Some(probe) = self
-            .pending_mutation_transaction_probe
-            .lock()
-            .unwrap()
-            .take()
-        {
-            probe();
-        }
-        let revision: Option<u64> = transaction
-            .query_row(
-                concat!(
-                    "SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ",
-                    queued!(),
-                    " AND inbound_sequence=?1"
-                ),
-                [expected.sequence.get()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let Some(revision) = revision else {
-            return Ok(Outcome::NotPending);
-        };
-        if revision != expected.revision {
-            return Ok(Outcome::Conflict);
-        }
-        let Some(mut item) = load_pending_exact(&transaction, expected.sequence)? else {
-            return Ok(Outcome::NotPending);
-        };
-        // Producer-correlated runtime work is not user-authored queue content.
-        if !text.map_or_else(|| item.is_user_mutable(), |text| item.can_edit_text(text)) {
-            return Ok(Outcome::InvalidItem);
-        }
-        if let Some(text) = text {
-            rewrite_pending_body(&transaction, &mut item, text)?;
-            if let Some(key) = submission_key {
-                self.finish_submission(
-                    &transaction,
-                    key,
-                    Some(&item.message.content),
-                    Some(expected),
-                    None,
-                )?;
+        let store = self.clone();
+        let expected = expected.clone();
+        let text = text.map(str::to_owned);
+        let submission_key = submission_key.map(str::to_owned);
+        self.write_batch(move |transaction| {
+            let expected = &expected;
+            let text = text.as_deref();
+            let submission_key = submission_key.as_deref();
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some(probe) = store
+                .pending_mutation_transaction_probe
+                .lock()
+                .unwrap()
+                .take()
+            {
+                probe();
             }
-        } else {
-            transaction
-                .execute_cached(
+            let revision: Option<u64> = transaction
+                .query_row(
                     concat!(
-                        "UPDATE submissions SET status='removed', record=json_object('id',json_extract(record,'$.id')) WHERE ",
+                        "SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ",
                         queued!(),
                         " AND inbound_sequence=?1"
                     ),
                     [expected.sequence.get()],
+                    |row| row.get(0),
                 )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, "remove pending inbound"))?;
-            transaction
-                .execute(
-                    "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1) WHERE rowid=rustx_conversation_row()",
-                    [],
-                )
+                .optional()
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        transaction.execute("UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [])
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("reading mutation: {error}")))?;
-        let read_cut = reading::cut(&transaction, &self.conversation_id)?;
-        let pending_observation = observation_receipt::pending(
-            &transaction,
-            &self.conversation_id,
-            text.map(|_| expected.sequence.get()),
-            text.is_none().then_some(expected.sequence.get()),
-            None,
-        );
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("pending mutation commit: {error}"))
-        })?;
-        Ok(Outcome::Applied {
-            read_cut,
-            pending_observation,
+            let Some(revision) = revision else {
+                return Ok(Outcome::NotPending);
+            };
+            if revision != expected.revision {
+                return Ok(Outcome::Conflict);
+            }
+            let Some(mut item) = load_pending_exact(transaction, expected.sequence)? else {
+                return Ok(Outcome::NotPending);
+            };
+            // Producer-correlated runtime work is not user-authored queue content.
+            if !text.map_or_else(|| item.is_user_mutable(), |text| item.can_edit_text(text)) {
+                return Ok(Outcome::InvalidItem);
+            }
+            if let Some(text) = text {
+                rewrite_pending_body(transaction, &mut item, text)?;
+                if let Some(key) = submission_key {
+                    store.finish_submission(
+                        transaction,
+                        key,
+                        Some(&item.message.content),
+                        Some(expected),
+                        None,
+                    )?;
+                }
+            } else {
+                transaction
+                    .execute_cached(
+                        concat!(
+                            "UPDATE submissions SET status='removed', record=json_object('id',json_extract(record,'$.id')) WHERE ",
+                            queued!(),
+                            " AND inbound_sequence=?1"
+                        ),
+                        [expected.sequence.get()],
+                    )
+                    .map_err(|error| crate::sqlite::sqlite_error(&error, "remove pending inbound"))?;
+                transaction
+                    .execute(
+                        "UPDATE conversations SET record=json_set(record,'$.pending_count',(record->>'$.pending_count')-1) WHERE rowid=rustx_conversation_row()",
+                        [],
+                    )
+                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+            }
+            transaction.execute("UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [])
+                .map_err(|error| crate::sqlite::sqlite_error(&error,format!("reading mutation: {error}")))?;
+            let read_cut = reading::cut(transaction, &store.conversation_id)?;
+            let pending_observation = observation_receipt::pending(
+                transaction,
+                &store.conversation_id,
+                text.map(|_| expected.sequence.get()),
+                text.is_none().then_some(expected.sequence.get()),
+                None,
+            );
+            Ok(Outcome::Applied {
+                read_cut,
+                pending_observation,
+            })
         })
     }
 
@@ -1100,68 +1064,62 @@ impl SqliteConversationStore {
     ) -> Result<crate::PendingMutationOutcome, ConversationStoreError> {
         use crate::PendingMutationOutcome as Outcome;
         use crate::PendingSteerScope;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("pending steer: {error}"))
-            })?;
-        let mut rows = match scope {
-            PendingSteerScope::Row { expected } => {
-                let revision: Option<u64> = transaction
-                    .query_row(
-                        concat!("SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ", queued!(), " AND inbound_sequence=?1"),
-                        [expected.sequence.get()],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-                let Some(revision) = revision else {
-                    return Ok(Outcome::NotPending);
-                };
-                if revision != expected.revision {
-                    return Ok(Outcome::Conflict);
+        let store = self.clone();
+        let scope = scope.clone();
+        self.write_batch(move |transaction| {
+            let scope = &scope;
+            let mut rows = match scope {
+                PendingSteerScope::Row { expected } => {
+                    let revision: Option<u64> = transaction
+                        .query_row(
+                            concat!("SELECT coalesce(json_extract(record,'$.revision'),0) FROM submissions WHERE ", queued!(), " AND inbound_sequence=?1"),
+                            [expected.sequence.get()],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+                    let Some(revision) = revision else {
+                        return Ok(Outcome::NotPending);
+                    };
+                    if revision != expected.revision {
+                        return Ok(Outcome::Conflict);
+                    }
+                    let Some(item) = load_pending_exact(transaction, expected.sequence)? else {
+                        return Ok(Outcome::NotPending);
+                    };
+                    if !queue_row_steerable(&item) {
+                        return Ok(Outcome::InvalidItem);
+                    }
+                    vec![item]
                 }
-                let Some(item) = load_pending_exact(&transaction, expected.sequence)? else {
-                    return Ok(Outcome::NotPending);
-                };
-                if !queue_row_steerable(&item) {
-                    return Ok(Outcome::InvalidItem);
+                PendingSteerScope::All { through } => load_pending_rows(transaction)?
+                    .into_iter()
+                    .filter(|item| item.sequence <= *through && queue_row_steerable(item))
+                    .collect(),
+            };
+            if !rows.is_empty() {
+                for item in &mut rows {
+                    reclassify_queued_row(transaction, item)?;
                 }
-                vec![item]
-            }
-            PendingSteerScope::All { through } => load_pending_rows(&transaction)?
-                .into_iter()
-                .filter(|item| item.sequence <= *through && queue_row_steerable(item))
-                .collect(),
-        };
-        if !rows.is_empty() {
-            for item in &mut rows {
-                reclassify_queued_row(&transaction, item)?;
-            }
-            transaction
-                .execute(
-                    "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",
-                    [],
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("reading mutation: {error}"),
+                transaction
+                    .execute(
+                        "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()",
+                        [],
                     )
-                })?;
-        }
-        let read_cut = reading::cut(&transaction, &self.conversation_id)?;
-        let pending_observation =
-            observation_receipt::pending(&transaction, &self.conversation_id, None, None, None);
-        if !rows.is_empty() {
-            transaction.commit().map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("pending steer commit: {error}"))
-            })?;
-        }
-        Ok(Outcome::Applied {
-            read_cut,
-            pending_observation,
+                    .map_err(|error| {
+                        crate::sqlite::sqlite_error(
+                            &error,
+                            format!("reading mutation: {error}"),
+                        )
+                    })?;
+            }
+            let read_cut = reading::cut(transaction, &store.conversation_id)?;
+            let pending_observation =
+                observation_receipt::pending(transaction, &store.conversation_id, None, None, None);
+            Ok(Outcome::Applied {
+                read_cut,
+                pending_observation,
+            })
         })
     }
 }

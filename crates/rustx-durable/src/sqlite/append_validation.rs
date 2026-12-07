@@ -192,15 +192,18 @@ impl Owner {
     }
 }
 
-pub struct Batch<'a> {
-    owner: &'a Owner,
+pub struct Batch {
+    owner: Arc<Owner>,
     proof: Option<Certificate>,
 }
-impl<'a> Batch<'a> {
-    pub fn begin(owner: &'a Owner) -> Self {
+impl Batch {
+    pub fn begin(owner: &Arc<Owner>) -> Self {
         // Removing the seat means every early return/failed commit drops it.
         let proof = owner.committed.lock().ok().and_then(|mut seat| seat.take());
-        Self { owner, proof }
+        Self {
+            owner: Arc::clone(owner),
+            proof,
+        }
     }
     fn head(
         &mut self,
@@ -319,9 +322,11 @@ impl<'a> Batch<'a> {
     pub fn committed(self, connection: &Connection) {
         // Call only after Transaction::commit succeeded. No fallible SQL after
         // acceptance, and no cached count can escape an open transaction.
-        if !connection.is_autocommit() {
-            return;
+        if connection.is_autocommit() {
+            self.after_commit();
         }
+    }
+    pub(super) fn after_commit(self) {
         if let Some(proof) = self.proof
             && proof.epoch == self.owner.epoch.load(Ordering::Acquire)
             && let Ok(mut seat) = self.owner.committed.lock()
@@ -335,4 +340,11 @@ thread_local! { static WORK: std::cell::Cell<(usize,usize)> = const {std::cell::
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn take_work() -> (usize, usize) {
     WORK.with(|work| work.replace((0, 0)))
+}
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn add_work((cold, warm): (usize, usize)) {
+    WORK.with(|work| {
+        let (previous_cold, previous_warm) = work.get();
+        work.set((previous_cold + cold, previous_warm + warm));
+    });
 }

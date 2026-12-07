@@ -181,7 +181,7 @@ impl HookJournal<'_> {
         &self,
         tx: &Transaction<'_>,
         messages: &[crate::sqlite::MessageBlock],
-        hooks: crate::hooks::ToolBatchHooks<'_>,
+        hooks: &crate::hooks::ToolBatchHooks,
         clock: &HookClock,
     ) -> Result<(), Error> {
         use crate::hooks::ToolBatchHooks;
@@ -197,6 +197,7 @@ impl HookJournal<'_> {
             } => {
                 for (fence, disposition) in gates {
                     let rule = pre
+                        .as_ref()
                         .filter(|plan| {
                             plan.key == fence.occurrence_key && plan.phase == HookPhase::PreToolUse
                         })
@@ -243,7 +244,7 @@ impl HookJournal<'_> {
                             tx,
                             &plan.key,
                             ordinal,
-                            if cancelled {
+                            if *cancelled {
                                 HookDisposition::DisplacedByCancellation
                             } else {
                                 HookDisposition::SkippedByNativePolicy
@@ -255,8 +256,8 @@ impl HookJournal<'_> {
                     if plan.phase != HookPhase::PostToolUse || plan.rules.iter().any(|rule| {
                         !messages.iter().any(|message|matches!(message, crate::sqlite::MessageBlock::Tool(tool) if Some(&tool.tool_call_id)==rule.tool_call_id.as_ref()))
                     }) { return Err(Error::InvalidReference("observer outside its native result batch".into())); }
-                    reserve(tx, plan, Some(now), clock)?;
-                    if cancelled {
+                    reserve(tx, plan, Some(*now), clock)?;
+                    if *cancelled {
                         for ordinal in 0..plan.rules.len() {
                             self.retire_hook_in_tx(
                                 tx,

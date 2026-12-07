@@ -10,7 +10,7 @@ use crate::sqlite::{
 };
 use crate::{ConversationStoreError, ProjectionStore};
 use rusqlite::OptionalExtension;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::params;
 use rustx_conversation::SurfaceRevision;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
@@ -287,31 +287,29 @@ impl ProjectionStore for SqliteConversationStore {
         &self,
         input: crate::projection::ProjectionCommitInput,
     ) -> Result<crate::projection::ProjectionCommitReceipt, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| storage(e.to_string()))?;
-        let result = projection::commit(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            input,
-            |stage| {
-                #[cfg(any(test, feature = "test-hooks"))]
-                if self.consume_compaction_fault(stage) || Self::consume(&self.fail_event_remaining)
-                {
-                    return Err(storage("fault injected: checkpoint transaction"));
-                }
-                #[cfg(not(test))]
-                let _ = stage;
-                Ok(())
-            },
-        )?;
-        process_death::reach("before:commit_projection");
-        transaction.commit().map_err(|e| storage(e.to_string()))?;
+        let store = self.clone();
+        let result = self.write_batch(move |transaction| {
+            let result = projection::commit(
+                &store.conn.event_guard,
+                transaction,
+                &store.conversation_id,
+                input,
+                |stage| {
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    if store.consume_compaction_fault(stage)
+                        || Self::consume(&store.fail_event_remaining)
+                    {
+                        return Err(storage("fault injected: checkpoint transaction"));
+                    }
+                    #[cfg(not(any(test, feature = "test-hooks")))]
+                    let _ = stage;
+                    Ok(())
+                },
+            )?;
+            process_death::reach("before:commit_projection");
+            Ok(result)
+        })?;
         process_death::reach("after:commit_projection");
-        // Stage committed Journal facts and release SQLite before returning a receipt.
-        drop(connection);
         #[cfg(any(test, feature = "test-hooks"))]
         {
             let probe = self

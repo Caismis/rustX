@@ -6,8 +6,8 @@ use super::{
     AuxiliaryRequestEvidence, AuxiliaryWriteFailure, Connection, ConversationId,
     ConversationStoreError, ModelRequestOwner, RequestId, RequestRow, RuntimeEvent,
     RuntimeEventEnvelope, SqliteConversationStore, Transaction, bounded_encoded_len, call_row_tx,
-    commit, event_at_connection, persist_event_tx, request_audit_at_tx, request_row_query,
-    request_row_tx, require_audit_fact, same_terminal_envelope, storage, validate_request_evidence,
+    event_at_connection, persist_event_tx, request_audit_at_tx, request_row_query, request_row_tx,
+    require_audit_fact, same_terminal_envelope, storage, validate_request_evidence,
     validate_terminal_envelope_shape,
 };
 use crate::AuxiliaryRetryCommit;
@@ -144,24 +144,28 @@ impl SqliteConversationStore {
             )));
         }
 
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        commit::run_auxiliary_write(&mut connection, |transaction| {
-            if let Some(existing) = receipt(transaction, &self.conversation_id, terminal, retry)? {
+        let store = self.clone();
+        let terminal = terminal.clone();
+        let retry = retry.clone();
+        self.run_auxiliary_write(move |transaction| {
+            let terminal = &terminal;
+            let retry = &retry;
+            if let Some(existing) = receipt(transaction, &store.conversation_id, terminal, retry)? {
                 return Ok(existing);
             }
             persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 terminal.clone(),
             )?;
             persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 retry.clone(),
             )?;
-            let mut result = receipt(transaction, &self.conversation_id, terminal, retry)?
+            let mut result = receipt(transaction, &store.conversation_id, terminal, retry)?
                 .ok_or_else(|| storage("committed retry receipt missing"))?;
             result.disposition = AuxiliaryCommitDisposition::NewlyCommitted;
             Ok(result)
