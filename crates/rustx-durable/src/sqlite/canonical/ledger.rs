@@ -1,5 +1,7 @@
 //! Message Ledger and Surface appends and replay inside the caller's transaction.
 
+pub(super) mod seed_copy;
+
 use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
@@ -477,21 +479,6 @@ pub fn append_message_and_surface(
         |entry| entry.insert(transaction, None),
     )
     .map(|(cursor, ())| cursor)
-}
-
-/// Appends a destination-owned immutable canonical fact during lineage bootstrap.
-/// Typed projections and historical activations are installed independently in
-/// the same bootstrap transaction, without replaying source execution events.
-pub fn append_seeded_ledger_message(
-    transaction: &Transaction<'_>,
-    message: &MessageBlock,
-    revision: SurfaceRevision,
-    inherited_adoption: Option<usize>,
-) -> Result<(), ConversationStoreError> {
-    append_message_entry(transaction, message, revision, None, false, |entry| {
-        entry.insert(transaction, inherited_adoption)
-    })
-    .map(|_| ())
 }
 
 pub fn append_message_with_head<T>(

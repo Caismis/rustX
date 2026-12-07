@@ -833,11 +833,9 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
     transaction
         .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
         .unwrap();
-    let result = canonical::ledger::append_seeded_ledger_message(
+    let result = canonical::ledger::append_message_and_surface(
         &transaction,
         &user_message("cancelled", "cancelled"),
-        rustx_conversation::SurfaceRevision::new(1),
-        None,
     );
     transaction.trace_v2(TraceEventCodes::empty(), None);
     transaction

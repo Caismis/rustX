@@ -460,6 +460,9 @@ fn post_response_fork_and_branch_include_the_response_and_retry_excludes_input()
     );
     assert_ne!(fork.session_id, session);
     assert_eq!(branch.session_id, session);
+    assert_eq!(branch.database_path, catalog.database_path(&session));
+    assert_eq!(fork.database_path, catalog.database_path(&fork.session_id));
+    assert_ne!(fork.database_path, branch.database_path);
     for prepared in [&fork, &branch] {
         let copied = SqliteConversationStore::open_existing(
             prepared.conversation_id.clone(),

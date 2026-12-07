@@ -13,9 +13,8 @@ pub(super) mod tools;
 pub mod transcript;
 
 use self::ledger::{
-    append_seeded_ledger_message, ensure_surface_head, load_head, load_message,
-    load_surface_history, load_transcript_reference, reconstruct_surface, replay_surface_history,
-    update_surface_head,
+    ensure_surface_head, load_head, load_message, load_surface_history, load_transcript_reference,
+    reconstruct_surface, replay_surface_history, update_surface_head,
 };
 use self::transcript::{
     inherited_transcript_through, load_canonical_rows, load_transcript_item, load_transcript_page,
@@ -345,46 +344,7 @@ impl CanonicalStore for SqliteConversationStore {
                     )
                     .map_err(|error| crate::sqlite::sqlite_error(&error, "read seed entry boundary"))?;
                 ensure_surface_head(transaction)?;
-                let append_terminals =
-                    |predecessor: Option<&MessageId>| -> Result<(), ConversationStoreError> {
-                        for (index, turn) in seed.turns().iter().enumerate() {
-                            if turn.process_message_ids.is_empty()
-                                && turn.preceding_message_id.as_ref() == predecessor
-                            {
-                                let position = crate::records::entries::append_entry(
-                                    transaction,
-                                    &store.conversation_id,
-                                    crate::records::entries::EntryContext::None,
-                                    "inherited_turn",
-                                    None,
-                                    chrono::Utc::now().timestamp_millis(),
-                                    &serde_json::json!({"provenance_id": index.to_string()}),
-                                )?;
-                                transaction.execute_cached(
-                                    "UPDATE entries SET transcript_kind='inherited_turn', transcript_rank=coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)+1 WHERE conversation_id=rustx_conversation_row() AND position=?1",
-                                    [position],
-                                ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-                            }
-                        }
-                        Ok(())
-                    };
-                append_terminals(None)?;
-                let mut revision = SurfaceRevision::INITIAL;
-                let mut batches = seed.adopted_batches().iter().peekable();
-                for (index, (message, SurfaceOp::Append { message_id })) in
-                    messages.iter().zip(seed.surface_history()).enumerate()
-                {
-                    let ordinal = index + 1;
-                    let inherited_adoption = batches
-                        .peek()
-                        .filter(|batch| batch.contains(&ordinal))
-                        .and_then(|batch| (*batch.start() < ordinal).then_some(*batch.start()));
-                    batches.next_if(|batch| *batch.end() == ordinal);
-                    debug_assert_eq!(message.id(), message_id);
-                    revision = revision.next();
-                    append_seeded_ledger_message(transaction, message, revision, inherited_adoption)?;
-                    append_terminals(Some(message_id))?;
-                }
+                let revision = ledger::seed_copy::copy(transaction, seed)?;
                 for item in seed.raw_tool_arguments() {
                     content::store_raw_arguments(transaction, item)?;
                     let message = messages
