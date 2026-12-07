@@ -521,7 +521,9 @@ it('a newer Open is not swallowed by an obsolete authorization for the same Sess
   expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
 });
 
-it('repeated product remount, Session navigation and reconnect release every presentation subscription', async () => {
+// Under CPU contention the four complete App lifecycles average about eight seconds.
+// Each navigation and reconnect is still awaited before checking the subscriptions.
+it('repeated product remount, Session navigation and reconnect release every presentation subscription', { timeout: 30_000 }, async () => {
   // The configuration actor system observes its client's authority for the
   // client's whole lifetime. That is not a presentation subscription, so it is
   // established before the ones this test counts.
@@ -540,8 +542,9 @@ it('repeated product remount, Session navigation and reconnect release every pre
   for (let cycle = 0; cycle < 4; cycle++) {
     let view!: ReturnType<typeof render>;
     await act(async () => { view = render(<App client={server.client} workspaceHost={hostFixture()} />); });
+    const sidebar = within(view.container.querySelector<HTMLElement>('#home-sidebar')!);
     for (const name of ['Open Session A', 'Open Session B']) {
-      await act(async () => fireEvent.click(screen.getByRole('button', { name })));
+      await act(async () => fireEvent.click(sidebar.getByLabelText(name, { selector: 'button' })));
     }
     baseline ??= subscribed.size;
     expect(baseline).toBeGreaterThan(0);
