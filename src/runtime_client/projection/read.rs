@@ -480,9 +480,7 @@ impl RuntimeClientProjection {
         self.journal_through = self.journal_through.max(cut.read.journal);
         self.read_through = self.journal_through;
         self.native_canonical_highwater = self.native_canonical_highwater.max(cut.ledger_through);
-        if cut.read.mutation_revision > self.pending_mutation_revision {
-            self.pending_epoch_wait = Some(cut.read.mutation_revision);
-        }
+        self.await_pending_epoch(cut.read.mutation_revision);
         let advances = self.source_cut.as_ref().is_none_or(|previous| {
             cut.read.journal >= previous.read.journal
                 && cut.ledger_through >= previous.ledger_through
@@ -493,6 +491,13 @@ impl RuntimeClientProjection {
         });
         if advances {
             self.source_cut = Some(cut);
+        }
+    }
+
+    pub(super) fn await_pending_epoch(&mut self, revision: u64) {
+        if revision > self.pending_mutation_revision {
+            self.pending_epoch_wait =
+                Some(self.pending_epoch_wait.unwrap_or_default().max(revision));
         }
     }
 

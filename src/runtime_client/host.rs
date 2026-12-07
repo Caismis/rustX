@@ -451,7 +451,7 @@ struct NativePublicationProjection {
 
 type ProjectionReadResult = (
     super::projection::ReadDomainCut,
-    Result<super::projection::ReadDomainValues, crate::durable::ConversationStoreError>,
+    super::projection::LiveReadDomains,
 );
 type ProjectionReadSlot = tokio::sync::Mutex<Option<tokio::task::JoinHandle<ProjectionReadResult>>>;
 

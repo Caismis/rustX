@@ -667,6 +667,13 @@ pub(crate) struct ReadDomainValues {
 }
 
 type ReadDomains = Result<ReadDomainValues, crate::durable::ConversationStoreError>;
+pub(crate) type LiveReadDomains = Result<ReadDomainValues, LiveReadError>;
+
+#[derive(Debug)]
+pub(crate) enum LiveReadError {
+    AwaitPending(u64),
+    Store(crate::durable::ConversationStoreError),
+}
 
 /// Request-owned copy, independent of the live materializer's installation fence.
 #[cfg(test)]

@@ -6166,7 +6166,18 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
         .unwrap();
     projection.apply_pending_receipt(accepted.pending_observation.as_deref());
     pending_first.apply_pending_receipt(accepted.pending_observation.as_deref());
+    let read = projection.read_domain_cut().unwrap();
     let adopted = store.adopt_pending_batch(accepted.sequence, None).unwrap();
+    let domains = read.read_live(&store, &projection.read_supersession());
+    projection.install_live_read_domains(&read, domains);
+    assert!(
+        projection.read_failure.is_none(),
+        "a checkpoint read can see the committed adoption before its observation receipts"
+    );
+    assert!(
+        projection.read_domain_cut().is_none(),
+        "the stale cut must wait for the pending receipt before another read"
+    );
     pending_first.apply_pending_receipt(adopted.pending_observation.as_deref());
     for receipt in &adopted.canonical_receipts {
         pending_first.apply(ConversationObservation::CanonicalCommitted {
