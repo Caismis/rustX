@@ -30,7 +30,6 @@
           "effective_approval_mode": "plan",
           "messages": [],
           "message_descriptors": [],
-          "publication_settlements": [],
           "transcript": {
             "source_cut": {
               "read": {
@@ -187,7 +186,6 @@
         "cursor": "1",
         "read_cut": {
           "canonical_foreground": null,
-          "live_publication": null,
           "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
           "activation_id": null,
           "revision": "1",
@@ -508,7 +506,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "2",
@@ -908,7 +905,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "3",
@@ -1298,7 +1294,6 @@
                       "collections": []
                     }
                   ],
-                  "publication_settlements": [],
                   "transcript": {
                     "source_cut": {
                       "read": {
@@ -1502,7 +1497,6 @@
                 "cursor": "4",
                 "read_cut": {
                   "canonical_foreground": null,
-                  "live_publication": null,
                   "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
                   "activation_id": null,
                   "revision": "4",
@@ -1560,7 +1554,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "4",
@@ -1929,7 +1922,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "5",
@@ -2259,7 +2251,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "6",
@@ -2595,7 +2586,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "7",
@@ -3143,7 +3133,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "8",
@@ -3497,27 +3486,13 @@
             {
               "type": "assistant_message_started",
               "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-              "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1"
+              "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
+              "request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0"
             }
           ],
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 0,
-                "block_total": 0,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "9",
@@ -3972,21 +3947,6 @@
               "trace": {
                 "read_cut": {
                   "canonical_foreground": null,
-                  "live_publication": {
-                    "source": {
-                      "type": "live_publication_prefix",
-                      "component": "payload",
-                      "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                      "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                      "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                      "turn_id": "1",
-                      "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                      "block_index": 0
-                    },
-                    "revision": 0,
-                    "block_total": 0,
-                    "tool_total": 0
-                  },
                   "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
                   "activation_id": null,
                   "revision": "10",
@@ -4244,21 +4204,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 0,
-                "block_total": 0,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "10",
@@ -4675,21 +4620,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 1,
-                "block_total": 1,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "11",
@@ -5133,21 +5063,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 2,
-                "block_total": 2,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "12",
@@ -5618,21 +5533,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 3,
-                "block_total": 3,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "13",
@@ -6131,21 +6031,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 4,
-                "block_total": 4,
-                "tool_total": 1
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "14",
@@ -6672,21 +6557,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 5,
-                "block_total": 4,
-                "tool_total": 1
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "15",
@@ -7287,21 +7157,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-1",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "1",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:1:0",
-                  "block_index": 0
-                },
-                "revision": 6,
-                "block_total": 4,
-                "tool_total": 1
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "16",
@@ -8183,7 +8038,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "17",
@@ -8634,7 +8488,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "18",
@@ -9093,7 +8946,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "19",
@@ -10384,7 +10236,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "20",
@@ -10914,7 +10765,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "21",
@@ -11432,27 +11282,13 @@
             {
               "type": "assistant_message_started",
               "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-              "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-2"
+              "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-2",
+              "request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:2:0"
             }
           ],
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-2",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-2",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "2",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:2:0",
-                  "block_index": 0
-                },
-                "revision": 0,
-                "block_total": 0,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "22",
@@ -11972,21 +11808,6 @@
           "metadata": {
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": {
-                "source": {
-                  "type": "live_publication_prefix",
-                  "component": "payload",
-                  "stream_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-publication-conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-2",
-                  "message_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0-agent-2",
-                  "attempt_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0",
-                  "turn_id": "2",
-                  "publication_request_id": "request:51:conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-attempt-0:1:2:0",
-                  "block_index": 0
-                },
-                "revision": 1,
-                "block_total": 1,
-                "tool_total": 0
-              },
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "23",
@@ -13400,7 +13221,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "24",
@@ -13923,7 +13743,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "25",
@@ -14435,7 +14254,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "26",
@@ -15423,7 +15241,6 @@
                     },
                     "total": 0
                   },
-                  "live_publication": null,
                   "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
                   "activation_id": null,
                   "revision": "27",
@@ -16087,7 +15904,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "27",
@@ -17166,7 +16982,6 @@
               "collections": []
             }
           ],
-          "publication_settlements": [],
           "transcript": {
             "source_cut": {
               "read": {
@@ -17650,7 +17465,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
               "activation_id": null,
               "revision": "27",
@@ -18531,7 +18345,6 @@
             },
             "total": 0
           },
-          "live_publication": null,
           "conversation_id": "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b",
           "activation_id": null,
           "revision": "27",

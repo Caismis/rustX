@@ -15,7 +15,7 @@ import { prependTrace, beginTraceDetail, completeTraceDetail, fillTraceGap, refr
 import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, recordLabel, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
 import { searchItems } from '../src/app/trajectory/search';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, structuralSearchRecords, requestDetail, toolDetail, traceRecord, traceTool } from './trace-fixture';
-import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v85';
+import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v88';
 
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(360);
@@ -86,6 +86,62 @@ function show(cache: TraceCache, load = vi.fn(), older = vi.fn()) {
   return render(<Trajectory cache={cache} loadEarlier={older} onSelect={noop} onLoadDetail={load} />);
 }
 const context = (id: string): TraceContextPresentation => ({locator:{type:'by_message_id',message_id:id},fields:[], message_id: id, producer: { Native: 'workspace_instructions' }, context_kind: 'native_environment', source: { type: 'runtime' }, preview: { text: `Preview ${id}`, truncated: false }, attachments: [], truncated: false });
+
+const instructionConfiguration = () => {
+  const unchanged = { added: { names: [], total: 0 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } };
+  return traceRecord(2, {
+    kind: 'configuration', request: null, location: {},
+    configuration: { reason: 'source', domains: ['instructions'], previous_binding_revision: '1', binding_revision: '2', tools: unchanged, skills: unchanged, instructions_bytes: '8', catalog_bytes: '2' },
+    configuration_instructions: { conversation_id: 'conversation-a', source: { type: 'configuration_instructions', journal_sequence: 2 }, representation: 'utf8_text', content_revision: 1, readable_end: 8 },
+  });
+};
+
+it('keeps emitted Context visible when its journal record is outside the loaded pages', () => {
+  const tx = translator('en');
+  const request = traceRecord(3);
+  const details = { ...context('emitted-context'), emitted: true };
+  request.request!.context_additions = [details];
+  const emission = traceRecord(4, { kind: 'context', request: null, location: request.location, context: details });
+  const rows = (records: TraceRecord[]) => flattenTrajectory(tx, projectTrajectory(tx, records)).filter(item => item.type === 'ContextRow');
+  expect(rows([request])).toEqual([expect.objectContaining({ owner_record_id: request.id, context_message_id: 'emitted-context' })]);
+  expect(rows([request, emission])).toEqual([expect.objectContaining({ owner_record_id: emission.id, context_message_id: 'emitted-context' })]);
+});
+
+it('finds a prompt-only change and opens Diff and Tools on its System row', () => {
+  const tx = translator('en');
+  const configuration = instructionConfiguration();
+  const request = traceRecord(3);
+  request.request!.system_prompt = { state: 'changed', preview: { text: 'A unique frozen instruction', truncated: false } };
+  const records = [traceRecord(1), configuration, request];
+  const projection = projectTrajectory(tx, records);
+  const system = flattenTrajectory(tx, projection).find(item => item.type === 'SystemPromptCell');
+  expect(searchItems(projection, 'System Prompt Updated')).toEqual(new Set([system?.display_key]));
+  expect(searchItems(projection, 'unique frozen instruction')).toEqual(new Set([system?.display_key]));
+  show(cacheOf(records));
+  fireEvent.click(row('SystemPromptCell', system!.owner_record_id));
+  expect(screen.getByRole('tab', { name: 'Diff' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('tab', { name: 'Tools' })).toBeTruthy();
+  fireEvent.click(row('RequestBoundary', request.id));
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Summary', 'Options', 'Usage', 'Timing']);
+});
+
+it('places committed instruction changes and emitted Context at their journal records', () => {
+  const tx = translator('en');
+  const configuration = instructionConfiguration();
+  const details = { ...context('emitted-context'), emitted: true };
+  const request = traceRecord(3, { location: { attempt_id: 'next', step_id: '1' } });
+  request.request!.system_prompt.state = 'changed';
+  request.request!.context_additions = [details];
+  const emission = traceRecord(4, { kind: 'context', request: null, location: request.location, context: details });
+  const projection = projectTrajectory(tx, [traceRecord(1), configuration, request, emission]);
+  const items = flattenTrajectory(tx, projection);
+  expect(items.filter(isInspectable).map(item => [item.type, item.owner_record_id])).toEqual([
+    ['RequestBoundary', 'trace:1'], ['SystemPromptCell', 'trace:3'],
+    ['RequestBoundary', 'trace:3'], ['ContextRow', 'trace:4'],
+  ]);
+  expect(items.find(item => item.type === 'SystemPromptCell')).toMatchObject({ anchor: configuration });
+  expect(ledgerRows(tx, projection, items, new Set(), false).find(item => item.item?.owner_record_id === 'trace:4')?.request).toMatchObject({ owner_record_id: 'trace:3' });
+});
 const richRequest = (n = 0) => {
   const record = traceRecord(n);
   record.request!.system_prompt = { state: 'initial', preview: { text: 'Frozen prompt', truncated: false } };
@@ -301,6 +357,39 @@ it('T1-06 retries stay one logical Step; failed and running requests need no Ass
   show(cacheOf(records));
   for (const record of records) { fireEvent.click(row('RequestBoundary', record.id)); expect(row('RequestBoundary', record.id).getAttribute('aria-pressed')).toBe('true'); }
   expect(screen.queryByText('Fold Steps')).toBeNull();
+});
+
+it('shows live assistant blocks while the request runs and removes them at settlement', () => {
+  const request = traceRecord(2, { state: 'running' });
+  const cache = cacheOf([request]);
+  const load = vi.fn();
+  const view = render(<Trajectory cache={cache} loadEarlier={noop} onSelect={noop} onLoadDetail={load} flight={{
+    request_id: request.request!.request_id, message_id: 'live-message', blocks: [
+      { type: 'text', block_index: 0, text: 'Streaming assistant text' },
+      { type: 'tool_call', block_index: 1, name: 'streaming_tool', arguments: '{"path":' },
+    ],
+  }} />);
+  const partial = row('RecordRow', `partial:${request.id}`);
+  expect(partial.textContent).toContain('Streaming assistant text');
+  fireEvent.click(partial);
+  expect((screen.getByRole('button', { name: /streaming_tool/ }) as HTMLButtonElement).disabled).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+  view.rerender(<Trajectory cache={cacheOf([{ ...request, state: 'completed' }])} loadEarlier={noop} onSelect={noop} onLoadDetail={load} />);
+  expect(row('RecordRow', `partial:${request.id}`)).toBeNull();
+});
+
+it('offers the raw tool result only while the live watch supplies it', async () => {
+  const tool = traceTool(1);
+  tool.tool!.occurrence = { locator: { type: 'by_ledger_position', position: 1 }, block_index: 0 };
+  const cache = cacheOf([tool]);
+  const readLive = vi.fn().mockResolvedValueOnce({ revision: '1', tool_result: 'live raw result' })
+    .mockImplementation(() => new Promise(() => {}));
+  const view = render(<Trajectory cache={cache} readLive={readLive} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
+  fireEvent.click(row('RecordRow', tool.id));
+  fireEvent.click(await screen.findByRole('tab', { name: 'Raw' }));
+  expect(screen.getByText(/live raw result/)).toBeDefined();
+  view.rerender(<Trajectory cache={cache} loadEarlier={noop} onSelect={noop} onLoadDetail={noop} />);
+  expect(screen.queryByRole('tab', { name: 'Raw' })).toBeNull();
 });
 
 it('T1-06/10 Turn anchors regroup within the same Attempt without acquiring detail ownership', () => {

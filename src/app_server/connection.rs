@@ -1011,6 +1011,7 @@ impl AppServerConnection {
                 | Method::SessionMessageVersions { .. }
                 | Method::SessionStatistics { .. }
                 | Method::SessionTraceHistory { .. }
+                | Method::SessionTraceSearch { .. }
                 | Method::SessionTraceHistoryDetail { .. }
                 | Method::SessionTracePage { .. }
                 | Method::SessionTraceValueRead { .. }

@@ -1,0 +1,440 @@
+//! Tree forks share immutable Ledger entries with their ancestors. The local
+//! conversation view still owns the Journal and all new writes.
+
+use super::{Connection, ConversationStoreError, SqliteConversationStore, sqlite_error, storage};
+use crate::reading::{ConversationTurnId, LineageReadCut, TurnReadingProvenance};
+use crate::sqlite::statements::FixedStatements;
+use rusqlite::OptionalExtension;
+use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId};
+use std::collections::{BTreeSet, VecDeque};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+const FORK_VIEWS: &str = "
+CREATE TEMP VIEW fork_chain AS
+    WITH RECURSIVE chain(id, through, journal) AS (
+        SELECT parent_id, parent_through, record->>'$.parent_journal' FROM main.conversations
+        WHERE id=rustx_conversation_row() AND parent_id IS NOT NULL
+        UNION ALL
+        SELECT c.parent_id, min(chain.through, c.parent_through), c.record->>'$.parent_journal'
+        FROM chain JOIN main.conversations c ON c.id=chain.id
+        WHERE c.parent_id IS NOT NULL
+    ) SELECT * FROM chain;
+CREATE TEMP VIEW fork_entries AS
+    SELECT e.* FROM fork_chain c CROSS JOIN main.entries e
+        ON e.conversation_id=c.id AND e.id<=c.through
+    WHERE e.message_ordinal IS NOT NULL;
+CREATE TEMP VIEW ledger_entries AS
+    SELECT * FROM main.ledger_entries
+    UNION ALL
+    SELECT e.id, rustx_conversation(), e.* FROM fork_entries e;
+CREATE TEMP VIEW ledger_message_headers AS
+    SELECT message_ordinal,header_json FROM ledger_entries;
+CREATE TEMP VIEW canonical_messages AS
+    SELECT * FROM main.canonical_messages
+    UNION ALL
+    SELECT m.id, rustx_conversation(), m.*,
+        CASE WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
+            SELECT json_set(m.message_json,'$.result',e.event_json->'$.event.result')
+            FROM main.entries e
+            WHERE e.conversation_id=m.conversation_id AND e.id=m.tool_result_position
+              AND e.event_kind='tool_execution_completed'
+              AND json_type(e.event_json,'$.event.result')='object'
+              AND rustx_content_digest(e.event_json->'$.event.result')=m.record->>'$.tool_result.digest'
+        ) END
+    FROM fork_entries m;
+CREATE TEMP VIEW fork_terminals AS
+    SELECT e.id,e.wire_conversation_id AS conversation,e.attempt_id AS attempt
+    FROM fork_chain c CROSS JOIN main.entries e INDEXED BY entries_visible_transcript
+      ON e.conversation_id=c.id
+    WHERE e.transcript_kind='attempt_terminal' AND e.transcript_kind IS NOT NULL AND e.wire_sequence<=c.journal
+      AND (SELECT m.id FROM main.entries m INDEXED BY entries_visible_transcript
+           WHERE m.conversation_id=c.id AND m.transcript_kind IS NOT NULL AND m.transcript_kind='message' AND m.id<e.id
+           ORDER BY m.id DESC LIMIT 1)<=c.through
+      AND NOT EXISTS (SELECT 1 FROM main.entries a INDEXED BY entries_journal_attempt_kind_idx
+          CROSS JOIN fork_entries m ON m.message_id=a.event_message_id
+          WHERE a.conversation_id=c.id AND a.attempt_key=e.attempt_key
+            AND a.event_kind_key=x'0006' AND a.wire_sequence<=c.journal)
+    UNION ALL
+    SELECT e.id,p.provenance_payload->>'$.id.conversation_id',p.provenance_payload->>'$.id.attempt_id'
+    FROM fork_chain c CROSS JOIN main.entries e INDEXED BY entries_inherited_transcript ON e.conversation_id=c.id
+    CROSS JOIN document_revisions p ON p.scope=c.id AND p.kind='turn_provenance'
+      AND p.provenance_ordinal=e.record->>'$.provenance_id'
+    CROSS JOIN fork_chain a CROSS JOIN main.entries m ON m.conversation_id=a.id
+      AND m.id<=a.through AND m.message_id=p.provenance_payload->>'$.preceding_message_id'
+    WHERE e.transcript_kind='inherited_turn' AND m.message_ordinal IS NOT NULL;
+CREATE TEMP VIEW fork_transcript AS
+    SELECT id AS position,message_ordinal AS ledger_position,header_json,0 AS journal_position,
+           transcript_kind AS native_reference_kind,message_id AS native_reference_id
+    FROM fork_entries WHERE transcript_kind='message'
+    UNION ALL
+    SELECT id,NULL,NULL,0,'fork_terminal',CAST(id AS TEXT) FROM fork_terminals;
+CREATE TEMP VIEW visible_transcript AS
+    SELECT position,ledger_position,header_json,journal_position,native_reference_kind,native_reference_id,
+           transcript_rank + (SELECT count(*) FROM fork_transcript) AS transcript_rank
+    FROM main.visible_transcript
+    UNION ALL
+    SELECT *,row_number() OVER (ORDER BY position) FROM fork_transcript;";
+
+#[derive(PartialEq, Eq)]
+struct FrozenParent {
+    parent: ConversationId,
+    ledger: u64,
+    through: u64,
+    journal: u64,
+    projection: u64,
+}
+
+pub(super) struct History {
+    pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
+    pub projections: Vec<crate::projection::ProjectionCheckpoint>,
+    pub completed_responses: Vec<crate::response::CompletedResponseProvenance>,
+    pub turns: Vec<TurnReadingProvenance>,
+    pub occupancy: Option<rustx_types::context::occupancy::ContextOccupancy>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Database {
+    device: u64,
+    inode: u64,
+    created: Option<SystemTime>,
+}
+
+impl Database {
+    fn identify(path: &Path) -> Result<Self, ConversationStoreError> {
+        // Closing a separate descriptor for the database would release POSIX
+        // locks owned by SQLite. Read the file identity without opening it.
+        let metadata = std::fs::metadata(path).map_err(|error| storage(error.to_string()))?;
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+struct CachedHistory {
+    database: Database,
+    parent: FrozenParent,
+    history: Arc<History>,
+}
+
+static CACHE: Mutex<VecDeque<CachedHistory>> = Mutex::new(VecDeque::new());
+
+fn remember(database: Database, parent: FrozenParent, history: History) -> Arc<History> {
+    let mut cache = CACHE.lock().expect("frozen tree history cache");
+    if let Some(entry) = cache
+        .iter()
+        .find(|entry| entry.database == database && entry.parent == parent)
+    {
+        return Arc::clone(&entry.history);
+    }
+    let history = Arc::new(history);
+    cache.push_front(CachedHistory {
+        database,
+        parent,
+        history: Arc::clone(&history),
+    });
+    cache.truncate(16);
+    history
+}
+
+impl FrozenParent {
+    fn history(&self, cut: &LineageReadCut) -> History {
+        let end = usize::try_from(self.ledger).unwrap_or(usize::MAX);
+        let canonical = &cut.canonical[..cut.canonical.len().min(end)];
+        let retained: BTreeSet<_> = canonical.iter().map(super::MessageBlock::id).collect();
+        let mut turns = cut.turns.clone();
+        super::lineage::retain_turns(&mut turns, |id| retained.contains(id));
+        turns.retain(|turn| {
+            !turn.process_message_ids.is_empty() || turn.preceding_message_id.is_some()
+        });
+        let adopted_batches = cut
+            .adopted_batches
+            .iter()
+            .filter(|batch| *batch.end() as u64 <= self.ledger)
+            .cloned()
+            .collect();
+        let projections: Vec<_> = cut
+            .projections
+            .iter()
+            .filter(|item| {
+                item.activation.activation.0 <= self.projection
+                    && item.activation.ledger.0 <= self.ledger
+            })
+            .cloned()
+            .collect();
+        let completed_responses = cut
+            .completed_responses
+            .iter()
+            .filter(|response| retained.contains(&response.closing_message_id))
+            .cloned()
+            .collect();
+        let occupancy = crate::context_resources::inherit(&turns, canonical, &projections);
+        History {
+            adopted_batches,
+            projections,
+            completed_responses,
+            turns,
+            occupancy,
+        }
+    }
+}
+
+/// The tree operation already captured the parent's lineage. Its first page
+/// can reuse that evidence without a second walk through the parent.
+pub(super) fn remember_parent(path: &Path, cut: &LineageReadCut, ledger: u64, projection: u64) {
+    if let Ok(database) = Database::identify(path) {
+        let parent = FrozenParent {
+            parent: cut.conversation_id.clone(),
+            ledger,
+            through: cut.read_cut.through,
+            journal: cut.read_cut.journal,
+            projection,
+        };
+        let history = parent.history(cut);
+        remember(database, parent, history);
+    }
+}
+
+pub(super) fn history(
+    connection: &Connection,
+) -> Result<Option<Arc<History>>, ConversationStoreError> {
+    let parent = connection.query_row_cached(
+        "SELECT p.key,c.record->>'$.parent_ledger',c.record->>'$.parent_observed_through',
+                c.record->>'$.parent_journal',c.record->>'$.parent_projection'
+         FROM conversations c JOIN conversations p ON p.id=c.parent_id WHERE c.id=rustx_conversation_row()",
+        [],
+        |row| Ok(FrozenParent {
+            parent: ConversationId::new(row.get::<_, String>(0)?),
+            ledger: row.get(1)?, through: row.get(2)?, journal: row.get(3)?, projection: row.get(4)?,
+        }),
+    ).optional().map_err(|error| sqlite_error(&error, "read tree fork parent"))?;
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    let path = connection
+        .path()
+        .map(Path::new)
+        .ok_or_else(|| storage("tree fork requires a Session store"))?;
+    let database = Database::identify(path)?;
+    {
+        let mut cache = CACHE.lock().expect("frozen tree history cache");
+        if let Some(index) = cache
+            .iter()
+            .position(|entry| entry.database == database && entry.parent == parent)
+        {
+            let entry = cache.remove(index).expect("cached tree history");
+            let history = Arc::clone(&entry.history);
+            cache.push_front(entry);
+            return Ok(Some(history));
+        }
+    }
+    let store = SqliteConversationStore::open_fork_parent(parent.parent.clone(), path)?;
+    let cut = store.read_transaction(|tx| {
+        super::lineage::read_frozen(
+            tx,
+            &parent.parent,
+            parent.ledger,
+            parent.through,
+            parent.journal,
+        )
+    })?;
+    let history = parent.history(&cut);
+    Ok(Some(remember(database, parent, history)))
+}
+
+pub(super) fn terminal(
+    connection: &Connection,
+    position: u64,
+) -> Result<TurnReadingProvenance, ConversationStoreError> {
+    let (conversation, attempt): (String, String) = connection
+        .query_row_cached(
+            "SELECT conversation,attempt FROM temp.fork_terminals WHERE id=?1",
+            [position],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| sqlite_error(&error, "read inherited terminal identity"))?;
+    let id = ConversationTurnId {
+        conversation_id: ConversationId::new(conversation),
+        attempt_id: AttemptId::new(attempt),
+    };
+    history(connection)?
+        .and_then(|cut| cut.turns.iter().find(|turn| turn.id == id).cloned())
+        .ok_or_else(|| storage("inherited terminal has no frozen turn"))
+}
+
+pub(super) fn process(
+    connection: &Connection,
+    cut: &crate::observation::ObservationReadCut,
+    cursor: u64,
+) -> Result<Option<crate::observation::turn::TurnProcessView>, ConversationStoreError> {
+    let item: Option<String> = connection
+        .query_row_cached(
+            "SELECT native_reference_kind FROM temp.fork_transcript WHERE position=?1",
+            [cursor],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, "read tree fork transcript item"))?;
+    let Some(kind) = item else {
+        return Ok(None);
+    };
+    let (counts, fallback) = if kind == "fork_terminal" {
+        let turn = terminal(connection, cursor)?;
+        (
+            members(connection, |candidate| turn.id == candidate.id)?,
+            Some(crate::TranscriptCursor::new(cursor)),
+        )
+    } else {
+        let id: String = connection.query_row_cached(
+            "SELECT coalesce(message_json->>'$.occurrence.assistant_message_id',message_id) FROM temp.fork_entries WHERE id=?1",
+            [cursor], |row| row.get(0),
+        ).map_err(|error| sqlite_error(&error, "read inherited process owner"))?;
+        (message_members(connection, &MessageId::new(id))?, None)
+    };
+    counts
+        .map(|counts| super::observation_members::process_view(connection, cut, counts, fallback))
+        .transpose()
+        .map(Option::flatten)
+}
+
+pub(super) fn message_members(
+    connection: &Connection,
+    id: &MessageId,
+) -> Result<Option<crate::observation::AttemptMemberCounts>, ConversationStoreError> {
+    members(connection, |turn| turn.process_message_ids.contains(id))
+}
+
+fn members(
+    connection: &Connection,
+    selected: impl Fn(&TurnReadingProvenance) -> bool,
+) -> Result<Option<crate::observation::AttemptMemberCounts>, ConversationStoreError> {
+    let Some(parent) = history(connection)? else {
+        return Ok(None);
+    };
+    let Some((ordinal, turn)) = parent
+        .turns
+        .iter()
+        .enumerate()
+        .find(|(_, turn)| selected(turn))
+    else {
+        return Ok(None);
+    };
+    let closing = parent
+        .completed_responses
+        .iter()
+        .find(|response| {
+            response.origin.conversation_id == turn.id.conversation_id
+                && response.origin.attempt_id == turn.id.attempt_id
+        })
+        .map(|response| response.closing_message_id.as_str());
+    let source = (turn.id.attempt_id.as_str().len() > 512)
+        .then(|| {
+            Ok::<_, ConversationStoreError>(
+                crate::observation::turn::AttemptIdentitySource::Inherited {
+                    kind: crate::observation::turn::InheritedAttemptIdentityKind::Turn,
+                    ordinal: ordinal as u64,
+                    domain: format!("transcript.turns.{ordinal}.identity"),
+                    encoded_bytes: super::observation_request_summary::serialized_bytes(
+                        &turn.id.attempt_id,
+                    )?,
+                },
+            )
+        })
+        .transpose()?;
+    super::observation_members::inherited_turn_members(connection, turn, closing, source).map(Some)
+}
+
+pub(super) fn response_at(
+    connection: &Connection,
+    cursor: u64,
+) -> Result<Option<crate::observation::ResponseIdentitySource>, ConversationStoreError> {
+    let message: Option<String> = connection
+        .query_row_cached(
+            "SELECT message_id FROM temp.fork_entries WHERE id=?1 AND transcript_kind='message'",
+            [cursor],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sqlite_error(&error, "read inherited response position"))?;
+    let Some(message) = message else {
+        return Ok(None);
+    };
+    Ok(history(connection)?.and_then(|cut| {
+        cut.completed_responses
+            .iter()
+            .position(|response| response.closing_message_id.as_str() == message)
+            .map(
+                |ordinal| crate::observation::ResponseIdentitySource::Inherited {
+                    ordinal: ordinal as u64,
+                },
+            )
+    }))
+}
+
+pub(super) fn response(
+    connection: &Connection,
+    ordinal: u64,
+) -> Result<Option<crate::response::CompletedResponseProvenance>, ConversationStoreError> {
+    let index =
+        usize::try_from(ordinal).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    Ok(history(connection)?.and_then(|cut| cut.completed_responses.get(index).cloned()))
+}
+
+pub(super) fn response_header(
+    connection: &Connection,
+    ordinal: u64,
+    ledger: u64,
+) -> Result<Option<crate::observation::InheritedResponseHeader>, ConversationStoreError> {
+    let native_ordinal = super::seq_to_i64(ordinal)?;
+    response(connection, ordinal)?
+        .map(|response| super::provenance::response_header(connection, native_ordinal, &response))
+        .transpose()
+        .map(|header| header.filter(|header| header.response.closing_ledger_position <= ledger))
+}
+
+pub(super) fn transcript_bounds(
+    connection: &Connection,
+) -> Result<(i64, i64), ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT coalesce(max(position),0),count(*) FROM temp.fork_transcript",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| sqlite_error(&error, "read fork transcript boundary"))
+}
+
+pub(super) fn is_fork(connection: &Connection) -> Result<bool, ConversationStoreError> {
+    connection
+        .query_row_cached(
+            "SELECT parent_id IS NOT NULL FROM conversations WHERE id=rustx_conversation_row()",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, "read tree fork identity"))
+}
+
+pub(super) fn select_views(
+    connection: &Connection,
+    forked: bool,
+) -> Result<(), ConversationStoreError> {
+    let sql = if forked {
+        FORK_VIEWS
+    } else {
+        "DROP VIEW IF EXISTS temp.visible_transcript;
+         DROP VIEW IF EXISTS temp.canonical_messages;
+         DROP VIEW IF EXISTS temp.ledger_message_headers;
+DROP VIEW IF EXISTS temp.ledger_entries;
+         DROP VIEW IF EXISTS temp.fork_transcript;
+         DROP VIEW IF EXISTS temp.fork_terminals;
+         DROP VIEW IF EXISTS temp.fork_entries;
+         DROP VIEW IF EXISTS temp.fork_chain;"
+    };
+    connection
+        .execute_batch(sql)
+        .map_err(|error| sqlite_error(&error, "select Conversation Ledger views"))
+}

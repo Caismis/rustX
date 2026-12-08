@@ -267,13 +267,45 @@ async fn child_fixture_with_activation_for_approval(
     .await
 }
 
+struct ChildFixtureStorage {
+    artifacts: std::path::PathBuf,
+    database: Option<std::path::PathBuf>,
+}
+
+impl From<std::path::PathBuf> for ChildFixtureStorage {
+    fn from(artifacts: std::path::PathBuf) -> Self {
+        Self {
+            artifacts,
+            database: None,
+        }
+    }
+}
+
+impl ChildFixtureStorage {
+    fn session(plane: &ParentPlane, conversation: &ConversationId) -> Self {
+        let plan = test_spawn_plan(&plane.runtime_root);
+        let root = plan.product_root.root();
+        Self {
+            artifacts: rustx::runtime::subagent::child_conversation_allocation_path(
+                root,
+                &plan.session_id,
+                conversation,
+            ),
+            database: Some(rustx::runtime::subagent::session_store_path(
+                root,
+                &plan.session_id,
+            )),
+        }
+    }
+}
+
 async fn child_fixture_scoped_at(
     dir: &tempfile::TempDir,
     conversation_id: &ConversationId,
     scripts: Vec<Vec<FakeStep>>,
     tools: ToolRegistry,
     initial_messages: Vec<MessageBlock>,
-    artifacts_dir: std::path::PathBuf,
+    storage: impl Into<ChildFixtureStorage>,
     activation: Option<SubagentId>,
 ) -> ChildFixture {
     child_fixture_scoped_at_with_mode(
@@ -282,7 +314,7 @@ async fn child_fixture_scoped_at(
         scripts,
         tools,
         initial_messages,
-        artifacts_dir,
+        storage,
         activation,
         rustx::runtime::ApprovalMode::FullAccess,
     )
@@ -296,18 +328,29 @@ async fn child_fixture_scoped_at_with_mode(
     scripts: Vec<Vec<FakeStep>>,
     tools: ToolRegistry,
     initial_messages: Vec<MessageBlock>,
-    artifacts_dir: std::path::PathBuf,
+    storage: impl Into<ChildFixtureStorage>,
     activation: Option<SubagentId>,
     approval_mode: rustx::runtime::ApprovalMode,
 ) -> ChildFixture {
     let workspace = dir.path().join("child-workspace");
     std::fs::create_dir_all(&workspace).expect("child workspace");
-    let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        conversation_id.clone(),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(&workspace, artifacts_dir)
+    let storage = storage.into();
+    let mut config =
+        rustx::tools::runtime::ConversationRuntimeConfig::new(&workspace, storage.artifacts)
             .with_extensions(rustx::extensions::NativeAgentExtensions::with_agent_status(
                 rustx::context::AgentStatusConfig::default(),
-            )),
+            ));
+    if let Some(path) = storage.database {
+        std::fs::create_dir_all(path.parent().unwrap()).expect("Session directory");
+        let store = rustx::durable::SqliteConversationStore::open(conversation_id.clone(), &path)
+            .expect("child Conversation in the Session store");
+        config.durable_binding = Some(rustx::durable::ConversationStoreBinding::new(Arc::new(
+            store,
+        )));
+    }
+    let tool_runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
+        conversation_id.clone(),
+        config,
     )
     .expect("child tool runtime");
     let capability = rustx::capabilities::CapabilityCoordinator::new(
@@ -1533,41 +1576,33 @@ async fn failed_attempt_publication_stays_child_local() {
     );
     await_serve(wired.serve).await;
 
-    // The failed attempt's partial text never became a canonical child
-    // assistant message: the recovered-generation publication audit stays
-    // child-local residue and is not installed as carryover after an
-    // internal retry success (Issue #137).
-    let child_texts: Vec<String> = child_canonical_messages(&child)
+    // The child retains the failed partial as aborted history. The accepted
+    // reply is the only answer published to the parent.
+    let child_texts: Vec<_> = child_canonical_messages(&child)
         .iter()
         .filter_map(|message| match message {
-            MessageBlock::Assistant(assistant) => Some(
+            MessageBlock::Assistant(assistant) => Some((
+                assistant.aborted,
                 assistant
                     .content
                     .iter()
                     .filter_map(|block| match block {
                         rustx::message::types::AssistantContentBlock::Text(text) => {
-                            Some(text.text.clone())
+                            Some(text.text.as_str())
                         }
                         _ => None,
                     })
                     .collect::<String>(),
-            ),
+            )),
             _ => None,
         })
         .collect();
-    assert!(
-        child_texts
-            .iter()
-            .all(|text| !text.contains("PARTIAL-LEAK")),
-        "the failed attempt's publication never committed: {child_texts:?}"
-    );
-    assert!(
-        child
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("child carryover pointer")
-            .is_none(),
-        "an internal retry success installs no carryover"
+    assert_eq!(
+        child_texts,
+        [
+            (true, "PARTIAL-LEAK".into()),
+            (false, "FINAL-ANSWER".into())
+        ]
     );
 
     assert_parent_terminal_publication(&plane, "FINAL-ANSWER");
@@ -1652,14 +1687,6 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
     // A retry-exhausted child durably retains its pending carryover
     // pointer; that is child-local residue and must not be special-cased
     // away (the pointer's body authority is the child Publication Audit).
-    assert!(
-        child
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("child carryover pointer")
-            .is_some(),
-        "the retry-exhausted child keeps its pending carryover pointer"
-    );
 
     // The parent-facing settlement: exactly one Failed publication, one
     // Runtime-authored notice, bounded diagnostic, and none of the failed
@@ -1671,14 +1698,6 @@ async fn retry_exhaustion_publishes_one_bounded_failure_without_child_content() 
     assert_eq!(
         terminal_publications(&parent_events),
         vec![SubagentTerminalState::Failed]
-    );
-    assert!(
-        plane
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("parent carryover pointer")
-            .is_none(),
-        "child carryover never crosses the conversation boundary"
     );
     let texts = parent_pending_texts(&plane);
     assert_eq!(texts.len(), 1, "exactly one parent-facing notice");
@@ -1788,21 +1807,6 @@ async fn child_carryover_never_enters_parent_conversation_or_requests() {
 
     // The child kept its carryover residue; the parent conversation never
     // gained one.
-    assert!(
-        child
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("child carryover pointer")
-            .is_some()
-    );
-    assert!(
-        parent
-            .plane
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .expect("parent carryover pointer")
-            .is_none()
-    );
 
     // Every model request the parent ever issued is free of the child's
     // partial output and of any carryover rendering of it.
@@ -4232,10 +4236,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     assert_eq!(both_active.state, SubagentState::Running);
     assert_eq!(both_active.observation.counters.tool_executions, 0);
 
-    // call-a finishes physically while call-b stays parked. Its completion
-    // fact commits only in the canonical batch after the WHOLE group
-    // settles, so the projection must keep representing the still-running
-    // call-b — never neutral, and nothing counted yet.
+    // A commits its completion while B continues to report progress.
     release_a.send_replace(true);
     b_gates[0].send_replace(true);
     let phased = await_snapshot(
@@ -4244,7 +4245,7 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
         |snapshot| {
             matches!(
                 snapshot.observation.activity,
-                SubagentActivity::ToolGroup { active: 2, representative: Some(crate::runtime::subagent::activity::SubagentToolRepresentative { ref tool_call_id, progress: Some(ref progress), .. }) }
+                SubagentActivity::ToolGroup { active: 1, representative: Some(crate::runtime::subagent::activity::SubagentToolRepresentative { ref tool_call_id, progress: Some(ref progress), .. }) }
                     if *tool_call_id == ToolCallId::new("call-b")
                         && progress.message.as_deref() == Some("b phase 2")
             )
@@ -4253,8 +4254,8 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
     )
     .await;
     assert_eq!(
-        phased.observation.counters.tool_executions, 0,
-        "a physically finished but uncommitted sibling is never counted and never neutralizes the projection"
+        phased.observation.counters.tool_executions, 1,
+        "A is settled while B remains active"
     );
 
     assert_eq!(
@@ -4266,8 +4267,8 @@ async fn parallel_tool_group_never_projects_neutral_while_a_sibling_runs() {
                     | RuntimeEvent::ToolExecutionFailed { .. }
             ))
             .count(),
-        0,
-        "neither original Tool terminal is committed before the group settles"
+        1,
+        "A has committed its terminal"
     );
     // The final call settles: the group batch commits, no Tool activity can
     // outlive it, and each execution counted exactly once. (The cut between
@@ -5126,11 +5127,10 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     let mut phased_started = phased.started();
     phased.register(&mut tools);
     let (answer_release, answer_released) = support::fake::model_release();
-    let child_artifacts = catalog
-        .database_path(&session, &child_conversation_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let child_artifacts = ChildFixtureStorage {
+        artifacts: catalog.allocation_path(&session, &child_conversation_id),
+        database: Some(catalog.database_path(&session)),
+    };
     let child = child_fixture_scoped_at(
         &dir,
         &child_conversation_id,

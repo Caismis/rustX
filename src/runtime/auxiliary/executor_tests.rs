@@ -1362,7 +1362,7 @@ fn historical_summary_input(
 ) {
     use crate::context::summarizer::SummaryRequest;
     use crate::durable::{ConversationStore, ProjectionStore};
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     let message = match &fixture.frozen.request.messages[0] {
         ModelInputMessage::Canonical(message) => message.clone(),
         ModelInputMessage::Derived(_) | ModelInputMessage::RequestOnly(_) => unreachable!(),
@@ -1374,7 +1374,6 @@ fn historical_summary_input(
     fixture
         .store
         .append_event(RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(uuid::Uuid::now_v7().to_string()),
             sequence: 0,
             conversation_id: fixture.store.conversation_id().clone(),

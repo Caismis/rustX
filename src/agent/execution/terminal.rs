@@ -7,7 +7,6 @@ use crate::context::error::ContextError;
 use crate::conversation::ConversationError;
 use crate::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use crate::model::finish::ModelFinishReason;
-use crate::runtime::identity::PublicationStreamId;
 use crate::runtime::interaction::InteractionFailure;
 use crate::runtime::types::{CancellationReason, RuntimeError};
 
@@ -15,12 +14,6 @@ use crate::runtime::types::{CancellationReason, RuntimeError};
 pub(super) enum TerminalCommitState {
     Ready,
     Blocked,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TerminalCarryoverDecision {
-    Undecided,
-    Replace(Option<PublicationStreamId>),
 }
 
 /// The terminal outcome of the whole attempt.
@@ -215,7 +208,7 @@ impl AgentExecution<'_> {
         ));
     }
 
-    pub(super) fn emit_terminal(&mut self, terminal: &Terminal) {
+    pub(super) fn emit_terminal(&mut self, terminal: &Terminal) -> Option<(u64, u64)> {
         let event = match terminal {
             Terminal::Completed { finish_reason } => RuntimeEvent::AttemptCompleted {
                 attempt_id: self.request.attempt_id.clone(),
@@ -239,7 +232,7 @@ impl AgentExecution<'_> {
                 self.terminal_emitted,
                 "committed terminal published under mailbox ownership"
             );
-            return;
+            return None;
         }
         debug_assert!(!self.terminal_emitted, "exactly one terminal event");
         if matches!(
@@ -250,20 +243,32 @@ impl AgentExecution<'_> {
             // producer boundary. Leaving the attempt terminal event absent is
             // deliberate: recovery must finish the same semantic transition
             // from the durable prefix.
-            return;
+            return None;
         }
         self.terminal_emitted = true;
         let envelope = self.event_envelope(event);
-        let persisted = match std::mem::replace(
-            &mut self.logical_step.terminal_carryover_decision,
-            TerminalCarryoverDecision::Undecided,
-        ) {
-            TerminalCarryoverDecision::Replace(source) => self
-                .store
-                .commit_attempt_terminal_with_carryover(envelope, source),
-            TerminalCarryoverDecision::Undecided => self.store.append_event(envelope),
-        };
-        match persisted {
+        if self.staged_inbound.take().is_some() {
+            if self.durable_failure.is_some() {
+                return None;
+            }
+            let attempt = self.event_envelope(RuntimeEvent::AttemptStarted {
+                attempt_id: self.request.attempt_id.clone(),
+            });
+            let turn = (self.turn != 0).then(|| self.event_envelope(RuntimeEvent::TurnStarted));
+            return match self.store.settle_model_admission(attempt, turn, envelope) {
+                Ok((events, cut)) => {
+                    for event in events {
+                        self.record_persisted_event(event);
+                    }
+                    (cut.pending_total > 0).then_some((cut.pending_through, cut.mutation_revision))
+                }
+                Err(error) => {
+                    self.record_event_failure(&error);
+                    None
+                }
+            };
+        }
+        match self.store.append_event(envelope) {
             Ok(envelope) => self.record_persisted_event(envelope),
             Err(error) => {
                 // The execution state machine has settled, but the durable
@@ -275,6 +280,7 @@ impl AgentExecution<'_> {
                 ));
             }
         }
+        None
     }
 }
 

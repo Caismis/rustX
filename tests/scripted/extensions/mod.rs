@@ -11,7 +11,7 @@
 //! Every interleaving here is decided by explicit gates — watches, channels,
 //! and the registry's own authoritative state — never by a sleep.
 
-use rustx::durable::{CanonicalStore, InboxStore, ObservationStore};
+use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ObservationStore};
 mod contribution;
 mod schedule;
 
@@ -457,17 +457,11 @@ async fn goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_open
 
     for extensions in [NativeAgentExtensions::none(), enabled] {
         let composed_goal = extensions.goal().is_some();
-        let tools = rustx::tools::runtime::ConversationToolRuntime::from_config(
-            rustx::runtime::identity::ConversationId::new(
-                "conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831",
-            ),
-            rustx::tools::runtime::ConversationRuntimeConfig::new(
-                dir.path().join("workspace"),
-                dir.path().join("artifacts"),
-            )
-            .with_extensions(extensions.clone()),
-        )
-        .unwrap();
+        let tools = extension_tool_runtime_at(
+            dir.path(),
+            "conv_7b91cff3-13ea-7ca4-86dc-14dc50d19831",
+            &extensions,
+        );
         // Reading durable state is not a start authority.
         assert_eq!(
             tools.durable_store().load_goal().unwrap(),
@@ -692,14 +686,6 @@ impl AgentExecutionObserver for Recorder {
         _attempt_id: &AttemptId,
         _frame: &rustx::publication::PublicationFrame,
         _receipt: &rustx::publication::PublicationFrameReceipt,
-    ) {
-    }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        _audit: &rustx::publication::PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
     ) {
     }
 }
@@ -1405,8 +1391,7 @@ fn ext259_todo_is_rejected_on_every_ordinary_selection_surface() {
     use rustx::capabilities::AgentActivation as Selection;
 
     // Root configuration.
-    let config = r#"schema_version = 14
-agent_id = "agent-ext259"
+    let config = r#"agent_id = "agent-ext259"
 
 
 [agent]
@@ -1761,7 +1746,6 @@ async fn ext259_todo_and_agent_status_are_independent_and_change_no_loop_semanti
 /// mutations — so it commits no new `ToolResult` and emits no new event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it() {
-    use rustx::durable::ConversationStore;
     use rustx::tools::todo::TodoCreate;
 
     let dir = tempfile::tempdir().expect("lab");
@@ -1769,7 +1753,7 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
     std::fs::create_dir_all(&workspace).expect("workspace");
     let conversation =
         rustx::runtime::identity::ConversationId::new("conv_b804ac0f-9015-746d-89ec-146a29f6b0c2");
-    let store: Arc<dyn ConversationStore> = Arc::new(
+    let store = Arc::new(
         rustx::durable::SqliteConversationStore::open(
             conversation.clone(),
             &dir.path().join("conversation.sqlite"),
@@ -1815,6 +1799,7 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
         .initialize(&[
             rustx::message::types::MessageBlock::Assistant(
                 rustx::message::types::AssistantMessageBlock {
+                    aborted: false,
                     id: rustx::runtime::identity::MessageId::new("assistant"),
                     content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                         rustx::tools::types::ToolCall {
@@ -2179,18 +2164,37 @@ fn todo_tool_runtime(
     rustx::tools::runtime::ConversationToolRuntime,
 ) {
     let dir = tempfile::tempdir().expect("lab");
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        rustx::runtime::identity::ConversationId::new(label),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(
-            &workspace,
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(extensions.clone()),
-    )
-    .expect("tool runtime");
+    let runtime = extension_tool_runtime_at(dir.path(), label, extensions);
     (dir, runtime)
+}
+
+fn extension_tool_runtime_at(
+    root: &std::path::Path,
+    label: &str,
+    extensions: &NativeAgentExtensions,
+) -> rustx::tools::runtime::ConversationToolRuntime {
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let conversation = rustx::runtime::identity::ConversationId::new(label);
+    let store = Arc::new(
+        rustx::durable::SqliteConversationStore::open(
+            conversation.clone(),
+            &root.join("conversation.sqlite"),
+        )
+        .expect("fixture store"),
+    );
+    rustx::tools::runtime::ConversationToolRuntime::from_config(
+        conversation,
+        rustx::tools::runtime::ConversationRuntimeConfig {
+            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
+            ..rustx::tools::runtime::ConversationRuntimeConfig::new(
+                workspace,
+                root.join("artifacts"),
+            )
+            .with_extensions(extensions.clone())
+        },
+    )
+    .expect("tool runtime")
 }
 
 /// Issue #259 regressions 1 and 4: one frozen composition decides Todo
@@ -3615,7 +3619,7 @@ async fn goal351_model_create_goal_starts_no_nested_attempt_and_continues_after_
             .iter()
             .map(|turn| turn.cursor.unwrap().get())
             .collect::<Vec<_>>(),
-        [2, 6]
+        [3, 8]
     );
     for turn in &inherited.turns {
         let located = child
@@ -4195,15 +4199,8 @@ async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
         .unwrap();
     let committed = initial.durable_store().load_goal().unwrap().unwrap();
     drop(initial);
-    let tools = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        rustx::runtime::identity::ConversationId::new(label),
-        rustx::tools::runtime::ConversationRuntimeConfig::new(
-            dir.path().join("workspace"),
-            dir.path().join("artifacts"),
-        )
-        .with_extensions(NativeAgentExtensions::none().and_goal()),
-    )
-    .unwrap();
+    let tools =
+        extension_tool_runtime_at(dir.path(), label, &NativeAgentExtensions::none().and_goal());
     let capability =
         extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
             .published()

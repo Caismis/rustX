@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActor } from 'xstate';
 import { useState } from 'react';
-import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v85';
+import type { ConfigRepairReceipt, ConfigurationApplication, Request, SourceSettings, SourceTarget } from '../../protocol/app-server/v88';
 import { RepairNotice, repairNoticeText } from '../src/app/RepairNotice';
 import { repairChangeLabel } from '../src/app/settings/advanced/AutoRepair';
 import { inspectionAcknowledger, RepairAcknowledgements } from '../src/app/repair-notices';
@@ -30,7 +30,7 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
     id: 'receipt-user-1', target: { kind: 'user' }, status: 'repaired',
     before_revision: 'sha256:before', after_revision: 'sha256:after', changed_count: 3,
     changes: [
-      { kind: 'updated_schema_version', from: 8, to: 10 },
+      { kind: 'removed_field', object_path: 'agent.plugins.stale' },
       { kind: 'removed_field', object_path: 'agent.plugins.todo' },
       { kind: 'removed_native_tool', position: 1, name: null, reason: 'unknown' },
     ],
@@ -658,7 +658,7 @@ it('renders Auto Repair from the authoritative read and keeps an unsaved draft f
   await leaveSettings('Advanced');
   const repaired = await screen.findByRole('region', { name: 'Auto Repair' });
   expect(within(repaired).getByRole('status').textContent).toBe('Automatically repaired: 3 changes committed.');
-  for (const line of ['Updated schema_version 8 → 10', 'Removed an unknown field from agent.plugins.todo', 'Removed agent.tools.builtin[1]: no such Native Tool'])
+  for (const line of ['Removed an unknown field from agent.plugins.stale', 'Removed an unknown field from agent.plugins.todo', 'Removed agent.tools.builtin[1]: no such Native Tool'])
     expect(within(repaired).getByText(line)).toBeTruthy();
   expect(within(repaired).getByText('An exact private copy of the original file is kept in rustX storage.')).toBeTruthy();
   expect(within(repaired).queryByText(/sha256:/)).toBeNull();

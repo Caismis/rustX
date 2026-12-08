@@ -43,7 +43,7 @@ use rustx::message::content::TextBlock;
 use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
-use rustx::publication::{PublicationAudit, PublicationFrame, PublicationStreamStart};
+use rustx::publication::{PublicationFrame, PublicationStreamStart};
 use rustx::runtime::identity::{AgentId, AttemptId, McpServerId, MessageId};
 use rustx::runtime::types::CancellationReason;
 use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
@@ -281,14 +281,6 @@ impl AgentExecutionObserver for ExecutionSignals {
         _attempt_id: &AttemptId,
         _frame: &PublicationFrame,
         _receipt: &rustx::publication::PublicationFrameReceipt,
-    ) {
-    }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        _audit: &PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
     ) {
     }
 }

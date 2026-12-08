@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { ContentBinding, ConversationReadCut, ConversationWindow, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v85';
+import type { ContentBinding, ConversationReadCut, ConversationWindow, ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v88';
 import { messageDescriptor } from '../../../protocol/app-server/message-descriptor';
 import { contentRefKey } from '../../../protocol/app-server/content-identity';
 
@@ -24,6 +24,9 @@ export interface TranscriptCache {
    * hydration should re-check coverage of the new head. Ordinary overlap
    * merges keep the generation. */
   generation?: number;
+  gaps?: TranscriptGap[];
+  /** Native continuation below the oldest cached range. */
+  older?: string | null;
   window?: ConversationWindow;
   loading?: boolean;
   /** Passive initial hydration must preserve tail following, unlike a reader's prepend. */
@@ -34,7 +37,7 @@ export function entryIdentity(entry: RuntimeClientTranscriptEntry): string {
   const item = entry.item;
   return item.type === 'message' ? `message:${item.message.id}`
     : item.type === 'attempt_terminal' ? `attempt:${attemptOwnerKey(item.turn)}`
-    : item.type === 'publication_audit' ? `publication:${entry.cursor}` : `interaction:${item.event_id}`;
+    : `interaction:${item.event_id}`;
 }
 function merge(older: RuntimeClientTranscriptEntry[], newer: RuntimeClientTranscriptEntry[]) {
   const freshMessages = new Set(newer.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []));
@@ -108,20 +111,23 @@ export function refreshTranscript(previous: TranscriptCache | undefined, page: R
       const newest = positions(held).reduce((a, b) => a > b ? a : b);
       const oldest = positions(fresh).reduce((a, b) => a < b ? a : b);
       if (newest < oldest) {
-        // Keep the held page's deeper cursor: it is the only surviving proof
-        // that rows below the held minimum are still unread. The skipped
-        // region between the blocks is re-found by gap detection in
-        // acceptOlderTranscriptPage, so pagination still reaches it. The
-        // lineage (epoch) is unchanged, but hydration must re-check coverage
-        // of the slid head.
-        return { ...previous, generation: (previous.generation ?? 0) + 1, page: { ...mergePages(previous.page, page), next_cursor: previous.page.next_cursor ?? page.next_cursor } };
+        const gaps = oldest > newest + 1n
+          ? [...(previous.gaps ?? []), { after: newest, before: oldest }]
+          : previous.gaps;
+        const older = olderCursor(previous);
+        return { ...previous, gaps, older, generation: (previous.generation ?? 0) + 1,
+          page: { ...mergePages(previous.page, page), next_cursor: older ?? gapCursor(gaps) } };
       }
     }
     return replaceTranscript(page, previous);
   }
   // Keep the reader's rows in place. Mutable projections outside this head are
   // reread by identity in the background, never by discarding loaded history.
-  return { ...previous, page: { ...mergePages(previous.page, page), next_cursor: previous.page.next_cursor } };
+  const head = [...fresh.keys()].map(BigInt);
+  const gaps = previous.gaps?.length && head.length
+    ? fillTranscriptGaps(previous.gaps, head.reduce((a, b) => a < b ? a : b), head.reduce((a, b) => a > b ? a : b) + 1n)
+    : previous.gaps;
+  return { ...previous, gaps, page: { ...mergePages(previous.page, page), next_cursor: olderCursor(previous) ?? gapCursor(gaps) } };
 }
 export function transcriptRepairs(cache: TranscriptCache | undefined, live: RuntimeClientTranscriptPage) {
   if (!cache || cache.window) return [];
@@ -140,61 +146,58 @@ export function repairTranscript(cache: TranscriptCache, window: ConversationWin
 }
 export const turnKey = attemptOwnerKey;
 export const turnAnchor = (id: Parameters<typeof attemptOwnerKey>[0]) => `turn:${turnKey(id)}`;
-/** Positions the page already holds: loaded rows plus deferred rows, whose
- * content is unloaded but whose position is cached. */
-const coveragePositions = (page: RuntimeClientTranscriptPage): bigint[] =>
-  [...pageRows(page).keys(), ...(page.deferred_entries ?? []).map(item => item.offset)]
-    .map(key => BigInt(String(key))).sort((a, b) => a < b ? -1 : 1);
-/** The first unfetched position between cached rows, if any. A head slide
- * leaves exactly such a hole above the held minimum. */
-export function transcriptCoverageGap(page: RuntimeClientTranscriptPage): string | null {
-  const positions = coveragePositions(page);
-  for (let i = 0; i + 1 < positions.length; i++) if (positions[i + 1] > positions[i] + 1n) return String(positions[i + 1]);
-  return null;
+interface TranscriptGap { after: bigint; before: bigint }
+export interface OlderTranscriptPage { before: string; page: RuntimeClientTranscriptPage }
+const olderCursor = (cache: TranscriptCache): string | null => cache.older === undefined ? cache.page.next_cursor ?? null : cache.older;
+const gapCursor = (gaps: TranscriptGap[] | undefined): string | null => gaps?.length ? String(gaps[0].before) : null;
+
+/** Entry positions are sparse. Only a disjoint head slide introduces a possible
+ * gap, and a native page proves coverage up to its requested exclusive cursor. */
+function fillTranscriptGaps(gaps: TranscriptGap[], from: bigint, before: bigint): TranscriptGap[] {
+  return gaps.flatMap(gap => {
+    if (before <= gap.after + 1n || from >= gap.before) return [gap];
+    const remaining: TranscriptGap[] = [];
+    if (from > gap.after + 1n) remaining.push({ after: gap.after, before: from });
+    if (before < gap.before) remaining.push({ after: before - 1n, before: gap.before });
+    return remaining;
+  });
 }
-export const transcriptCoverageComplete = (page: RuntimeClientTranscriptPage): boolean => transcriptCoverageGap(page) == null;
-/** Where an initial coverage walk continues: the first hole above the held
- * rows, else below the merged minimum while the bottom stays unproven. The
- * fetched page's own next_cursor can land inside already-covered rows, so the
- * boundary is the merged minimum, not that cursor. */
-export function transcriptCoverageTarget(page: RuntimeClientTranscriptPage): string | null {
-  const gap = transcriptCoverageGap(page);
-  if (gap) return gap;
-  if (page.next_cursor == null) return null;
-  const min = coveragePositions(page)[0];
-  return min !== undefined && min > 1n ? String(min) : null;
-}
+export const transcriptCoverageComplete = (cache: TranscriptCache): boolean => !cache.gaps?.length;
+export const transcriptCoverageTarget = (cache: TranscriptCache): string | null => gapCursor(cache.gaps) ?? olderCursor(cache);
 
 export function prependTranscript(cache: TranscriptCache, page: RuntimeClientTranscriptPage): TranscriptCache {
   return { ...cache, loading: false, error: undefined, page: { ...mergePages(page, cache.page), next_cursor: page.next_cursor } };
 }
 
-/** Accept one completed 'older' page chain into the cache live at commit time.
- * This is the linearization point for ordinary live pagination: the fetched
- * rows merge into the cache the moment the read resolves, so rows the live
- * head admitted while the request was in flight are retained — never
- * overwritten by the cache captured when the read started. The continuation
- * picks the deepest unfetched boundary: a mid-page gap is always recomputed
- * from the merged rows, while stored cursors only continue below the merged
- * minimum, so every unfetched gap stays reachable and the walk converges. */
-export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages: RuntimeClientTranscriptPage[]): TranscriptCache {
-  const fetched = fetchedPages.reduce((acc, page) => mergePages(acc, page));
-  const merged = mergePages(fetched, latest.page);
-  const positions = coveragePositions(merged);
-  const mergedMin = positions[0];
-  let gap: bigint | undefined;
-  for (let i = 0; i + 1 < positions.length; i++) if (positions[i + 1] > positions[i] + 1n) { gap = positions[i + 1]; break; }
-  const below = (cursor: unknown) => cursor == null || mergedMin === undefined || BigInt(String(cursor)) > mergedMin ? null : BigInt(String(cursor));
-  // Every fetched page's boundary counts: the merged page keeps only the
-  // last fetch's cursor, but an earlier page may have proven a deeper edge.
-  const candidates = [gap, ...fetchedPages.map(page => below(page.next_cursor)), below(latest.page.next_cursor)].filter((cursor): cursor is bigint => cursor != null);
-  const next_cursor = candidates.length ? String(candidates.reduce((a, b) => a < b ? a : b)) : null;
-  return { ...latest, loading: false, initialLoading: false, error: undefined, page: { ...merged, next_cursor } };
+/** Merge an older page chain into the cache live at commit time so the head
+ * keeps rows received during the request. Each page closes the range it
+ * covered and can extend the native continuation below the cache. */
+export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages: OlderTranscriptPage[]): TranscriptCache {
+  let merged = latest.page;
+  let older = olderCursor(latest);
+  let gaps = latest.gaps ?? [];
+  for (const { before, page } of fetchedPages) {
+    const upper = BigInt(before);
+    const next = page.next_cursor ?? null;
+    if (gaps.length) {
+      const positions = [...pageRows(page).keys()].map(BigInt);
+      const lower = next === null ? 0n : positions.reduce((oldest, position) => position < oldest ? position : oldest, upper);
+      gaps = fillTranscriptGaps(gaps, positions.length || next === null ? lower : BigInt(next), upper);
+    }
+    if (older !== null && upper >= BigInt(older) && (next === null || BigInt(next) < BigInt(older))) older = next;
+    merged = mergePages(page, merged);
+  }
+  return { ...latest, gaps, older, loading: false, initialLoading: false, error: undefined,
+    page: { ...merged, next_cursor: older ?? gapCursor(gaps) } };
+}
+
+export function validateTranscriptPage(page: RuntimeClientTranscriptPage) {
+  const entries = page.entries ?? [];
+  if (entries.length > HISTORY_PAGE_SIZE || JSON.stringify(entries).length * 2 > HISTORY_PAGE_MAX_BYTES) throw new Error('Native history page exceeds the browser reading bound.');
 }
 
 export function installTranscriptWindow(window: ConversationWindow, previous?: TranscriptCache): TranscriptCache {
-  const entries = window.page.entries ?? [];
-  if (entries.length > HISTORY_PAGE_SIZE || JSON.stringify(entries).length * 2 > HISTORY_PAGE_MAX_BYTES) throw new Error('Native history page exceeds the browser reading bound.');
+  validateTranscriptPage(window.page);
   return { ...replaceTranscript(window.page, previous), window };
 }
 

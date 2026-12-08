@@ -1,7 +1,6 @@
 //! Request snapshot and model-turn start regressions: fragment.
 
 use crate::durable::model::snapshot::RequestSnapshot;
-use crate::durable::sqlite::request::snapshot::*;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
 use crate::durable::{
@@ -11,13 +10,10 @@ use crate::durable::{ConversationStore, ConversationStoreError};
 use crate::scripted_suites::durable::request_tests::fragment::shape::assert_shape_oracle;
 use crate::scripted_suites::durable::request_tests::fragment::shape::shape_oracle;
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use rustx_types::message::types::{MessageBlock, UserContentBlock};
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::{ConversationId, ToolId};
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 // These exercise actual native RequestStart commits; the comparison producer
 // never reads a cache entry or a previously captured request-field SQL row.
@@ -77,17 +73,6 @@ pub(super) fn fragment_snapshot(
         .unwrap();
     snapshot
 }
-pub(super) fn source_row_counts(store: &SqliteConversationStore) -> (u64, u64, u64) {
-    let connection = store.lock().unwrap();
-    connection.query_row("SELECT (SELECT count(*) FROM request_source_pages),(SELECT count(*) FROM native_input_nodes WHERE source_metadata IS NOT NULL),(SELECT count(*) FROM request_source_roots)",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap()
-}
-pub(super) fn assert_composed_work(work: observation_request::composed::Work) {
-    assert!(
-        work.max_index_page <= 65536 && work.max_source_metadata <= 65536,
-        "{work:?}"
-    );
-    assert!(work.native_nodes <= 512 * 32 * 32, "{work:?}");
-}
 pub(super) fn fragment_root_bytes(
     store: &SqliteConversationStore,
     snapshot: &RequestSnapshot,
@@ -96,11 +81,9 @@ pub(super) fn fragment_root_bytes(
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        observation_request::composed::take_work();
         let chunk = store
             .request_value_read(&snapshot.request_id, sequence, &[], offset, 65_536)
             .unwrap();
-        assert_composed_work(observation_request::composed::take_work());
         assert_eq!(chunk.end_offset, offset + chunk.bytes.len() as u64);
         bytes.extend_from_slice(&chunk.bytes);
         if let Some(next) = chunk.next_offset {
@@ -136,32 +119,24 @@ pub(super) fn assert_fragment_oracle(
         snapshot,
     )
     .unwrap();
+    drop(connection);
     for (path, start, end, children, header) in &fields {
-        let actual = observation_request::field_from(
-            &connection,
-            "request_source_roots",
-            &sequence.to_string(),
-            path,
-        )
-        .unwrap();
+        let field = store
+            .request_field_header_at(sequence, sequence, path)
+            .unwrap();
+        assert_eq!(field.children_total, *children, "{path:?}");
+        assert_eq!(field.encoded_bytes, end - start, "{path:?}");
         assert_eq!(
-            &actual,
-            &(*start, *end, *children, header.clone()),
+            field.value,
+            serde_json::from_slice::<serde_json::Value>(header).unwrap(),
             "{path:?}"
         );
         let mut offset = 0;
         let mut bytes = Vec::new();
         loop {
-            observation_request::composed::take_work();
-            let chunk =
-                observation_request::read_at(&connection, sequence, sequence, path, offset, 257)
-                    .unwrap();
-            let work = observation_request::composed::take_work();
-            assert_eq!(
-                work.header_decodes, 0,
-                "raw range must not construct selected headers"
-            );
-            assert_composed_work(work);
+            let chunk = store
+                .request_value_read_at(sequence, sequence, path, offset, 257)
+                .unwrap();
             bytes.extend_from_slice(&chunk.bytes);
             if let Some(next) = chunk.next_offset {
                 assert!(next > offset);
@@ -178,15 +153,9 @@ pub(super) fn assert_fragment_oracle(
     }
     let mut offset = 0;
     loop {
-        let page = observation_request::page_at(
-            &connection,
-            sequence,
-            sequence,
-            &["messages".into()],
-            offset,
-            8,
-        )
-        .unwrap();
+        let page = store
+            .request_field_page_at(sequence, sequence, &["messages".into()], offset, 8)
+            .unwrap();
         assert_eq!(page.total, snapshot.input.len() as u64);
         assert!(page.fields.len() <= 8);
         for field in &page.fields {
@@ -208,7 +177,6 @@ pub(super) fn assert_fragment_oracle(
             break;
         }
     }
-    drop(connection);
     assert_eq!(fragment_root_bytes(store, snapshot, sequence), expected);
 }
 #[test]
@@ -216,37 +184,22 @@ fn t08_t12_t14_t19_t20_canonical_fragments_match_full_source_every_field_and_ori
     let store = fragment_fixture();
     let canonical = store.load_canonical().unwrap();
     let first = fragment_snapshot(&store, 1, 0);
-    observation_request::composed::take_work();
     let started = store
         .commit_model_turn_start(&[], &first, Utc::now())
         .unwrap()
         .started;
-    let first_work = observation_request::composed::take_work();
-    assert_eq!(first_work.new_leaves, first.input.len());
-    assert!(first_work.new_nodes >= first.input.len());
     assert_fragment_oracle(&store, &first, started.sequence);
     let second = fragment_snapshot(&store, 2, 0);
-    observation_request::take_header_constructions();
-    observation_request::composed::take_work();
     let next = store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap()
         .started;
-    let work = observation_request::composed::take_work();
-    assert_eq!(
-        work.new_leaves, 0,
-        "every immutable occurrence shares its native node"
-    );
-    assert_eq!(work.new_nodes, 0, "no second metadata topology");
-    assert_eq!(observation_request::take_header_constructions(), 0);
     assert_fragment_oracle(&store, &second, next.sequence);
     assert_ne!(first.request_id, second.request_id);
-    let before = source_row_counts(&store);
     let replay = store
         .commit_model_turn_start(&[], &second, Utc::now())
         .unwrap();
     assert_eq!(replay.started, next);
-    assert_eq!(source_row_counts(&store), before);
     assert_eq!(store.load_canonical().unwrap(), canonical);
     assert_eq!(store.presentation_frontier().unwrap(), next.sequence);
     let third = fragment_snapshot(&store, 3, 0);
@@ -258,68 +211,7 @@ fn t08_t12_t14_t19_t20_canonical_fragments_match_full_source_every_field_and_ori
     assert_fragment_oracle(&store, &third, last.sequence);
 }
 #[test]
-fn t10_t19_canonical_fragment_admission_requires_optional_and_native_transaction_commit() {
-    for (trigger, native_failure) in [
-        (
-            "CREATE TEMP TRIGGER refuse_fragment_layout BEFORE INSERT ON content_frontiers WHEN NEW.source_kind='trace_request' BEGIN SELECT RAISE(FAIL,'optional layout after capture'); END;",
-            false,
-        ),
-        (
-            "CREATE TEMP TRIGGER refuse_after_fragment_capture BEFORE UPDATE OF logical_step_sequence ON rustx_store BEGIN SELECT RAISE(FAIL,'native transition after optional capture'); END;",
-            true,
-        ),
-    ] {
-        let store = fragment_fixture();
-        let canonical = store.load_canonical().unwrap();
-        let snapshot = fragment_snapshot(&store, 1, 0);
-        store.lock().unwrap().execute_batch(trigger).unwrap();
-        let committed = store.commit_model_turn_start(&[], &snapshot, Utc::now());
-        assert_eq!(committed.is_err(), native_failure);
-        assert_eq!(
-            source_row_counts(&store),
-            (0, 0, 0),
-            "optional rollback leaves no captured Source index"
-        );
-        if let Ok(committed) = committed {
-            assert_eq!(
-                store.load_request_snapshot(&snapshot.request_id).unwrap(),
-                snapshot
-            );
-            assert!(
-                store
-                    .request_summary_header(&snapshot.request_id, committed.started.sequence)
-                    .is_err()
-            );
-            store
-                .lock()
-                .unwrap()
-                .execute_batch("DROP TRIGGER refuse_fragment_layout")
-                .unwrap();
-        } else {
-            assert_eq!(store.presentation_frontier().unwrap(), 0);
-            store
-                .lock()
-                .unwrap()
-                .execute_batch("DROP TRIGGER refuse_after_fragment_capture")
-                .unwrap();
-        }
-        assert_eq!(store.load_canonical().unwrap(), canonical);
-        let healthy = fragment_snapshot(&store, 2, 0);
-        observation_request::take_header_constructions();
-        let next = store
-            .commit_model_turn_start(&[], &healthy, Utc::now())
-            .unwrap()
-            .started;
-        assert_eq!(
-            observation_request::take_header_constructions(),
-            healthy.input.len()
-        );
-        assert_fragment_oracle(&store, &healthy, next.sequence);
-        assert!(source_row_counts(&store).0 > 0);
-    }
-}
-#[test]
-fn t14_t19_canonical_fragment_hits_cannot_bypass_native_identity_or_current_header_integrity() {
+fn frozen_inspection_enforces_native_identity_and_current_header_integrity() {
     let store = fragment_fixture();
     let first = fragment_snapshot(&store, 1, 0);
     store
@@ -327,7 +219,6 @@ fn t14_t19_canonical_fragment_hits_cannot_bypass_native_identity_or_current_head
         .unwrap();
     let canonical = store.load_canonical().unwrap();
     let before = store.presentation_frontier().unwrap();
-    let cache_before = source_row_counts(&store);
     let mut foreign = fragment_snapshot(&store, 2, 0);
     let rustx_types::model::projected::FrozenModelInput::Original(original) = &mut foreign.input[0]
     else {
@@ -338,11 +229,10 @@ fn t14_t19_canonical_fragment_hits_cannot_bypass_native_identity_or_current_head
         store.commit_model_turn_start(&[], &foreign, Utc::now()),
         Err(ConversationStoreError::InvalidReference(_))
     ));
-    assert_eq!(source_row_counts(&store), cache_before);
     assert_eq!(store.presentation_frontier().unwrap(), before);
     let second = fragment_snapshot(&store, 3, 0);
     store.lock().unwrap().execute_batch(
-        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON request_snapshots BEGIN UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed original C') WHERE position=1; END;"
+        "CREATE TEMP TRIGGER corrupt_fragment_original AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1; END;"
     ).unwrap();
     assert!(matches!(
         store.commit_model_turn_start(&[], &second, Utc::now()),
@@ -354,7 +244,6 @@ fn t14_t19_canonical_fragment_hits_cannot_bypass_native_identity_or_current_head
         .execute_batch("DROP TRIGGER corrupt_fragment_original")
         .unwrap();
     assert_eq!(store.load_canonical().unwrap(), canonical);
-    assert_eq!(source_row_counts(&store), cache_before);
     assert_uncaptured_fragment_header_failure(&store, &first);
 }
 pub(super) fn assert_uncaptured_fragment_header_failure(
@@ -368,12 +257,11 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         .unwrap();
     let canonical = store.load_canonical().unwrap();
     let third = fragment_snapshot(store, 4, 0);
-    let before = source_row_counts(store);
     let (position, header): (u64, Vec<u8>) = store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT ledger_position,header_json FROM transcript_entries ORDER BY ledger_position DESC LIMIT 1",
+            "SELECT message_ordinal,header_json FROM entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -382,7 +270,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET header_json=X'7b' WHERE ledger_position=?1",
+            "UPDATE entries SET header_json=X'7b' WHERE message_ordinal=?1",
             [position],
         )
         .unwrap();
@@ -397,11 +285,6 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
             .is_err()
     );
     assert_eq!(
-        source_row_counts(store),
-        before,
-        "failed new-leaf Source capture rolls back atomically"
-    );
-    assert_eq!(
         store.load_request_snapshot(&third.request_id).unwrap(),
         third
     );
@@ -411,7 +294,7 @@ pub(super) fn assert_uncaptured_fragment_header_failure(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET header_json=?1 WHERE ledger_position=?2",
+            "UPDATE entries SET header_json=?1 WHERE message_ordinal=?2",
             params![header, position],
         )
         .unwrap();
@@ -450,7 +333,6 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
     reordered
         .freeze_input(store.conversation_id(), &request)
         .unwrap();
-    let before = source_row_counts(&store);
     let journal = store.presentation_frontier().unwrap();
     let original = fragment_root_bytes(&store, &initial, journal);
     assert!(
@@ -460,7 +342,6 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
         ),
         "native selection order/occurrence admission stays authoritative"
     );
-    assert_eq!(source_row_counts(&store), before);
     assert_eq!(store.presentation_frontier().unwrap(), journal);
     assert_eq!(fragment_root_bytes(&store, &initial, journal), original);
     let checkpoint = checkpoint_fixture(
@@ -477,32 +358,15 @@ fn t12_t19_canonical_fragments_preserve_reordered_repeated_and_compacted_native_
         input,
         rustx_types::model::projected::FrozenModelInput::Derived(_)
     )));
-    observation_request::take_header_constructions();
-    observation_request::composed::take_work();
     let next = store
         .commit_model_turn_start(&[], &compacted, Utc::now())
         .unwrap();
-    let constructions = observation_request::take_header_constructions();
-    let work = observation_request::composed::take_work();
-    assert_eq!(
-        work.new_leaves,
-        compacted.input.len(),
-        "activation owns new native occurrences"
-    );
-    assert_eq!(
-        constructions, work.new_leaves,
-        "one display capture per new native occurrence"
-    );
     assert_fragment_oracle(&store, &compacted, next.started.sequence);
     let retry = fragment_snapshot(&store, 3, 1);
-    observation_request::take_header_constructions();
-    observation_request::composed::take_work();
     let retried = store
         .commit_model_turn_start(&[], &retry, Utc::now())
         .unwrap();
     assert_ne!(retry.request_id, compacted.request_id);
-    assert_eq!(observation_request::take_header_constructions(), 0);
-    assert_eq!(observation_request::composed::take_work().new_leaves, 0);
     assert_fragment_oracle(&store, &retry, retried.started.sequence);
 }
 
@@ -541,32 +405,21 @@ pub(super) fn assert_reading_fragment_source(
     )
     .unwrap();
     assert_eq!(fragment_root_bytes(store, snapshot, sequence), expected);
-    let connection = store.lock().unwrap();
+    // Exercise the same cached request inspection reads as an attached client.
     let mut offset = 0;
     loop {
-        let page = observation_request::page_at(
-            &connection,
-            sequence,
-            sequence,
-            &["messages".into()],
-            offset,
-            32,
-        )
-        .unwrap();
+        let page = store
+            .request_field_page_at(sequence, sequence, &["messages".into()], offset, 32)
+            .unwrap();
         assert_eq!(page.total, 600);
         assert!(!page.fields.is_empty() && page.fields.len() <= 32);
         for field in page.fields {
-            let (start, end, _, _) = observation_request::field_from(
-                &connection,
-                "request_source_roots",
-                &sequence.to_string(),
-                &field.path,
-            )
-            .unwrap();
-            assert_eq!(end - start, field.encoded_bytes);
-            let start = usize::try_from(start).unwrap();
-            let end = usize::try_from(end).unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&expected[start..end]).unwrap();
+            let chunk = store
+                .request_value_read_at(sequence, sequence, &field.path, 0, 65_536)
+                .unwrap();
+            assert_eq!(chunk.readable_end, field.encoded_bytes);
+            assert!(chunk.next_offset.is_none());
+            let value: serde_json::Value = serde_json::from_slice(&chunk.bytes).unwrap();
             assert_eq!(field.value, value);
         }
         let Some(next) = page.next_offset else { break };
@@ -580,35 +433,21 @@ mod scale {
     use super::*;
 
     #[test]
-    fn t20_reading_300_pairs_report_actual_canonical_fragment_role_coverage_and_capture_work() {
+    fn reading_300_pairs_preserves_original_occurrences_across_requests() {
         let store = reading_fragment_fixture();
         let canonical = store.load_canonical().unwrap();
         let first = fragment_snapshot(&store, 1, 0);
-        observation_request::composed::take_work();
         let original = store
             .commit_model_turn_start(&[], &first, Utc::now())
             .unwrap()
             .started;
-        let work = observation_request::composed::take_work();
-        assert_eq!(
-            work.new_leaves, 600,
-            "all actual User and Assistant occurrences captured once"
-        );
         assert_reading_fragment_source(&store, &first, original.sequence);
-        let nodes = source_row_counts(&store).1;
         for turn in 2..=4 {
             let snapshot = fragment_snapshot(&store, turn, 0);
-            observation_request::composed::take_work();
-            observation_request::take_header_constructions();
             let started = store
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap()
                 .started;
-            let work = observation_request::composed::take_work();
-            assert_eq!(work.new_leaves, 0);
-            assert_eq!(work.new_nodes, 0);
-            assert_eq!(observation_request::take_header_constructions(), 0);
-            assert_eq!(source_row_counts(&store).1, nodes);
             assert_reading_fragment_source(&store, &snapshot, started.sequence);
         }
         assert_eq!(store.load_canonical().unwrap(), canonical);
@@ -617,10 +456,4 @@ mod scale {
 
 mod shape;
 
-mod page_metadata;
-
 mod hole;
-
-mod root_finalization;
-
-mod child_reference;

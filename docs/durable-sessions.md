@@ -9,15 +9,14 @@ Conversation identity, canonical history and retained Surface operations.
 Each started model request has an explicit owner in its durable Journal fact.
 Agent start atomically records the Snapshot-derived owner with request Context and
 Snapshot; keyed owner reads and terminal checks reject missing or contradictory
-evidence. Ownership is not inferred from an ID prefix or absent fields. SQLite
-schema 87 combines Scheduler definitions and Human-request mutation budgets with
-frozen request fingerprints that include the native JSON Schema capability and
-optional prepared response schema. Both creating and existing-only opens reject
-earlier branch formats before any historical request is decoded or reconstructed;
-there is no migration. Schema 84 also includes bounded `WorkflowNodeWaiting`
-Journal facts and reserved Auxiliary Call identities, plus the original node
-input/output facts and their data-node kinds. Schema 83 and earlier stores are
-refused at open. The Event envelope remains version 1.
+evidence. Ownership is not inferred from an ID prefix or absent fields. The store
+combines Scheduler definitions and Human-request mutation budgets with frozen
+request fingerprints that include the native JSON Schema capability and optional
+prepared response schema. It carries no on-disk format version: opening an existing
+database creates any missing schema objects idempotently, so no branch format is
+refused and no migration exists. Bounded `WorkflowNodeWaiting` Journal facts and
+reserved Auxiliary Call identities live beside the original node input/output
+facts and their data-node kinds. The Event envelope carries no version field.
 
 The catalog owns identity, manual name, generated title/provenance, timestamps,
 graph, Session-local `active_node`
@@ -29,7 +28,7 @@ not canonical history: canonical history is never reconstructed from it, and
 the catalog never re-derives it while listing. It reaches the catalog through
 exactly three seams — the one-shot publisher armed on the root runtime, which
 commits it after the first canonical root-lineage ordinary user commit; the
-frozen-seed derivation carried into a clone/fork visibility commit; and the
+frozen-seed derivation carried into a fork visibility commit; and the
 explicit, idempotent repair seam run at reopen/compose/recovery, which
 derives the line from the root conversation store and never manufactures a
 subject from a later message. Preview publication is a metadata-only commit:
@@ -139,7 +138,7 @@ compares and advances it in the same publication. A stale edit cannot overwrite 
 winner. A committed-but-uncertain write consumes the revision. Name and graph
 metadata do not consume settings revisions.
 
-Fork/clone captures canonical history and invocation-time execution provenance
+A fork captures canonical history and invocation-time execution provenance
 under one native read cut. Historical model context additionally selects a typed
 ProjectionActivationId independently of the canonical Ledger frontier. Two
 activations at the same frontier remain distinct through repeated copies. Source
@@ -195,7 +194,7 @@ Every allocation caller uses this same primitive:
 | Caller | Owner |
 | --- | --- |
 | new root Session | `SessionCatalog::allocate_ids` |
-| clone / independent fork | `SessionCatalog::allocate_ids` |
+| independent fork | `SessionCatalog::allocate_ids` |
 | branch/tree node | `SessionCatalog::prepare_tree_node` |
 | first Session | `SessionCatalog::create_unpublished_with_identities` |
 | child/subagent Conversation | `PhysicalChildRuntimeRoot::allocate` |
@@ -267,21 +266,18 @@ recreates the Sessions, and rustX never deletes or reinterprets old data.
 
 ## Schema
 
-The local-root reservation boundary is independent of the catalog schema; the
-reservation record layout did not change; the current Catalog schema is 17,
-which also carries independent generated-title metadata. See
+The local-root reservation boundary is independent of the catalog document; the
+catalog carries independent generated-title metadata. See
 [Issue #387 validation](issue-387-validation.md) for the R01-R14 mapping and
 measurements.
 
-Schema 9 adds the Session-owned upload registry, frozen historical workspace roots
-and private copy-preparation cleanup claims. It retains the schema 8 rules:
-no product-global `active_session`, an allowed empty catalog, and explicit Session
-settings with a settings revision. The reader checks
-the schema before decoding its changed layout. All older development schemas are
-explicitly refused; there is no migration. In particular, schema 7 materialized
-model defaults cannot be distinguished from intentional overrides. Silently
-retaining those defaults would invent Session-owned intent. Reopen reconstructs
-all Sessions without inventing client focus or runtime residency.
+The catalog document holds the Session-owned upload registry, frozen historical
+workspace roots and private copy-preparation cleanup claims. It keeps no
+product-global `active_session`, allows an empty catalog, and records explicit
+Session settings with a settings revision. It carries no format version and is
+decoded as authored: there is no migration, so a stored value is never rewritten
+into an inferred Session-owned intent. Reopen reconstructs all Sessions without
+inventing client focus or runtime residency.
 
 See [Session-owned workspace uploads](session-uploads.md) for receipt admission, model paths, fork copies and durable cleanup.
 
@@ -314,11 +310,10 @@ A transient retry commits ModelRequestFailed and AuxiliaryRetryScheduled in one
 transaction. The retry carries bounded delay and request evidence, and enables
 only the next ordinal. Every request keeps its own Usage and uncertainty even
 when a later request succeeds. Call-only cancellation can settle a backoff whose
-physical request is already closed. SQLite schema 90 rejects earlier layouts;
-there is no migration or reconstruction path.
+physical request is already closed. There is no migration or reconstruction path.
 
 
-Catalog schema 17 persists `generated_title` separately from the manual `name`.
+The catalog persists `generated_title` separately from the manual `name`.
 Catalog Summary readers in native, Web and TUI prefer manual name, generated
 title text, opening preview, then exact Session identity. The TUI active header
 uses a Session snapshot, which carries saved labels and identity but no preview. Listing remains Catalog-owned
@@ -338,7 +333,7 @@ publication refuses it; renaming afterwards takes display precedence while
 retaining the generated provenance and recorded model costs.
 
 Switching nodes within one Session retains the single Root title owner and source
-eligibility. Independent Clone and Fork capture already-persisted manual/generated
+eligibility. Independent forks capture already-persisted manual/generated
 labels as a snapshot, including when the selected historical cut precedes the
 message that motivated the label. Inherited generated provenance names the source
 Session but carries no local source identity, in-flight task, output candidate or

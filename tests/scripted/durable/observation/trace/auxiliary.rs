@@ -7,7 +7,7 @@ use crate::durable::observation::{
 };
 use crate::runtime_client::trace::TraceProjection;
 use chrono::TimeZone;
-use rusqlite::params;
+
 use rustx_types::model::auxiliary::{
     AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
     AuxiliaryFingerprint, AuxiliaryFinishReason, AuxiliaryInputEvidence,
@@ -242,12 +242,7 @@ fn all_scope_and_public_timeline_survive_every_auxiliary_request_phase() {
     for (ordinal, completed) in [(0, false), (1, true)] {
         let call = auxiliary_call(&store, ordinal);
         assert_unchanged();
-        let (request, start) = auxiliary_start(&store, &call);
-        let membership: (bool, bool) = store.lock().unwrap().query_row(
-            "SELECT observation_trace_fact_required,observation_trace_fact IS NOT NULL FROM events WHERE sequence=?1",
-            [start.sequence], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!(membership, (false, false));
+        let (request, _) = auxiliary_start(&store, &call);
         assert_unchanged();
         auxiliary_settle(&store, &request, completed);
         assert_unchanged();
@@ -396,7 +391,7 @@ fn captured_primary_trace_survives_later_auxiliary_and_primary_terminals() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [terminal.sequence],
         )
         .unwrap();
@@ -415,34 +410,22 @@ fn captured_primary_trace_survives_later_auxiliary_and_primary_terminals() {
 }
 
 #[test]
-fn missing_primary_header_remains_a_read_failure_after_optional_capture_fault() {
+fn invalid_primary_journal_evidence_is_a_trace_read_failure() {
     let store = store();
     store.initialize(&[]).unwrap();
     let (primary, started) = primary_start(&store, 0);
     let call = auxiliary_call(&store, 0);
     let (request, _) = auxiliary_start(&store, &call);
     auxiliary_settle(&store, &request, true);
+    let terminal = primary_terminal(&store, &primary, true);
     store
         .lock()
         .unwrap()
-        .execute_batch(
-            "CREATE TEMP TRIGGER fail_primary_trace_capture
-         BEFORE UPDATE OF observation_trace_fact ON events
-         WHEN NEW.observation_kind='model_request_completed'
-           AND NEW.observation_trace_fact_required=1
-         BEGIN SELECT RAISE(ABORT,'primary Trace capture failure'); END;",
+        .execute(
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            [terminal.sequence],
         )
         .unwrap();
-    let terminal = primary_terminal(&store, &primary, true);
-    let membership: (bool, bool) = store.lock().unwrap().query_row(
-        "SELECT observation_trace_fact_required,observation_trace_fact IS NULL FROM events WHERE sequence=?1",
-        [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
-    assert_eq!(
-        membership,
-        (true, true),
-        "the optional capture fault must be consumed"
-    );
     let cut = store.observation_read_cut().unwrap();
     for scope in [
         TraceFactScope::All,
@@ -476,25 +459,20 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
     for remove_owner in [false, true] {
         let store = store();
         store.initialize(&[]).unwrap();
-        let (primary, started) = primary_start(&store, 0);
+        let (_, started) = primary_start(&store, 0);
         let call = auxiliary_call(&store, 0);
         let (_, auxiliary_started) = auxiliary_start(&store, &call);
         let cut = store.observation_read_cut().unwrap();
-        let changed = if remove_owner {
-            store
-                .lock()
-                .unwrap()
-                .execute(
-                    "DELETE FROM request_owners WHERE request_id=?1",
-                    [primary.request_id.as_str()],
-                )
-                .unwrap()
+        let mutation = if remove_owner {
+            "UPDATE entries SET event_json=json_remove(event_json,'$.event.owner.identity') WHERE wire_sequence=?1"
         } else {
-            store.lock().unwrap().execute(
-                "UPDATE request_owners SET owner_kind='auxiliary',attempt_id=NULL,turn_id=NULL,retry_number=NULL,call_id=?1,auxiliary_ordinal=2 WHERE request_id=?2",
-                params![call.call_id.as_str(), primary.request_id.as_str()],
-            ).unwrap()
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','wrong-attempt') WHERE wire_sequence=?1"
         };
+        let changed = store
+            .lock()
+            .unwrap()
+            .execute(mutation, [started.sequence])
+            .unwrap();
         assert_eq!(changed, 1);
         for scope in [TraceFactScope::All, TraceFactScope::Agent] {
             let mut query = requests(scope, true, 1);
@@ -503,7 +481,16 @@ fn corrupt_primary_owner_cannot_be_filtered_into_an_empty_successful_page() {
         }
         assert!(
             store
-                .observation_request_predecessor_at(started.sequence, cut.read.journal)
+                .observation_trace_facts(
+                    &cut,
+                    &requests(
+                        TraceFactScope::Owner {
+                            anchor_sequence: started.sequence
+                        },
+                        true,
+                        1
+                    )
+                )
                 .is_err()
         );
     }
@@ -602,7 +589,7 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                 .lock()
                 .unwrap()
                 .execute_batch(
-                    "CREATE INDEX test_unscoped_trace_kind_idx ON events(observation_kind)
+                    "CREATE INDEX test_unscoped_trace_kind_idx ON entries(observation_kind)
                      WHERE observation_kind IS NOT NULL",
                 )
                 .unwrap();
@@ -611,11 +598,11 @@ fn primary_trace_query_work_stays_bounded_across_dense_auxiliary_intervals() {
                     .lock()
                     .unwrap()
                     .query_row(
-                        "SELECT sequence FROM events INDEXED BY test_unscoped_trace_kind_idx
-                     WHERE observation_kind='model_request_started' AND sequence<=?1
-                       AND EXISTS(SELECT 1 FROM request_owners o WHERE o.owner_kind='agent'
-                         AND o.start_sequence=events.sequence)
-                     ORDER BY sequence DESC LIMIT 1",
+                        "SELECT wire_sequence FROM entries INDEXED BY test_unscoped_trace_kind_idx
+                     WHERE observation_kind='model_request_started' AND wire_sequence<=?1
+                       AND EXISTS(SELECT 1 FROM document_revisions d WHERE d.kind='request'
+                         AND d.scope=entries.conversation_id AND d.position=entries.position)
+                     ORDER BY wire_sequence DESC LIMIT 1",
                         [cut.read.journal],
                         |row| row.get::<_, u64>(0),
                     )

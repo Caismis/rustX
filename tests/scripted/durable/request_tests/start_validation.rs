@@ -1,5 +1,5 @@
 //! Request snapshot and model-turn start regressions: start validation.
-use crate::durable::sqlite::native_request;
+use crate::durable::sqlite::request::configuration;
 
 use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::model::snapshot::RequestSnapshot;
@@ -56,13 +56,13 @@ fn t14_t19_t20_fresh_request_start_reconstructs_original_input_once_and_replays_
         .lock()
         .unwrap()
         .query_row(
-            "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
         .unwrap();
     assert_eq!(
-        native_request::full(&store.lock().unwrap(), &stored, 64 * 1024 * 1024)
+        configuration::full(&store.lock().unwrap(), &stored, 64 * 1024 * 1024)
             .unwrap()
             .0,
         {
@@ -94,12 +94,12 @@ fn t14_t19_t20_fresh_request_start_reconstructs_original_input_once_and_replays_
 #[test]
 fn t14_t19_fresh_start_rejects_snapshot_and_original_changes_after_selection_atomically() {
     for action in [
-        "UPDATE request_snapshot_payloads SET snapshot_json=json_set(snapshot_json,'$.effective_system_prompt','changed original R') WHERE started_sequence=NEW.started_sequence;",
-        "UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed original C') WHERE position=1;",
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.effective_system_prompt','changed original R') WHERE kind='request' AND key=NEW.key;",
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed original C'))) WHERE message_ordinal=1;",
     ] {
         let (store, snapshot, messages) = fresh_start_fixture();
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TEMP TRIGGER change_fresh_native_reference AFTER INSERT ON request_snapshots BEGIN {action} END;"
+            "CREATE TEMP TRIGGER change_fresh_native_reference AFTER INSERT ON document_revisions WHEN NEW.kind='request' BEGIN {action} END;"
         )).unwrap();
         let result = store.commit_model_turn_start(&[], &snapshot, Utc::now());
         assert!(
@@ -115,9 +115,11 @@ fn t14_t19_fresh_start_rejects_snapshot_and_original_changes_after_selection_ato
         let count: u64 = store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM request_snapshots", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(count, 0);
         store
@@ -150,7 +152,7 @@ fn t14_t19_generic_request_start_reference_still_reconstructs_and_rejects_tamper
     assert!(validate_event_reference(&transaction, &foreign).is_err());
     assert_eq!(take_request_input_reconstructions(), (0, 0));
     transaction.execute(
-        "UPDATE message_ledger SET message_json=json_set(message_json,'$.content[0].text','changed after start') WHERE position=1", [],
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed after start'))) WHERE message_ordinal=1", [],
     ).unwrap();
     assert!(validate_event_reference(&transaction, &original).is_err());
     assert_eq!(take_request_input_reconstructions(), (1, 1));
@@ -171,7 +173,7 @@ fn t14_t19_validated_fresh_start_cannot_cross_transaction_or_request_identity() 
     let transaction = first.transaction().unwrap();
     let admitted: String = transaction
         .query_row(
-            "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -194,10 +196,7 @@ fn t14_t19_validated_fresh_start_cannot_cross_transaction_or_request_identity() 
             foreign_store.conversation_id(),
             foreign,
             false,
-            Some(&ValidatedRequestStart {
-                transaction: &transaction,
-                snapshot: &snapshot
-            }),
+            Some(&ValidatedRequestStart::new(&transaction, &snapshot)),
         ),
         Err(ConversationStoreError::InvalidReference(message))
             if message == "fresh request validation belongs to a different transaction"
@@ -217,17 +216,17 @@ fn t14_t19_validated_fresh_start_cannot_cross_transaction_or_request_identity() 
             store.conversation_id(),
             different_request,
             false,
-            Some(&ValidatedRequestStart {
-                transaction: &transaction,
-                snapshot: &snapshot
-            }),
+            Some(&ValidatedRequestStart::new(&transaction, &snapshot)),
         )
         .is_err()
     );
     assert_eq!(
         foreign_transaction
-            .query_row("SELECT count(*) FROM events", [], |row| row
-                .get::<_, u64>(0))
+            .query_row(
+                "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get::<_, u64>(0)
+            )
             .unwrap(),
         0
     );

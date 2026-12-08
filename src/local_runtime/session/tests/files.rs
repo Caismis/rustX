@@ -1,12 +1,12 @@
-//! Session file history and managed image regressions across clone, fork and
-//! branch cuts, including source deletion and mapping loss.
+//! Session file history and managed images across fork and branch cuts,
+//! including source deletion and mapping loss.
 
 use super::*;
 use crate::durable::CanonicalStore;
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One real read/copy/publication/deletion transaction across all lineage cuts.
-async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
+async fn managed_images_materialize_exact_fork_and_branch_cuts() {
     use super::super::{LineageSide, deletion::SessionDeleteResult};
     use crate::model::{catalog::ModelRef, invocation::ModelSelection, types::ModelProtocol};
     use crate::scripted_suites::{common, support::model};
@@ -18,8 +18,11 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     use std::sync::Arc;
     let (_root, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &[]);
-    let database = catalog.database_path(&session, &conversation);
-    let artifacts = ArtifactStore::new(conversation.clone(), database.parent().unwrap()).unwrap();
+    let artifacts = ArtifactStore::new(
+        conversation.clone(),
+        ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap();
     artifacts.put_bounded(b"irrelevant").unwrap();
     // Native Read dispatches only through the Session's admitted
     // Execution Client — the fixture binds the real route, like
@@ -120,13 +123,29 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
                 alt: None,
             },
         ));
-    assert!(catalog.prepare_clone_session(&state(), &missing).is_err());
+    assert!(
+        catalog
+            .prepare_fork_session(
+                &state(),
+                &missing,
+                &MessageId::new("source-user-c"),
+                LineageSide::Before
+            )
+            .is_err()
+    );
     assert_eq!(
         fs::read_dir(&catalog.root).unwrap().count(),
         before,
         "failed copy removes its private allocation"
     );
-    let rejected = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let (rejected, _) = catalog
+        .prepare_fork_session(
+            &state(),
+            &source,
+            &MessageId::new("source-user-c"),
+            LineageSide::Before,
+        )
+        .unwrap();
     catalog.arm_write_fault_before_rename();
     assert!(
         catalog
@@ -135,8 +154,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
     );
     assert!(catalog.snapshot(&rejected.session_id).is_err());
     catalog.discard_prepared_session(&rejected).unwrap();
-    assert!(!rejected.database_path.parent().unwrap().exists());
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
+    assert!(!rejected.allocation_path.exists());
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -163,14 +181,13 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         )
         .unwrap();
     assert!(
-        ArtifactStore::archive_lengths(empty.database_path.parent().unwrap(), || Ok(()))
-            .unwrap()
-            .is_empty()
+        ArtifactStore::archive_lengths(&ArtifactStore::session_root(&empty.database_path), || Ok(
+            ()
+        ))
+        .unwrap()
+        .is_empty()
     );
     catalog.discard_prepared_session(&empty).unwrap();
-    catalog
-        .publish_session(&clone, SessionNodeOrigin::New)
-        .unwrap();
     catalog
         .publish_session(&fork, SessionNodeOrigin::New)
         .unwrap();
@@ -188,7 +205,7 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         crate::model::images::project(&mut messages, true);
         let owner = ArtifactStore::new(
             destination.conversation_id.clone(),
-            destination.database_path.parent().unwrap(),
+            ArtifactStore::session_root(&destination.database_path),
         )
         .unwrap();
         let resolved = crate::model::images::resolve(&messages, |id| {
@@ -197,15 +214,16 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved.values().next().unwrap().as_bytes(), bytes);
-        assert_eq!(resolved.keys().next().unwrap().as_str(), "artifact_1");
+        let shared = destination.session_id == session;
+        let artifact_id = if shared { "artifact_2" } else { "artifact_1" };
+        assert_eq!(resolved.keys().next().unwrap().as_str(), artifact_id);
         assert_eq!(
             ArtifactStore::archive_lengths(owner.root(), || Ok(()))
                 .unwrap()
                 .len(),
-            1
+            if shared { 2 } else { 1 }
         );
     };
-    verify(&clone);
     verify(&fork);
     verify(&branch);
     drop(source_store);
@@ -223,19 +241,17 @@ async fn managed_images_materialize_exact_clone_fork_branch_cuts() {
         catalog.finish_delete(&work.record, cleaned),
         SessionDeleteResult::Deleted { .. }
     ));
-    for destination in [&clone, &fork] {
-        let owner = ArtifactStore::new(
-            destination.conversation_id.clone(),
-            destination.database_path.parent().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            owner
-                .read_bounded(&crate::runtime::ArtifactId::new("artifact_1"))
-                .unwrap(),
-            bytes
-        );
-    }
+    let owner = ArtifactStore::new(
+        fork.conversation_id.clone(),
+        ArtifactStore::session_root(&fork.database_path),
+    )
+    .unwrap();
+    assert_eq!(
+        owner
+            .read_bounded(&crate::runtime::ArtifactId::new("artifact_1"))
+            .unwrap(),
+        bytes
+    );
 }
 
 #[tokio::test]
@@ -259,7 +275,6 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         store.append_canonical(message).unwrap();
     }
     let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -278,9 +293,6 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         )
         .unwrap();
     catalog
-        .publish_session(&clone, SessionNodeOrigin::New)
-        .unwrap();
-    catalog
         .publish_session(&fork, SessionNodeOrigin::New)
         .unwrap();
     catalog
@@ -291,7 +303,7 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         reopened.file_source(&conversation).unwrap(),
         (session.clone(), node.clone())
     );
-    for destination in [&clone, &fork, &branch] {
+    for destination in [&fork, &branch] {
         let copied = store_for(
             &reopened,
             &destination.session_id,
@@ -311,7 +323,7 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         assert_ne!(destination.conversation_id, reference.scope.conversation_id);
         assert!(
             crate::tools::ArtifactStore::archive_lengths(
-                destination.database_path.parent().unwrap(),
+                &crate::tools::ArtifactStore::session_root(&destination.database_path),
                 || Ok(())
             )
             .unwrap()
@@ -352,17 +364,11 @@ async fn session_file_history_copies_preserve_original_scope_and_deleted_source_
         deletion::SessionDeleteResult::Deleted { .. }
     ));
     // The copied canonical facts remain truthful references, without bytes or fallback.
-    for destination in [&clone, &fork] {
-        assert!(catalog.snapshot(&destination.session_id).is_ok());
-        let copied = store_for(
-            &catalog,
-            &destination.session_id,
-            &destination.conversation_id,
-        )
+    assert!(catalog.snapshot(&fork.session_id).is_ok());
+    let copied = store_for(&catalog, &fork.session_id, &fork.conversation_id)
         .load_canonical()
         .unwrap();
-        assert!(copied.iter().any(|block| matches!(block, MessageBlock::Tool(tool) if tool.result.deliveries == [reference.clone()])));
-    }
+    assert!(copied.iter().any(|block| matches!(block, MessageBlock::Tool(tool) if tool.result.deliveries == [reference.clone()])));
     assert!(
         catalog
             .file_source(&reference.scope.conversation_id)

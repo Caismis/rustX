@@ -55,7 +55,7 @@ use super::compaction_metadata::{file_operation_history, user as md_user};
 async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
     use crate::context::compaction::{CompactionAttribution, execute_compaction_in_operation};
     use rustx::context::CompactionCarryover;
-    use rustx::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use rustx::model::{
         CarryoverDetailLevel, ModelInputMessage, RenderedCarryoverRecord,
         RenderedCarryoverToolCall, RenderedUnresolvedOutputCarryover, RequestOnlyInsertionAnchor,
@@ -141,7 +141,6 @@ async fn carryover_degradation_reuses_accepted_chunks_before_one_commit() {
     let attribution = CompactionAttribution::default();
     store
         .append_event(RuntimeEventEnvelope {
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("carryover-start"),
             sequence: 0,
             tool_occurrence: None,
@@ -980,6 +979,7 @@ async fn retirement_expands_past_short_old_user_to_make_historical_progress() {
     let history = vec![
         user_message("old-user", "first"),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("old-assistant"),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: "earlier assistant work ".repeat(250),

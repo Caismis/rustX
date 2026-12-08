@@ -1,22 +1,9 @@
 //! The bounded deterministic publication coalescer.
 //!
-//! Provider chunk size is not the publication unit. A provider that emits one
-//! delta per token would otherwise force one durable write per token; the
-//! coalescer buffers those deltas in memory and turns them into a bounded
-//! number of typed publication frames under one explicit policy:
-//!
-//! - **maximum bytes** — buffered committed-for-release bytes reached the
-//!   threshold;
-//! - **maximum latency** — the oldest buffered payload owns one absolute
-//!   deadline, measured through an injected [`MonotonicClock`]; later
-//!   payloads never reset or extend that deadline;
-//! - **frame count** — 128 nonmergeable payloads bound buffered metadata;
-//! - **stream terminal** — the publication terminal transaction always flushes
-//!   whatever remains.
-//!
-//! Nothing here is durable and nothing here is released: the coalescer only
-//! decides *when* a frame exists. The caller commits the produced frames and
-//! only then releases them.
+//! The coalescer groups provider deltas into live frames. A watcher receives
+//! the buffered frames when they reach the byte or frame limit, when the
+//! oldest payload reaches its latency deadline, or when the stream settles.
+//! The Conversation writer checkpoints the released prefix independently.
 
 use std::fmt;
 use std::sync::Arc;
@@ -28,11 +15,7 @@ use rustx_types::runtime::monotonic::MonotonicClock;
 
 use super::frame::{PublicationFrame, PublicationPayload};
 
-/// The default publication byte threshold.
-///
-/// The value is a publication-plane policy, not a provider property: it is
-/// large enough that ordinary token-sized deltas coalesce into few durable
-/// writes and small enough that a long block still streams visibly.
+/// The default number of buffered bytes that triggers a live release.
 pub const DEFAULT_PUBLICATION_MAX_BYTES: usize = 65_536;
 
 /// The default publication latency threshold in milliseconds.
@@ -178,10 +161,7 @@ impl PublicationCoalescer {
         self.pending.is_empty()
     }
 
-    /// The number of frames this coalescer has produced so far.
-    ///
-    /// This is the write-amplification measure of the stream: it counts
-    /// durable publication frames, never provider deltas.
+    /// The number of live frames produced, including terminal frames.
     #[must_use]
     pub const fn produced_frames(&self) -> u64 {
         self.next_sequence

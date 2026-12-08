@@ -26,7 +26,7 @@ use super::TraceProjection;
 use crate::durable::ConversationStoreError;
 use crate::durable::presentation::{FactQuery, FactScope};
 use crate::events::types::RuntimeEvent as E;
-use crate::model::snapshot::RequestSnapshot;
+use crate::model::snapshot::{ModelRequestOwner, RequestSnapshot};
 use crate::observation::trace::bounds::{TracePreview, identity_fits};
 use crate::observation::trace::types::{TraceSystemPromptPresentation, TraceSystemPromptState};
 
@@ -39,25 +39,32 @@ impl TraceProjection<'_> {
     ) -> Result<OriginalPreviousRequest, ConversationStoreError> {
         #[cfg(test)]
         super::summary::probe::record(&super::summary::probe::SYSTEM_PREDECESSOR);
-        let Some(previous) = self
-            .store
-            .read_presentation_events(&FactQuery {
-                scope: FactScope::AgentRequest,
-                kinds: vec!["model_request_started"],
-                before: Some(anchor_sequence),
-                after: 0,
-                ascending: false,
-                through: self.through,
-                limit: 1,
-            })?
-            .pop()
-        else {
-            return Ok(OriginalPreviousRequest::None);
-        };
-        let E::ModelRequestStarted { request_id, .. } = previous.event else {
-            return Err(ConversationStoreError::InvalidReference(
-                "non-request predecessor".into(),
-            ));
+        let mut before = anchor_sequence;
+        let request_id = loop {
+            let Some(previous) = self
+                .store
+                .read_presentation_events(&FactQuery {
+                    scope: FactScope::All,
+                    kinds: vec!["model_request_started"],
+                    before: Some(before),
+                    after: 0,
+                    ascending: false,
+                    through: self.through,
+                    limit: 1,
+                })?
+                .pop()
+            else {
+                return Ok(OriginalPreviousRequest::None);
+            };
+            if let E::ModelRequestStarted {
+                request_id,
+                owner: ModelRequestOwner::Agent { .. },
+                ..
+            } = previous.event
+            {
+                break request_id;
+            }
+            before = previous.sequence;
         };
         match self.store.load_request_snapshot(&request_id) {
             Ok(snapshot) => Ok(OriginalPreviousRequest::Frozen(Box::new(snapshot))),

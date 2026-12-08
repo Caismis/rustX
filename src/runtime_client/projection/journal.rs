@@ -40,11 +40,6 @@ impl RuntimeClientProjection {
                 },
             }];
         }
-        if !self.publication_state.installing_native_batch && witness.native_direct {
-            self.prepared_journal.remove(&witness.sequence);
-            self.prepared_outcomes.remove(&witness.sequence);
-            return Vec::new();
-        }
         if witness.source_unavailable {
             self.mark_observation_unavailable("native Journal display family unavailable".into());
         }
@@ -61,6 +56,22 @@ impl RuntimeClientProjection {
             .remove(&witness.sequence)
             .unwrap_or_default();
         if let Some(reading) = &witness.occupancy {
+            let context = &self.snapshot.context;
+            // Manual settlement publishes its receipt after returning the Conversation
+            // to the coordinator. The Journal can observe the durable commit sooner.
+            let manual_unreleased = context
+                .manual_compaction
+                .as_ref()
+                .is_some_and(|manual| !manual.released)
+                && context
+                    .compaction_progress
+                    .as_ref()
+                    .is_some_and(|progress| {
+                        progress.operation_id == reading.compaction.operation_id
+                    });
+            if manual_unreleased {
+                return Vec::new();
+            }
             return self.fold_compaction_reading(witness.attempt_id.as_ref(), reading);
         }
         if witness.event_kind == "compaction_completed" {
@@ -864,6 +875,19 @@ impl RuntimeClientProjection {
         {
             self.snapshot.context.compaction_in_progress = false;
             self.snapshot.context.compaction_progress = None;
+        }
+        // The native receipt and journal reader can report the same completion.
+        if self
+            .snapshot
+            .context
+            .latest_compaction
+            .as_ref()
+            .is_some_and(|latest| {
+                latest.operation_id == compaction.operation_id
+                    && latest.generation == compaction.generation
+            })
+        {
+            return Vec::new();
         }
         self.snapshot.context.compaction_error = None;
         self.snapshot.context.occupancy = occupancy.cloned();

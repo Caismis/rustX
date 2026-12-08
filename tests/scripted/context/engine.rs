@@ -804,6 +804,7 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
     use rustx::runtime::identity::{ToolCallId, ToolId};
     use rustx::tools::types::{ToolCall, ToolExecutionResult};
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("calls"),
         content: ["a", "b"]
             .map(|id| {

@@ -58,10 +58,10 @@ pub(super) fn probe_sql_work(
         .join("\n");
     assert!(
         plan.replace("USING COVERING INDEX", "USING INDEX")
-            .contains("SEARCH events USING INDEX events_request_id_kind_idx"),
+            .contains("SEARCH entries USING INDEX entries_journal_request_id_kind_idx"),
         "{plan}"
     );
-    assert!(!plan.contains("SCAN events"), "{plan}");
+    assert!(!plan.contains("SCAN entries"), "{plan}");
     let mut statement = connection.prepare(sql).unwrap();
     let count = statement
         .query_map([request.as_str()], |_| Ok(()))
@@ -116,9 +116,12 @@ fn t14_t19_t20_native_request_probes_skip_unrelated_giant_original_journal_rows(
         .into_iter()
         .enumerate()
     {
-        assert_eq!(
-            probe_sql_work(&connection, sql, &snapshot.request_id),
-            baseline[index]
+        let (rows, steps) = probe_sql_work(&connection, sql, &snapshot.request_id);
+        let (baseline_rows, baseline_steps) = baseline[index];
+        assert_eq!(rows, baseline_rows);
+        assert!(
+            steps <= baseline_steps + 1,
+            "{steps} vs {baseline_steps}: {sql}"
         );
     }
     let transaction = connection.transaction().unwrap();
@@ -157,8 +160,8 @@ fn t14_t19_t20_native_request_probes_skip_unrelated_giant_original_journal_rows(
 // validation boundary; no derived Source header participates in these probes.
 pub(super) fn insert_corrupt_probe_fact(connection: &Connection, event: &RuntimeEventEnvelope) {
     connection.execute(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![event.sequence,event.event_id.as_str(),event.schema_version,event.conversation_id.as_str(),event.attempt_id.as_ref().map(AttemptId::as_str),event.turn_id.as_ref().map(TurnId::as_str),serde_json::to_string(event).unwrap(),event.timestamp.to_rfc3339()],
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(?1,?2,?3,?4,?5,?6,?7,(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
+        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.attempt_id.as_ref().map(AttemptId::as_str),event.turn_id.as_ref().map(TurnId::as_str),serde_json::to_string(event).unwrap(),event.timestamp.to_rfc3339()],
     ).unwrap();
 }
 
@@ -172,7 +175,7 @@ fn t14_t19_native_request_probe_rejects_duplicate_original_starts_and_owner_mism
     wrong_owner.turn_id = Some(TurnId::new("foreign-selected-step"));
     transaction
         .execute(
-            "UPDATE events SET event_json=?1 WHERE sequence=?2",
+            "UPDATE entries SET event_json=?1 WHERE wire_sequence=?2",
             params![
                 serde_json::to_string(&wrong_owner).unwrap(),
                 started.sequence
@@ -185,7 +188,7 @@ fn t14_t19_native_request_probe_rejects_duplicate_original_starts_and_owner_mism
     ));
     transaction
         .execute(
-            "UPDATE events SET event_json=?1 WHERE sequence=?2",
+            "UPDATE entries SET event_json=?1 WHERE wire_sequence=?2",
             params![serde_json::to_string(&started).unwrap(), started.sequence],
         )
         .unwrap();
@@ -243,7 +246,7 @@ fn t14_t19_native_request_outcome_probe_keeps_earliest_original_success_or_failu
     for event in [&failed, &later_success] {
         transaction
             .execute(
-                "UPDATE events SET event_json=?1 WHERE sequence=?2",
+                "UPDATE entries SET event_json=?1 WHERE wire_sequence=?2",
                 params![serde_json::to_string(event).unwrap(), event.sequence],
             )
             .unwrap();

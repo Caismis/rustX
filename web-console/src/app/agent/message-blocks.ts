@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v85';
+import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v88';
 import { messageDescriptor } from '../../../../protocol/app-server/message-descriptor';
-import { canonicalLocatorKey, checkpointReadCutKey, messageSource, observationReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, messageSource, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { readBinding, readTraceCollection } from '../../client/trace-content';
 import { childHistoryReadCut, observationSourceIdentity, useObservationSource } from './ObservationSource';
 
@@ -37,11 +37,11 @@ export async function readMessageBlocks(source: Source, request: Request, curren
   if (!source.owned() || !current() || !historical && !captured) throw Error('Message source is unavailable.');
   const page = async (cut: CheckpointReadCut | undefined, offset: number, owns: () => boolean) => {
     const result = historical
-      ? await source.client.request({ method: 'session/historyPage', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: history, domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns)
+      ? await source.client.request({ method: 'session/historyPage', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: entryReadCut(history), domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns)
       : 'target' in source
         ? await source.client.request({ method: 'conversation/checkpointPage', params: { target: source.target, agent_id: source.agentId ?? null, cut: cut!, domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns)
         : await source.client.request({ method: 'session/tracePage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: cut!, domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns);
-    if (historical ? (!result.page.read_cut.source_cut || observationReadCutKey(result.page.read_cut.source_cut) !== observationReadCutKey(history)) : checkpointReadCutKey(result.page.read_cut) !== checkpointReadCutKey(captured!)) throw Error('Original message cut changed.');
+    if (historical ? !sameEntryReadCut(result.page.read_cut.source_cut, history) : checkpointReadCutKey(result.page.read_cut) !== checkpointReadCutKey(captured!)) throw Error('Original message cut changed.');
     return result.page;
   };
   const first = await page(captured, request.offset, current), cut = first.read_cut;
@@ -50,7 +50,7 @@ export async function readMessageBlocks(source: Source, request: Request, curren
     content: async (_cut: CheckpointReadCut, reference: ContentBinding['content_ref'], offset: number, owns: () => boolean) => {
       if ('target' in source && !historical) return source.client.reads.readContent(source.target, source.agentId, reference, offset, owns);
       const result = historical
-        ? await source.client.request({ method: 'session/historyContentRead', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: history, content_ref: reference, offset, max_bytes: 65536 } }, 'content_chunk', undefined, owns)
+        ? await source.client.request({ method: 'session/historyContentRead', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: entryReadCut(history), content_ref: reference, offset, max_bytes: 65536 } }, 'content_chunk', undefined, owns)
         : await source.client.request({ method: 'session/traceContentRead', params: { session_id: 'sessionId' in source ? source.sessionId : source.target.session_id, node_id: 'nodeId' in source ? source.nodeId : null, cut, content_ref: reference, offset, max_bytes: 65536 } }, 'content_chunk', undefined, owns);
       return result.chunk;
     },

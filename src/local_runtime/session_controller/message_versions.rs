@@ -150,9 +150,7 @@ fn families(
     Ok(families)
 }
 
-/// Same-Session forks remap message IDs while preserving the canonical prefix's
-/// positions. A locally appended prompt keeps the identity of its original node
-/// and position even when a later fork inherits it with a new `MessageId`.
+/// Inherited prompts keep the identity and position they had in their original node.
 fn owner<'a>(cuts: &'a Cuts, node: &'a SessionNodeId, position: u64) -> &'a SessionNodeId {
     let mut owner = node;
     while let Some(cut) = cuts.get(owner) {

@@ -1,20 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { InspectableDisplayItem, TrajectoryFacet } from './layout';
-import { readWorkflowNodeBody } from '../../client/trace-content';
+import { readTraceSource, readWorkflowNodeBody } from '../../client/trace-content';
 import type { TraceFieldReader } from '../../client/trace';
 
 export function useWorkflowNodeContent(item: InspectableDisplayItem, facet: TrajectoryFacet) {
   const source = item.type === 'WorkflowNode' ? item.workflowSource : undefined;
   const node = item.type === 'WorkflowNode' ? item.workflowNode : undefined;
-  const fields = node
-    ? facet === 'input'
-      ? [['input', node.input] as const]
-      : facet === 'output'
-        ? [['output', node.output] as const]
-        : facet === 'overview'
-          ? [['input', node.input] as const, ['output', node.output] as const]
-          : []
-    : [];
+  const fields = !node ? [] : facet === 'schema' ? [['definition', node.definition] as const]
+    : facet === 'input' ? [['input', node.input] as const]
+    : facet === 'output' ? [['output', node.output] as const]
+    : facet === 'overview' ? [['input', node.input] as const, ['output', node.output] as const] : [];
   const owner = JSON.stringify([source?.cut.conversation_id, source?.cut.activation_id, node?.id, fields]);
   const identity = JSON.stringify([owner, source?.cut]);
   const latest = useRef({ identity, reader: source?.reader });
@@ -34,7 +29,8 @@ export function useWorkflowNodeContent(item: InspectableDisplayItem, facet: Traj
       fields
         .filter(([, field]) => field != null)
         .map(async ([key, field]) => {
-          return [key, await readWorkflowNodeBody(source.reader, source.cut, field!, current)] as const;
+          const read = key === 'definition' ? readTraceSource : readWorkflowNodeBody;
+          return [key, await read(source.reader, source.cut, field!, current)] as const;
         }),
     )
       .then((values) => {

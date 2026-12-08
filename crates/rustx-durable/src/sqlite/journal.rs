@@ -1,7 +1,8 @@
 //! The Event Journal domain: validated execution-fact persistence.
 
 use self::reference::validate_event_reference_with_requests;
-use super::{append_facts, attempt_start, event_insert, native_request};
+use super::request::configuration;
+use super::{append_facts, attempt_start, event_insert};
 use crate::sqlite::statements::FixedStatements;
 #[cfg(test)]
 mod identity_review_tests;
@@ -24,29 +25,46 @@ pub mod reference;
 use self::reference::{
     native_approval_key, validate_agent_admission_reference, validate_event_reference,
 };
-use super::canonical::ledger::{append_transcript_reference, load_message_tx};
+use super::canonical::ledger::load_message_tx;
 use super::request::validate_request_start_metadata;
 use super::schema::presentation_statements;
 use super::{
     SqliteConversationStore, decode, encode, journal_prefix, observation, observation_event,
-    observation_execution, observation_members, observation_occupancy, observation_readiness,
-    observation_receipt, observation_request, observation_state, observation_statistics,
-    observation_trace, observation_turn, optional_display_layout, seq_to_i64, sequence_from_i64,
-    storage,
+    observation_execution, observation_members, observation_receipt, observation_state,
+    observation_turn, optional_display_layout, seq_to_i64, sequence_from_i64, storage,
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
 use crate::{ConversationStoreError, EventPage, JournalStore, TranscriptCursor};
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Transaction, params};
 use rustx_types::events::interaction::InteractionSubject;
-use rustx_types::events::types::{
-    EVENT_SCHEMA_VERSION, EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope,
-};
+use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{MessageBlock, UserMessageBlock};
-use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
+use rustx_types::runtime::identity::{AttemptId, ConversationId, EventId, MessageId, TurnId};
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::sync::atomic::Ordering;
+
+#[derive(Clone)]
+pub(super) struct JournalTail {
+    pub through: i64,
+    pub next_position: u64,
+    recovery: Option<Vec<u8>>,
+    trace_total: u64,
+}
+
+pub(super) fn read_tail(
+    transaction: &Transaction<'_>,
+    conversation_id: &ConversationId,
+) -> Result<JournalTail, ConversationStoreError> {
+    transaction
+        .query_row_cached(
+            "SELECT (record->>'$.event_seq'), COALESCE((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1, CAST(record->'$.recovery' AS BLOB), COALESCE(record->>'$.trace_total',0) FROM conversations WHERE rowid=rustx_conversation_row() AND key=?1",
+            [conversation_id.as_str()],
+            |row| Ok(JournalTail { through: row.get(0)?, next_position: row.get(1)?, recovery: row.get(2)?, trace_total: row.get(3)? }),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, format!("reserve Journal entry: {error}")))
+}
 
 fn decode_journal_row(
     row: &rusqlite::Row<'_>,
@@ -58,32 +76,22 @@ fn decode_journal_row(
     let stored_event_id: String = row
         .get(1)
         .map_err(|error| storage(format!("event identity: {error}")))?;
-    let stored_schema_version: i64 = row
-        .get(2)
-        .map_err(|error| storage(format!("event schema version: {error}")))?;
     let stored_conversation_id: String = row
-        .get(3)
+        .get(2)
         .map_err(|error| storage(format!("event conversation identity: {error}")))?;
     let stored_attempt_id: Option<String> = row
-        .get(4)
+        .get(3)
         .map_err(|error| storage(format!("event attempt identity: {error}")))?;
     let stored_turn_id: Option<String> = row
-        .get(5)
+        .get(4)
         .map_err(|error| storage(format!("event turn identity: {error}")))?;
     let json: String = row
-        .get(6)
+        .get(5)
         .map_err(|error| storage(format!("event json: {error}")))?;
     let event: RuntimeEventEnvelope = decode(&json, "event page")?;
     let sequence = u64::try_from(sequence).map_err(|_| storage("negative event sequence"))?;
-    let stored_schema_version = u16::try_from(stored_schema_version).map_err(|_| {
-        ConversationStoreError::InvalidReference(
-            "Event Journal row has an invalid schema version".to_owned(),
-        )
-    })?;
     if event.sequence != sequence
         || event.event_id.as_str() != stored_event_id
-        || event.schema_version != stored_schema_version
-        || event.schema_version != EVENT_SCHEMA_VERSION
         || event.conversation_id.as_str() != stored_conversation_id
         || event.conversation_id != *conversation_id
         || event.attempt_id.as_ref().map(ToString::to_string) != stored_attempt_id
@@ -102,16 +110,15 @@ impl JournalStore for SqliteConversationStore {
         agent_id: &rustx_types::runtime::identity::AgentId,
     ) -> Result<crate::store::journal::PrivateAgentAuthority, ConversationStoreError> {
         let connection = self.lock()?;
-        let encoded: Option<String> = connection
-            .query_row(
-                "SELECT authority_json FROM agent_authorities WHERE agent_id=?1",
-                [agent_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, "read private Agent authority"))?;
-        let encoded = encoded.ok_or_else(|| storage("missing admitted Agent authority"))?;
-        serde_json::from_str(&encoded).map_err(|_| storage("decode private Agent authority"))
+        let document = crate::records::documents::read_document(
+            &connection,
+            self.conversation_id.as_str(),
+            AUTHORITY_KIND,
+            agent_id.as_str(),
+        )?;
+        let encoded = document.ok_or_else(|| storage("missing admitted Agent authority"))?;
+        serde_json::from_str(&encoded.content)
+            .map_err(|_| storage("decode private Agent authority"))
     }
     fn append_agent_admission(
         &self,
@@ -174,58 +181,56 @@ impl JournalStore for SqliteConversationStore {
             ));
         }
         let run_id = run_id.clone();
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| storage(format!("workflow start transaction: {error}")))?;
-        if let Some(existing) = find_event_by_id(&transaction, &event.event_id)? {
-            if same_event_ignoring_sequence(&existing, &event) {
-                super::workflow_snapshot::verify_idempotent_binding(
-                    &transaction,
-                    &self.conversation_id,
-                    existing.sequence,
-                    &run_id,
-                    snapshot,
-                )?;
-                transaction
-                    .commit()
-                    .map_err(|error| storage(format!("workflow start retry commit: {error}")))?;
-                return Ok(existing);
+        let snapshot = snapshot.clone();
+        let owner = self.clone();
+        let (persisted, fresh) = self.write_batch(move |transaction| {
+            if let Some(existing) = find_event_by_id(transaction, &event.event_id)? {
+                if same_event_ignoring_sequence(&existing, &event) {
+                    super::workflow_documents::verify_idempotent_binding(
+                        transaction,
+                        &owner.conversation_id,
+                        existing.sequence,
+                        &run_id,
+                        &snapshot,
+                    )?;
+                    return Ok((existing, false));
+                }
+                return Err(ConversationStoreError::TerminalViolation(
+                    "WorkflowStarted retry conflicts with its durable fact".to_owned(),
+                ));
             }
-            return Err(ConversationStoreError::TerminalViolation(
-                "WorkflowStarted retry conflicts with its durable fact".to_owned(),
-            ));
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_event_remaining) {
+                return Err(storage("fault injected: WorkflowStarted event commit"));
+            }
+            process_death::reach("before:workflow_start");
+            let persisted = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                event,
+            )?;
+            process_death::reach("after:workflow_start_event_before_snapshot");
+            super::workflow_documents::publish_in_tx(
+                transaction,
+                &owner.conversation_id,
+                persisted.event.sequence,
+                &run_id,
+                &snapshot,
+            )?;
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_workflow_snapshot_remaining) {
+                return Err(storage(
+                    "fault injected: workflow snapshot commit rolled back",
+                ));
+            }
+
+            Ok((persisted.event, true))
+        })?;
+        if fresh {
+            process_death::reach("after:workflow_start");
         }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: WorkflowStarted event commit"));
-        }
-        process_death::reach("before:workflow_start");
-        let persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        process_death::reach("after:workflow_start_event_before_snapshot");
-        super::workflow_snapshot::publish_in_tx(
-            &transaction,
-            &self.conversation_id,
-            persisted.event.sequence,
-            &run_id,
-            snapshot,
-        )?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_workflow_snapshot_remaining) {
-            return Err(storage(
-                "fault injected: workflow snapshot commit rolled back",
-            ));
-        }
-        transaction
-            .commit()
-            .map_err(|error| storage(format!("workflow start commit: {error}")))?;
-        process_death::reach("after:workflow_start");
-        Ok(persisted.event)
+        Ok(persisted)
     }
     fn append_compaction_admission(
         &self,
@@ -257,34 +262,32 @@ impl JournalStore for SqliteConversationStore {
                 "proactive compaction admission requires one matching initial status".into(),
             ));
         }
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| storage(format!("compaction admission transaction: {error}")))?;
-        let started = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            started,
-        )?
-        .event;
-        #[cfg(test)]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected between proactive admission facts"));
-        }
-        let status = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            status,
-        )?
-        .event;
-        process_death::reach("before:compaction_admission");
-        transaction
-            .commit()
-            .map_err(|error| storage(format!("compaction admission commit: {error}")))?;
+        let owner = self.clone();
+        let events = self.write_batch(move |transaction| {
+            let started = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                started,
+            )?
+            .event;
+            #[cfg(test)]
+            if Self::consume(&owner.fail_event_remaining) {
+                return Err(storage("fault injected between proactive admission facts"));
+            }
+            let status = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                status,
+            )?
+            .event;
+            process_death::reach("before:compaction_admission");
+
+            Ok((started, status))
+        })?;
         process_death::reach("after:compaction_admission");
-        Ok((started, status))
+        Ok(events)
     }
     fn commit_subagent_terminal(
         &self,
@@ -305,42 +308,34 @@ impl JournalStore for SqliteConversationStore {
             ));
         }
         let _ownership = self.ownership_transition(&event.event)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("Workflow child terminal transaction: {error}"),
-                )
-            })?;
-        if let Some(existing) = find_event_by_id(&transaction, &event.event_id)? {
-            if same_event_ignoring_sequence(&existing, &event) {
-                transaction.commit().map_err(|error| {
-                    storage(format!("Workflow child terminal retry commit: {error}"))
-                })?;
-                return Ok(existing);
+        let owner = self.clone();
+        let (persisted, fresh) = self.write_batch(move |transaction| {
+            if let Some(existing) = find_event_by_id(transaction, &event.event_id)? {
+                if same_event_ignoring_sequence(&existing, &event) {
+                    return Ok((existing, false));
+                }
+                return Err(ConversationStoreError::TerminalViolation(
+                    "Workflow child terminal retry conflicts with its durable fact".to_owned(),
+                ));
             }
-            return Err(ConversationStoreError::TerminalViolation(
-                "Workflow child terminal retry conflicts with its durable fact".to_owned(),
-            ));
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: Workflow child terminal commit"));
-        }
-        process_death::reach_event("before:workflow_child_terminal", &event.event);
-        let persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("Workflow child terminal commit: {error}"))
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_event_remaining) {
+                return Err(storage("fault injected: Workflow child terminal commit"));
+            }
+            process_death::reach_event("before:workflow_child_terminal", &event.event);
+            let persisted = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                event,
+            )?;
+
+            Ok((persisted.event, true))
         })?;
-        process_death::reach_event("after:workflow_child_terminal", &persisted.event.event);
-        Ok(persisted.event)
+        if fresh {
+            process_death::reach_event("after:workflow_child_terminal", &persisted.event);
+        }
+        Ok(persisted)
     }
     #[allow(clippy::too_many_lines)] // One atomic workflow terminal boundary validates and publishes both native facts.
     fn commit_workflow_agent_terminal(
@@ -378,81 +373,65 @@ impl JournalStore for SqliteConversationStore {
         }
 
         let _ownership = self.ownership_transition(&terminal.event)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("Workflow terminal transaction: {error}"),
-                )
-            })?;
-        validate_event_reference(&transaction, &output)?;
-        let existing_terminal = find_event_by_id(&transaction, &terminal.event_id)?;
-        let existing_output = find_event_by_id(&transaction, &output.event_id)?;
-        match (existing_terminal, existing_output) {
-            (Some(existing_terminal), Some(existing_output)) => {
-                if !same_event_ignoring_sequence(&existing_terminal, &terminal)
-                    || !same_event_ignoring_sequence(&existing_output, &output)
-                {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "Workflow terminal retry conflicts with its durable facts".to_owned(),
-                    ));
+        let store = self.clone();
+        let (terminal, output, retried) = self.write_batch(move |transaction| {
+            validate_event_reference(transaction, &output)?;
+            let existing_terminal = find_event_by_id(transaction, &terminal.event_id)?;
+            let existing_output = find_event_by_id(transaction, &output.event_id)?;
+            match (existing_terminal, existing_output) {
+                (Some(existing_terminal), Some(existing_output)) => {
+                    if !same_event_ignoring_sequence(&existing_terminal, &terminal)
+                        || !same_event_ignoring_sequence(&existing_output, &output)
+                    {
+                        return Err(ConversationStoreError::InvalidReference(
+                            "Workflow terminal retry conflicts with its durable facts".to_owned(),
+                        ));
+                    }
+                    Ok((existing_terminal, existing_output, true))
                 }
-                transaction.commit().map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("Workflow terminal retry commit: {error}"),
-                    )
-                })?;
-                Ok((existing_terminal, existing_output))
-            }
-            (Some(_), None) | (None, Some(_)) => Err(ConversationStoreError::TerminalViolation(
-                "Workflow terminal facts are only valid as an atomic pair".to_owned(),
-            )),
-            (None, None) => {
-                let mut persisted_terminal = persist_event_tx_deferred(
-                    &self.conn.event_guard,
-                    &transaction,
-                    &self.conversation_id,
-                    terminal,
-                )?;
-                let mut persisted_output = persist_event_tx_deferred(
-                    &self.conn.event_guard,
-                    &transaction,
-                    &self.conversation_id,
-                    output,
-                )?;
-                #[cfg(any(test, feature = "test-hooks"))]
-                if Self::consume(&self.fail_event_remaining) {
-                    return Err(storage("fault injected: Workflow terminal commit"));
+                (Some(_), None) | (None, Some(_)) => {
+                    Err(ConversationStoreError::TerminalViolation(
+                        "Workflow terminal facts are only valid as an atomic pair".to_owned(),
+                    ))
                 }
-                let shared = observation_receipt::workflow_terminal(
-                    &transaction,
-                    &self.conversation_id,
-                    &persisted_terminal.event,
-                    &persisted_output.event,
-                )
-                .map(EphemeralObservation::new);
-                persisted_terminal.event.observation.clone_from(&shared);
-                persisted_output.event.observation = shared;
-                process_death::reach_event(
-                    "before:workflow_terminal",
-                    &persisted_output.event.event,
-                );
-                transaction.commit().map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("Workflow terminal commit: {error}"),
+                (None, None) => {
+                    let mut persisted_terminal = persist_event_tx_deferred(
+                        &store.conn.event_guard,
+                        transaction,
+                        &store.conversation_id,
+                        terminal,
+                    )?;
+                    let mut persisted_output = persist_event_tx_deferred(
+                        &store.conn.event_guard,
+                        transaction,
+                        &store.conversation_id,
+                        output,
+                    )?;
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    if Self::consume(&store.fail_event_remaining) {
+                        return Err(storage("fault injected: Workflow terminal commit"));
+                    }
+                    let shared = observation_receipt::workflow_terminal(
+                        transaction,
+                        &store.conversation_id,
+                        &persisted_terminal.event,
+                        &persisted_output.event,
                     )
-                })?;
-                process_death::reach_event(
-                    "after:workflow_terminal",
-                    &persisted_output.event.event,
-                );
-                Ok((persisted_terminal.event, persisted_output.event))
+                    .map(EphemeralObservation::new);
+                    persisted_terminal.event.observation.clone_from(&shared);
+                    persisted_output.event.observation = shared;
+                    process_death::reach_event(
+                        "before:workflow_terminal",
+                        &persisted_output.event.event,
+                    );
+                    Ok((persisted_terminal.event, persisted_output.event, false))
+                }
             }
+        })?;
+        if !retried {
+            process_death::reach_event("after:workflow_terminal", &output.event);
         }
+        Ok((terminal, output))
     }
     fn append_interaction_audit(
         &self,
@@ -466,32 +445,25 @@ impl JournalStore for SqliteConversationStore {
                 "the interaction audit transition accepts only interaction facts".to_owned(),
             ));
         }
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("interaction audit transaction: {error}"),
+        let owner = self.clone();
+        let (persisted, cursor) = self.write_batch(move |transaction| {
+            let persisted = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                event,
+            )?;
+            let transcript_cursor = persisted.transcript_cursor.ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "interaction audit did not receive a transcript cursor".to_owned(),
                 )
             })?;
-        let persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        let transcript_cursor = persisted.transcript_cursor.ok_or_else(|| {
-            ConversationStoreError::InvalidReference(
-                "interaction audit did not receive a transcript cursor".to_owned(),
-            )
+            process_death::reach_event("before:interaction", &persisted.event.event);
+
+            Ok((persisted.event, transcript_cursor))
         })?;
-        process_death::reach_event("before:interaction", &persisted.event.event);
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("interaction audit commit: {error}"))
-        })?;
-        process_death::reach_event("after:interaction", &persisted.event.event);
-        Ok((persisted.event, transcript_cursor))
+        process_death::reach_event("after:interaction", &persisted.event);
+        Ok((persisted, cursor))
     }
     fn append_configuration_change(
         &self,
@@ -508,78 +480,57 @@ impl JournalStore for SqliteConversationStore {
                     .to_owned(),
             ));
         }
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("configuration change transaction: {error}"),
+        let instructions = instructions.to_owned();
+        let catalog = catalog.to_owned();
+        let owner = self.clone();
+        self.write_batch(move |transaction| {
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_event_remaining) {
+                return Err(storage("fault injected: configuration change commit"));
+            }
+            let persisted = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                event,
+            )?;
+            let transcript_cursor = persisted.transcript_cursor.ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "configuration change did not receive a transcript cursor".to_owned(),
                 )
             })?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: configuration change commit"));
-        }
-        let persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        let transcript_cursor = persisted.transcript_cursor.ok_or_else(|| {
-            ConversationStoreError::InvalidReference(
-                "configuration change did not receive a transcript cursor".to_owned(),
-            )
-        })?;
-        for (kind, text) in [
-            (
-                rustx_types::observation::content::ContentSource::CONFIGURATION_INSTRUCTIONS,
-                instructions,
-            ),
-            (
-                rustx_types::observation::content::ContentSource::CONFIGURATION_CATALOG,
-                catalog,
-            ),
-        ] {
-            crate::sqlite::content::index_utf8_field(
-                &transaction,
-                kind,
+            crate::records::documents::create_document_base(
+                transaction,
+                owner.conversation_id.as_str(),
+                "configuration_change",
                 &persisted.event.sequence.to_string(),
-                0,
-                text,
+                Some(persisted.event.sequence),
+                &encode(
+                    &(serde_json::json!({"instructions": instructions, "catalog": catalog})),
+                    "configuration change",
+                )?,
             )?;
-        }
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("configuration change commit: {error}"))
-        })?;
-        Ok((persisted.event, transcript_cursor))
+
+            Ok((persisted.event, transcript_cursor))
+        })
     }
     fn observe_journal(
         &self,
         observer: Arc<dyn crate::presentation::JournalObserver>,
     ) -> Result<u64, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let through = journal_prefix(&transaction)?;
-        // Committed history becomes this connection owner's baseline. No old
-        // direct claims survive, and no durable history is copied or updated.
-        observation_readiness::recover_journal(&transaction)?;
-        observation_readiness::recover_transcript(&transaction)?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let connection = self.lock()?;
+        let through = journal_prefix(&connection)?;
         *self.journal_observer.lock().expect("Journal observer lock") = Some((observer, through));
         Ok(through)
     }
     fn presentation_frontier(&self) -> Result<u64, ConversationStoreError> {
         let value: i64 = self
             .lock()?
-            .query_row("SELECT COALESCE(MAX(sequence), 0) FROM events", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COALESCE(MAX(wire_sequence), 0) FROM conversation_entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation frontier failed"))?;
         sequence_from_i64(value)
     }
@@ -603,8 +554,6 @@ impl JournalStore for SqliteConversationStore {
                 .next()
                 .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation row failed"))?
             {
-                #[cfg(any(test, feature = "test-hooks"))]
-                observation_statistics::original_read();
                 let event = if matches!(query.scope, crate::presentation::FactScope::All) {
                     decode_journal_row(row, &self.conversation_id)?
                 } else {
@@ -643,10 +592,10 @@ impl JournalStore for SqliteConversationStore {
         let limit = i64::try_from(limit).map_err(|_| storage("event page limit is too large"))?;
         let mut statement = connection
             .prepare_cached(
-                "SELECT sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json
-                 FROM events WHERE sequence > ?1 ORDER BY sequence LIMIT ?2",
+                "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
+                 FROM conversation_entries WHERE wire_sequence > ?1 ORDER BY wire_sequence LIMIT ?2",
             )
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("event page: {error}")))?;
+            .map_err(|error| crate::sqlite::sqlite_error(&error, format!("event page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event page query: {error}"))
         })?;
@@ -667,6 +616,9 @@ impl JournalStore for SqliteConversationStore {
     }
 }
 
+/// The `documents` kind that owns one admitted Agent's private authority.
+pub const AUTHORITY_KIND: &str = "authority";
+
 pub struct PersistedEvent {
     pub event: RuntimeEventEnvelope,
     pub transcript_cursor: Option<TranscriptCursor>,
@@ -675,6 +627,7 @@ pub struct PersistedEvent {
 
 pub fn persist_agent_authority_tx(
     transaction: &Transaction<'_>,
+    conversation_id: &ConversationId,
     event: &RuntimeEvent,
     authority: Option<&crate::store::journal::PrivateAgentAuthority>,
 ) -> Result<(), ConversationStoreError> {
@@ -682,22 +635,25 @@ pub fn persist_agent_authority_tx(
         (
             RuntimeEvent::SubagentOwnershipCommitted {
                 child_agent_id,
+                child_conversation_id,
                 admitted_authority: Some(reference),
                 ownership: rustx_types::events::types::SubagentOwnershipKind::Normal,
                 ..
             },
             Some(authority),
         ) if reference == child_agent_id => {
+            super::schema::bind_child(transaction, child_conversation_id, child_agent_id)?;
             let encoded = serde_json::to_string(authority)
                 .map_err(|_| storage("encode private Agent authority"))?;
-            transaction
-                .execute(
-                    "INSERT INTO agent_authorities(agent_id,authority_json) VALUES(?1,?2)",
-                    params![child_agent_id.as_str(), encoded],
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(&error, "commit private Agent authority")
-                })?;
+            // Write-once: one Agent authority is admitted exactly once.
+            crate::records::documents::create_document_base(
+                transaction,
+                conversation_id.as_str(),
+                AUTHORITY_KIND,
+                child_agent_id.as_str(),
+                None,
+                &encoded,
+            )?;
             Ok(())
         }
         (
@@ -710,6 +666,14 @@ pub fn persist_agent_authority_tx(
         | (_, Some(_)) => Err(ConversationStoreError::InvalidReference(
             "Agent admission requires matching private authority and public identity".to_owned(),
         )),
+        (
+            RuntimeEvent::SubagentOwnershipCommitted {
+                child_agent_id,
+                child_conversation_id,
+                ..
+            },
+            None,
+        ) => super::schema::bind_child(transaction, child_conversation_id, child_agent_id),
         (_, None) => Ok(()),
     }
 }
@@ -735,29 +699,90 @@ pub fn persist_event_tx_deferred(
 // Fresh-start-only proof, borrowed from the exact transaction that has just
 // validated its stored Snapshot and reconstructed every immutable dependency.
 // Generic Journal insertions always perform their own reference validation.
+#[derive(Clone, Copy)]
+pub struct CanonicalCommit<'a> {
+    pub message: &'a super::canonical::ledger::PendingMessage<'a>,
+    pub raw_arguments: Option<&'a std::collections::BTreeMap<u32, String>>,
+}
+
+pub fn persist_canonical_event_tx(
+    guard: &event_insert::Guard,
+    transaction: &Transaction<'_>,
+    conversation: &ConversationId,
+    event: RuntimeEventEnvelope,
+    commit: CanonicalCommit<'_>,
+) -> Result<PersistedEvent, ConversationStoreError> {
+    persist_event_tx_with_requests(
+        guard,
+        &mut configuration::Validation::new(transaction),
+        conversation,
+        event,
+        false,
+        None,
+        Some(commit),
+        None,
+        None,
+    )
+}
+
+pub(super) struct CheckpointCommit<'a> {
+    pub activation: &'a rustx_types::context::checkpoint::ProjectionActivation,
+    pub candidate: &'a rustx_types::context::checkpoint::CheckpointCandidate,
+    pub fingerprint: &'a str,
+    pub operation_fingerprint: &'a str,
+    pub covered: u64,
+}
+
+pub(super) fn persist_checkpoint_event(
+    guard: &event_insert::Guard,
+    transaction: &Transaction<'_>,
+    conversation: &ConversationId,
+    event: RuntimeEventEnvelope,
+    checkpoint: &CheckpointCommit<'_>,
+) -> Result<PersistedEvent, ConversationStoreError> {
+    persist_event_tx_with_requests(
+        guard,
+        &mut configuration::Validation::new(transaction),
+        conversation,
+        event,
+        true,
+        None,
+        None,
+        None,
+        Some(checkpoint),
+    )
+}
+
 pub struct ValidatedRequestStart<'a, 'connection> {
     pub transaction: &'a Transaction<'connection>,
     pub snapshot: &'a RequestSnapshot,
+    pub(super) tail: Option<&'a JournalTail>,
+}
+
+impl<'a, 'connection> ValidatedRequestStart<'a, 'connection> {
+    #[cfg(feature = "test-hooks")]
+    pub fn new(transaction: &'a Transaction<'connection>, snapshot: &'a RequestSnapshot) -> Self {
+        Self {
+            transaction,
+            snapshot,
+            tail: None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One atomic event with fixed request/publication and preceding-member evidence.
-pub fn persist_event_tx_with_requests(
+pub(super) fn persist_event_tx_with_requests(
     guard: &event_insert::Guard,
-    requests: &mut native_request::Validation<'_, '_>,
+    requests: &mut configuration::Validation<'_, '_>,
     conversation_id: &ConversationId,
     mut event: RuntimeEventEnvelope,
     prepare_observation: bool,
     validated_start: Option<&ValidatedRequestStart<'_, '_>>,
-    publication: Option<&event_insert::CanonicalPublication<'_>>,
+    canonical: Option<CanonicalCommit<'_>>,
     previous_members: Option<&observation_members::Captured>,
+    checkpoint: Option<&CheckpointCommit<'_>>,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let transaction = requests.transaction();
-    if event.schema_version != EVENT_SCHEMA_VERSION {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "event schema {} is not {}",
-            event.schema_version, EVENT_SCHEMA_VERSION
-        )));
-    }
     if event.conversation_id != *conversation_id {
         return Err(ConversationStoreError::ConversationIdMismatch {
             stored: conversation_id.clone(),
@@ -776,8 +801,23 @@ pub fn persist_event_tx_with_requests(
             ));
         }
         validate_request_start_metadata(proof.snapshot, &event)?;
+    } else if let Some(checkpoint) = checkpoint {
+        let activation = checkpoint.activation;
+        if !matches!(&event.event, RuntimeEvent::CompactionCompleted { checkpoint_id, activation_id, generation, .. }
+            if checkpoint_id == &activation.checkpoint_id && activation_id == &activation.activation && *generation == activation_id.0)
+            || activation.destination_installation.is_some()
+            || activation.origin.conversation_id != *conversation_id
+        {
+            return Err(storage(
+                "completion differs from its atomic projection activation",
+            ));
+        }
     } else {
-        validate_event_reference_with_requests(requests, &event)?;
+        validate_event_reference_with_requests(
+            requests,
+            &event,
+            canonical.as_ref().map(|entry| entry.message.message),
+        )?;
     }
     // Fresh Snapshot admission already owns the exact first-start proof.
     // Other callers must still reject duplicate starts in either owner domain.
@@ -797,100 +837,88 @@ pub fn persist_event_tx_with_requests(
         transaction,
         &event.event,
     )?;
-    let current: i64 = transaction
-        .prepare_cached("SELECT next_event_sequence FROM rustx_store WHERE id=1")
-        .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read event sequence: {error}"))
-        })?;
+    let JournalTail {
+        through: current,
+        next_position: position,
+        recovery,
+        trace_total,
+    } = match validated_start.and_then(|proof| proof.tail) {
+        Some(tail) => tail.clone(),
+        None => read_tail(transaction, conversation_id)?,
+    };
     let sequence = current
         .checked_add(1)
         .ok_or_else(|| storage("event sequence exhausted"))?;
-    if event.event_id.as_str().is_empty() {
+    let generated_id = event.event_id.as_str().is_empty();
+    if generated_id {
         event.event_id = EventId::new(format!("{conversation_id}-event-{sequence}"));
     }
     event.sequence = u64::try_from(sequence).map_err(|_| storage("event sequence exhausted"))?;
-    let mut lifecycles = Vec::new();
-    for (key, terminal) in lifecycle_keys(&event) {
-        #[cfg(any(test, feature = "test-hooks"))]
-        append_facts::lifecycle_probe();
-        let existing: Option<Option<u64>> = transaction
-            .query_row_cached(
-                "SELECT terminal_sequence FROM lifecycle_state WHERE lifecycle_key=?1",
-                [&key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("lifecycle probe: {error}"))
-            })?;
-        if existing.as_ref().is_some_and(Option::is_some) {
-            return Err(ConversationStoreError::TerminalViolation(format!(
-                "lifecycle {key} is already terminal"
-            )));
-        }
-        lifecycles.push((key, terminal, existing.is_some()));
-    }
-    // All terminal guards are checked before the first write. Until a write
-    // occurs, these same-transaction probes also prove row existence. Once a
-    // lifecycle write may have run a trigger, later keys are queried again.
-    let mut lifecycle_written = false;
-    for (key, terminal, known_exists) in lifecycles {
-        if terminal {
-            transaction
-                .execute_cached(
-                    "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,?2) ON CONFLICT(lifecycle_key) DO UPDATE SET terminal_sequence=excluded.terminal_sequence",
-                    params![key, event.sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error,format!("record terminal lifecycle: {error}")))?;
-            lifecycle_written = true;
-        } else {
-            let exists = if lifecycle_written {
-                #[cfg(any(test, feature = "test-hooks"))]
-                append_facts::lifecycle_probe();
-                transaction
-                    .query_row_cached(
-                        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                        [&key],
-                        |row| row.get(0),
-                    )
-                    .map_err(|error| {
-                        crate::sqlite::sqlite_error(
-                            &error,
-                            format!("lifecycle existence probe: {error}"),
-                        )
-                    })?
-            } else {
-                known_exists
-            };
-            if !exists {
-                transaction
-                    .execute_cached(
-                        "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,NULL)",
-                        [&key],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error,format!("record lifecycle: {error}")))?;
-                lifecycle_written = true;
+    if !matches!(event.event, RuntimeEvent::AttemptStarted { .. }) {
+        for (key, _) in lifecycle_keys(&event) {
+            if terminal_sequence(transaction, &key)?.is_some() {
+                return Err(ConversationStoreError::TerminalViolation(format!(
+                    "lifecycle {key} is already terminal"
+                )));
             }
         }
     }
-    if find_event_sequence(transaction, event.event_id.as_str())?.is_some() {
+    // The wire key and the reserved ID namespace already protect generated IDs.
+    if !generated_id && find_event_sequence(transaction, event.event_id.as_str())?.is_some() {
         return Err(storage(
             "insert runtime event: UNIQUE constraint failed: events.event_id",
         ));
     }
     let json = encode(&event, "runtime event")?;
-    let persisted = if let Some(inserted) = event_insert::prepared(
-        guard,
-        transaction,
-        conversation_id,
-        &mut event,
-        &json,
-        prepare_observation,
-        validated_start.map(|proof| proof.snapshot),
-        publication,
-        previous_members,
-    )? {
+    let record = if let Some(commit) = &canonical {
+        if commit.message.position != position {
+            return Err(storage(
+                "canonical entry position changed before Journal append",
+            ));
+        }
+        let request = super::observation_trace::producing_request(transaction, &event)?;
+        Some(
+            commit
+                .message
+                .record(request.as_deref(), commit.raw_arguments, None)?,
+        )
+    } else if let Some(checkpoint) = checkpoint {
+        if checkpoint.covered >= position
+            || checkpoint.activation.origin.completed_journal.0 != event.sequence
+        {
+            return Err(storage("invalid completion head coordinates"));
+        }
+        Some(super::projection::encode_head(
+            checkpoint.activation,
+            checkpoint.operation_fingerprint,
+        )?)
+    } else {
+        None
+    };
+    let entry = event_insert::Entry {
+        position,
+        message: canonical.as_ref().map(|commit| commit.message),
+        record,
+        head: checkpoint.map(|checkpoint| checkpoint.covered),
+        recovery,
+        trace_total,
+    };
+    let prepared = if checkpoint.is_some() {
+        None
+    } else {
+        event_insert::prepared(
+            guard,
+            transaction,
+            conversation_id,
+            &mut event,
+            &json,
+            prepare_observation,
+            &entry,
+            previous_members,
+        )?
+    };
+    let isolated = prepared.is_none();
+    let persisted = if let Some(inserted) = prepared {
         PersistedEvent {
             event,
             transcript_cursor: inserted.transcript_cursor,
@@ -902,19 +930,20 @@ pub fn persist_event_tx_with_requests(
             conversation_id,
             event,
             &json,
+            &entry,
             prepare_observation,
+            checkpoint,
         )?
     };
-    observation_state::index_compaction_operation(transaction, &persisted.event)?;
-    observation_state::index_foreground_compaction(transaction, &persisted.event)?;
-    if let RuntimeEvent::CompactionOperationUpdated { status } = &persisted.event.event
-        && status.phase.is_terminal()
-        && status.phase != rustx_types::context::operation::CompactionOperationPhase::Committed
-    {
-        transaction.execute_cached("INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,?2) ON CONFLICT(lifecycle_key) DO UPDATE SET terminal_sequence=COALESCE(lifecycle_state.terminal_sequence,excluded.terminal_sequence)", params![format!("compaction:{}",status.operation_id),persisted.event.sequence]).map_err(|e| storage(e.to_string()))?;
+    if isolated {
+        // Triggered inserts retain the native-first order for deriving recovery.
+        super::recovery_frontier::advance(
+            transaction,
+            conversation_id,
+            &persisted.event,
+            super::recovery_frontier::Advance::Isolated,
+        )?;
     }
-    // The recovery frontier covers this fact in the same transaction.
-    super::recovery_frontier::advance(transaction, conversation_id, &persisted.event)?;
     Ok(persisted)
 }
 
@@ -926,64 +955,40 @@ fn persist_event_isolated(
     conversation_id: &ConversationId,
     mut event: RuntimeEventEnvelope,
     json: &str,
+    entry: &event_insert::Entry<'_>,
     prepare_observation: bool,
+    checkpoint: Option<&CheckpointCommit<'_>>,
 ) -> Result<PersistedEvent, ConversationStoreError> {
     let sequence = seq_to_i64(event.sequence)?;
-    transaction
-        .prepare_cached("INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp,observation_trace_required,observation_statistics_required,observation_kind,observation_members_required,observation_turn_required,observation_trace_fact_required,observation_execution_required,observation_unavailable) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1)")
-        .and_then(|mut statement| statement.execute(params![
-                sequence,
-                event.event_id.as_str(),
-                i64::from(event.schema_version),
-                event.conversation_id.as_str(),
-                event.attempt_id.as_ref().map(ToString::to_string),
-                event.turn_id.as_ref().map(ToString::to_string),
-                json,
-                event.timestamp.to_rfc3339(),
-                observation_statistics::is_trace_anchor(&event.event),
-                observation_statistics::requires_statistics(&event),
-                Some(observation_event::native_kind(&event.event)),
-                observation_members::requires_members(&event),
-                observation_turn::required(&event),
-                observation_trace::required(&event),
-                observation_execution::required(&event),
-            ]))
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert runtime event: {error}")))?;
+    event_insert::insert_native(transaction, &event, json, entry)?;
+    if let Some(checkpoint) = checkpoint {
+        super::observation_projection::index_activation(
+            transaction,
+            checkpoint.candidate,
+            checkpoint.fingerprint,
+            checkpoint.activation,
+        )?;
+    }
     auxiliary::index_event_tx(transaction, &event)?;
     // Missing auxiliary evidence is the fail-closed initial state. Independent
     // savepoints preserve own lifecycle facts if a different layout fails.
-    // Readiness has its own recoverable missing-evidence flag. A newly
-    // installed Runtime may repair it without clearing unrelated layout holes.
-    let _ = optional_display_layout(transaction, || {
-        observation_readiness::insert(transaction, &event)
-    })?;
     // Aggregate ownership and Trace capture use this exact canonical occurrence.
     // Resolve it before either domain prepares its request/execution facts.
     event.tool_occurrence = observation::tool_occurrence_receipt(transaction, &event)?;
-    let statistics_required = observation_statistics::is_trace_anchor(&event.event)
-        || observation_statistics::requires_statistics(&event)
-        || observation_members::requires_members(&event);
-    let aggregate_facts = statistics_required
-        .then(|| {
-            optional_display_layout(transaction, || {
-                append_facts::aggregates(transaction, &event)
-            })
-        })
-        .transpose()?
-        .flatten();
-    let statistics_available = !statistics_required || aggregate_facts.is_some();
-    if let RuntimeEvent::AssistantMessageCommitted { message_id } = &event.event {
-        transaction.execute_cached("UPDATE canonical_tool_calls SET attempt_id=?1,commit_sequence=?2 WHERE assistant_message_id=?3",params![event.attempt_id.as_ref().map(rustx_types::runtime::identity::AttemptId::as_str),sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    }
-
-    // Publish only native canonical ownership resolved in this append transaction.
-    let assistant_available = if let RuntimeEvent::AssistantMessageCommitted { message_id } =
-        &event.event
+    let assistant_available = if let Some(message) = entry
+        .message
+        .filter(|entry| matches!(entry.message, MessageBlock::Assistant(_)))
     {
         optional_display_layout(transaction, || {
-            transaction.execute_cached("UPDATE events SET observation_assistant_ledger=(SELECT position FROM message_ledger WHERE message_id=?2) WHERE sequence=?1",params![sequence,message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            transaction
+                .execute_cached(
+                    "UPDATE entries SET observation_assistant_ledger=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+                    params![sequence, message.ordinal],
+                )
+                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             Ok(())
-        })?.is_some()
+        })?
+        .is_some()
     } else {
         true
     };
@@ -996,169 +1001,48 @@ fn persist_event_isolated(
             | RuntimeEvent::ToolExecutionFailed { .. } => Some(2),
             _ => None,
         };
-        transaction.execute("UPDATE events SET observation_tool_ledger=?1,observation_tool_block=?2,observation_tool_phase=?4 WHERE sequence=?3",params![occurrence.ledger_position,occurrence.block_index.get(),sequence,phase]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        transaction.execute("UPDATE entries SET observation_tool_ledger=?1,observation_tool_block=?2,observation_tool_phase=?4 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?3",params![occurrence.ledger_position,occurrence.block_index.get(),sequence,phase]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(())
         })?.is_some()
     } else {
         true
     };
-    let execution_required = observation_execution::required(&event);
-    let execution_facts = execution_required
-        .then(|| {
-            optional_display_layout(transaction, || {
-                observation_execution::event(transaction, &event)
-            })
-        })
-        .transpose()?
-        .flatten()
-        .flatten();
-    let execution_available = !execution_required || execution_facts.is_some();
-    let state_required = matches!(
-        event.event,
-        RuntimeEvent::CompactionStarted { .. }
-            | RuntimeEvent::CompactionChunkAccepted { .. }
-            | RuntimeEvent::CompactionOperationUpdated { .. }
-            | RuntimeEvent::CompactionCancelled { .. }
-            | RuntimeEvent::CompactionSkipped { .. }
-            | RuntimeEvent::CompactionFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-            | RuntimeEvent::Goal {
-                fact: rustx_types::goal::GoalFact::Written { .. }
-                    | rustx_types::goal::GoalFact::RoundAdmitted { .. },
-            }
-    );
-    let state_available = !state_required
-        || optional_display_layout(transaction, || {
-            observation_state::event(transaction, &event)
-        })?
-        .is_some();
-    let request_required = matches!(
-        event.event,
-        RuntimeEvent::ModelRequestCompleted { .. }
-            | RuntimeEvent::ModelRequestFailed { .. }
-            | RuntimeEvent::CompactionCompleted { .. }
-    );
-    let request_available = !request_required
-        || optional_display_layout(transaction, || {
-            observation_occupancy::event(transaction, &event)?;
-            observation_request::terminal(transaction, &event)
-        })?
-        .is_some();
-    let witness_facts = observation_event::index_optional(
+    let (trace_total, trace_anchor_total) =
+        super::observation_statistics::next_trace_total(transaction, &event, entry.trace_total)?;
+    if let Some(total) = trace_anchor_total {
+        transaction
+            .execute_cached(
+                "UPDATE entries SET trace_anchor_total=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+                params![sequence, total],
+            )
+            .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    }
+    let execution_facts = super::optional_display_value(observation_execution::prepare_terminal(
         transaction,
         &event,
-        json.as_bytes(),
-        execution_facts.as_ref(),
-    )?;
+    ))?
+    .flatten();
+    let witness_facts =
+        observation_event::index_optional(transaction, &event, execution_facts.as_ref())?;
     let witness_available = witness_facts.available;
-    let trace_available = optional_display_layout(transaction, || {
-        observation_trace::index_event(transaction, &event, execution_facts.as_ref())?;
-        if matches!(event.event, RuntimeEvent::ToolExecutionStarted { .. })
-            && observation_trace::tool_request_owner(transaction, &event)?.is_some()
-        {
-            // Only positive, captured request ownership removes this execution
-            // phase from the global root list. Its own header stays indexed.
-            transaction
-                .execute_cached(
-                    "UPDATE events SET observation_trace_fact_required=0 WHERE sequence=?1",
-                    [sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        Ok(())
-    })?
-    .is_some();
-    if let Some(statistics) = &aggregate_facts
-        && !statistics.trace_anchor
-        && observation_statistics::is_trace_anchor(&event.event)
-    {
-        let _ = optional_display_layout(transaction, || {
-            transaction
-                .execute_cached(
-                    "UPDATE events SET observation_trace_required=0 WHERE sequence=?1",
-                    [sequence],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            Ok(())
-        })?;
-    }
-    transaction
-        .prepare_cached("UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1")
-        .and_then(|mut statement| statement.execute([sequence]))
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("update event sequence: {error}"))
-        })?;
-    let transcript_cursor = if matches!(
-        &event.event,
-        RuntimeEvent::AttemptCancelled { .. }
-            | RuntimeEvent::AttemptFailed { .. }
-            | RuntimeEvent::AttemptTimedOut { .. }
-            | RuntimeEvent::AttemptLimitExceeded { .. }
-    ) {
-        Some(append_transcript_reference(
-            transaction,
-            "attempt_terminal",
-            event.event_id.as_str(),
-        )?)
-    } else if matches!(
-        &event.event,
-        RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. }
-    ) {
-        Some(append_transcript_reference(
-            transaction,
-            "interaction_event",
-            event.event_id.as_str(),
-        )?)
-    } else if matches!(event.event, RuntimeEvent::ConfigurationApplied { .. }) {
-        Some(append_transcript_reference(
-            transaction,
-            "configuration_event",
-            event.event_id.as_str(),
-        )?)
-    } else {
-        None
-    };
+    let transcript_cursor =
+        event_insert::transcript_kind(&event.event).map(|_| TranscriptCursor::new(entry.position));
+    let position = transcript_cursor.or(entry.message.and_then(|message| message.transcript));
+    transaction.execute_cached(
+        "UPDATE conversations SET record=json_set(record,'$.event_seq',?1,'$.transcript',coalesce(?2,(record->>'$.transcript')),'$.transcript_count',(record->>'$.transcript_count')+(?2 IS NOT NULL),'$.trace_total',?3) WHERE rowid=rustx_conversation_row()",
+        params![sequence,position.map(TranscriptCursor::get),trace_total],
+    ).map_err(|error| sqlite_error(&error, format!("update event sequence: {error}")))?;
     let transcript_available = enrich_event_transcript(transaction, &event, transcript_cursor)?;
     // Unowned adoptions still capture the prompt; the required flag only
     // describes the separate attempt-owned turn header.
     let turn_required = observation_turn::required(&event)
         || matches!(event.event, RuntimeEvent::InboundTurnAdopted { .. });
     let turn_available = !turn_required
-        || optional_display_layout(transaction, || {
-            observation_turn::event(transaction, &event, aggregate_facts.as_ref())
-        })?
-        .is_some();
-    // The **P** marker: a durable provider outcome is recorded against its
-    // exact request, so the publication plane can reject U-without-P with one
-    // keyed lookup instead of a Journal scan.
-    if let RuntimeEvent::ModelRequestCompleted {
-        owner: ModelRequestOwner::Agent { .. },
-        request_id,
-        ..
-    } = &event.event
-    {
-        let updated = transaction
-            .execute_cached(
-                super::request::COMPLETE_REQUEST_SQL,
-                params![sequence, request_id.as_str()],
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("record provider outcome: {error}"))
-            })?;
-        if updated != 1 {
-            return Err(ConversationStoreError::TerminalViolation(format!(
-                "request {request_id} already has a durable provider outcome"
-            )));
-        }
-    }
-    if statistics_available
-        && assistant_available
+        || optional_display_layout(transaction, || observation_turn::event(transaction, &event))?
+            .is_some();
+    if assistant_available
         && tool_available
-        && execution_available
-        && state_available
-        && request_available
         && witness_available
-        && trace_available
         && transcript_available
         && turn_available
     {
@@ -1166,7 +1050,9 @@ fn persist_event_isolated(
         // native J/C/T committed and this row explicitly unavailable.
         let _ = optional_display_layout(transaction, || {
             transaction
-                .prepare_cached("UPDATE events SET observation_unavailable=0 WHERE sequence=?1")
+                .prepare_cached(
+                    "UPDATE entries SET observation_unavailable=0 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+                )
                 .and_then(|mut statement| statement.execute([sequence]))
                 .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
             Ok(())
@@ -1180,7 +1066,7 @@ fn persist_event_isolated(
                 &event,
                 witness_facts.witness.as_ref(),
                 execution_facts.as_ref(),
-                None,
+                Some(trace_total),
             )
         })
         .flatten()
@@ -1189,8 +1075,6 @@ fn persist_event_isolated(
         event,
         transcript_cursor,
         facts: append_facts::Facts {
-            request_trace_prepared: false,
-            canonical_publication_prepared: false,
             witness: witness_facts.witness,
             execution: execution_facts,
             members: None,
@@ -1209,11 +1093,12 @@ pub fn persist_event_tx_internal(
 ) -> Result<PersistedEvent, ConversationStoreError> {
     persist_event_tx_with_requests(
         guard,
-        &mut native_request::Validation::new(transaction),
+        &mut configuration::Validation::new(transaction),
         conversation_id,
         event,
         prepare_observation,
         validated_start,
+        None,
         None,
         None,
     )
@@ -1229,16 +1114,6 @@ pub fn enrich_event_transcript(
     let Some(cursor) = cursor else {
         return Ok(true);
     };
-    let coordinates = optional_display_layout(transaction, || {
-        transaction
-            .execute(
-                "UPDATE events SET observation_transcript=?1 WHERE sequence=?2",
-                params![cursor.get(), event.sequence],
-            )
-            .map_err(|error| sqlite_error(&error, error.to_string()))?;
-        Ok(())
-    })?
-    .is_some();
     let witness = optional_display_layout(transaction, || {
         observation_event::attach_transcript(transaction, event.sequence, cursor)
     })?
@@ -1254,7 +1129,7 @@ pub fn enrich_event_transcript(
         observation::index::index_native_event(transaction, kind, event, cursor)
     })?
     .is_some();
-    Ok(coordinates && witness && header)
+    Ok(witness && header)
 }
 
 pub fn validate_event_identity(
@@ -1307,7 +1182,7 @@ fn validate_compaction_status(
     if let RuntimeEvent::CompactionFailed { operation_id, .. }
     | RuntimeEvent::CompactionCancelled { operation_id }
     | RuntimeEvent::CompactionSkipped { operation_id } = &envelope.event
-        && observation_state::is_proactive_operation(transaction, operation_id)?
+        && observation_state::has_compaction_status(transaction, operation_id)?
     {
         return Err(ConversationStoreError::InvalidReference(
             "proactive compaction requires an operation status for terminal settlement".into(),
@@ -1330,16 +1205,14 @@ fn validate_compaction_status(
             "compaction status identity exceeds its bound".into(),
         ));
     }
-    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+    let started: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_started' AND json_extract(event_json,'$.event.mode')='proactive')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
     if !started {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status requires a proactive start".into(),
         ));
     }
-    let closed: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1 AND terminal_sequence IS NOT NULL)",
-        [format!("compaction:{}", status.operation_id)], |row| row.get(0),
-    ).map_err(|e| storage(e.to_string()))?;
+    let closed =
+        terminal_sequence(transaction, &format!("compaction:{}", status.operation_id))?.is_some();
     if closed
         && status.phase != rustx_types::context::operation::CompactionOperationPhase::Committed
     {
@@ -1347,7 +1220,7 @@ fn validate_compaction_status(
             "compaction lifecycle is already terminal".into(),
         ));
     }
-    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
+    let accepted: Option<u32> = transaction.query_row("SELECT json_extract(event_json,'$.event.accepted_fragments') FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
     if status.accepted_fragments > accepted.unwrap_or(0) {
         return Err(ConversationStoreError::InvalidReference(
             "compaction status exceeds accepted fragment facts".into(),
@@ -1357,9 +1230,8 @@ fn validate_compaction_status(
         transaction,
         u64::try_from(i64::MAX).expect("positive"),
     )?;
-    let known: Option<u64> = transaction.query_row("SELECT journal_sequence FROM state_observation_sources WHERE domain='compaction_identity' AND source_id=?1", [status.operation_id.as_str()], |row| row.get(0)).optional().map_err(|e| storage(e.to_string()))?;
     if status.phase == rustx_types::context::operation::CompactionOperationPhase::Committed {
-        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
+        let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_completed')", [status.operation_id.as_str()], |row| row.get(0)).map_err(|e| storage(e.to_string()))?;
         if !completed {
             return Err(ConversationStoreError::InvalidReference(
                 "committed status requires a completed compaction".into(),
@@ -1382,7 +1254,7 @@ fn validate_compaction_status(
                 "invalid compaction status transition".into(),
             ));
         }
-    } else if known.is_some()
+    } else if observation_state::has_compaction_status(transaction, &status.operation_id)?
         || recent
             .iter()
             .any(|old| old.admission_generation >= status.admission_generation)
@@ -1424,17 +1296,18 @@ fn validate_compaction_progress(
     }
     crate::auxiliary::validate_compaction_ranges(source_ranges)?;
     crate::context_resources::bounded_encoded_len(&envelope.event, 8 * 1024)?;
-    let active: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1 AND terminal_sequence IS NULL)",
-        [format!("compaction:{operation_id}")], |row| row.get(0),
-    ).map_err(|error| storage(error.to_string()))?;
+    let active = transaction.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_operation_id=?1 AND event_kind='compaction_started')",
+        [operation_id.as_str()], |row| row.get::<_, bool>(0),
+    ).map_err(|error| storage(error.to_string()))?
+        && terminal_sequence(transaction, &format!("compaction:{operation_id}"))?.is_none();
     if !active {
         return Err(ConversationStoreError::InvalidReference(
             "compaction progress requires its open operation".into(),
         ));
     }
     let previous: Option<Option<String>> = transaction.query_row(
-        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY sequence DESC LIMIT 1",
+        "SELECT CASE WHEN octet_length(event_json)<=?2 THEN event_json END FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' ORDER BY wire_sequence DESC LIMIT 1",
         params![operation_id.as_str(), 16 * 1024], |row| row.get(0),
     ).optional().map_err(|error| storage(error.to_string()))?;
     let previous = match previous {
@@ -1502,7 +1375,7 @@ fn validate_compaction_progress(
         ));
     }
     let used: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
+        "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_chunk_accepted' AND json_extract(event_json,'$.event.generation.call_id')=?2)",
         params![operation_id.as_str(), reference.call_id.as_str()], |row| row.get(0),
     ).map_err(|error| storage(error.to_string()))?;
     if used {
@@ -1594,11 +1467,14 @@ pub fn validate_attempt_start_uniqueness(
     let RuntimeEvent::AttemptStarted { attempt_id } = &envelope.event else {
         return Ok(());
     };
-    let key = format!("attempt:{attempt_id}");
     let exists: bool = transaction
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-            [&key],
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
+                super::event_owner_key::attempt_parameter!("?1"),
+                " AND wire_sequence IS NOT NULL)"
+            ),
+            [attempt_id.as_str()],
             |row| row.get(0),
         )
         .map_err(|error| {
@@ -1636,10 +1512,10 @@ pub fn runtime_event_dependency_name(event: &RuntimeEvent) -> &'static str {
 }
 
 // The first seek is only a candidate: exact scalar identity is always checked.
-const EVENT_SEQUENCE_SQL: &str = "SELECT min(sequence),count(*) FROM (
-    SELECT sequence FROM events WHERE sequence=?2 AND event_id=?1
-    UNION ALL SELECT sequence FROM events INDEXED BY events_alias_idx
-    WHERE event_id=?1 AND event_id != conversation_id || '-event-' || sequence AND sequence!=?2)";
+const EVENT_SEQUENCE_SQL: &str = "SELECT min(wire_sequence),count(*) FROM (
+    SELECT wire_sequence FROM conversation_entries WHERE wire_sequence=?2 AND event_id=?1
+    UNION ALL SELECT wire_sequence FROM entries INDEXED BY entries_journal_alias_idx
+    WHERE conversation_id=rustx_conversation_row() AND event_id=?1 AND event_id != wire_conversation_id || '-event-' || wire_sequence AND wire_sequence!=?2)";
 
 pub fn find_event_sequence(
     connection: &rusqlite::Connection,
@@ -1685,7 +1561,7 @@ pub fn find_event_json_by_id(
     };
     connection
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get::<_, String>(0),
         )
@@ -1701,8 +1577,7 @@ pub fn same_event_ignoring_sequence(
     existing: &RuntimeEventEnvelope,
     requested: &RuntimeEventEnvelope,
 ) -> bool {
-    existing.schema_version == requested.schema_version
-        && existing.event_id == requested.event_id
+    existing.event_id == requested.event_id
         && existing.conversation_id == requested.conversation_id
         && existing.attempt_id == requested.attempt_id
         && existing.turn_id == requested.turn_id
@@ -1711,13 +1586,13 @@ pub fn same_event_ignoring_sequence(
 }
 
 pub fn find_event_at_sequence(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     sequence: u64,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     let sequence = seq_to_i64(sequence)?;
     let Some(json) = transaction
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
+            "SELECT event_json FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get::<_, String>(0),
         )
@@ -1737,23 +1612,12 @@ pub fn load_user_notification_tx(
     message_id: &MessageId,
     domain: &str,
 ) -> Result<UserMessageBlock, ConversationStoreError> {
-    let pending_json: Option<String> = transaction
-        .query_row(
-            "SELECT message_json FROM pending_inbound WHERE message_id=?1",
-            [message_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            sqlite_error(&error, format!("{domain} notification reference: {error}"))
-        })?;
-    let message = if let Some(json) = pending_json {
-        MessageBlock::User(decode::<UserMessageBlock>(
-            &json,
-            "detached pending notification",
-        )?)
-    } else {
-        load_message_tx(transaction, message_id)?
-    };
+    let message =
+        if let Some(pending) = super::inbox::pending_message(transaction, message_id.as_str())? {
+            MessageBlock::User(pending)
+        } else {
+            load_message_tx(transaction, message_id)?
+        };
     let MessageBlock::User(notification) = message else {
         return Err(ConversationStoreError::InvalidReference(format!(
             "{domain} terminal fact references non-User notification {message_id}"
@@ -1807,11 +1671,12 @@ pub fn validate_canonical_event_for_message(
     let message_id = rustx_conversation::message_id_of(message);
     match (message, event) {
         (
-            MessageBlock::Assistant(_),
+            MessageBlock::Assistant(assistant),
             RuntimeEvent::AssistantMessageCommitted {
+                aborted,
                 message_id: event_id,
             },
-        ) if event_id == &message_id => Ok(()),
+        ) if event_id == &message_id && *aborted == assistant.aborted => Ok(()),
         (
             MessageBlock::Tool(tool),
             RuntimeEvent::ToolMessageCommitted {
@@ -1985,6 +1850,57 @@ pub fn lifecycle_keys(event: &RuntimeEventEnvelope) -> Vec<(String, bool)> {
     keys
 }
 
+pub(super) fn terminal_sequence(
+    connection: &rusqlite::Connection,
+    key: &str,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let terminal = |sql| {
+        connection
+            .query_row_cached(sql, [key], |row| row.get(0))
+            .optional()
+            .map_err(|error| sqlite_error(&error, format!("seek lifecycle terminal: {error}")))
+    };
+    if key.starts_with("auxiliary-request:")
+        || key.starts_with("agent-admission:")
+        || key.starts_with("native-approval:")
+    {
+        let related = terminal(
+            "SELECT wire_sequence FROM entries INDEXED BY entries_related_terminal WHERE conversation_id=rustx_conversation_row() AND related_terminal_key=?1 LIMIT 1",
+        )?;
+        if related.is_some() {
+            return Ok(related);
+        }
+    }
+    terminal(
+        "SELECT wire_sequence FROM entries INDEXED BY entries_terminal WHERE conversation_id=rustx_conversation_row() AND terminal_key=?1 LIMIT 1",
+    )
+}
+
+pub(super) fn terminal_keys(event: &RuntimeEventEnvelope) -> impl Iterator<Item = String> {
+    let compaction = match &event.event {
+        RuntimeEvent::CompactionOperationUpdated { status }
+            if status.phase.is_terminal()
+                && status.phase
+                    != rustx_types::context::operation::CompactionOperationPhase::Committed =>
+        {
+            Some(format!("compaction:{}", status.operation_id))
+        }
+        _ => None,
+    };
+    lifecycle_keys(event)
+        .into_iter()
+        .filter_map(|(key, closed)| closed.then_some(key))
+        .chain(compaction)
+}
+
+pub(super) fn turn_is_complete(
+    transaction: &Transaction<'_>,
+    attempt: &AttemptId,
+    turn: &TurnId,
+) -> Result<bool, ConversationStoreError> {
+    Ok(terminal_sequence(transaction, &format!("turn:{attempt}:{turn}"))?.is_some())
+}
+
 #[must_use]
 pub fn is_terminal(event: &RuntimeEvent) -> bool {
     matches!(
@@ -2005,9 +1921,11 @@ impl SqliteConversationStore {
     /// Bound a management traversal while unrelated execution may append events.
     pub fn event_high_watermark(&self) -> Result<u64, ConversationStoreError> {
         self.lock()?
-            .query_row("SELECT coalesce(max(sequence),0) FROM events", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT coalesce(max(wire_sequence),0) FROM conversation_entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| storage(format!("event high watermark: {e}")))
     }
     pub fn ownership_transition(
@@ -2040,66 +1958,71 @@ impl SqliteConversationStore {
         authority: Option<&crate::store::journal::PrivateAgentAuthority>,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
         let _ownership = self.ownership_transition(&event.event)?;
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("event transaction: {error}"))
-            })?;
-        // Recovery may retry after losing a commit acknowledgement. This
-        // monotonic resource proof has one canonical event identity; return the
-        // already committed receipt (including its original timestamp) rather
-        // than stranding an obligation behind the unique event index.
-        if matches!(
-            event.event,
-            RuntimeEvent::SubagentPhysicalSettlementProven { .. }
-                | RuntimeEvent::AgentActivationAdmission {
-                    phase: rustx_types::events::types::AgentActivationAdmissionPhase::RolledBack {
-                        physical_settlement_proven: true
-                    },
-                    ..
+        let authority = authority.cloned();
+        let owner = self.clone();
+        let (event, appended) = self.write_batch(move |transaction| {
+            // Recovery may retry after losing a commit acknowledgement. This
+            // monotonic resource proof has one canonical event identity; return the
+            // already committed receipt (including its original timestamp) rather
+            // than stranding an obligation behind the unique event index.
+            if matches!(
+                event.event,
+                RuntimeEvent::SubagentPhysicalSettlementProven { .. }
+                    | RuntimeEvent::AgentActivationAdmission {
+                        phase:
+                            rustx_types::events::types::AgentActivationAdmissionPhase::RolledBack {
+                                physical_settlement_proven: true
+                            },
+                        ..
+                    }
+            ) && let Some(existing) = find_event_by_id(transaction, &event.event_id)?
+            {
+                let mut retry = event;
+                retry.timestamp = existing.timestamp;
+                if !same_event_ignoring_sequence(&existing, &retry) {
+                    return Err(ConversationStoreError::InvalidReference(
+                        "physical settlement proof retry conflicts with its committed identity"
+                            .into(),
+                    ));
                 }
-        ) && let Some(existing) = find_event_by_id(&transaction, &event.event_id)?
-        {
-            let mut retry = event;
-            retry.timestamp = existing.timestamp;
-            if !same_event_ignoring_sequence(&existing, &retry) {
-                return Err(ConversationStoreError::InvalidReference(
-                    "physical settlement proof retry conflicts with its committed identity".into(),
-                ));
+                return Ok((existing, false));
             }
-            return Ok(existing);
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if matches!(
-            &event.event,
-            RuntimeEvent::AttemptCompleted { .. }
-                | RuntimeEvent::AttemptCancelled { .. }
-                | RuntimeEvent::AttemptTimedOut { .. }
-                | RuntimeEvent::AttemptLimitExceeded { .. }
-                | RuntimeEvent::AttemptFailed { .. }
-        ) {
-            self.terminal_event_attempts.fetch_add(1, Ordering::SeqCst);
-            if Self::consume(&self.fail_terminal_event_remaining) {
-                return Err(storage("fault injected: terminal event commit"));
+            #[cfg(any(test, feature = "test-hooks"))]
+            if matches!(
+                &event.event,
+                RuntimeEvent::AttemptCompleted { .. }
+                    | RuntimeEvent::AttemptCancelled { .. }
+                    | RuntimeEvent::AttemptTimedOut { .. }
+                    | RuntimeEvent::AttemptLimitExceeded { .. }
+                    | RuntimeEvent::AttemptFailed { .. }
+            ) {
+                owner.terminal_event_attempts.fetch_add(1, Ordering::SeqCst);
+                if Self::consume(&owner.fail_terminal_event_remaining) {
+                    return Err(storage("fault injected: terminal event commit"));
+                }
             }
-        }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: event commit"));
-        }
-        persist_agent_authority_tx(&transaction, &event.event, authority)?;
-        process_death::reach_event("before:event", &event.event);
-        let persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("event commit: {error}"))
+            #[cfg(any(test, feature = "test-hooks"))]
+            if Self::consume(&owner.fail_event_remaining) {
+                return Err(storage("fault injected: event commit"));
+            }
+            persist_agent_authority_tx(
+                transaction,
+                &owner.conversation_id,
+                &event.event,
+                authority.as_ref(),
+            )?;
+            process_death::reach_event("before:event", &event.event);
+            let persisted = persist_event_tx(
+                &owner.conn.event_guard,
+                transaction,
+                &owner.conversation_id,
+                event,
+            )?;
+            Ok((persisted.event, true))
         })?;
-        process_death::reach_event("after:event", &persisted.event.event);
-        Ok(persisted.event)
+        if appended {
+            process_death::reach_event("after:event", &event.event);
+        }
+        Ok(event)
     }
 }

@@ -122,11 +122,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
         session: &SessionSnapshot,
         message: MessageBlock,
     ) {
-        let path = controller
-            .catalog
-            .lock()
-            .await
-            .database_path(&session.id, &session.active_conversation_id);
+        let path = controller.catalog.lock().await.database_path(&session.id);
         crate::durable::SqliteConversationStore::open(
             session.active_conversation_id.clone(),
             &path,
@@ -242,7 +238,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
     let later_retry = branch(&controller, &retry.id, &later).await;
     append(&controller, &later_retry, user("later replacement")).await;
     let inherited = boundary(&controller, &later_retry, 3).await;
-    assert_ne!(inherited.message_id, replacement.message_id);
+    assert_eq!(inherited.message_id, replacement.message_id);
     let second_retry = branch(&controller, &later_retry.id, &inherited).await;
     append(&controller, &second_retry, user("second replacement")).await;
     let second_replacement = boundary(&controller, &second_retry, 3).await;
@@ -268,7 +264,7 @@ async fn message_versions_follow_inherited_prompts_and_survive_reopen() {
             &retry.id,
             Some(&retry.active_node),
             later.surface_revision,
-            None,
+            later.message_id.as_ref().unwrap(),
         )
         .await
         .unwrap()
@@ -434,10 +430,6 @@ async fn independent_sessions_reopen_without_focus_or_runtime_effects() {
     assert_eq!(reads.1.sessions.len(), 2);
     let bytes = std::fs::read(root.path().join("sessions/catalog.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        json["schema_version"],
-        crate::local_runtime::session::SESSION_CATALOG_SCHEMA_VERSION
-    );
     assert!(json.get("active_session").is_none());
     assert!(
         serde_json::to_value(&reads.1.sessions)
@@ -893,11 +885,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .await
         .unwrap()
         .session;
-    let path = controller
-        .catalog
-        .lock()
-        .await
-        .database_path(&a.id, &a.active_conversation_id);
+    let path = controller.catalog.lock().await.database_path(&a.id);
     let store =
         crate::durable::SqliteConversationStore::open(a.active_conversation_id.clone(), &path)
             .unwrap();
@@ -915,7 +903,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
                 &id,
                 None,
                 revision,
-                Some(&crate::runtime::identity::MessageId::new("boundary")),
+                &crate::runtime::identity::MessageId::new("boundary"),
             )
             .await
     });
@@ -946,7 +934,7 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .catalog
         .lock()
         .await
-        .database_path(&copied.session.id, &copied.session.active_conversation_id);
+        .database_path(&copied.session.id);
     let destination = crate::durable::SqliteConversationStore::open_existing(
         copied.session.active_conversation_id.clone(),
         &path,
@@ -975,7 +963,14 @@ async fn exact_fork_boundary_excludes_delete_and_releases_metadata_lock() {
         .await
         .unwrap();
     assert!(matches!(
-        controller.fork_session(&a.id, None, revision, None).await,
+        controller
+            .fork_session(
+                &a.id,
+                None,
+                revision,
+                &crate::runtime::identity::MessageId::new("boundary")
+            )
+            .await,
         Err(SessionError::UnknownSession { .. })
     ));
     assert_eq!(
@@ -998,11 +993,7 @@ async fn append_root_history(
         .unwrap()
         .node
         .conversation_id;
-    let path = controller
-        .catalog
-        .lock()
-        .await
-        .database_path(id, &conversation);
+    let path = controller.catalog.lock().await.database_path(id);
     let store = crate::durable::SqliteConversationStore::open(conversation, &path).unwrap();
     store.append_canonical(&message).unwrap();
 }

@@ -172,7 +172,9 @@ pub fn pending_tool_call(messages: &[MessageBlock]) -> Option<ToolCallId> {
         })
         .collect();
     for message in messages {
-        if let MessageBlock::Assistant(assistant) = message {
+        if let MessageBlock::Assistant(assistant) = message
+            && !assistant.aborted
+        {
             for (index, block) in assistant.content.iter().enumerate() {
                 if let AssistantContentBlock::ToolCall(call) = block {
                     let occurrence = rustx_types::message::types::ToolCallOccurrenceRef::new(
@@ -605,6 +607,7 @@ mod tests {
 
         let mut state = ConversationState::new();
         let message = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {

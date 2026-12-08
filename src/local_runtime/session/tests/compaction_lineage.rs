@@ -5,7 +5,6 @@ use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::JournalStore;
 use crate::durable::ProjectionStore;
-use crate::durable::RequestStore;
 
 /// A `todo` result committed by the source, exactly as the native tool
 /// publishes one: the complete post-mutation list as the result's
@@ -47,6 +46,7 @@ pub(super) fn todo_result(id: &str, call: &str, subject: &str) -> MessageBlock {
 /// The assistant turn that called `todo`.
 pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: ToolCallId::new(call),
@@ -68,126 +68,6 @@ pub(super) fn todo_list_of(store: &SqliteConversationStore) -> crate::tools::tod
     )
     .expect("the destination rebuilds a usable list")
     .committed()
-}
-
-/// A copy of a conversation means the same thing whether or not the
-/// source has been compacted since.
-///
-/// This is the lineage invariant, stated on the first piece of
-/// conversation state that is *derived from canonical history* rather
-/// than read off the model projection: the task list. Compaction excludes the
-/// `todo` result from model input and leaves it canonical, so the source
-/// still has its list — and a copy seeded from the projection alone would
-/// not. The two clones below bracket exactly that transition, and the
-/// assertion is that they agree with each other and with the source.
-///
-/// The property is deliberately not "the clone inherits the list". It is
-/// that *compaction is invisible to lineage semantics*: it changes the
-/// context projection, never what copying the conversation means. Any
-/// later conversation-owned state derived from canonical history inherits
-/// that guarantee from the seed rather than having to restate it.
-#[test]
-fn a_clone_means_the_same_before_and_after_the_compaction_that_retires_its_facts() {
-    let (_directory, catalog, _config) = open_catalog();
-    let history = vec![
-        user("source-user-a", "A"),
-        todo_call("source-todo-call", "call-todo"),
-        todo_result("source-todo-result", "call-todo", "Write the parser"),
-        user("source-user-c", "C"),
-    ];
-    let (source_conversation, source_session, _source_node) = append_history(&catalog, &history);
-    let source_store = store_for(&catalog, &source_session, &source_conversation);
-    let expected = todo_list_of(&source_store);
-    assert_eq!(expected.tasks.len(), 1, "the source committed one task");
-
-    // The clone taken while the `todo` result is still model-visible.
-    let before = lineage_at(
-        &source_store,
-        &source_conversation,
-        source_store.load_head().expect("source head").revision,
-    );
-    let clone_before = catalog
-        .prepare_clone_session(&state(), &before)
-        .expect("clone before compaction");
-
-    // The compaction retires the whole span the result lives in.
-    let _head = source_store.load_head().expect("source head");
-    source_store
-        .commit_projection(
-            crate::scripted_suites::support::context::checkpoint_commit_fixture(
-                &source_store,
-                crate::scripted_suites::support::context::checkpoint_fixture(
-                    &source_store,
-                    "source-compaction-summary",
-                    3,
-                    "earlier work, summarized",
-                ),
-                None,
-            ),
-        )
-        .expect("real compaction commit");
-    let compacted = source_store.load_head().expect("compacted head");
-    assert!(
-        !compacted
-            .active_message_ids
-            .contains(&MessageId::new("source-todo-result")),
-        "the fact the list is derived from is no longer model-visible"
-    );
-    assert_eq!(
-        todo_list_of(&source_store),
-        expected,
-        "the source itself still has the list it committed"
-    );
-
-    // The clone taken from the compacted head.
-    let after = lineage_at(&source_store, &source_conversation, compacted.revision);
-    let clone_after = catalog
-        .prepare_clone_session(&state(), &after)
-        .expect("clone after compaction");
-
-    let before_store = store_for(
-        &catalog,
-        &clone_before.session_id,
-        &clone_before.conversation_id,
-    );
-    let after_store = store_for(
-        &catalog,
-        &clone_after.session_id,
-        &clone_after.conversation_id,
-    );
-    assert_eq!(
-        todo_list_of(&before_store),
-        todo_list_of(&after_store),
-        "a compaction between two clones cannot change what cloning means"
-    );
-    assert_eq!(
-        todo_list_of(&after_store),
-        expected,
-        "the clone carries the conversation state the source has, not the \
-             subset its Surface still shows"
-    );
-
-    // The inherited fact is inherited as the source holds it: canonical,
-    // and not model-visible. A destination that put the retired result
-    // back on its Surface would be re-showing context the source already
-    // summarized away.
-    let after_head = after_store.load_head().expect("clone head");
-    assert_eq!(
-        after_head.active_message_ids.len(),
-        after_store
-            .projected_history()
-            .unwrap()
-            .messages
-            .iter()
-            .filter(|m| m.as_canonical().is_some())
-            .count(),
-        "the hot cache contains exactly retained Original facts"
-    );
-    assert!(
-        after_store.load_canonical().expect("clone canonical").len()
-            > after_head.active_message_ids.len(),
-        "and still carries the canonical facts that Surface no longer shows"
-    );
 }
 
 /// The same invariant on the other lineage constructor: a fork cuts the
@@ -336,9 +216,9 @@ fn reported_boundaries(
         .collect()
 }
 
-/// The clone of a compacted source that carries a `todo` result its
+/// The fork of a compacted source that carries a `todo` result its
 /// Surface no longer shows: the shape every test below branches.
-fn compacted_source_and_its_clone(
+fn compacted_source_and_its_fork(
     catalog: &SessionCatalog,
 ) -> (
     SqliteConversationStore,
@@ -357,12 +237,18 @@ fn compacted_source_and_its_clone(
     let source_store = store_for(catalog, &source_session, &source_conversation);
     let expected = todo_list_of(&source_store);
     let compacted = compact_the_retired_span(&source_store);
-    let clone = catalog
-        .prepare_clone_session(
-            &state(),
-            &lineage_at(&source_store, &source_conversation, compacted),
-        )
-        .expect("clone the compacted source");
+    let activation = source_store
+        .read_lineage_cut(compacted)
+        .unwrap()
+        .projections
+        .last()
+        .unwrap()
+        .activation
+        .clone();
+    let cut = source_store
+        .read_projection_lineage_cut(activation.ledger, activation.activation)
+        .unwrap();
+    let clone = catalog.prepare_projection_fork(&state(), &cut).unwrap();
     let clone_store = store_for(catalog, &clone.session_id, &clone.conversation_id);
     let source_facts = source_store
         .read_lineage_cut(compacted)
@@ -421,7 +307,7 @@ fn compacted_source_and_its_clone(
 fn a_copy_branches_where_its_source_branches() {
     let (_directory, catalog, _config) = open_catalog();
     let (source_store, source_conversation, clone_store, clone, expected) =
-        compacted_source_and_its_clone(&catalog);
+        compacted_source_and_its_fork(&catalog);
 
     // The copy reports the source's branch points, at the source's
     // revisions. A copy rebuilt from the final projection reports `C` at
@@ -473,13 +359,6 @@ fn a_copy_branches_where_its_source_branches() {
         &clone_fork.session_id,
         &clone_fork.conversation_id,
     );
-    assert_eq!(
-        clone_fork_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("fork carryover state"),
-        None,
-        "fork destinations never inherit execution-recovery carryover"
-    );
 
     assert_eq!(clone_editor, vec![text("C")]);
     assert_eq!(
@@ -526,7 +405,7 @@ fn a_copy_branches_where_its_source_branches() {
 fn a_tree_node_of_a_copy_branches_where_its_source_branches() {
     let (_directory, mut catalog, _config) = open_catalog();
     let (source_store, source_conversation, clone_store, clone, expected) =
-        compacted_source_and_its_clone(&catalog);
+        compacted_source_and_its_fork(&catalog);
 
     let (source_session, _, _) = catalog
         .lineage(&first_session(&catalog), None)
@@ -566,13 +445,6 @@ fn a_tree_node_of_a_copy_branches_where_its_source_branches() {
         &catalog,
         &clone_node.session_id,
         &clone_node.conversation_id,
-    );
-    assert_eq!(
-        clone_node_store
-            .load_pending_unresolved_output_stream_id()
-            .expect("tree carryover state"),
-        None,
-        "tree destinations never inherit execution-recovery carryover"
     );
     assert_eq!(
         canonical_shapes(&clone_node_store),

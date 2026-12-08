@@ -2507,6 +2507,7 @@ mod tests {
             .messages
             .push(ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
+                    aborted: false,
                     id: assistant.clone(),
                     content: (0..groups.len())
                         .map(|index| {

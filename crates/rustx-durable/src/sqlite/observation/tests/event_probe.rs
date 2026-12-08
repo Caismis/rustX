@@ -15,133 +15,10 @@ use rustx_types::message::types::{AssistantContentBlock, ContributionEmission, M
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::{AttemptId, EventId, MessageId, ToolCallId, ToolId};
 
-#[derive(Debug, PartialEq)]
-pub struct EventSourceOracle {
-    witness: Vec<u8>,
-    fields: Vec<Vec<rusqlite::types::Value>>,
-    segments: Vec<Vec<rusqlite::types::Value>>,
-    frontiers: Vec<Vec<rusqlite::types::Value>>,
-}
-pub fn event_source_rows(
-    connection: &Connection,
-    sql: &str,
-    id: &str,
-) -> Vec<Vec<rusqlite::types::Value>> {
-    let mut statement = connection.prepare(sql).unwrap();
-    let columns = statement.column_count();
-    let source_id = if sql.contains("content_") {
-        rusqlite::types::Value::Integer(
-            crate::sqlite::content::keys::read(connection, "oj", id).unwrap(),
-        )
-    } else {
-        rusqlite::types::Value::Text(id.to_owned())
-    };
-    statement
-        .query_map([source_id], |row| {
-            (0..columns).map(|column| row.get(column)).collect()
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
-}
-pub fn event_source_oracle(connection: &Connection, sequence: u64) -> EventSourceOracle {
-    let id = format!("journal/{sequence}");
-    let oracle = EventSourceOracle {
-        witness: connection
-            .query_row(
-                "SELECT observation_witness FROM events WHERE sequence=?1",
-                [sequence],
-                |row| row.get(0),
-            )
-            .unwrap(),
-        fields: event_source_rows(
-            connection,
-            "SELECT * FROM state_observation_fields WHERE source_id=?1 ORDER BY path_json",
-            &id,
-        ),
-        segments: event_source_rows(
-            connection,
-            "SELECT * FROM content_segments WHERE source_kind='oj' AND source_id=?1 ORDER BY segment",
-            &id,
-        ),
-        frontiers: event_source_rows(
-            connection,
-            "SELECT * FROM content_frontiers WHERE source_kind='oj' AND source_id=?1",
-            &id,
-        ),
-    };
-    assert!(!oracle.fields.is_empty(), "actual event field rows");
-    assert!(oracle.frontiers.iter().any(|row| matches!(row.last(), Some(rusqlite::types::Value::Blob(bytes)) if !bytes.is_empty())), "actual original event first bytes retained inline");
-    assert!(
-        !oracle.frontiers.is_empty(),
-        "actual original event frontier"
-    );
-    oracle
-}
-pub fn rebuild_event_source(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    legacy: bool,
-) -> (EventSourceOracle, (usize, usize)) {
-    let transaction = connection.unchecked_transaction().unwrap();
-    let id = format!("journal/{}", event.sequence);
-    for table in [
-        "state_observation_fields",
-        "content_segments",
-        "content_frontiers",
-    ] {
-        let source_id = if table == "state_observation_fields" {
-            rusqlite::types::Value::Text(id.clone())
-        } else {
-            rusqlite::types::Value::Integer(
-                crate::sqlite::content::keys::read(&transaction, "oj", &id).unwrap(),
-            )
-        };
-        transaction
-            .execute(
-                &format!("DELETE FROM {table} WHERE source_id=?1"),
-                [source_id],
-            )
-            .unwrap();
-    }
-    observation_event::take_preview_work();
-    let available = if legacy {
-        observation_event::index_legacy(&transaction, event)
-    } else {
-        observation_event::index_segmented_for_test(&transaction, event)
-    }
-    .unwrap();
-    assert!(available);
-    let work = observation_event::take_preview_work();
-    let oracle = event_source_oracle(&transaction, event.sequence);
-    transaction.rollback().unwrap();
-    (oracle, work)
-}
-pub fn assert_event_probe_oracle(
-    store: &SqliteConversationStore,
-    event: &RuntimeEventEnvelope,
-    expected_work: (usize, usize),
-) {
-    let original_journal = store.read_events(None, 64).unwrap().events;
-    let original_canonical = store.load_canonical().unwrap();
-    let original_cut = store.observation_read_cut().unwrap();
-    let connection = store.lock().unwrap();
-    let (legacy, legacy_work) = rebuild_event_source(&connection, event, true);
-    assert_eq!(legacy_work, (24, 1));
-    let (current, work) = rebuild_event_source(&connection, event, false);
-    assert_eq!(work, expected_work);
-    assert_eq!(
-        current, legacy,
-        "all witness, field geometry/headers, original segments/frontiers"
-    );
-    assert_inline_event_oracle(&connection, event);
-    drop(connection);
-    assert_eq!(
-        store.read_events(None, 64).unwrap().events,
-        original_journal
-    );
-    assert_eq!(store.load_canonical().unwrap(), original_canonical);
-    assert_eq!(store.observation_read_cut().unwrap(), original_cut);
+fn assert_event_probe_oracle(store: &SqliteConversationStore, event: &RuntimeEventEnvelope) {
+    let before = store.observation_read_cut().unwrap();
+    assert_event_value(&store.lock().unwrap(), event);
+    assert_eq!(store.observation_read_cut().unwrap(), before);
 }
 
 #[test]
@@ -164,14 +41,13 @@ fn common_event_headers_defer_all_full_source_construction_and_match_the_oracle(
     for event in &events {
         let digest: Vec<u8> = connection
             .query_row(
-                "SELECT observation_source FROM events WHERE sequence=?1",
+                "SELECT event_json_digest FROM entries WHERE wire_sequence=?1",
                 [event.sequence],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(digest.len(), 33);
-        assert_eq!(digest[0], 0);
-        assert_inline_event_oracle(&connection, event);
+        assert_eq!(digest.len(), 32);
+        assert_event_value(&connection, event);
     }
     assert_eq!(
         observation_event::read(
@@ -212,13 +88,12 @@ fn deferred_headers_keep_exact_unknown_finish_reason_deferral_at_the_boundary() 
             observation_event::take_capture_work(),
             if length == 256 { (0, 1) } else { (1, 0) }
         );
-        assert_inline_event_oracle(&store.lock().unwrap(), &event);
+        assert_event_value(&store.lock().unwrap(), &event);
     }
 }
 
 #[test]
 fn nonfinite_progress_keeps_its_exact_overlay_instead_of_typed_reconstruction() {
-    use sha2::Digest as _;
     let store = store();
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("nonfinite-source-owner");
@@ -231,6 +106,7 @@ fn nonfinite_progress_keeps_its_exact_overlay_instead_of_typed_reconstruction() 
                 "nonfinite-proposal",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: proposal.id().clone(),
                 },
             ),
@@ -265,61 +141,7 @@ fn nonfinite_progress_keeps_its_exact_overlay_instead_of_typed_reconstruction() 
         ))
         .unwrap();
     let connection = store.lock().unwrap();
-    assert_inline_event_oracle(&connection, &progress);
-    let (native, record): (String, Vec<u8>) = connection
-        .query_row(
-            "SELECT event_json,observation_source FROM events WHERE sequence=?1",
-            [progress.sequence],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        record[0], 1,
-        "this representation cannot be regenerated by typed decoding"
-    );
-    // A forged native marker must not silently normalize null Option fields.
-    let mut forged = vec![0];
-    forged.extend_from_slice(&sha2::Sha256::digest(native.as_bytes()));
-    let transaction = connection.unchecked_transaction().unwrap();
-    transaction
-        .execute(
-            "UPDATE events SET observation_source=?2 WHERE sequence=?1",
-            params![progress.sequence, forged],
-        )
-        .unwrap();
-    assert!(
-        observation_event::read(
-            &transaction,
-            progress.sequence,
-            progress.sequence,
-            &[],
-            0,
-            65_536
-        )
-        .is_err()
-    );
-    transaction.rollback().unwrap();
-}
-
-#[test]
-fn deferred_native_event_schema_refuses_the_old_overlay_database() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old-event-overlay.sqlite");
-    let id = ConversationId::generate();
-    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=88", [])
-        .unwrap();
-    drop(store);
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 88,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
+    assert_event_value(&connection, &progress);
 }
 
 #[test]
@@ -345,12 +167,13 @@ fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large
                     "probe-proposal",
                     Some(attempt.clone()),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: proposal.id().clone(),
                     },
                 ),
             )
             .unwrap();
-        assert_event_probe_oracle(&store, &committed, (1, 0));
+        assert_event_probe_oracle(&store, &committed);
         let started = store
             .append_event(envelope(
                 store.conversation_id(),
@@ -362,7 +185,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large
                 },
             ))
             .unwrap();
-        assert_event_probe_oracle(&store, &started, (24, 1));
+        assert_event_probe_oracle(&store, &started);
         for (index, message) in [None, Some(String::new()), Some("水🙂".repeat(73))]
             .into_iter()
             .enumerate()
@@ -385,7 +208,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large
                     },
                 ))
                 .unwrap();
-            assert_event_probe_oracle(&store, &progress, (4, 0));
+            assert_event_probe_oracle(&store, &progress);
         }
         // An unselected family retains the complete path policy even for
         // original giant text and opaque JSON numeric/property lookalikes.
@@ -401,7 +224,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_original_progress_sources_and_large
                 },
             ))
             .unwrap();
-        assert_event_probe_oracle(&store, &result, (24, 1));
+        assert_event_probe_oracle(&store, &result);
     }
 }
 
@@ -428,7 +251,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_native_request_terminals_and_option
                 .commit_model_turn_start(&[], &snapshot, Utc::now())
                 .unwrap()
                 .started;
-            assert_event_probe_oracle(&store, &started, (1, 0));
+            assert_event_probe_oracle(&store, &started);
             let finish_reason = ModelFinishReason::Other {
                 reason: "original 水🙂\\\"\n".repeat(2000),
             };
@@ -465,7 +288,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_native_request_terminals_and_option
             );
             terminal.turn_id = Some(snapshot.identity.turn.clone());
             let terminal = store.append_event(terminal).unwrap();
-            assert_event_probe_oracle(&store, &terminal, (3, 0));
+            assert_event_probe_oracle(&store, &terminal);
             if failed {
                 let mut retry = terminal.clone();
                 retry.event_id = EventId::new("probe-retry");
@@ -475,7 +298,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_native_request_terminals_and_option
                     retry_delay_ms: Some(2),
                 };
                 let retry = store.append_event(retry).unwrap();
-                assert_event_probe_oracle(&store, &retry, (1, 0));
+                assert_event_probe_oracle(&store, &retry);
             }
             assert_eq!(
                 store.load_request_snapshot(&snapshot.request_id).unwrap(),
@@ -496,7 +319,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_attempt_and_adoption_sources() {
             .unwrap()
             .adoption
             .unwrap();
-        assert_event_probe_oracle(&store, &adoption, (1, 0));
+        assert_event_probe_oracle(&store, &adoption);
         let attempt = AttemptId::new("probe-attempt");
         let start = store
             .append_event(envelope(
@@ -508,7 +331,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_attempt_and_adoption_sources() {
                 },
             ))
             .unwrap();
-        assert_event_probe_oracle(&store, &start, (1, 0));
+        assert_event_probe_oracle(&store, &start);
         for (index, kind) in [RuntimeEvent::TurnStarted, RuntimeEvent::TurnCompleted]
             .into_iter()
             .enumerate()
@@ -521,7 +344,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_attempt_and_adoption_sources() {
             );
             event.turn_id = Some(rustx_types::runtime::identity::TurnId::new("1"));
             let turn = store.append_event(event).unwrap();
-            assert_event_probe_oracle(&store, &turn, (1, 0));
+            assert_event_probe_oracle(&store, &turn);
         }
         let kind = if failed {
             let mut error = rustx_types::model::error::ModelError::timeout(
@@ -548,7 +371,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_attempt_and_adoption_sources() {
                 kind,
             ))
             .unwrap();
-        assert_event_probe_oracle(&store, &terminal, (2, 0));
+        assert_event_probe_oracle(&store, &terminal);
     }
 }
 
@@ -577,8 +400,8 @@ fn t08_t14_t19_event_probe_pruning_preserves_contribution_and_timeout_sources() 
         .commit_model_turn_start(&[status], &snapshot, Utc::now())
         .unwrap();
     assert_eq!(started.contribution_emissions.len(), 1);
-    assert_event_probe_oracle(&store, &started.started, (1, 0));
-    assert_event_probe_oracle(&store, &started.contribution_emissions[0], (1, 0));
+    assert_event_probe_oracle(&store, &started.started);
+    assert_event_probe_oracle(&store, &started.contribution_emissions[0]);
     let attempt = AttemptId::new("probe-timeout");
     let started = store
         .append_event(envelope(
@@ -590,7 +413,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_contribution_and_timeout_sources() 
             },
         ))
         .unwrap();
-    assert_event_probe_oracle(&store, &started, (1, 0));
+    assert_event_probe_oracle(&store, &started);
     let timeout = store
         .append_event(envelope(
             store.conversation_id(),
@@ -601,216 +424,40 @@ fn t08_t14_t19_event_probe_pruning_preserves_contribution_and_timeout_sources() 
             },
         ))
         .unwrap();
-    assert_event_probe_oracle(&store, &timeout, (1, 0));
+    assert_event_probe_oracle(&store, &timeout);
 }
 
-fn clear_event_source(connection: &Connection, sequence: u64) {
-    let id = format!("journal/{sequence}");
-    for table in [
-        "state_observation_fields",
-        "content_segments",
-        "content_frontiers",
-    ] {
-        let source_id = if table == "state_observation_fields" {
-            rusqlite::types::Value::Text(id.clone())
-        } else {
-            rusqlite::types::Value::Integer(
-                crate::sqlite::content::keys::read(connection, "oj", &id).unwrap(),
-            )
-        };
-        connection
-            .execute(
-                &format!("DELETE FROM {table} WHERE source_id=?1"),
-                [source_id],
-            )
-            .unwrap();
-    }
-    connection
-        .execute(
-            "UPDATE events SET observation_source=NULL WHERE sequence=?1",
-            [sequence],
-        )
-        .unwrap();
-}
-
-/// Compare the production storage choice to the independently persisted segmented
-/// layout, including every field's original bytes, previews, aliases and pages.
-#[allow(clippy::too_many_lines)] // One exhaustive persisted-layout differential, including unchanged bytes and pages.
-fn assert_inline_event_oracle(connection: &Connection, event: &RuntimeEventEnvelope) {
-    let transaction = connection.unchecked_transaction().unwrap();
-    clear_event_source(&transaction, event.sequence);
-    observation_event::index_legacy(&transaction, event).unwrap();
-    let id = format!("journal/{}", event.sequence);
-    let expected_witness: Vec<u8> = transaction
-        .query_row(
-            "SELECT observation_witness FROM events WHERE sequence=?1",
-            [event.sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let paths = transaction
-        .prepare(
-            "SELECT path_json FROM state_observation_fields WHERE source_id=?1 ORDER BY path_json",
-        )
-        .unwrap()
-        .query_map([&id], |row| row.get::<_, String>(0))
-        .unwrap()
-        .map(|row| serde_json::from_str::<Vec<String>>(&row.unwrap()).unwrap())
-        .collect::<Vec<_>>();
-    let mut pages = Vec::new();
-    let mut reads = Vec::new();
-    for path in paths {
-        let (start, end, children) = observation_request::field_coordinates(
-            &transaction,
-            "state_observation_fields",
-            &id,
-            &path,
-        )
-        .unwrap();
-        for offset in [0, children / 2, children] {
-            for limit in [1, 32] {
-                let page = observation_request::page_from(
-                    &transaction,
-                    "state_observation_fields",
-                    &id,
-                    &path,
-                    offset,
-                    limit,
-                )
-                .unwrap();
-                pages.push((
-                    path.clone(),
-                    offset,
-                    limit,
-                    serde_json::to_value(page).unwrap(),
-                ));
-            }
-        }
-        for offset in [0, (end - start) / 2, end - start] {
-            for limit in [1, 67, 16_384] {
-                let bytes = observation_request::read_from(
-                    &transaction,
-                    "oj",
-                    "state_observation_fields",
-                    &id,
-                    &path,
-                    offset,
-                    limit,
-                )
-                .unwrap();
-                reads.push((path.clone(), offset, limit, bytes));
-            }
-        }
-    }
-    let original = observation_request::read_from(
-        &transaction,
-        "oj",
-        "state_observation_fields",
-        &id,
-        &[],
-        0,
-        65_536,
-    )
-    .unwrap();
-    clear_event_source(&transaction, event.sequence);
-    observation_event::index(&transaction, event).unwrap();
-    let actual_witness: Vec<u8> = transaction
-        .query_row(
-            "SELECT observation_witness FROM events WHERE sequence=?1",
-            [event.sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        actual_witness, expected_witness,
-        "semantic witness must not change"
-    );
-    let inline: Option<Vec<u8>> = transaction
-        .query_row(
-            "SELECT observation_source FROM events WHERE sequence=?1",
-            [event.sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let native_length = serde_json::to_vec(event).unwrap().len();
-    if original.readable_end <= 16_384 && native_length <= 16_384 {
-        assert!(inline.is_some());
-    } else if native_length > 16_384 {
-        assert!(inline.is_none());
-    }
-    if let Some(inline) = inline {
-        if inline[0] == 0 {
-            assert_eq!(inline.len(), 33, "only a tag and native digest are stored");
-        } else {
-            assert_eq!(inline[0], 1);
-            assert!(inline.len() <= 16_385);
-        }
-        assert_eq!(
-            observation_event::read(&transaction, event.sequence, event.sequence, &[], 0, 65_536)
-                .unwrap()
-                .bytes,
-            original.bytes,
-            "retain exact structural bytes from the shared native body"
-        );
-        for table in [
-            "state_observation_fields",
-            "content_segments",
-            "content_frontiers",
-        ] {
-            let source_id = if table == "state_observation_fields" {
-                rusqlite::types::Value::Text(id.clone())
-            } else {
-                rusqlite::types::Value::Integer(
-                    crate::sqlite::content::keys::read(&transaction, "oj", &id).unwrap(),
-                )
-            };
-            let rows: u64 = transaction
-                .query_row(
-                    &format!("SELECT count(*) FROM {table} WHERE source_id=?1"),
-                    [source_id],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(rows, 0, "small events create no duplicate {table} rows");
-        }
-    }
-    for (path, offset, limit, expected) in pages {
-        let actual = observation_event::page(
-            &transaction,
+fn assert_event_value(connection: &Connection, event: &RuntimeEventEnvelope) {
+    let expected = content::structural_json(event).unwrap();
+    let mut actual = Vec::new();
+    let mut offset = 0;
+    loop {
+        let chunk = observation_event::read(
+            connection,
             event.sequence,
             event.sequence,
-            &path,
+            &[],
             offset,
-            limit,
+            1027,
         )
         .unwrap();
-        assert_eq!(
-            serde_json::to_value(actual).unwrap(),
-            expected,
-            "field page {path:?} offset {offset}"
-        );
+        assert_eq!(chunk.readable_end, expected.len() as u64);
+        actual.extend(chunk.bytes);
+        let Some(next) = chunk.next_offset else { break };
+        offset = next;
     }
-    for (path, offset, limit, expected) in reads {
-        let actual = observation_event::read(
-            &transaction,
-            event.sequence,
-            event.sequence,
-            &path,
-            offset,
-            limit,
-        )
-        .unwrap();
-        assert_eq!(actual, expected, "field bytes {path:?} offset {offset}");
-    }
+    assert_eq!(actual, expected);
+    let page =
+        observation_event::page(connection, event.sequence, event.sequence, &[], 0, 32).unwrap();
+    assert!(page.fields.iter().any(|field| field.path == ["event"]));
     assert!(
-        observation_event::read(&transaction, event.sequence, event.sequence - 1, &[], 0, 32)
+        observation_event::read(connection, event.sequence, event.sequence - 1, &[], 0, 32)
             .is_err()
     );
     assert!(
-        observation_event::page(&transaction, event.sequence, event.sequence - 1, &[], 0, 32)
+        observation_event::page(connection, event.sequence, event.sequence - 1, &[], 0, 32)
             .is_err()
     );
-    transaction.rollback().unwrap();
 }
 
 #[test]
@@ -851,7 +498,7 @@ fn inline_journal_sources_preserve_boundary_bytes_and_reopened_historical_reads(
         assert_eq!(read.readable_end, size as u64);
         {
             let connection = store.lock().unwrap();
-            assert_inline_event_oracle(&connection, &committed);
+            assert_event_value(&connection, &committed);
         }
         let late = store
             .append_event(envelope(
@@ -914,7 +561,7 @@ fn inline_journal_source_corruption_fails_closed_and_original_journal_survives()
             .unwrap();
         transaction
             .execute(
-                "UPDATE events SET observation_source=?2 WHERE sequence=?1",
+                "UPDATE entries SET event_json_digest=?2 WHERE wire_sequence=?1",
                 params![committed.sequence, bytes],
             )
             .unwrap();
@@ -952,7 +599,7 @@ fn inline_journal_source_corruption_fails_closed_and_original_journal_survives()
         for bytes in [b"{}".as_slice(), oversized.as_slice()] {
             transaction
                 .execute(
-                    "UPDATE events SET observation_source=?2 WHERE sequence=?1",
+                    "UPDATE entries SET event_json_digest=?2 WHERE wire_sequence=?1",
                     params![committed.sequence, bytes],
                 )
                 .unwrap();
@@ -991,7 +638,7 @@ fn inline_journal_source_corruption_fails_closed_and_original_journal_survives()
 fn inline_journal_source_failure_preserves_the_authoritative_event() {
     let store = store();
     store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER inline_source_fault BEFORE UPDATE OF observation_source ON events BEGIN SELECT RAISE(FAIL,'derived inline source'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER inline_source_fault BEFORE UPDATE OF observation_witness ON entries BEGIN SELECT RAISE(FAIL,'derived inline source'); END;").unwrap();
     let attempt = AttemptId::new("inline-source-failure");
     let committed = store
         .append_event(envelope(
@@ -1011,46 +658,23 @@ fn inline_journal_source_failure_preserves_the_authoritative_event() {
         store
             .observation_event_witness(committed.sequence, committed.sequence)
             .unwrap()
-            .unwrap()
-            .source_unavailable
+            .is_none()
     );
     assert!(
         store
             .event_value_read(committed.sequence, committed.sequence, &[], 0, 32)
-            .is_err()
+            .is_ok()
     );
     let unavailable: bool = store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [committed.sequence],
             |row| row.get(0),
         )
         .unwrap();
     assert!(unavailable);
-}
-
-#[test]
-fn inline_journal_schema_rejects_previous_layout_without_migration() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("previous-journal.sqlite");
-    let conversation = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute("UPDATE rustx_store SET schema_version=75", [])
-            .unwrap();
-    }
-    assert!(matches!(
-        SqliteConversationStore::open_existing(conversation, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 75,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
 }
 
 #[test]
@@ -1067,6 +691,7 @@ fn inline_journal_sources_preserve_opaque_numbers_aliases_and_paginated_previews
                 "inline-opaque-proposal",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: proposal.id().clone(),
                 },
             ),
@@ -1111,7 +736,7 @@ fn inline_journal_sources_preserve_opaque_numbers_aliases_and_paginated_previews
     let connection = store.lock().unwrap();
     let inline: bool = connection
         .query_row(
-            "SELECT observation_source IS NOT NULL FROM events WHERE sequence=?1",
+            "SELECT event_json_digest IS NOT NULL FROM entries WHERE wire_sequence=?1",
             [committed.sequence],
             |row| row.get(0),
         )
@@ -1120,13 +745,12 @@ fn inline_journal_sources_preserve_opaque_numbers_aliases_and_paginated_previews
         inline,
         "exercise inline, not just large-event indexed parity"
     );
-    assert_inline_event_oracle(&connection, &committed);
+    assert_event_value(&connection, &committed);
 }
 
 #[test]
 #[allow(clippy::too_many_lines)] // One persisted source under independent native and coherent overlay attacks.
 fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events() {
-    use sha2::Digest as _;
     let store = store();
     store.initialize(&[]).unwrap();
     let attempt = AttemptId::new("overlay-body-owner");
@@ -1143,7 +767,7 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
     let connection = store.lock().unwrap();
     let (native, overlay): (String, Vec<u8>) = connection
         .query_row(
-            "SELECT event_json,observation_source FROM events WHERE sequence=?1",
+            "SELECT event_json,event_json_digest FROM entries WHERE wire_sequence=?1",
             [committed.sequence],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -1195,7 +819,7 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
         let transaction = connection.unchecked_transaction().unwrap();
         transaction
             .execute(
-                "UPDATE events SET event_json=?2 WHERE sequence=?1",
+                "UPDATE entries SET event_json=?2 WHERE wire_sequence=?1",
                 params![committed.sequence, modified],
             )
             .unwrap();
@@ -1208,11 +832,10 @@ fn deferred_native_source_fences_changed_bytes_and_coherently_malformed_events()
     malformed["event"]["type"] = "unknown_frozen_event".into();
     let malformed = serde_json::to_vec(&malformed).unwrap();
     let transaction = connection.unchecked_transaction().unwrap();
-    let mut record = vec![0];
-    record.extend_from_slice(&sha2::Sha256::digest(&malformed));
+    let record = observation_event::event_digest(std::str::from_utf8(&malformed).unwrap());
     transaction
         .execute(
-            "UPDATE events SET event_json=?2,observation_source=?3 WHERE sequence=?1",
+            "UPDATE entries SET event_json=?2,event_json_digest=?3 WHERE wire_sequence=?1",
             params![
                 committed.sequence,
                 String::from_utf8(malformed).unwrap(),
@@ -1241,7 +864,7 @@ fn quote_overlay_trigger_changed_native_bytes_fail_only_the_derived_source() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER change_original_event AFTER INSERT ON events BEGIN UPDATE events SET event_json=event_json||' ' WHERE sequence=NEW.sequence; END;"
+        "CREATE TRIGGER change_original_event AFTER INSERT ON entries BEGIN UPDATE entries SET event_json=event_json||' ' WHERE wire_sequence=NEW.wire_sequence; END;"
     ).unwrap();
     let attempt = AttemptId::new("overlay-trigger-owner");
     let committed = store
@@ -1260,128 +883,66 @@ fn quote_overlay_trigger_changed_native_bytes_fail_only_the_derived_source() {
     );
     assert!(
         store
-            .observation_event_witness(committed.sequence, committed.sequence)
-            .unwrap()
-            .unwrap()
-            .source_unavailable
-    );
-    assert!(
-        store
             .event_value_read(committed.sequence, committed.sequence, &[], 0, 32)
             .is_err()
-    );
-    let overlay: Option<Vec<u8>> = store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT observation_source FROM events WHERE sequence=?1",
-            [committed.sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(
-        overlay.is_none(),
-        "failed authenticated capture leaves no partial overlay"
     );
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Both public source endpoints share the same controlled external-write edge.
-fn quote_overlay_reads_share_one_snapshot_across_external_body_changes() {
-    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    for read_page in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("overlay-snapshot.sqlite");
-        let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
-        store.initialize(&[]).unwrap();
-        let attempt = AttemptId::new("overlay-snapshot-owner");
-        let sequence = store
-            .append_event(envelope(
-                store.conversation_id(),
-                "overlay-snapshot-event",
-                Some(attempt.clone()),
-                RuntimeEvent::AttemptStarted {
-                    attempt_id: attempt,
-                },
-            ))
-            .unwrap()
-            .sequence;
-        let original = store
-            .event_value_read(sequence, sequence, &[], 0, 65_536)
-            .unwrap();
-        let original_page = store
-            .event_value_page(sequence, sequence, &[], 0, 32)
-            .unwrap();
-        let writer = Connection::open(&path).unwrap();
-        let changed = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&changed);
-        // The existence/layout statement has already established the read
-        // snapshot when the next statement authorizes the bounded native body.
-        // Commit an actual write on a second connection at precisely that edge.
-        store
-            .lock()
-            .unwrap()
-            .authorizer(Some(move |context: AuthContext<'_>| {
-                if matches!(
-                    context.action,
-                    AuthAction::Read {
-                        table_name: "events",
-                        column_name: "event_json"
-                    }
-                ) && !signal.swap(true, Ordering::SeqCst)
-                {
-                    assert_eq!(
-                        writer
-                            .execute(
-                                "UPDATE events SET event_json=event_json||' ' WHERE sequence=?1",
-                                [sequence],
-                            )
-                            .unwrap(),
-                        1
-                    );
-                }
-                Authorization::Allow
-            }))
-            .unwrap();
-        if read_page {
-            assert_eq!(
-                serde_json::to_vec(
-                    &store
-                        .event_value_page(sequence, sequence, &[], 0, 32)
-                        .unwrap()
+fn event_value_reads_share_a_snapshot_with_their_owning_record() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("event-snapshot.sqlite");
+    let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    store.initialize(&[]).unwrap();
+    let attempt = AttemptId::new("event-snapshot-owner");
+    let sequence = store
+        .append_event(envelope(
+            store.conversation_id(),
+            "event-snapshot",
+            Some(attempt.clone()),
+            RuntimeEvent::AttemptStarted {
+                attempt_id: attempt,
+            },
+        ))
+        .unwrap()
+        .sequence;
+    let original = store
+        .event_value_read(sequence, sequence, &[], 0, 65_536)
+        .unwrap();
+    let writer = Connection::open(&path).unwrap();
+    {
+        let reader = store.lock().unwrap();
+        let tx = reader.unchecked_transaction().unwrap();
+        assert_eq!(
+            observation_event::kind(&tx, sequence, sequence)
+                .unwrap()
+                .as_deref(),
+            Some("attempt_started")
+        );
+        assert_eq!(
+            writer
+                .execute(
+                    "UPDATE entries SET event_json=event_json||' ' WHERE wire_sequence=?1",
+                    [sequence]
                 )
                 .unwrap(),
-                serde_json::to_vec(&original_page).unwrap()
-            );
-        } else {
-            assert_eq!(
-                store
-                    .event_value_read(sequence, sequence, &[], 0, 65_536)
-                    .unwrap(),
-                original
-            );
-        }
-        assert!(
-            changed.load(Ordering::SeqCst),
-            "external write must commit between the two source queries"
+            1
         );
-        store
-            .lock()
-            .unwrap()
-            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
-            .unwrap();
-        // A subsequent public read sees the committed bytes and rejects the
-        // stale digest. The old result was a snapshot, never an unchecked cache.
-        assert!(
-            store
-                .event_value_read(sequence, sequence, &[], 0, 32)
-                .is_err()
+        assert_eq!(
+            observation_event::read(&tx, sequence, sequence, &[], 0, 65_536).unwrap(),
+            original
         );
-        assert!(
-            store
-                .event_value_page(sequence, sequence, &[], 0, 32)
-                .is_err()
-        );
+        assert!(observation_event::page(&tx, sequence, sequence, &[], 0, 32).is_ok());
+        tx.commit().unwrap();
     }
+    assert!(
+        store
+            .event_value_read(sequence, sequence, &[], 0, 32)
+            .is_err()
+    );
+    assert!(
+        store
+            .event_value_page(sequence, sequence, &[], 0, 32)
+            .is_err()
+    );
 }

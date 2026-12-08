@@ -1,5 +1,6 @@
 //! The projection worker lifecycle: state locks, worker admission, presentation
 //! reads and drain. The worker never owns runtime cancellation or settlement.
+use super::super::projection::LiveReadError;
 use super::publication::commit_display;
 use super::publication::prepared_lock;
 use super::{
@@ -22,8 +23,8 @@ pub(super) fn completed_projection_read(
             };
             (
                 cut,
-                Err(crate::durable::ConversationStoreError::Storage(
-                    message.into(),
+                Err(LiveReadError::Store(
+                    crate::durable::ConversationStoreError::Storage(message.into()),
                 )),
             )
         }),
@@ -262,7 +263,7 @@ impl ClientInner {
                             drop(prepared_lock(&state,&preparation,&publication_gate,&pending,source.as_ref(),workflow_state.as_ref()));
                             commit_display(&state, &publication_gate, |projection| {
                                 if read_domains_installable(projection, &pending) {
-                                    projection.install_read_domains(&cut, domains, true);
+                                    projection.install_live_read_domains(&cut, domains);
                                 }
                             });
                         }
@@ -321,7 +322,7 @@ impl ClientInner {
                             && let Err(error) = hook()
                         {
                             read_diagnostic.read_stage("hook_failed", &cut);
-                            return (cut, Err(error));
+                            return (cut, Err(LiveReadError::Store(error)));
                         }
                         #[cfg(test)]
                         read_diagnostic.read_stage("source", &cut);

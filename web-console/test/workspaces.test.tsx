@@ -20,7 +20,7 @@ import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, 
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { Server, endpoint, snapshot, boundedSettings } from './fixture';
 import { cfg3Source } from './cfg3-data';
-import type { SourceSettings } from '../../protocol/app-server/v85';
+import type { SourceSettings } from '../../protocol/app-server/v88';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 let server: Server;
 beforeEach(() => {
@@ -521,7 +521,9 @@ it('a newer Open is not swallowed by an obsolete authorization for the same Sess
   expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
 });
 
-it('repeated product remount, Session navigation and reconnect release every presentation subscription', async () => {
+// Under CPU contention the four complete App lifecycles average about eight seconds.
+// Each navigation and reconnect is still awaited before checking the subscriptions.
+it('repeated product remount, Session navigation and reconnect release every presentation subscription', { timeout: 30_000 }, async () => {
   // The configuration actor system observes its client's authority for the
   // client's whole lifetime. That is not a presentation subscription, so it is
   // established before the ones this test counts.
@@ -540,8 +542,9 @@ it('repeated product remount, Session navigation and reconnect release every pre
   for (let cycle = 0; cycle < 4; cycle++) {
     let view!: ReturnType<typeof render>;
     await act(async () => { view = render(<App client={server.client} workspaceHost={hostFixture()} />); });
+    const sidebar = within(view.container.querySelector<HTMLElement>('#home-sidebar')!);
     for (const name of ['Open Session A', 'Open Session B']) {
-      await act(async () => fireEvent.click(screen.getByRole('button', { name })));
+      await act(async () => fireEvent.click(sidebar.getByLabelText(name, { selector: 'button' })));
     }
     baseline ??= subscribed.size;
     expect(baseline).toBeGreaterThan(0);
@@ -577,7 +580,7 @@ it('classification belongs to exactly the native summary page that requested it'
 // Blocking finding 2 — the whole real path: SessionConfiguration → App owner
 // navigation → the concrete Settings target. Nothing here mocks the callback or
 // inspects a fabricated `source:*` string.
-async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v85').SourceTarget[], host = hostFixture()) {
+async function failedSessionConfiguration(sources: readonly import('../../protocol/app-server/v88').SourceTarget[], host = hostFixture()) {
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A' },'0')));
   server.handlers.set('session/configuration', () => ({
     type: 'session_configuration',
@@ -636,7 +639,7 @@ it('S1-10 Session focus changes never retarget an opened owning Settings editor'
 // Settings navigation is linearized by its dedicated actor. A delayed owning
 // Workspace catalog lookup is preparation, never authority to override a newer
 // navigation decision.
-async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v85').SourceTarget[]) {
+async function pendingOwnershipLookup(sources: readonly import('../../protocol/app-server/v88').SourceTarget[]) {
   const host = await failedSessionConfiguration(sources);
   const catalog = await host.listWorkspaces();
   const gate = deferred<WorkspaceCatalog>();

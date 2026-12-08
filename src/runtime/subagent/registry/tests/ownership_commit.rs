@@ -630,18 +630,19 @@ async fn prepare_skips_an_unpublished_durable_child_identity() {
                 ids.into_iter().collect(),
             ))));
     let stale_id = ConversationId::from_uuid(ids[0]).unwrap();
-    let stale_store = crate::runtime::subagent::child_conversation_store_path(
+    let stale_allocation = crate::runtime::subagent::child_conversation_allocation_path(
         &plane.runtime_root,
         &plane.registry.config.spawn.session_id,
         &stale_id,
     );
-    std::fs::create_dir_all(
-        stale_store
-            .parent()
-            .expect("the stale semantic child directory"),
-    )
-    .expect("stale child directory");
-    std::fs::write(&stale_store, b"orphaned durable state").expect("stale durable store");
+    plane
+        .registry
+        .config
+        .spawn
+        .product_root
+        .reserve_conversation(&stale_id)
+        .unwrap();
+    std::fs::create_dir_all(&stale_allocation).expect("stale child directory");
 
     let error = plane
         .registry
@@ -664,10 +665,7 @@ async fn prepare_skips_an_unpublished_durable_child_identity() {
         ConversationId::from_uuid(ids[2]).unwrap()
     );
     prepared.staged.rollback().await.expect("rollback");
-    assert_eq!(
-        std::fs::read(&stale_store).expect("the orphaned store remains authoritative"),
-        b"orphaned durable state"
-    );
+    assert!(stale_allocation.is_dir());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

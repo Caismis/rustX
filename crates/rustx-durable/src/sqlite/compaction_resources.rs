@@ -1,14 +1,13 @@
 //! Short, bounded source reads for the Context Engine. No persistent derived cache.
 use super::{
     Connection, ConversationStoreError, OptionalExtension, decode, nonnegative, params, seq_to_i64,
-    sqlite_error, storage,
+    storage,
 };
 use crate::TranscriptCursor;
 use crate::context_resources::{
     JournalFrontier, LedgerFrontier, ResourceLimits, ResourcePage, ResourceReadCut, bound,
 };
-use crate::sqlite::statements::FixedStatements;
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEventEnvelope};
+use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{ConversationId, MessageId};
 
@@ -17,24 +16,11 @@ pub fn cut(
     conversation: &ConversationId,
 ) -> Result<ResourceReadCut, ConversationStoreError> {
     let reading = super::reading::cut(connection, conversation)?;
-    let ledger: i64 = connection
-        .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| sqlite_error(&e, e.to_string()))?;
-    let activation: u64 = connection
-        .query_row_cached(
-            "SELECT coalesce(max(activation),0) FROM projection_activations",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| sqlite_error(&e, e.to_string()))?;
+    let activation = super::projection::latest_activation(connection)?;
     Ok(ResourceReadCut {
         projection_activation: rustx_types::context::checkpoint::ProjectionActivationId(activation),
         conversation_id: conversation.clone(),
-        ledger: LedgerFrontier(nonnegative(ledger, "compaction Ledger cut")?),
+        ledger: LedgerFrontier(reading.ledger_through),
         journal: JournalFrontier(reading.journal),
         transcript: TranscriptCursor::new(reading.transcript),
     })
@@ -122,7 +108,7 @@ pub fn messages(
         {
             return Err(bound("oversized or duplicate compaction keyed read"));
         }
-        let mut query = connection.prepare_cached("SELECT position,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json) FROM message_ledger WHERE message_id=?1 AND position<=?2")
+        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN resolved_message_json END,octet_length(resolved_message_json) FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2")
             .map_err(|e| storage(e.to_string()))?;
         for id in ids {
             let row = query
@@ -149,7 +135,7 @@ pub fn messages(
                 .push((nonnegative(row.0, "Ledger position")?, message));
         }
     } else {
-        let mut query = connection.prepare_cached("SELECT position,CASE WHEN octet_length(message_json)<=?3 THEN message_json END,octet_length(message_json),message_id FROM message_ledger WHERE position>?1 AND position<=?2 ORDER BY position LIMIT ?4")
+        let mut query = connection.prepare_cached("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN resolved_message_json END,octet_length(resolved_message_json),message_id FROM canonical_messages WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT ?4")
             .map_err(|e| storage(e.to_string()))?;
         let mut rows = query
             .query(params![
@@ -194,7 +180,7 @@ pub fn events(
     limits: ResourceLimits,
 ) -> Result<ResourcePage<RuntimeEventEnvelope>, ConversationStoreError> {
     validate(connection, conversation, cut, limits)?;
-    let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,schema_version,conversation_id,attempt_id,turn_id FROM events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?4")
+    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,wire_conversation_id,attempt_id,turn_id FROM conversation_entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
         .map_err(|e| storage(e.to_string()))?;
     let mut rows = query
         .query(params![
@@ -223,14 +209,11 @@ pub fn events(
         let sequence: i64 = row.get(0).map_err(|e| storage(e.to_string()))?;
         let position = nonnegative(sequence, "Journal position")?;
         let id: String = row.get(3).map_err(|e| storage(e.to_string()))?;
-        let schema: u16 = row.get(4).map_err(|e| storage(e.to_string()))?;
-        let scope: String = row.get(5).map_err(|e| storage(e.to_string()))?;
-        let attempt: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
-        let turn: Option<String> = row.get(7).map_err(|e| storage(e.to_string()))?;
+        let scope: String = row.get(4).map_err(|e| storage(e.to_string()))?;
+        let attempt: Option<String> = row.get(5).map_err(|e| storage(e.to_string()))?;
+        let turn: Option<String> = row.get(6).map_err(|e| storage(e.to_string()))?;
         if event.sequence != position
             || event.event_id.as_str() != id
-            || event.schema_version != schema
-            || schema != EVENT_SCHEMA_VERSION
             || event.conversation_id != *conversation
             || scope != conversation.as_str()
             || event.attempt_id.as_ref().map(ToString::to_string) != attempt
@@ -262,8 +245,8 @@ pub fn trajectory(
     let mut bytes = source.bytes;
     let mut result = Vec::new();
     for (position, message) in source.rows {
-        let transcript: Option<u64> = connection.query_row("SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1 AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
-        let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM events WHERE event_message_id=?1 AND event_kind=?2 AND sequence<=?3 ORDER BY sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
+        let transcript: Option<u64> = connection.query_row("SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
+        let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_message_id=?1 AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
         let kind = match &message {
             MessageBlock::Assistant(_) => "assistant_message_committed",
             MessageBlock::Tool(_) => "tool_message_committed",
@@ -301,7 +284,7 @@ pub fn trajectory(
                 if let Some(commit) = &committed
                     && let (Some(attempt), Some(turn)) = (&commit.attempt_id, &commit.turn_id)
                 {
-                    let mut query = connection.prepare_cached("SELECT sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM events WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
+                    let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?5 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_tool_call_id=?1 AND attempt_id=?2 AND turn_id=?3 AND wire_sequence<=?4 AND event_kind IN ('tool_execution_started','tool_execution_completed','tool_execution_failed') ORDER BY wire_sequence LIMIT 3").map_err(|e|storage(e.to_string()))?;
                     let mut rows = query
                         .query(params![
                             call.id.as_str(),
@@ -393,13 +376,18 @@ pub fn dependency(
             .into_iter()
             .next()
             .ok_or_else(|| bound("missing immutable body"))?;
+        if body.is_aborted_assistant() {
+            return Err(ConversationStoreError::InvalidReference(
+                "aborted Assistant cannot be selected as model input".into(),
+            ));
+        }
         return Ok(rustx_types::context::checkpoint::CanonicalDependency {
             frontier: LedgerFrontier(position),
             reference: rustx_types::model::projected::CanonicalMessageRef::of(scope, &body),
             body: Some(body),
         });
     }
-    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT position,CASE WHEN octet_length(message_json)<=?3 THEN rustx_content_digest(message_json) END FROM message_ledger WHERE message_id=?1 AND position<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
+    let row:Option<(u64,Option<String>)> = connection.query_row("SELECT message_ordinal,CASE WHEN octet_length(resolved_message_json)<=?3 THEN rustx_content_digest(resolved_message_json) END FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",params![source.message_id.as_str(),cut.ledger.0,limits.record_bytes],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|storage(e.to_string()))?;
     let (position, digest) = row.ok_or_else(|| {
         ConversationStoreError::InvalidReference("missing immutable provenance fact".into())
     })?;

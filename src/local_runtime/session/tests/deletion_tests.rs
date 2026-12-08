@@ -77,6 +77,14 @@ pub(crate) fn child(
             .unwrap();
     let subagent = SubagentId::for_conversation(parent.conversation_id(), ordinal);
     let id = ConversationId::generate();
+    let allocation =
+        crate::runtime::subagent::child_conversation_allocation_path(root, &session, &id);
+    std::fs::create_dir_all(&allocation).unwrap();
+    let database = crate::runtime::subagent::session_store_path(root, &session);
+    SqliteConversationStore::open(id.clone(), &database)
+        .unwrap()
+        .initialize(&[])
+        .unwrap();
     let workspace = root.join("external-project");
     let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(
         crate::runtime::subagent::ownership_event(
@@ -117,17 +125,11 @@ pub(crate) fn child(
         );
         parent.accept_subagent_terminal(None, draft, event).unwrap();
     }
-    let database = crate::runtime::subagent::child_conversation_store_path(root, &session, &id);
-    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
-    SqliteConversationStore::open(id.clone(), &database)
-        .unwrap()
-        .initialize(&[])
-        .unwrap();
     id
 }
 
 #[test]
-fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources() {
+fn deletion_tree_membership_excludes_independent_forks_and_shared_resources() {
     let (directory, mut catalog, _) = open_catalog();
     let (conversation, session, node) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &session, &conversation);
@@ -149,17 +151,6 @@ fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources
             .publish_node(&session, &prepared, node.clone(), SessionNodeOrigin::New)
             .unwrap();
     }
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
-    catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: session.clone(),
-                source_node: node.clone(),
-                source_surface_revision: revision,
-            },
-        )
-        .unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -179,6 +170,10 @@ fn deletion_tree_membership_excludes_independent_fork_clone_and_shared_resources
                 source_message: MessageId::new("source-user-a"),
                 source_locator: fixture_source_locator(&store, "source-user-a"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &store,
+                    "source-user-a",
+                ) - 1,
             },
         )
         .unwrap();
@@ -232,21 +227,13 @@ fn deletion_nested_durable_children_restart_without_owning_the_shared_workspace(
     let child_id = child(directory.path(), &parent, 1, true);
     let child_store = SqliteConversationStore::open(
         child_id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(
-            directory.path(),
-            &session,
-            &child_id,
-        ),
+        &crate::runtime::subagent::session_store_path(directory.path(), &session),
     )
     .unwrap();
     let grandchild = child(directory.path(), &child_store, 1, false);
     // Unreferenced child storage is not an ownership edge.
     let unrelated = ConversationId::new("conv_924dfff8-a386-7858-88ff-2bfe3c6f79cd");
-    let path = crate::runtime::subagent::child_conversation_store_path(
-        directory.path(),
-        &session,
-        &unrelated,
-    );
+    let path = crate::runtime::subagent::session_store_path(directory.path(), &session);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     SqliteConversationStore::open(unrelated.clone(), &path)
         .unwrap()
@@ -290,11 +277,8 @@ fn deletion_unknown_and_missing_lookup_never_creates_state() {
     );
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     let catalog = SessionCatalog::create(directory.path(), &state()).unwrap();
-    let (session, node, _) = catalog
-        .lineage(&first_session(&catalog), None)
-        .map(|(node, state)| (first_session(&catalog), node, state))
-        .unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let session = first_session(&catalog);
+    let database = catalog.database_path(&session);
     std::fs::remove_dir_all(database.parent().unwrap()).unwrap();
     let before = std::fs::read(directory.path().join("sessions/catalog.json")).unwrap();
     assert!(DeletionTargetSnapshot::inspect(directory.path(), &session).is_err());
@@ -320,12 +304,12 @@ fn deletion_tampered_catalog_and_symlink_escape_fail_closed() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     let outside = tempfile::tempdir().unwrap();
     std::fs::rename(database.parent().unwrap(), outside.path().join("lineage")).unwrap();
     std::os::unix::fs::symlink(outside.path().join("lineage"), database.parent().unwrap()).unwrap();
     assert!(DeletionTargetSnapshot::inspect(directory.path(), &session).is_err());
-    assert!(outside.path().join("lineage/conversation.sqlite").exists());
+    assert!(outside.path().join("lineage/store.sqlite").exists());
     std::fs::remove_file(database.parent().unwrap()).unwrap();
     std::fs::rename(outside.path().join("lineage"), database.parent().unwrap()).unwrap();
     let catalog_path = directory.path().join("sessions/catalog.json");
@@ -394,25 +378,20 @@ fn deletion_process_writer_gate() {
     let identity = crate::runtime::local_storage::ProductRoot::existing(root).unwrap();
     let _access = crate::runtime::local_storage::ConversationAccess::existing(
         &identity,
-        catalog
-            .database_path(&session, &node.conversation_id)
-            .parent()
-            .unwrap(),
+        &catalog.allocation_path(&session, &node.conversation_id),
     )
     .unwrap();
     let child_id = child(root, &store, 1, false);
     let child_store = SqliteConversationStore::open(
         child_id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(root, &session, &child_id),
+        &crate::runtime::subagent::session_store_path(root, &session),
     )
     .unwrap();
     child(root, &child_store, 1, false);
     drop((store, child_store));
     let _dirty = if std::env::var_os("RUSTX_254_HOT_JOURNAL").is_some() {
-        let connection =
-            rusqlite::Connection::open(catalog.database_path(&session, &node.conversation_id))
-                .unwrap();
-        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE events SET event_json=json_set(event_json, '$.hot_journal_test', hex(zeroblob(1000000)));").unwrap();
+        let connection = rusqlite::Connection::open(catalog.database_path(&session)).unwrap();
+        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE entries SET event_json=json_set(event_json, '$.hot_journal_test', hex(zeroblob(1000000)));").unwrap();
         Some(connection)
     } else {
         None
@@ -475,7 +454,7 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
     let id = child(root.path(), &parent, 1, false);
     let child_store = SqliteConversationStore::open(
         id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(root.path(), &session, &id),
+        &crate::runtime::subagent::session_store_path(root.path(), &session),
     )
     .unwrap();
     let subagent = SubagentId::for_conversation(&id, 1);
@@ -506,22 +485,22 @@ fn deletion_duplicate_and_cyclic_child_identity_fail_closed() {
         .unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
     // Simulate a tampered durable child reference without following or creating it.
-    let path = crate::runtime::subagent::child_conversation_store_path(root.path(), &session, &id);
+    let path = crate::runtime::subagent::session_store_path(root.path(), &session);
     drop(child_store);
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let json: String = connection
-        .query_row("SELECT event_json FROM events LIMIT 1", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // Keep the stored envelope shape and modify its typed payload.
-    value["event"] = serde_json::to_value(event.event).unwrap();
-    value["event"]["child_conversation_id"] = serde_json::json!("../../outside");
     connection
         .execute(
-            "UPDATE events SET event_json=?1",
-            [serde_json::to_string(&value).unwrap()],
+            "UPDATE conversations SET owner_conversation_id=NULL,record=json_remove(record,'$.owner_agent') WHERE key=?1",
+            [node.conversation_id.as_str()],
+        )
+        .unwrap();
+    connection
+        .pragma_update(None, "foreign_keys", false)
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE conversations SET key='../../outside' WHERE key=?1",
+            [id.as_str()],
         )
         .unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &session).is_err());
@@ -558,8 +537,8 @@ fn deletion_hot_journal_reads_are_nonmutating_and_startup_recovers_owned_stores(
     process.wait().unwrap();
     let catalog = SessionCatalog::open_existing(root.path()).unwrap().unwrap();
     let session = catalog.snapshot(&first_session(&catalog)).unwrap();
-    let database = catalog.database_path(&session.id, &session.active_conversation_id);
-    let journal = database.with_file_name("conversation.sqlite-journal");
+    let database = catalog.database_path(&session.id);
+    let journal = database.with_file_name("store.sqlite-journal");
     let before = std::fs::read(&database).unwrap();
     let journal_before = std::fs::read(&journal).unwrap();
     assert!(DeletionTargetSnapshot::inspect(root.path(), &first_session(&catalog)).is_err());
@@ -582,7 +561,7 @@ fn deletion_wal_management_reads_preserve_application_state() {
     let (root, catalog, _) = open_catalog();
     let session = first_session(&catalog);
     let (node, _) = catalog.lineage(&session, None).unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     let writer = store_for(&catalog, &session, &node.conversation_id);
     activity(&writer, 480);
     let head = writer.load_head().unwrap();
@@ -590,7 +569,7 @@ fn deletion_wal_management_reads_preserve_application_state() {
     // Include committed, uncheckpointed WAL frames while the writer stays open.
     assert!(
         database
-            .with_file_name("conversation.sqlite-wal")
+            .with_file_name("store.sqlite-wal")
             .metadata()
             .unwrap()
             .len()
@@ -614,7 +593,6 @@ fn activity(store: &SqliteConversationStore, ordinal: u64) {
         .append_event(crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(format!("ordinary-{ordinal}")),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -633,8 +611,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
     let (root, mut catalog, _) = open_catalog();
     let (conversation, target, node) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let prepared = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let prepared = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&prepared, SessionNodeOrigin::New)
         .unwrap();
@@ -652,6 +629,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
     );
     other_store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("unrelated-assistant"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("unrelated-call"),
@@ -665,7 +643,6 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
         .append_event(crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new("unrelated-tool-start"),
             sequence: 0,
             conversation_id: other_store.conversation_id().clone(),
@@ -745,7 +722,7 @@ fn deletion_revision_changes_for_target_nodes_children_and_nested_children() {
     assert_ne!(with_node, with_child, "a durable child adds owned scope");
     let nested_parent = SqliteConversationStore::open(
         id.clone(),
-        &crate::runtime::subagent::child_conversation_store_path(root.path(), &session, &id),
+        &crate::runtime::subagent::session_store_path(root.path(), &session),
     )
     .unwrap();
     child(root.path(), &nested_parent, 1, false);
@@ -763,8 +740,7 @@ fn deletion_target_child_access_blocks_but_unrelated_child_access_does_not() {
     let (conversation, target, _) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
     let target_child = child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -773,25 +749,21 @@ fn deletion_target_child_access_blocks_but_unrelated_child_access_does_not() {
     let identity = ProductRoot::existing(root.path()).unwrap();
     let _unrelated = ConversationAccess::existing(
         &identity,
-        crate::runtime::subagent::child_conversation_store_path(
+        &crate::runtime::subagent::child_conversation_allocation_path(
             identity.root(),
             &other.session_id,
             &unrelated,
-        )
-        .parent()
-        .unwrap(),
+        ),
     )
     .unwrap();
     assert!(destructive_target(root.path(), &target).is_ok());
     let target_access = ConversationAccess::existing(
         &identity,
-        crate::runtime::subagent::child_conversation_store_path(
+        &crate::runtime::subagent::child_conversation_allocation_path(
             identity.root(),
             &target,
             &target_child,
-        )
-        .parent()
-        .unwrap(),
+        ),
     )
     .unwrap();
     assert_eq!(
@@ -806,14 +778,8 @@ fn deletion_target_child_access_blocks_but_unrelated_child_access_does_not() {
 fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() {
     use crate::runtime::local_storage::{ConversationAccess, ProductRoot};
     let (root, mut catalog, _) = open_catalog();
-    let (conversation, target, _) = append_history(&catalog, &source_history());
-    let source_store = store_for(&catalog, &target, &conversation);
-    let source = lineage_at(
-        &source_store,
-        &conversation,
-        source_store.load_head().unwrap().revision,
-    );
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let (_, target, _) = append_history(&catalog, &source_history());
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -821,10 +787,7 @@ fn deletion_snapshot_freezes_native_ownership_commits_but_not_ordinary_events() 
     let access = std::sync::Arc::new(
         ConversationAccess::existing(
             &identity,
-            catalog
-                .database_path(&other.session_id, &other.conversation_id)
-                .parent()
-                .unwrap(),
+            catalog.database_path(&other.session_id).parent().unwrap(),
         )
         .unwrap(),
     );
@@ -876,8 +839,7 @@ fn deletion_cross_session_child_claim_is_ambiguous_not_a_revision_change() {
     let (conversation, target, _) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
     let owned_child = child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -922,17 +884,15 @@ fn deletion_detached_private_stores_and_writers_retain_target_access() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
-    let allocation = catalog
-        .database_path(&session, &node.conversation_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let allocation = catalog.allocation_path(&session, &node.conversation_id);
     let identity = ProductRoot::existing(root.path()).unwrap();
     let access = std::sync::Arc::new(ConversationAccess::existing(&identity, &allocation).unwrap());
-    let artifacts =
-        crate::tools::artifacts::ArtifactStore::new(node.conversation_id.clone(), &allocation)
-            .unwrap()
-            .with_lifecycle(Some(access.clone()));
+    let artifacts = crate::tools::artifacts::ArtifactStore::new(
+        node.conversation_id.clone(),
+        crate::tools::artifacts::ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap()
+    .with_lifecycle(Some(access.clone()));
     let output = crate::tools::managed_output::ManagedToolOutput::new(
         node.conversation_id.clone(),
         allocation.join("tool-output"),
@@ -963,12 +923,12 @@ fn deletion_target_process_gate() {
         .expect("fixture parent must provide its environment");
     let root = ProductRoot::existing(std::path::Path::new(&root)).unwrap();
     let _owner: Box<dyn std::any::Any> = if let Ok(id) = std::env::var("RUSTX_260_TARGET_CHILD") {
-        let database = crate::runtime::subagent::child_conversation_store_path(
+        let allocation = crate::runtime::subagent::child_conversation_allocation_path(
             root.root(),
             &SessionId::new(std::env::var("RUSTX_260_TARGET_SESSION").unwrap()),
             &ConversationId::new(id),
         );
-        Box::new(ConversationAccess::existing(&root, database.parent().unwrap()).unwrap())
+        Box::new(ConversationAccess::existing(&root, &allocation).unwrap())
     } else {
         Box::new(
             destructive_target(
@@ -990,8 +950,7 @@ fn deletion_cross_process_target_child_unrelated_child_and_destructive_conflict(
     let (conversation, target, _) = append_history(&catalog, &source_history());
     let store = store_for(&catalog, &target, &conversation);
     let target_child = child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
@@ -1080,9 +1039,10 @@ fn deletion_alias_startup_authors_one_canonical_session_allocation() {
         .lineage(&first_session(&catalog), None)
         .map(|(node, state)| (first_session(&catalog), node, state))
         .unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     assert!(database.starts_with(identity.root()));
-    let access = ConversationAccess::existing(&identity, database.parent().unwrap()).unwrap();
+    let allocation = catalog.allocation_path(&session, &node.conversation_id);
+    let access = ConversationAccess::existing(&identity, &allocation).unwrap();
     assert_eq!(
         destructive_target(&alias, &session).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -1091,11 +1051,7 @@ fn deletion_alias_startup_authors_one_canonical_session_allocation() {
     let preflight = destructive_target(&alias, &session).unwrap();
     assert_eq!(preflight.0.conversations()[0].database, database);
     assert!(
-        ConversationAccess::existing(
-            &ProductRoot::existing(&alias).unwrap(),
-            database.parent().unwrap()
-        )
-        .is_err()
+        ConversationAccess::existing(&ProductRoot::existing(&alias).unwrap(), &allocation).is_err()
     );
     let revision = *preflight.0.ownership_revision();
     drop(preflight);

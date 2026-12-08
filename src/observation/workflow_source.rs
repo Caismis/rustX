@@ -239,7 +239,6 @@ mod tests {
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
             canonical_foreground: None,
-            live_publication: None,
         };
         for (offset, next) in [(0, Some(32)), (32, Some(64)), (64, None)] {
             let page = source

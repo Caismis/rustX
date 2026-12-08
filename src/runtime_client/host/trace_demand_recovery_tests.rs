@@ -130,7 +130,6 @@ async fn deferred_trace_detail_and_content_keep_original_cut_across_native_commi
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new("later-held-detail-start"),
             sequence: 0,
             conversation_id: inner.conversation_id.clone(),
@@ -152,10 +151,6 @@ async fn deferred_trace_detail_and_content_keep_original_cut_across_native_commi
         )
         .is_installed()
     );
-    inner
-        .store
-        .mark_observation_direct(committed.sequence, committed.sequence)
-        .unwrap();
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
     attachment.detach();
@@ -349,13 +344,13 @@ impl TraceIndexFault {
             rusqlite::Connection::open(fixture.directory.path().join("conversation.sqlite"))
                 .unwrap();
         let (sequence, original): (i64, rusqlite::types::Value) = connection.query_row(
-            "SELECT sequence,observation_trace_fact FROM events WHERE observation_trace_fact_required=1 AND observation_trace_fact IS NOT NULL ORDER BY sequence LIMIT 1",
+            "SELECT wire_sequence,event_json_digest FROM entries WHERE observation_kind='inbound_turn_adopted' ORDER BY wire_sequence LIMIT 1",
             [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(
             connection
                 .execute(
-                    "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+                    "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
                     [sequence]
                 )
                 .unwrap(),
@@ -373,7 +368,7 @@ impl TraceIndexFault {
             assert_eq!(
                 self.connection
                     .execute(
-                        "UPDATE events SET observation_trace_fact=?1 WHERE sequence=?2",
+                        "UPDATE entries SET event_json_digest=?1 WHERE wire_sequence=?2",
                         rusqlite::params![original, self.sequence]
                     )
                     .unwrap(),

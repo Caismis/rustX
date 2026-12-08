@@ -1,10 +1,8 @@
 //! Finite, read-only packaging of native Session history. No runtime is loaded.
-mod auxiliary;
 mod prepare_error;
 mod projection;
 use crate::durable::SqliteConversationStore;
 use crate::durable::sqlite::archive::{Authority, error};
-use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::local_runtime::session::{SessionCatalog, SessionNode, SessionSnapshot};
 use crate::message::types::{AssistantContentBlock, MessageBlock, UserContentBlock};
 use crate::runtime::identity::{ArtifactId, ConversationId, SessionId};
@@ -18,6 +16,7 @@ use std::collections::BTreeMap;
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -40,8 +39,7 @@ struct ConversationCut {
     store: SqliteConversationStore,
     root: PathBuf,
     _access: ConversationAccess,
-    artifact_lengths: BTreeMap<ArtifactId, Option<u64>>,
-    read_cut: Option<crate::context::resources::ResourceReadCut>,
+    artifact_lengths: Arc<BTreeMap<ArtifactId, Option<u64>>>,
 }
 #[derive(Serialize)]
 struct ArtifactManifest {
@@ -121,6 +119,9 @@ impl SessionArchiveProducer {
         )?
         .select(session)?;
         let nodes = selected.nodes;
+        let artifact_root = root.confined(&ArtifactStore::session_root(
+            &catalog.database_path(session),
+        ))?;
         let mut conversations = Vec::new();
         // Global ownership is fully validated before acquiring any archive barrier.
         // The archive consumes these facts; it never rediscovers descendants.
@@ -144,38 +145,36 @@ impl SessionArchiveProducer {
                     parent_conversation: owned.parent_conversation,
                     frontiers: ConversationArchiveFrontiers::default(),
                 },
-                root: owned.private_root,
+                root: artifact_root.clone(),
                 store,
                 _access: access,
-                artifact_lengths: BTreeMap::new(),
-                read_cut: None,
+                artifact_lengths: Arc::default(),
             });
         }
         conversations.sort_by(|a, b| a.manifest.conversation_id.cmp(&b.manifest.conversation_id));
-        // Ownership is already frozen, so lineage traversal above needed no
-        // execution read barriers. Only bounded frontier/identity reads occur
-        // while all included databases simultaneously exclude writers.
         #[cfg(test)]
         before_capture();
+        let barrier = conversations
+            .first()
+            .ok_or(SessionArchivePrepareError::Storage)?
+            .store
+            .clone();
+        // One lock excludes all writers to the Session SQLite file.
+        barrier.archive_barrier()?;
+        let artifact_lengths = Arc::new(ArtifactStore::archive_lengths(&artifact_root, || {
+            check_cancel(cancel)
+        })?);
         for conversation in &mut conversations {
             check_cancel(cancel)?;
-            conversation.store.archive_barrier()?;
-            check_cancel(cancel)?;
-            let (frontiers, read_cut) = conversation.store.archive_frontiers()?;
+            let (frontiers, _) = conversation.store.archive_frontiers()?;
             conversation.manifest.frontiers = frontiers;
-            conversation.read_cut = Some(read_cut);
-            conversation.artifact_lengths =
-                ArtifactStore::archive_lengths(&conversation.root, || check_cancel(cancel))?;
+            conversation.artifact_lengths = artifact_lengths.clone();
             #[cfg(test)]
             capture_probe::observed(&conversation.manifest.conversation_id);
         }
         check_cancel(cancel)?;
-        // LINEARIZATION: all database prefixes still equal these frontiers;
-        // captured settled artifact bytes are immutable native facts. The
-        // reference set is a function of the frozen prefixes, resolved below.
-        for conversation in &conversations {
-            conversation.store.archive_release()?;
-        }
+        // The settled artifact reference set follows from these frozen prefixes.
+        barrier.archive_release()?;
         drop(ownership);
         let mut cut = SessionArchiveCut {
             session: snapshot,
@@ -197,16 +196,6 @@ impl SessionArchiveCut {
     fn preflight(&mut self, cancel: &CancellationToken) -> Result<(), SessionArchivePrepareError> {
         for conversation in &self.conversations {
             check_cancel(cancel)?;
-            conversation
-                .store
-                .archive_validate(
-                    &conversation.manifest.frontiers,
-                    conversation
-                        .read_cut
-                        .as_ref()
-                        .expect("captured archive read cut"),
-                )
-                .map_err(|_| SessionArchivePrepareError::CorruptAuthority)?;
             let mut refs = BTreeMap::<ArtifactId, Value>::new();
             conversation
                 .records(cancel, |_, record| {
@@ -301,14 +290,12 @@ impl SessionArchiveCut {
         zip.start_file("manifest.json", options).map_err(error)?;
         serde_json::to_writer(&mut zip, &json!({
             "format": FORMAT, "rustx_version": env!("CARGO_PKG_VERSION"),
-            "durable_schema": crate::durable::sqlite::SQLITE_SCHEMA_VERSION,
             "session": self.session, "cwd": self.cwd, "nodes": self.nodes,
             "conversations": self.conversations.iter().map(|c| &c.manifest).collect::<Vec<_>>(),
             "artifacts": self.artifacts.iter().map(|a| &a.manifest).collect::<Vec<_>>(),
-            "schemas": {"journal":7,"messages":1,"surface":1,"requests":5,"projections":2,"generations":2,"auxiliary_audit":4,"inherited_auxiliary_audit":4,"publication_audits":1,"inherited_responses":2,"inherited_turns":2},
-            "auxiliary_reconstruction": {"input":false,"output":false,"reason":"minimal audit facts retain identities and outcomes, not temporary input or generated output"},
+            "schemas": {"messages":1,"surface":1,"requests":5,"projections":2},
             "integrity": "ZIP CRC32 per entry",
-            "excluded": ["provider-private continuation state", "infrastructure configuration and credentials", "opaque request parameters outside the inspection allowlist", "provider and runtime diagnostic prose/codes", "workflow recovery comparison guards"],
+            "excluded": ["provider-private continuation state", "infrastructure configuration and credentials", "opaque request parameters outside the inspection allowlist", "provider and runtime diagnostic prose/codes", "workflow recovery comparison guards", "the event journal and its derived generation, auxiliary-audit and publication-audit streams", "lineage provenance streams"],
             "unavailable": ["historical workspace-upload bytes are not immutable durable artifacts; recorded references remain in history"]
         })).map_err(error)?;
         for conversation in &self.conversations {
@@ -327,48 +314,6 @@ impl SessionArchiveCut {
                     zip.write_all(b"\n")
                 })?;
             }
-            zip.start_file(
-                format!(
-                    "sessions/{}/generations.jsonl",
-                    conversation.manifest.conversation_id
-                ),
-                options,
-            )
-            .map_err(error)?;
-            conversation.each(Authority::Journal, conversation.manifest.frontiers.journal, cancel, |record| {
-                if let Record::Journal(envelope) = record {
-                    match envelope.event {
-                        RuntimeEvent::ModelRequestCompleted { owner, request_id, generation, .. } | RuntimeEvent::ModelRequestFailed { owner, request_id, generation, .. } => {
-                            serde_json::to_writer(&mut zip, &json!({"request_id":request_id,"owner":owner,"journal_sequence":envelope.sequence,"evidence":generation})).map_err(error)?;
-                            zip.write_all(b"\n")?;
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        for conversation in &self.conversations {
-            check_cancel(cancel)?;
-            zip.start_file(
-                format!(
-                    "sessions/{}/auxiliary_audit.jsonl",
-                    conversation.manifest.conversation_id
-                ),
-                options,
-            )
-            .map_err(error)?;
-            conversation.write_auxiliary_audit(&mut zip, cancel)?;
-            check_cancel(cancel)?;
-            zip.start_file(
-                format!(
-                    "sessions/{}/inherited_auxiliary_audit.jsonl",
-                    conversation.manifest.conversation_id
-                ),
-                options,
-            )
-            .map_err(error)?;
-            conversation.write_inherited_auxiliary_audit(&mut zip, cancel)?;
         }
         let mut buffer = vec![0; CHUNK_BYTES];
         for artifact in &mut self.artifacts {
@@ -417,25 +362,13 @@ impl ArtifactCut {
 }
 
 impl ConversationCut {
-    fn authorities(&self) -> [(Authority, &'static str, i64); 8] {
+    fn authorities(&self) -> [(Authority, &'static str, i64); 4] {
         let f = &self.manifest.frontiers;
         [
-            (Authority::Journal, "journal", f.journal),
             (Authority::Messages, "messages", f.messages),
             (Authority::Surface, "surface", f.surface),
             (Authority::Requests, "requests", f.requests),
             (Authority::Projections, "projections", f.projections),
-            (
-                Authority::InheritedResponses,
-                "inherited_responses",
-                f.bootstrap,
-            ),
-            (Authority::InheritedTurns, "inherited_turns", f.bootstrap),
-            (
-                Authority::PublicationAudits,
-                "publication_audits",
-                f.publication_audits,
-            ),
         ]
     }
     fn records(
@@ -463,30 +396,21 @@ impl ConversationCut {
                 break;
             };
             after = position;
-            let record = Record::decode(authority, &body)?;
-            if let Record::Journal(envelope) = &record {
-                self.validate_auxiliary_fact(envelope)?;
-            }
-            visit(record)?;
+            visit(Record::decode(authority, &body)?)?;
         }
         Ok(())
     }
 }
 
 enum Record {
-    Journal(Box<RuntimeEventEnvelope>),
     Messages(MessageBlock),
     Surface(crate::conversation::SurfaceOp),
     Requests(Box<crate::model::snapshot::RequestSnapshot>),
     Projection(Box<crate::durable::projection::ProjectionCheckpoint>),
-    Audits(crate::publication::PublicationAudit),
-    InheritedResponse(crate::durable::response::CompletedResponseProvenance),
-    InheritedTurn(crate::durable::reading::TurnReadingProvenance),
 }
 impl Record {
     fn decode(authority: Authority, body: &str) -> io::Result<Self> {
         Ok(match authority {
-            Authority::Journal => Self::Journal(serde_json::from_str(body).map_err(error)?),
             Authority::Messages => Self::Messages(serde_json::from_str(body).map_err(error)?),
             Authority::Surface => Self::Surface(serde_json::from_str(body).map_err(error)?),
             Authority::Projections => {
@@ -495,27 +419,14 @@ impl Record {
             Authority::Requests => {
                 Self::Requests(Box::new(serde_json::from_str(body).map_err(error)?))
             }
-            Authority::InheritedResponses => {
-                Self::InheritedResponse(serde_json::from_str(body).map_err(error)?)
-            }
-            Authority::InheritedTurns => {
-                Self::InheritedTurn(serde_json::from_str(body).map_err(error)?)
-            }
-            Authority::PublicationAudits => {
-                Self::Audits(serde_json::from_str(body).map_err(error)?)
-            }
         })
     }
     fn value(&self) -> Value {
         match self {
-            Self::Journal(v) => projection::journal(v),
             Self::Messages(v) => projection::message(v),
             Self::Surface(v) => json!(v),
             Self::Requests(v) => projection::request(v),
             Self::Projection(v) => projection::checkpoint(v),
-            Self::Audits(v) => json!(v),
-            Self::InheritedResponse(v) => json!(v),
-            Self::InheritedTurn(v) => json!(v),
         }
     }
 }
@@ -568,11 +479,6 @@ fn collect_record_artifacts(record: &Record, refs: &mut BTreeMap<ArtifactId, Val
                         ProjectedMessage::Tool { result, .. } => collect_tool(result, refs),
                     }
                 }
-            }
-        }
-        Record::Journal(envelope) => {
-            if let RuntimeEvent::ToolExecutionCompleted { result, .. } = &envelope.event {
-                collect_tool(result, refs);
             }
         }
         _ => {}
@@ -737,6 +643,7 @@ mod tests {
     fn archive_typed_safety_preserves_authored_text_and_removes_private_continuation() {
         use crate::message::types::{AssistantMessageBlock, ReasoningBlock};
         let message = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: crate::runtime::identity::MessageId::new("safe"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,

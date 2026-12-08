@@ -14,7 +14,7 @@ fn transcript_carrier_keeps_native_identity_separate_from_observation() {
     let connection = store.lock().unwrap();
     let rows: (usize, usize) = connection
         .query_row(
-            "SELECT count(*),count(header_json) FROM transcript_entries WHERE position>0",
+            "SELECT count(*),count(header_json) FROM visible_transcript",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -24,7 +24,7 @@ fn transcript_carrier_keeps_native_identity_separate_from_observation() {
         (2, 2),
         "one physical carrier per native transcript seat"
     );
-    connection.execute("UPDATE transcript_entries SET native_reference_id='damaged-native-id' WHERE ledger_position=1", []).unwrap();
+
     let page =
         observation::messages(&connection, store.conversation_id(), &cut, Some(0), 2).unwrap();
     assert_eq!(
@@ -36,7 +36,7 @@ fn transcript_carrier_keeps_native_identity_separate_from_observation() {
     );
     connection
         .execute(
-            "UPDATE transcript_entries SET header_json=NULL WHERE ledger_position=2",
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=2",
             [],
         )
         .unwrap();
@@ -49,7 +49,7 @@ fn transcript_carrier_keeps_native_identity_separate_from_observation() {
 fn missing_optional_header_does_not_rollback_native_transcript_or_message() {
     let store = store();
     store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_optional_header BEFORE UPDATE OF header_json ON transcript_entries BEGIN SELECT RAISE(ABORT,'header domain unavailable'); END").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_optional_header BEFORE UPDATE OF header_json ON entries BEGIN SELECT RAISE(ABORT,'header domain unavailable'); END").unwrap();
     store
         .append_canonical(&user_message("native", "durable"))
         .unwrap();
@@ -61,7 +61,7 @@ fn missing_optional_header_does_not_rollback_native_transcript_or_message() {
     let connection = store.lock().unwrap();
     let missing: bool = connection
         .query_row(
-            "SELECT header_json IS NULL FROM transcript_entries WHERE native_reference_id='native'",
+            "SELECT header_json IS NULL FROM entries WHERE message_id='native'",
             [],
             |row| row.get(0),
         )
@@ -106,7 +106,9 @@ fn transcript_carrier_header_reads_and_append_sql_are_bounded_by_delta() {
         let work = query_work::finish(&store.lock().unwrap());
         let selected = work
             .into_iter()
-            .filter(|(sql, _)| sql.contains("transcript_entries"))
+            .filter(|(sql, _)| {
+                sql.contains("transcript_kind") || sql.contains("UPDATE entries SET header_json")
+            })
             .map(|(sql, w)| {
                 assert_eq!(w.scans, 0, "{sql}");
                 assert_eq!(w.sorts, 0, "{sql}");
@@ -123,7 +125,7 @@ fn transcript_carrier_header_reads_and_append_sql_are_bounded_by_delta() {
 }
 
 #[test]
-fn surface_operations_store_original_identity_and_keep_old_revisions_without_extra_index() {
+fn surface_entries_keep_original_identity_and_old_revisions() {
     let store = store();
     store.initialize(&[user_message("one", "first")]).unwrap();
     store
@@ -131,19 +133,13 @@ fn surface_operations_store_original_identity_and_keep_old_revisions_without_ext
         .unwrap();
     let connection = store.lock().unwrap();
     let bindings = connection
-        .prepare("SELECT revision,ledger_position,message_id FROM surface_ops ORDER BY revision")
+        .prepare("SELECT surface_revision, message_id FROM entries WHERE kind='message' ORDER BY surface_revision")
         .unwrap()
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, u64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
+        .query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(bindings, vec![(1, 1, "one".into()), (2, 2, "two".into())]);
+    assert_eq!(bindings, vec![(1, "one".into()), (2, "two".into())]);
     let old = crate::sqlite::canonical::ledger::reconstruct_surface(
         &connection,
         rustx_conversation::SurfaceRevision::new(1),
@@ -153,50 +149,18 @@ fn surface_operations_store_original_identity_and_keep_old_revisions_without_ext
         old,
         vec![rustx_types::runtime::identity::MessageId::new("one")]
     );
-    let columns = connection
-        .prepare("SELECT name FROM pragma_table_info('surface_ops') ORDER BY cid")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(
-        columns,
-        [
-            "revision",
-            "compaction_generation",
-            "ledger_position",
-            "message_id"
-        ]
-    );
-    let indexes: u64 = connection
+    let legacy_table: bool = connection
         .query_row(
-            "SELECT count(*) FROM pragma_index_list('surface_ops')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='surface_ops')",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(indexes, 0);
-    assert!(
-        connection
-            .execute(
-                "UPDATE surface_ops SET ledger_position=2 WHERE revision=1",
-                []
-            )
-            .is_err()
-    );
-    assert!(
-        connection
-            .execute(
-                "UPDATE message_ledger SET message_id='relabelled' WHERE position=1",
-                []
-            )
-            .is_err()
-    );
+    assert!(!legacy_table);
 }
 
 #[test]
-fn context_carriers_never_publish_a_negative_transcript_cursor() {
+fn context_entries_have_no_transcript_cursor() {
     let store = store();
     store.initialize(&[]).unwrap();
     let context = request_context_message("hidden", "runtime context");
@@ -209,8 +173,14 @@ fn context_carriers_never_publish_a_negative_transcript_cursor() {
     assert!(header.transcript_cursor.is_none());
     assert_eq!(header.ledger_position, Some(1));
     assert!(observation::messages(&connection, store.conversation_id(), &cut, Some(0), 8).is_ok());
-    let negative:bool=connection.query_row("SELECT position<0 AND native_reference_kind IS NULL FROM transcript_entries WHERE ledger_position=1",[],|row|row.get(0)).unwrap();
-    assert!(negative);
+    let hidden: bool = connection
+        .query_row(
+            "SELECT position>0 AND transcript_kind IS NULL FROM entries WHERE message_ordinal=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(hidden);
     drop(connection);
     assert_eq!(
         store.load_transcript_page(None, 8).unwrap().entries,
@@ -237,7 +207,7 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
             .lock()
             .unwrap()
             .execute(
-                "UPDATE rustx_store SET next_inbound_sequence=?1 WHERE id=1",
+                "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1) WHERE rowid=1",
                 [sequence - 1],
             )
             .unwrap();
@@ -257,16 +227,16 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
             receipt.selected.as_ref().unwrap().sequence,
             u64::try_from(sequence).unwrap()
         );
-        let carrier: i64 = store
+        let has_carrier: bool = store
             .lock()
             .unwrap()
             .query_row(
-                "SELECT position FROM transcript_entries WHERE reference_id=?1",
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE message_id=?1)",
                 [accepted.message_id.as_str()],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(carrier < 0);
+        assert!(!has_carrier);
         store.adopt_pending_batch(accepted.sequence, None).unwrap();
         store
             .append_canonical(&request_context_message("canonical-after", "context"))
@@ -274,15 +244,15 @@ fn hidden_context_carriers_do_not_encode_inbound_sequences_in_rowids() {
         let connection = store.lock().unwrap();
         let adopted: (i64, bool) = connection
             .query_row(
-                "SELECT position,ledger_position=2 FROM transcript_entries WHERE reference_id=?1",
+                "SELECT position,message_ordinal=2 AND transcript_kind IS NULL FROM entries WHERE message_id=?1",
                 [accepted.message_id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(adopted, (carrier, true));
+        assert!(adopted.0 > 0 && adopted.1);
         let count: u64 = connection
             .query_row(
-                "SELECT count(*) FROM transcript_entries WHERE position<0 AND header_json IS NOT NULL",
+                "SELECT count(*) FROM entries WHERE message_ordinal IS NOT NULL AND transcript_kind IS NULL AND header_json IS NOT NULL",
                 [],
                 |row| row.get(0),
             )

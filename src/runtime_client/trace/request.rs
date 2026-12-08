@@ -81,6 +81,9 @@ pub(super) fn request_detail(
                 !a.wire_id.as_ref().is_none_or(|id| identity_fits(&id.0))
                     || !identity_fits(a.source.assistant.message_id.as_str())
             }),
+        provider_id: snapshot.provider_id.clone(),
+        max_retries: snapshot.max_retries,
+        retry_delay_ms: snapshot.retry_delay_ms,
         contributions,
         predecessor: previous.identity(),
         previous_system_prompt: previous.prompt(),

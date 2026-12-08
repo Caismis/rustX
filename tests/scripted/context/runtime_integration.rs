@@ -1004,6 +1004,7 @@ async fn proactive_compaction_before_the_next_turn() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(1),
         },
         RuntimeEvent::ToolCallRequested {
@@ -1052,6 +1053,7 @@ async fn proactive_compaction_before_the_next_turn() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(2),
         },
         RuntimeEvent::TurnCompleted,
@@ -1315,6 +1317,10 @@ async fn overflow_compact_and_retry_succeeds() {
             usage: None,
             generation: None,
         },
+        RuntimeEvent::AssistantMessageCommitted {
+            message_id: MessageId::new("attempt-1-agent-1"),
+            aborted: true,
+        },
         compaction_event(&result, true),
         compaction_event(&result, false),
         RuntimeEvent::ModelRetryScheduled {
@@ -1352,6 +1358,7 @@ async fn overflow_compact_and_retry_succeeds() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: retry_message_id(1),
         },
         RuntimeEvent::TurnCompleted,
@@ -1397,8 +1404,7 @@ async fn overflow_compact_and_retry_succeeds() {
         .as_str()
         .to_owned();
     assert_eq!(requests[1].continuation, None);
-    // Only the successful invocation is committed; the ledger additionally
-    // carries the retry start's canonical permission reminder.
+    // History keeps the failed partial and the retry's permission reminder and answer.
     assert_eq!(
         result
             .messages()
@@ -1407,6 +1413,7 @@ async fn overflow_compact_and_retry_succeeds() {
             .collect::<Vec<_>>(),
         vec![
             "msg-user-1".to_owned(),
+            "attempt-1-agent-1".to_owned(),
             reminder_id,
             retry_message_id(1).as_str().to_owned(),
         ]
@@ -1745,19 +1752,11 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
         opened[0].message_id, opened[1].message_id,
         "the retry freezes its own provisional Assistant identity"
     );
-    assert_eq!(publication.audits().len(), 1);
-    assert_eq!(
-        publication.audits()[0].kind,
-        rustx::publication::PublicationAuditKind::Incomplete
-    );
     assert_eq!(
         publication.trace(),
         vec![
             common::PublicationObservation::Opened(opened[0].stream_id.clone()),
-            common::PublicationObservation::Settled(
-                opened[0].stream_id.clone(),
-                rustx::publication::PublicationAuditKind::Incomplete,
-            ),
+            common::PublicationObservation::Discarded(opened[0].stream_id.clone()),
             common::PublicationObservation::Opened(opened[1].stream_id.clone()),
         ],
         "the abandoned stream settles before the retry stream opens"
@@ -2100,11 +2099,9 @@ async fn overflow_retry_exhausted_after_one_retry() {
     ));
 }
 
-/// An overflow retry replaces the complete failed invocation: the retry's
-/// output commits under the retry identity, and provisional content from
-/// the failed request never enters the committed message.
+/// The failed partial is retained in history and excluded from retry input.
 #[tokio::test]
-async fn overflow_retry_never_commits_provisional_failed_content() {
+async fn overflow_retry_keeps_failed_partial_out_of_model_input() {
     let model = fake_model(vec![
         vec![
             FakeStep::Emit(started()),
@@ -2147,39 +2144,38 @@ async fn overflow_retry_never_commits_provisional_failed_content() {
             finish_reason: ModelFinishReason::Stop,
         },
     );
-    assert_eq!(
-        result.messages().len(),
-        3,
-        "input, canonical permission reminder, and exactly one committed Assistant"
-    );
-    let MessageBlock::Assistant(assistant) = &result.messages()[2] else {
-        panic!("the committed message must be the retry Assistant message");
+    let [
+        MessageBlock::User(_),
+        MessageBlock::Assistant(partial),
+        MessageBlock::User(_),
+        MessageBlock::Assistant(assistant),
+    ] = result.messages()
+    else {
+        panic!("expected the input, aborted reply, retry reminder and accepted reply");
     };
+    assert!(partial.aborted);
+    assert!(
+        matches!(partial.content.as_slice(), [AssistantContentBlock::Text(text)]
+        if text.text == "PROVISIONAL")
+    );
+    assert!(!assistant.aborted);
     assert_eq!(
         assistant.id,
         retry_message_id(1),
         "the committed message carries the retry identity"
     );
-    let texts: Vec<String> = assistant
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            AssistantContentBlock::Text(text) => Some(text.text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(texts, vec!["RETRY".to_owned()], "exactly the retry output");
-    let serialized = serde_json::to_string(result.messages()).expect("serialize messages");
     assert!(
-        !serialized.contains("PROVISIONAL"),
-        "the failed request's provisional content must never be committed"
+        matches!(assistant.content.as_slice(), [AssistantContentBlock::Text(text)]
+        if text.text == "RETRY")
     );
+    let retry = support::audit::reconstructed_request_text(&model);
+    assert!(!retry.contains("PROVISIONAL"));
 }
 
-/// The failed overflow request's complete provisional tool call is never
-/// committed and never executed: the retry replaces the whole invocation.
+/// The failed overflow request retains its tool proposal on the aborted reply.
+/// It is excluded from the retry's input and never executes.
 #[tokio::test]
-async fn overflow_retry_never_commits_or_executes_failed_tool_calls() {
+async fn overflow_retry_keeps_failed_tool_proposal_out_of_execution() {
     let scripted = scripted_call();
     let mut first = vec![FakeStep::Emit(started())];
     first.extend(
@@ -2243,11 +2239,27 @@ async fn overflow_retry_never_commits_or_executes_failed_tool_calls() {
             .all(|message| !matches!(message, MessageBlock::Tool(_))),
         "no tool message is committed for the failed request's call"
     );
-    let MessageBlock::Assistant(assistant) = &result.messages()[2] else {
-        panic!("the committed message must be the retry Assistant message");
+    let [
+        MessageBlock::User(_),
+        MessageBlock::Assistant(partial),
+        MessageBlock::User(_),
+        MessageBlock::Assistant(assistant),
+    ] = result.messages()
+    else {
+        panic!("expected the input, aborted reply, retry reminder and accepted reply");
     };
+    assert!(partial.aborted);
+    assert!(matches!(
+        partial.content.as_slice(),
+        [AssistantContentBlock::ToolCall(_)]
+    ));
+    assert!(!assistant.aborted);
     assert_eq!(assistant.id, retry_message_id(1));
-    assert_eq!(assistant.content.len(), 1, "only the retry text block");
+    assert!(
+        matches!(assistant.content.as_slice(), [AssistantContentBlock::Text(text)]
+        if text.text == "plain answer")
+    );
+    assert!(!support::audit::reconstructed_request_text(&model).contains(scripted.id));
 }
 
 /// The overflow retry budget is genuinely per model turn: both turns are
@@ -2464,6 +2476,10 @@ async fn compaction_failure_after_overflow_preserves_the_overflow() {
             error: overflow_error(),
             usage: None,
             generation: None,
+        },
+        RuntimeEvent::AssistantMessageCommitted {
+            message_id: MessageId::new("attempt-1-agent-1"),
+            aborted: true,
         },
         compaction_event(&result, true),
         RuntimeEvent::CompactionFailed {
@@ -4002,7 +4018,7 @@ async fn committed_checkpoint_hot_reconciliation_never_starts_from_stale_input()
         let store = sqlite.clone() as Arc<dyn rustx::durable::ConversationStore>;
         let tool_runtime = common::tool_runtime_with_store(
             "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
-            Some(store.clone()),
+            Some(sqlite.clone()),
         );
         sqlite.arm_compaction_fault_script([stage]);
         let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
@@ -4592,7 +4608,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
     );
     let reopened = rustx::durable::SqliteConversationStore::open(
         conversation(),
-        &tool_runtime.artifacts().root().join("conversation.sqlite"),
+        &tool_runtime.storage_root().join("conversation.sqlite"),
     )
     .unwrap();
     assert_eq!(
@@ -4829,6 +4845,7 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
         let history = vec![
             user("M1", "history"),
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("M2"),
                 content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                     origin: selected_model.primary().invocation_config().replay_origin(),
@@ -4961,6 +4978,7 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
         user("M1", "old"),
         user("M2", "middle"),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("M3"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: selected_model.primary().invocation_config().replay_origin(),

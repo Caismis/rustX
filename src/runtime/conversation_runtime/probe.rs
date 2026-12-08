@@ -460,7 +460,7 @@ pub(crate) async fn runtime_with_recovered_registry_for_test(
     dir: &tempfile::TempDir,
     conversation: &ConversationId,
     agent: &AgentId,
-    store: Arc<dyn crate::durable::ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     registry: crate::runtime::subagent::SubagentRegistry,
 ) -> (
     ConversationRuntime,
@@ -469,7 +469,7 @@ pub(crate) async fn runtime_with_recovered_registry_for_test(
     let (_, mut config, _) = super::test_support::subagent_runtime_config_with_registry(
         dir,
         conversation.as_str(),
-        store.clone(),
+        store,
         conversation,
         agent,
         agent,
@@ -528,6 +528,21 @@ impl ConversationRuntime {
             .lock()
             .expect("coordinator probe lock poisoned") = Some(probe);
         Ok(runtime)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_attempt_before_request_start(
+        &self,
+    ) -> crate::agent::execution::test_sync::PhasePauseControl {
+        let (pause, control, _) =
+            crate::agent::execution::test_sync::StartBoundaryPause::install(true, false);
+        self.inner
+            .probe
+            .lock()
+            .expect("coordinator probe")
+            .get_or_insert_with(Default::default)
+            .start_boundary_pause = Some(pause);
+        control.expect("request start pause enabled")
     }
 
     #[cfg(test)]

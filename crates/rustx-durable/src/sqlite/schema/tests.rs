@@ -1,87 +1,13 @@
-//! Schema open and validation regressions of the SQLite store.
+//! Schema open and checkpointing regressions of the SQLite store.
 
-use crate::ConversationStoreError;
-use crate::sqlite::schema::shape::*;
 use crate::sqlite::schema::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
 use crate::{CanonicalStore, InboxStore, JournalStore};
-use rusqlite::{Connection, params};
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rusqlite::Connection;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, TurnId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-#[test]
-fn canonical_schema_shape_fingerprint_matches_created_schema() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    create_schema(&mut connection).unwrap();
-    assert_eq!(
-        schema_shape_fingerprint(&connection).unwrap(),
-        CANONICAL_SCHEMA_SHAPE_BLAKE3
-    );
-}
-
-#[test]
-fn schema_fingerprint_rejects_non_utf8_schema_text() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    create_schema(&mut connection).unwrap();
-    connection
-        .execute_batch(
-            "PRAGMA writable_schema=ON;
-             UPDATE sqlite_schema SET sql=CAST(x'ff' AS TEXT) WHERE name='rustx_store';
-             PRAGMA writable_schema=OFF;",
-        )
-        .unwrap();
-    assert!(matches!(
-        schema_shape_fingerprint(&connection),
-        Err(ConversationStoreError::IncompatibleSchema(detail)) if detail.contains("UTF-8")
-    ));
-}
-
-#[test]
-fn frontier_schema_rejects_fake_primary_index_and_damaged_goal_index() {
-    for damage in ["partial", "descending", "missing_goal", "wrong_goal"] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("frontier-schema.sqlite");
-        let id = ConversationId::generate();
-        drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-        let connection = Connection::open(&path).unwrap();
-        match damage {
-            "partial" | "descending" => {
-                let key = if damage == "partial" {
-                    "source_kind,source_id,block_index,representation,revision"
-                } else {
-                    "source_id DESC,source_kind,block_index,representation,revision"
-                };
-                connection.execute_batch(&format!(
-                    "DROP TABLE content_frontiers;
-                     CREATE TABLE content_frontiers (
-                        source_kind TEXT NOT NULL, source_id INTEGER NOT NULL CHECK(typeof(source_id)='integer' AND source_id>-9223372036854775808),
-                        block_index INTEGER NOT NULL, representation TEXT NOT NULL, revision INTEGER NOT NULL, readable_end INTEGER NOT NULL,
-                        bytes BLOB CHECK(bytes IS NULL OR length(bytes)<=65536), PRIMARY KEY({key}));
-                     CREATE UNIQUE INDEX fake_frontier ON content_frontiers(source_id,source_kind,block_index,representation,revision) WHERE source_kind='observation_goal';
-                     CREATE INDEX content_frontiers_goal_idx ON content_frontiers(source_kind) WHERE source_kind='observation_goal';"
-                )).unwrap();
-            }
-            "missing_goal" => connection
-                .execute_batch("DROP INDEX content_frontiers_goal_idx")
-                .unwrap(),
-            "wrong_goal" => connection.execute_batch(
-                "DROP INDEX content_frontiers_goal_idx; CREATE INDEX content_frontiers_goal_idx ON content_frontiers(source_kind) WHERE source_kind='canonical';"
-            ).unwrap(),
-            _ => unreachable!(),
-        }
-        drop(connection);
-        assert!(
-            matches!(
-                SqliteConversationStore::open_existing(id, &path),
-                Err(ConversationStoreError::IncompatibleSchema(_))
-            ),
-            "{damage}"
-        );
-    }
-}
 
 #[test]
 fn wal_management_head_is_one_snapshot_while_another_writer_commits() {
@@ -113,360 +39,122 @@ fn wal_management_head_is_one_snapshot_while_another_writer_commits() {
 }
 
 #[test]
-fn a_version_100_stream_layout_is_refused_without_migration() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("stream-layout-v100.sqlite");
-    let id = ConversationId::new("conv_bb2149cf-1f8d-7c3c-8c60-73f4acb0a518");
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        store
-            .conn
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE rustx_store SET schema_version = 100 WHERE id = 1",
-                [],
-            )
-            .unwrap();
-    }
-    for result in [
-        SqliteConversationStore::open(id.clone(), &path),
-        SqliteConversationStore::open_existing(id, &path),
-    ] {
-        assert!(matches!(
-            result,
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored: 100,
-                expected: SQLITE_SCHEMA_VERSION
-            })
-        ));
-    }
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let stored: i64 = connection
-        .query_row(
-            "SELECT schema_version FROM rustx_store WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        stored, 100,
-        "neither runtime nor management opening migrates"
-    );
-}
-
-#[test]
-fn reopening_a_store_for_the_wrong_conversation_fails_closed() {
+fn fresh_and_reopened_stores_use_the_six_record_tables() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
-    let conversation_id = ConversationId::new("conv_30d36aa9-aeae-79e9-8322-f17c7d13842a");
-    drop(SqliteConversationStore::open(conversation_id, &path).unwrap());
-
-    assert!(matches!(
-        SqliteConversationStore::open(ConversationId::new("conv_ddb81244-a13c-7d38-842c-03c613793b90"), &path),
-        Err(ConversationStoreError::ConversationIdMismatch { stored, requested })
-            if stored == ConversationId::new("conv_30d36aa9-aeae-79e9-8322-f17c7d13842a")
-                && requested == ConversationId::new("conv_ddb81244-a13c-7d38-842c-03c613793b90")
-    ));
-}
-
-#[test]
-fn new_schema_birth_rolls_back_when_shape_validation_fails() {
-    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-
-    let mut connection = Connection::open_in_memory().unwrap();
-    configure_connection(&mut connection, true).unwrap();
-    let verification = Arc::new(AtomicBool::new(false));
-    let observed = verification.clone();
-    connection
-        .authorizer(Some(move |context: AuthContext<'_>| {
-            if matches!(
-                context.action,
-                AuthAction::Read {
-                    table_name: "sqlite_schema" | "sqlite_master",
-                    column_name: "sql"
-                }
-            ) {
-                observed.store(true, Ordering::SeqCst);
-                Authorization::Deny
-            } else {
-                Authorization::Allow
-            }
-        }))
-        .unwrap();
-    assert!(create_schema(&mut connection).is_err());
-    assert!(
-        verification.load(Ordering::SeqCst),
-        "the failure occurred during final shape validation"
-    );
-    connection
-        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
-        .unwrap();
-    assert!(connection.is_autocommit());
-    let objects: u64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        objects, 0,
-        "validation failure rolls back every new table, index and root row"
-    );
-    create_schema(&mut connection).unwrap();
-    verify_schema_shape(&connection).unwrap();
-}
-
-#[test]
-fn incompatible_schema_fails_without_migration_or_repair() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("incompatible.sqlite");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let future_version = SQLITE_SCHEMA_VERSION + 1;
-    connection
-        .execute_batch(
-            "CREATE TABLE rustx_store (id INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL, conversation_id TEXT NOT NULL, next_inbound_sequence INTEGER NOT NULL, next_event_sequence INTEGER NOT NULL);",
-        )
-        .unwrap();
-    connection
-        .execute(
-            "INSERT INTO rustx_store VALUES (1, ?1, 'conv-1', 0, 0)",
-            [future_version],
-        )
-        .unwrap();
-    drop(connection);
-    assert!(matches!(
-        SqliteConversationStore::open(
-            ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-            &path
-        ),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored,
-            expected: SQLITE_SCHEMA_VERSION
-        }) if stored == future_version
-    ));
-}
-
-/// Issue #242 changed the durable *semantic vocabulary* of the
-/// Questionnaire interaction audit, so the store version must gate open.
-///
-/// A version-30 journal can hold the obsolete choice-only payload above.
-/// Under the typed vocabulary an authored label is not an option index and
-/// a request has no requester identity to recover, so there is nothing a
-/// v31 reader could honestly make of those rows. The contract is
-///
-/// ```text
-/// incompatible durable semantic format -> store-open rejection
-/// ```
-///
-/// and never "open, then fail later while decoding an old record". This
-/// proves both halves: `open` refuses the file, and the rows it refused
-/// really are undecodable under the current vocabulary — so the gate is
-/// what keeps the typed decoder from ever seeing them.
-#[test]
-fn a_version_30_questionnaire_journal_is_refused_at_open_never_decoded() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("questionnaire-v31.sqlite");
-    let conversation_id = ConversationId::new("conv_7ee23a93-1fb2-7d39-84d8-def51c2d5f73");
-    {
-        // A fully-shaped store at the current schema, carrying the exact
-        // rows a schema-30 runtime would have written, then downgraded to
-        // the version that actually wrote them. The table shape is
-        // unchanged — only the meaning of `event_json` moved, which is
-        // precisely the class of change the version exists to gate.
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-        let connection = store.conn.lock().unwrap();
-        for (sequence, event_id, payload) in [
-            (
-                1i64,
-                "interaction-requested-v31",
-                V30_QUESTIONNAIRE_REQUESTED,
-            ),
-            (2i64, "interaction-settled-v31", V30_QUESTIONNAIRE_SETTLED),
-        ] {
-            connection
-                .execute(
-                    "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,NULL,NULL,?5,json_extract(?5,'$.timestamp'))",
-                    params![
-                        sequence,
-                        event_id,
-                        i64::from(EVENT_SCHEMA_VERSION),
-                        conversation_id.as_str(),
-                        payload
-                    ],
-                )
-                .unwrap();
-        }
-        connection
-            .execute(
-                "UPDATE rustx_store SET schema_version = 30, next_event_sequence = 2 WHERE id = 1",
-                [],
-            )
+    let conversation = ConversationId::generate();
+    let check = |store: &SqliteConversationStore| {
+        let connection = store.lock().unwrap();
+        let tables = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
             .unwrap();
-    }
-
-    // The gate refuses the file, by version, at `open`. No store handle
-    // exists afterwards, so no Event Journal read of those rows is
-    // reachable at all.
-    assert!(matches!(
-        SqliteConversationStore::open(conversation_id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 30,
-            expected: SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert_eq!(SQLITE_SCHEMA_VERSION, 118);
-
-    // And the refusal is not ceremony: had the gate admitted the file,
-    // these are the rows the typed decoder would have had to interpret,
-    // and it cannot. The envelope framing is unchanged (still
-    // `EVENT_SCHEMA_VERSION`), which is exactly why the *store* version —
-    // not the envelope version — is the one that had to move.
-    for payload in [V30_QUESTIONNAIRE_REQUESTED, V30_QUESTIONNAIRE_SETTLED] {
-        let framing: serde_json::Value = serde_json::from_str(payload).unwrap();
-        assert_eq!(framing["schema_version"], i64::from(EVENT_SCHEMA_VERSION));
-        assert!(
-            serde_json::from_str::<RuntimeEventEnvelope>(payload).is_err(),
-            "the typed vocabulary cannot interpret a schema-30 Questionnaire payload: {payload}"
+        assert_eq!(
+            tables,
+            [
+                "conversations",
+                "document_revisions",
+                "documents",
+                "entries",
+                "submissions",
+                "tasks"
+            ]
         );
-    }
-}
-
-/// Issue #258 made the effective execution-profile identity a durable
-/// execution fact, so the store version must gate open.
-///
-/// A version-31 journal holds ownership facts with no `profile_digest`.
-/// The one thing a v33 reader must never do is reconstruct it — the
-/// current role definition and the current resource generation are both
-/// mutable, and deriving identity from them is exactly what committing
-/// the value durably exists to prevent. There is therefore nothing honest
-/// to make of those rows, and the contract is the usual one:
-///
-/// ```text
-/// incompatible durable semantic format -> store-open rejection
-/// ```
-#[test]
-fn a_version_31_subagent_ownership_journal_is_refused_at_open_never_decoded() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("ownership-v31.sqlite");
-    let conversation_id = ConversationId::new("conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd");
-    {
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-        let connection = store.conn.lock().unwrap();
-        connection
-            .execute(
-                "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,NULL,NULL,?5,json_extract(?5,'$.timestamp'))",
-                params![
-                    1i64,
-                    "subagent-committed-event:conv-v31-subagent-1",
-                    i64::from(EVENT_SCHEMA_VERSION),
-                    conversation_id.as_str(),
-                    V31_SUBAGENT_OWNERSHIP
-                ],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "UPDATE rustx_store SET schema_version = 31, next_event_sequence = 1 WHERE id = 1",
-                [],
-            )
-            .unwrap();
-    }
-
-    assert!(matches!(
-        SqliteConversationStore::open(conversation_id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 31,
-            expected: SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert_eq!(SQLITE_SCHEMA_VERSION, 118);
-
-    // And the refusal is not ceremony: the envelope framing is unchanged,
-    // and the row the gate refused really is undecodable under the current
-    // vocabulary — which is exactly why the *store* version had to move.
-    let framing: serde_json::Value = serde_json::from_str(V31_SUBAGENT_OWNERSHIP).unwrap();
-    assert_eq!(framing["schema_version"], i64::from(EVENT_SCHEMA_VERSION));
-    assert!(
-        framing["event"].get("profile_digest").is_none(),
-        "the schema-31 fact really does carry no effective profile identity"
-    );
-    assert!(
-        serde_json::from_str::<RuntimeEventEnvelope>(V31_SUBAGENT_OWNERSHIP).is_err(),
-        "the typed vocabulary cannot interpret a schema-31 ownership fact"
-    );
+    };
+    let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    check(&store);
+    store.initialize(&[]).unwrap();
+    drop(store);
+    let reopened = SqliteConversationStore::open_existing(conversation, &path).unwrap();
+    assert!(reopened.is_initialized().unwrap());
+    check(&reopened);
 }
 
 #[test]
-fn schema_101_event_indexes_are_refused_without_rewriting_the_store() {
+fn session_file_keeps_conversation_records_and_wire_sequences_isolated() {
+    use crate::records::{documents, submissions, tasks};
+
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("event-indexes-v101.sqlite");
-    let id = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        let connection = store.conn.lock().unwrap();
-        let broad_trace_index_exists: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='events_trace_kind_idx')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(!broad_trace_index_exists);
-        connection.execute_batch(
-            "UPDATE rustx_store SET schema_version=101 WHERE id=1;
-             DROP INDEX events_auxiliary_call_id_kind_idx;
-             CREATE INDEX events_auxiliary_call_id_kind_idx
-               ON events(event_call_id,event_kind);
-             CREATE INDEX events_trace_kind_idx ON events(observation_kind) WHERE observation_kind IS NOT NULL;",
-        ).unwrap();
-    }
-    let before = std::fs::read(&path).unwrap();
-    for opened in [
-        SqliteConversationStore::open(id.clone(), &path),
-        SqliteConversationStore::open_existing(id, &path),
+    let path = directory.path().join("store.sqlite");
+    let first_id = ConversationId::generate();
+    let second_id = ConversationId::generate();
+    let first = SqliteConversationStore::open(first_id.clone(), &path).unwrap();
+    assert!(SqliteConversationStore::open_existing(second_id.clone(), &path).is_err());
+    let second = SqliteConversationStore::open(second_id.clone(), &path).unwrap();
+    first.initialize(&[]).unwrap();
+    second.initialize(&[]).unwrap();
+
+    let append = |store: &SqliteConversationStore, id: &ConversationId| {
+        let mut event = envelope(id, "shared-alias", None, RuntimeEvent::TurnStarted);
+        event.turn_id = Some(TurnId::new("1"));
+        store.append_event(event).unwrap()
+    };
+    let first_event = append(&first, &first_id);
+    let second_event = append(&second, &second_id);
+    assert_eq!(first_event.sequence, 1);
+    assert_eq!(second_event.sequence, 1);
+    assert_eq!(first_event.conversation_id, first_id);
+    assert_eq!(second_event.conversation_id, second_id);
+
+    for (store, id, value) in [
+        (&first, &first_id, "first"),
+        (&second, &second_id, "second"),
     ] {
-        assert!(matches!(
-            opened,
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored: 101,
-                expected: SQLITE_SCHEMA_VERSION
-            })
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let mut connection = store.lock().unwrap();
+        let tx = connection.transaction().unwrap();
+        tasks::create_task(&tx, id, "task", "same-key", tasks::PENDING, None, &value).unwrap();
+        submissions::put_submission(
+            &tx,
+            id,
+            "hook",
+            Some("same-key"),
+            submissions::QUEUED,
+            &value,
+        )
+        .unwrap();
+        documents::create_document_base(
+            &tx,
+            id.as_str(),
+            "doc",
+            "same-key",
+            None,
+            &format!("\"{value}\""),
+        )
+        .unwrap();
+        tx.commit().unwrap();
     }
-}
+    drop((first, second));
 
-#[test]
-fn schema_102_text_kind_indexes_are_refused_without_rewriting_the_store() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("event-indexes-v102.sqlite");
-    let id = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        let connection = store.conn.lock().unwrap();
-        connection.execute_batch(
-            "DROP INDEX events_kind_idx;
-             CREATE INDEX events_kind_idx ON events(event_kind);
-             DROP INDEX events_primary_trace_kind_idx;
-             CREATE INDEX events_primary_trace_kind_idx ON events(observation_kind) WHERE observation_trace_fact_required=1;
-             UPDATE rustx_store SET schema_version=102 WHERE id=1;",
-        ).unwrap();
-    }
-    let before = std::fs::read(&path).unwrap();
-    for opened in [
-        SqliteConversationStore::open(id.clone(), &path),
-        SqliteConversationStore::open_existing(id, &path),
-    ] {
-        assert!(matches!(
-            opened,
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored: 102,
-                expected: SQLITE_SCHEMA_VERSION
-            })
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+    for (event, value) in [(first_event, "first"), (second_event, "second")] {
+        let id = event.conversation_id.clone();
+        let reopened = SqliteConversationStore::open_existing(id.clone(), &path).unwrap();
+        assert_eq!(reopened.read_events(None, 4).unwrap().events, [event]);
+        let connection = reopened.lock().unwrap();
+        let expected = format!("\"{value}\"");
+        assert_eq!(
+            tasks::read_task(&connection, &id, "task", "same-key")
+                .unwrap()
+                .unwrap()
+                .record,
+            expected
+        );
+        assert_eq!(
+            submissions::read_by_correlation(&connection, &id, "hook", "same-key")
+                .unwrap()
+                .unwrap()
+                .record,
+            expected
+        );
+        assert_eq!(
+            documents::read_document(&connection, id.as_str(), "doc", "same-key")
+                .unwrap()
+                .unwrap()
+                .content,
+            expected
+        );
     }
 }
 
@@ -499,93 +187,13 @@ fn file_writer_uses_normal_wal_with_512_byte_pages() {
 }
 
 #[test]
-fn incompatible_page_geometry_is_rejected_without_modifying_the_file() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("wrong-page-size.sqlite");
-    let id = ConversationId::generate();
-    drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    let connection = Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            "PRAGMA journal_mode=DELETE; PRAGMA page_size=2048; VACUUM; PRAGMA journal_mode=WAL;",
-        )
-        .unwrap();
-    let page_size: i64 = connection
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(page_size, 2048);
-    drop(connection);
-    let before = std::fs::read(&path).unwrap();
-    for open in [
-        SqliteConversationStore::open_existing,
-        SqliteConversationStore::open,
-    ] {
-        assert!(
-            matches!(open(id.clone(), &path), Err(ConversationStoreError::IncompatibleSchema(detail)) if detail.contains("page size"))
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-}
-
-#[test]
-fn rejected_wal_database_does_not_checkpoint_on_close() {
-    use rusqlite::config::DbConfig;
-    for old_version in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("rejected.sqlite");
-        let wal = directory.path().join("rejected.sqlite-wal");
-        let id = ConversationId::generate();
-        drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-        let connection = Connection::open(&path).unwrap();
-        if !old_version {
-            connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA page_size=2048; VACUUM; PRAGMA journal_mode=WAL;").unwrap();
-        }
-        connection
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-            .unwrap();
-        connection
-            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-            .unwrap();
-        let update = if old_version {
-            "UPDATE rustx_store SET schema_version=109 WHERE id=1"
-        } else {
-            "UPDATE rustx_store SET reading_mutation_revision=reading_mutation_revision+1 WHERE id=1"
-        };
-        connection.execute(update, []).unwrap();
-        drop(connection);
-        let main_before = std::fs::read(&path).unwrap();
-        let wal_before = std::fs::read(&wal).unwrap();
-        for open in [
-            SqliteConversationStore::open,
-            SqliteConversationStore::open_existing,
-            SqliteConversationStore::open_for_archive,
-        ] {
-            let result = open(id.clone(), &path);
-            if old_version {
-                assert!(matches!(
-                    result,
-                    Err(ConversationStoreError::SchemaVersionMismatch { stored: 109, .. })
-                ));
-            } else {
-                assert!(matches!(
-                    result,
-                    Err(ConversationStoreError::IncompatibleSchema(_))
-                ));
-            }
-            assert_eq!(std::fs::read(&path).unwrap(), main_before);
-            assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
-        }
-    }
-}
-
-#[test]
 fn accepted_writer_still_checkpoints_on_close() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("accepted.sqlite");
     let wal = directory.path().join("accepted.sqlite-wal");
     let id = ConversationId::generate();
     let store = SqliteConversationStore::open(id, &path).unwrap();
-    store.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); UPDATE rustx_store SET reading_mutation_revision=reading_mutation_revision+1 WHERE id=1").unwrap();
+    store.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1").unwrap();
     assert!(std::fs::metadata(&wal).unwrap().len() > 0);
     drop(store);
     assert!(
@@ -607,49 +215,40 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     };
     assert!(length_limit > 64 * 1024 * 1024 + 4096);
     let header = vec![b'h'; 16 * 1024];
-    let segment = vec![b's'; 64 * 1024];
-    connection
-        .execute(
-            "INSERT INTO transcript_entries(position,header_json) VALUES(1,?1)",
-            [&header],
-        )
-        .unwrap();
-    connection.execute("INSERT INTO content_segments(source_kind,source_id,block_index,representation,segment,bytes) VALUES('canonical',1,0,'j',0,?1)", [&segment]).unwrap();
+    let body = serde_json::json!({"text":"水".repeat(64 * 1024)}).to_string();
+    connection.execute("INSERT INTO entries(wire_conversation_id,id,context,kind,at,record,header_json) SELECT key,1,1,'message',0,json_object('id','large-message','message_ordinal',1,'surface_revision',1,'message',json(?1)),?2 FROM conversations WHERE rowid=1", rusqlite::params![body,header]).unwrap();
     let restored_header: Vec<u8> = connection
         .query_row(
-            "SELECT header_json FROM transcript_entries WHERE position=1",
+            "SELECT header_json FROM entries WHERE position=1",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    let restored_segment: Vec<u8> = connection
+    let restored_body: String = connection
         .query_row(
-            "SELECT bytes FROM content_segments WHERE source_kind='canonical' AND source_id=1",
+            "SELECT message_json FROM entries WHERE message_ordinal=1",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(restored_header, header);
-    assert_eq!(restored_segment, segment);
+    assert_eq!(restored_body, body);
     assert!(
         connection
             .execute(
-                "UPDATE transcript_entries SET header_json=?1 WHERE position=1",
+                "UPDATE entries SET header_json=?1 WHERE position=1",
                 [vec![0u8; 16 * 1024 + 1]]
             )
             .is_err()
     );
-    assert!(connection.execute("UPDATE content_segments SET bytes=?1 WHERE source_kind='canonical' AND source_id=1", [vec![0u8; 64 * 1024 + 1]]).is_err());
-    for table in ["transcript_entries", "content_segments"] {
-        let overflow: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM dbstat WHERE name=?1 AND pagetype='overflow'",
-                [table],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(overflow > 0, "{table} should use overflow pages");
-    }
+    let overflow: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM dbstat WHERE name='entries' AND pagetype='overflow'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(overflow > 0);
     let integrity: String = connection
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
@@ -657,11 +256,14 @@ fn physical_pages_preserve_blob_limits_and_overflow_payloads() {
     drop(connection);
     drop(store);
     let reopened = Connection::open(path).unwrap();
-    let restored: (Vec<u8>, Vec<u8>) = reopened.query_row(
-        "SELECT (SELECT header_json FROM transcript_entries WHERE position=1), (SELECT bytes FROM content_segments WHERE source_kind='canonical' AND source_id=1)",
-        [], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
-    assert_eq!(restored, (header, segment));
+    let restored: (Vec<u8>, String) = reopened
+        .query_row(
+            "SELECT header_json,message_json FROM entries WHERE position=1 AND message_ordinal=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(restored, (header, body));
 }
 
 #[test]
@@ -676,7 +278,7 @@ fn checkpoint_window_preserves_a_slow_reader_and_closes_cleanly() {
     reader.execute_batch("BEGIN").unwrap();
     let count = || {
         reader
-            .query_row("SELECT count(*) FROM message_ledger", [], |row| {
+            .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
                 row.get::<_, u64>(0)
             })
             .unwrap()
@@ -727,47 +329,61 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
     let id = ConversationId::new("conv_ab18a567-5190-73a5-8156-2e8693be6392");
     let store = SqliteConversationStore::in_memory(id).unwrap();
     let connection = store.conn.lock().unwrap();
-    verify_schema_shape(&connection).unwrap();
     let scopes = [
-        (FactScope::All, "events_kind_idx"),
-        (FactScope::AgentRequest, "events_primary_request_kind_idx"),
+        (FactScope::All, "entries_journal_kind_idx"),
+        (
+            FactScope::AgentRequest,
+            "entries_journal_primary_request_kind_idx",
+        ),
         (
             FactScope::Attempt(AttemptId::new("a")),
-            "events_attempt_kind_idx",
+            "entries_journal_attempt_kind_idx",
         ),
         (
             FactScope::Step(AttemptId::new("a"), TurnId::new("1")),
-            "events_step_kind_idx",
+            "entries_journal_step_kind_idx",
         ),
-        (FactScope::Request("r".into()), "events_request_id_kind_idx"),
+        (
+            FactScope::Request("r".into()),
+            "entries_journal_request_id_kind_idx",
+        ),
         (
             FactScope::Compaction(rustx_types::runtime::identity::CompactionOperationId::new(
                 "o",
             )),
-            "events_compaction_operation_kind_idx",
+            "entries_journal_compaction_operation_kind_idx",
         ),
-        (FactScope::Message("m".into()), "events_message_id_kind_idx"),
-        (FactScope::ContextReading, "events_context_reading_idx"),
+        (
+            FactScope::Message("m".into()),
+            "entries_journal_message_id_kind_idx",
+        ),
+        (
+            FactScope::ContextReading,
+            "entries_journal_context_reading_idx",
+        ),
         (
             FactScope::ToolCall {
                 call_id: "c".into(),
                 attempt: Some(AttemptId::new("a")),
                 turn: Some(TurnId::new("1")),
             },
-            "events_tool_call_scope_kind_idx",
+            "entries_journal_tool_call_scope_kind_idx",
         ),
         (
             FactScope::Execution("e".into()),
-            "events_execution_id_kind_idx",
+            "entries_journal_execution_id_kind_idx",
         ),
         (
             FactScope::Subagent("s".into()),
-            "events_subagent_id_kind_idx",
+            "entries_journal_subagent_id_kind_idx",
         ),
-        (FactScope::Workflow("w".into()), "events_run_id_kind_idx"),
+        (
+            FactScope::Workflow("w".into()),
+            "entries_journal_run_id_kind_idx",
+        ),
         (
             FactScope::Interaction("i".into()),
-            "events_interaction_id_kind_idx",
+            "entries_journal_interaction_id_kind_idx",
         ),
     ];
     for (scope, index) in scopes {
@@ -793,7 +409,7 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
                     .unwrap()
                     .join("\n");
                 assert!(
-                    plan.contains(&format!("SEARCH events USING INDEX {index}")),
+                    plan.contains(&format!("SEARCH entries USING INDEX {index}")),
                     "{plan}"
                 );
                 assert!(
@@ -803,383 +419,40 @@ fn trace_schema_indexes_are_required_and_queries_use_them() {
             }
         }
     }
-    for (name, definition) in PRESENTATION_INDEXES {
-        connection
-            .execute_batch(&format!("DROP INDEX {name}"))
-            .unwrap();
-        assert!(matches!(
-            verify_schema_shape(&connection),
-            Err(ConversationStoreError::IncompatibleSchema { .. })
-        ));
-        connection
-            .execute_batch(&format!("CREATE INDEX {name} ON events(sequence)"))
-            .unwrap();
-        assert!(
-            verify_schema_shape(&connection).is_err(),
-            "a matching name is insufficient"
-        );
-        connection
-            .execute_batch(&format!(
-                "DROP INDEX {name}; CREATE INDEX {name} ON events{definition}"
-            ))
-            .unwrap();
-        verify_schema_shape(&connection).unwrap();
-    }
 }
 
+/// A rejected open must not checkpoint the WAL it refuses to own.
 #[test]
-fn schema_34_without_fixed_trace_index_contract_is_rejected() {
+fn rejected_identity_does_not_checkpoint_on_close() {
+    use rusqlite::config::DbConfig;
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old.sqlite");
-    let id = ConversationId::new("conv_a2b8feb8-c105-7980-8a72-d8482750c3fc");
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        store
-            .conn
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE rustx_store SET schema_version = 34 WHERE id = 1",
-                [],
-            )
-            .unwrap();
+    let path = directory.path().join("rejected.sqlite");
+    let wal = directory.path().join("rejected.sqlite-wal");
+    let id = ConversationId::generate();
+    drop(SqliteConversationStore::open(id, &path).unwrap());
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    connection
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=1",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    let main_before = std::fs::read(&path).unwrap();
+    let wal_before = std::fs::read(&wal).unwrap();
+    let other = ConversationId::generate();
+    for open in [
+        SqliteConversationStore::open_existing,
+        SqliteConversationStore::open_for_archive,
+    ] {
+        assert!(open(other.clone(), &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), main_before);
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
     }
-    assert!(matches!(
-        SqliteConversationStore::open(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 34,
-            expected: SQLITE_SCHEMA_VERSION
-        })
-    ));
-}
-
-#[test]
-fn preceding_schema_is_rejected_before_event_deserialization() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("preceding.sqlite");
-    let id = ConversationId::new("conv_497e1eed-f051-7f55-8d8c-4775b598e15c");
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        let connection = store.conn.lock().unwrap();
-        // Valid JSON but deliberately not a decodable RuntimeEventEnvelope.
-        // The version gate must win before any payload reader can run.
-        connection.execute(
-            "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(1,'incompatible',?1,?2,NULL,NULL,'{}','2026-01-01T00:00:00Z')",
-            params![i64::from(EVENT_SCHEMA_VERSION), id.as_str()],
-        ).unwrap();
-        connection
-            .execute(
-                "UPDATE rustx_store SET schema_version=?1, next_event_sequence=1 WHERE id=1",
-                params![SQLITE_SCHEMA_VERSION - 1],
-            )
-            .unwrap();
-    }
-    assert!(matches!(
-        SqliteConversationStore::open(id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch { stored, expected })
-            if stored == SQLITE_SCHEMA_VERSION - 1 && expected == SQLITE_SCHEMA_VERSION
-    ));
-}
-
-#[test]
-fn message_keyed_block_layout_is_rejected_without_rewriting_either_open_path() {
-    for version in [105, SQLITE_SCHEMA_VERSION] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("message-keyed-blocks.sqlite");
-        let id = ConversationId::generate();
-        {
-            let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-            let connection = store.lock().unwrap();
-            connection.execute_batch(
-                "DROP TABLE observation_block_headers;
-                 CREATE TABLE observation_block_headers (
-                    ledger_position INTEGER NOT NULL REFERENCES message_ledger(position),
-                    block_index INTEGER NOT NULL CHECK(block_index>=0),
-                    header_json BLOB NOT NULL CHECK(length(header_json)<=16384),
-                    message_id TEXT NOT NULL REFERENCES message_ledger(message_id),
-                    PRIMARY KEY(ledger_position,block_index),UNIQUE(message_id,block_index)
-                 );
-                 CREATE INDEX observation_block_ledger_kind_idx ON observation_block_headers(ledger_position,json_extract(header_json,'$.kind'),block_index);
-                 CREATE INDEX observation_block_kind_idx ON observation_block_headers(message_id,json_extract(header_json,'$.kind'),block_index);",
-            ).unwrap();
-            connection
-                .execute(
-                    "UPDATE rustx_store SET schema_version=?1 WHERE id=1",
-                    [version],
-                )
-                .unwrap();
-        }
-        let before = std::fs::read(&path).unwrap();
-        for existing_only in [false, true] {
-            let result = if existing_only {
-                SqliteConversationStore::open_existing(id.clone(), &path)
-            } else {
-                SqliteConversationStore::open(id.clone(), &path)
-            };
-            if version == 105 {
-                assert!(matches!(
-                    result,
-                    Err(ConversationStoreError::SchemaVersionMismatch {
-                        stored: 105,
-                        expected: SQLITE_SCHEMA_VERSION,
-                    })
-                ));
-            } else {
-                assert!(matches!(
-                    result,
-                    Err(ConversationStoreError::IncompatibleSchema(_))
-                ));
-            }
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-        }
-    }
-}
-
-#[test]
-fn workflow_node_wait_vocabulary_requires_current_store_format_without_rewrite() {
-    use rustx_types::runtime::identity::AuxiliaryCallId;
-    use rustx_types::runtime::workflow::read_model::WorkflowWait;
-
-    assert_eq!(SQLITE_SCHEMA_VERSION, 118);
-    assert_eq!(EVENT_SCHEMA_VERSION, 1);
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("workflow-wait.sqlite");
-    let conversation = ConversationId::generate();
-    let mut instance = rustx_types::runtime::workflow::test_instance("model-format", "generate");
-    instance.block.run.conversation_id = conversation.clone();
-    let waiting = RuntimeEvent::WorkflowNodeWaiting {
-        instance,
-        reason: WorkflowWait::Model,
-        auxiliary_call_id: Some(AuxiliaryCallId::generate()),
-    };
-    let committed = {
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-        store
-            .append_event(envelope(&conversation, "workflow-node-wait", None, waiting))
-            .unwrap()
-    };
-    // The new vocabulary persists and decodes under the current database gate.
-    {
-        let current = SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap();
-        assert_eq!(current.read_events(None, 1).unwrap().events, [committed]);
-    }
-    {
-        let connection = Connection::open(&path).unwrap();
-        connection
-            .execute("UPDATE rustx_store SET schema_version=77 WHERE id=1", [])
-            .unwrap();
-    }
-    let before = std::fs::read(&path).unwrap();
-    // Both constructors refuse the database before a Journal reader exists.
-    for create_if_missing in [false, true] {
-        let result = if create_if_missing {
-            SqliteConversationStore::open(conversation.clone(), &path)
-        } else {
-            SqliteConversationStore::open_existing(conversation.clone(), &path)
-        };
-        assert!(matches!(
-            result,
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored: 77,
-                expected: crate::sqlite::SQLITE_SCHEMA_VERSION,
-            })
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-    // Refusal disables SQLite's close checkpoint, so SQLite can retain empty
-    // WAL/SHM sidecars even though the main file is unchanged.
-    let mut files = std::fs::read_dir(directory.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    files.sort();
-    assert_eq!(
-        files,
-        [
-            "workflow-wait.sqlite",
-            "workflow-wait.sqlite-shm",
-            "workflow-wait.sqlite-wal"
-        ]
-    );
-}
-
-#[test]
-fn workflow_node_io_and_indexes_require_current_schema_without_rewrite() {
-    use rustx_types::runtime::workflow::read_model::WorkflowNodeKind;
-
-    assert_eq!(SQLITE_SCHEMA_VERSION, 118);
-    assert_eq!(EVENT_SCHEMA_VERSION, 1);
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("workflow-node-io.sqlite");
-    let conversation = ConversationId::generate();
-    let mut instance = rustx_types::runtime::workflow::test_instance("node-format", "render");
-    instance.block.run.conversation_id = conversation.clone();
-    let committed = {
-        let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
-        [
-            RuntimeEvent::WorkflowNodeInputRecorded {
-                instance: instance.clone(),
-                kind: WorkflowNodeKind::Template,
-                value: Some(r#"{"args":{"name":"world"},"variables":{}}"#.into()),
-            },
-            RuntimeEvent::WorkflowNodeOutputRecorded {
-                instance,
-                value: Some(r#"{"value":"Hello world"}"#.into()),
-            },
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, event)| {
-            store
-                .append_event(envelope(
-                    &conversation,
-                    &format!("workflow-node-io-{index}"),
-                    None,
-                    event,
-                ))
-                .unwrap()
-        })
-        .collect::<Vec<_>>()
-    };
-    {
-        let current = SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap();
-        assert_eq!(current.read_events(None, 2).unwrap().events, committed);
-    }
-    {
-        let connection = Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "UPDATE rustx_store SET schema_version=83 WHERE id=1;
-             DROP INDEX events_workflow_node_run_kind_idx;
-             DROP INDEX events_workflow_node_instance_kind_idx;",
-            )
-            .unwrap();
-    }
-    let before = std::fs::read(&path).unwrap();
-    for create_if_missing in [false, true] {
-        let result = if create_if_missing {
-            SqliteConversationStore::open(conversation.clone(), &path)
-        } else {
-            SqliteConversationStore::open_existing(conversation.clone(), &path)
-        };
-        assert!(matches!(
-            result,
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored: 83,
-                expected: SQLITE_SCHEMA_VERSION,
-            })
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-    // Refusal disables SQLite's close checkpoint, so SQLite can retain empty
-    // WAL/SHM sidecars even though the main file is unchanged.
-    let mut files = std::fs::read_dir(directory.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    files.sort();
-    assert_eq!(
-        files,
-        [
-            "workflow-node-io.sqlite",
-            "workflow-node-io.sqlite-shm",
-            "workflow-node-io.sqlite-wal"
-        ]
-    );
-}
-
-/// Pre-integration stores can hold retired workspace facts or lack the
-/// combined canonical child-history contract. The gate refuses them at open,
-/// before any row is decoded, and never rewrites, migrates or deletes it.
-#[test]
-fn pre_integration_stores_are_refused_and_left_untouched() {
-    for previous_version in [50, 51, 55] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("pre-integration.sqlite");
-        let id = ConversationId::new("conv_497e1eed-f051-7f55-8d8c-4775b598e15c");
-        {
-            let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-            let connection = store.conn.lock().unwrap();
-            for (sequence, event) in [
-            r#"{"type":"workflow_workspace_owned","run_id":{"conversation_id":"conv_497e1eed-f051-7f55-8d8c-4775b598e15c","attempt_id":"attempt","invocation":1},"workspace":{"logical_workspace":"/w","isolation":{"type":"shared"}}}"#,
-            r#"{"type":"subagent_workspace_disposal_started","subagent_id":"conv_497e1eed-f051-7f55-8d8c-4775b598e15c-subagent-1"}"#,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            connection
-                .execute(
-                    "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,NULL,NULL,?5,json_extract(?5,'$.timestamp'))",
-                    params![
-                        i64::try_from(sequence + 1).unwrap(),
-                        format!("retired-{sequence}"),
-                        i64::from(EVENT_SCHEMA_VERSION),
-                        id.as_str(),
-                        format!(
-                            r#"{{"schema_version":{EVENT_SCHEMA_VERSION},"event_id":"retired-{sequence}","sequence":{},"conversation_id":"{}","timestamp":"2026-01-01T00:00:00Z","event":{event}}}"#,
-                            sequence + 1,
-                            id.as_str()
-                        )
-                    ],
-                )
-                .unwrap();
-        }
-            connection
-            .execute(
-                "UPDATE rustx_store SET schema_version = ?1, next_event_sequence = 3 WHERE id = 1",
-                [previous_version],
-            )
-            .unwrap();
-        }
-        let before = std::fs::read(&path).unwrap();
-        assert!(matches!(
-            SqliteConversationStore::open(id, &path),
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored,
-                expected: SQLITE_SCHEMA_VERSION
-            }) if stored == previous_version
-        ));
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            before,
-            "refusal never migrates, rewrites or deletes old data"
-        );
-        let mut sidecars = std::fs::read_dir(directory.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect::<Vec<_>>();
-        sidecars.sort();
-        // SQLite may keep the empty sidecars created while inspecting the
-        // refused file; it must not checkpoint and rewrite the main file.
-        assert_eq!(
-            sidecars,
-            [
-                "pre-integration.sqlite",
-                "pre-integration.sqlite-shm",
-                "pre-integration.sqlite-wal"
-            ]
-        );
-    }
-}
-
-/// The other half of the gate: a store this runtime creates records the
-/// version this runtime speaks, and reopens.
-#[test]
-fn a_current_store_records_the_typed_interaction_audit_schema_version() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("current.sqlite");
-    let conversation_id = ConversationId::new("conv_497e1eed-f051-7f55-8d8c-4775b598e15c");
-    let stored: i64 = {
-        let store = SqliteConversationStore::open(conversation_id.clone(), &path).unwrap();
-        let connection = store.conn.lock().unwrap();
-        connection
-            .query_row(
-                "SELECT schema_version FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    assert_eq!(stored, SQLITE_SCHEMA_VERSION);
-    SqliteConversationStore::open(conversation_id, &path).expect("a current store reopens");
 }

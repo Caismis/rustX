@@ -179,7 +179,18 @@ async fn detach_then_shutdown(child: &mut Child) {
     terminate(child);
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":85,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+async fn expect_clean_stdio_shutdown(mut child: Child) {
+    detach_then_shutdown(&mut child).await;
+    let output = child.wait_with_output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "stdio server exited {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":88,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -237,8 +248,7 @@ async fn plug641_p4_installed_stdio_manages_global_without_session() {
         assert_eq!(mcp["page"]["data"][0]["item"]["runs_on"], "execution_client");
         assert_eq!(mcp["page"]["data"][0]["item"]["preparation"], "unprepared");
         client.close().await;
-        detach_then_shutdown(&mut child).await;
-        assert!(child.wait().await.unwrap().success());
+        expect_clean_stdio_shutdown(child).await;
     })).await;
 }
 
@@ -1084,14 +1094,17 @@ pub(super) fn process_cpu_and_write_counters(process: &std::path::Path) -> (u64,
 #[cfg(feature = "mcp-fixture")]
 async fn http_mcp_output(case: HttpMcpOutput) {
     bounded(Box::pin(async {
+        use super::app_server_host::peer::settlement_outcome;
+        use app_server_conformance::AppServerConformanceDriver as _;
         use rmcp::transport::streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
         };
         use rustx::{
-            app_server::protocol::Method,
+            app_server::protocol::{Method, NotificationMethod},
             durable::SqliteConversationStore,
             events::types::{AttemptOutcome, RuntimeEvent},
             message::types::MessageBlock,
+            runtime_client::RuntimeClientOutcome,
             tools::{
                 limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
                 mcp::fixture::FixtureServer as McpFixture,
@@ -1216,9 +1229,25 @@ exec "$bin/client-real" "$@"
             let (cpu, writes) = process_cpu_and_write_counters(&process);
             (process, cpu, writes, std::time::Instant::now())
         });
-        start_turn(&client, &target, "overflow without execution binding").await;
-        let state = settled(&client, &target).await;
-        assert_eq!(state["attempt"]["phase"]["outcome"]["type"], "completed");
+        let attempt = start_turn(&client, &target, "overflow without execution binding").await;
+        // The attachment is already subscribed. Its settlement publication
+        // provides the outcome without reading a checkpoint during a mutation.
+        loop {
+            match client.next_notification().await.notification {
+                NotificationMethod::Event { target: owner, event, .. } if owner == target => {
+                    let outcome = event.facts().iter().find_map(|fact| settlement_outcome(fact, &attempt));
+                    if let Some(outcome) = outcome {
+                        assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }), "{outcome:?}");
+                        break;
+                    }
+                }
+                NotificationMethod::ObservationUnavailable { target: owner, message, .. }
+                    if owner == target => panic!("HTTP MCP settlement source is unavailable: {message}"),
+                NotificationMethod::ResyncRequired { target: owner, reason, .. }
+                    if owner == target => panic!("HTTP MCP settlement subscription requires recovery: {reason:?}"),
+                _ => {}
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some((process, start_cpu, start_writes, started)) = measurement {
             let (cpu, writes) = process_cpu_and_write_counters(&process);
@@ -3450,10 +3479,76 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(content.data_base64).unwrap(), instructions);
         assert_eq!(markers(), before, "both private Clients settled before the replies");
         client.close().await;
-        detach_then_shutdown(&mut server).await;
-        assert!(server.wait().await.unwrap().success());
+        expect_clean_stdio_shutdown(server).await;
         assert_eq!(markers(), Vec::<PathBuf>::new());
     }).await;
+}
+
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+#[tokio::test]
+async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
+    use rustx::app_server::protocol::{Method, MethodResult, WorkspaceCatalogAuthority};
+
+    bounded(async {
+        let fixture = Fixture::new().await;
+        let workspace = fixture.root.path().join("a");
+        let skill = workspace.join(".agents/skills/local-guide");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            b"---\nname: local-guide\ndescription: Local Workspace guide.\n---\n",
+        )
+        .unwrap();
+        let (_bin, executable) = isolated_server_pair();
+        let mut server = fixture
+            .command_with_program(executable, "stdio")
+            .arg("--local-session-root")
+            .arg(&workspace)
+            .env("RUSTX_TEST_LOCAL_DOMAIN_AUTHORITY_SYNC_DELAY_MS", "6000")
+            .spawn()
+            .unwrap();
+        let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
+        initialize_client(&client).await;
+        let MethodResult::SessionTransition { .. } = result(
+            &client,
+            Method::SessionCreate {
+                settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+                    workspace.clone(),
+                )),
+                input_references: None,
+                submission: None,
+                dynamic_tools: Vec::new(),
+            },
+        )
+        .await
+        else {
+            panic!("installed stdio created its local Session")
+        };
+        let MethodResult::Skills { page, authority } = result(
+            &client,
+            Method::SkillsList {
+                target: rustx::local_runtime::configuration::settings::SourceTarget::Workspace {
+                    directory: workspace,
+                },
+                execution_session: None,
+                offset: 0,
+                limit: 32,
+                expected_revision: None,
+            },
+        )
+        .await
+        else {
+            panic!("Workspace Skills use a private Client")
+        };
+        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
+        let [skill] = page.data.as_slice() else {
+            panic!("expected one Skill, got {page:?}")
+        };
+        assert_eq!(skill.catalog.name, "local-guide");
+        client.close().await;
+        expect_clean_stdio_shutdown(server).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -3754,9 +3849,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         let old_offer = format!("rustx.app-server.v53, rustx-token.{}", driver::TOKEN);
         for offer in [
             None,
-            Some("rustx.app-server.v85"),
+            Some("rustx.app-server.v88"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v85, rustx-token.wrong"),
+            Some("rustx.app-server.v88, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -4350,7 +4445,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v85".parse().unwrap(),
+                            "rustx.app-server.v88".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -5199,8 +5294,11 @@ pub(super) fn seed_sealed_archive_image(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=").unwrap();
     let conversation = access.node.conversation_id.clone();
-    let artifacts =
-        ArtifactStore::new(conversation.clone(), access.database_path.parent().unwrap()).unwrap();
+    let artifacts = ArtifactStore::new(
+        conversation.clone(),
+        ArtifactStore::session_root(&access.database_path),
+    )
+    .unwrap();
     let artifact = artifacts.create_artifact().unwrap();
     let mut writer = artifacts.open_writer(&artifact).unwrap();
     writer.write_all(&bytes).unwrap();
@@ -5208,6 +5306,7 @@ pub(super) fn seed_sealed_archive_image(
     let store = SqliteConversationStore::open(conversation, &access.database_path).unwrap();
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("cold-archive-artifact"),
             content: vec![AssistantContentBlock::Image(ImageReference {
                 artifact_id: artifact.clone(),
@@ -5253,7 +5352,7 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
             },
         ).await else { panic!("cold history") };
         assert_eq!(owner, conversation_id);
-        let cut = window.page.source_cut.expect("cold history source cut");
+        let cut = window.page.source_cut.expect("cold history source cut").read.entry_cut();
         let bindings: Vec<_> = window.page.content.iter().filter(|binding| {
             binding.content_ref.representation == rustx::observation::content::ContentRepresentation::BinaryBytes
         }).collect();
@@ -5325,9 +5424,7 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
         assert_eq!(
             manifest["schemas"],
             serde_json::json!({
-                "journal": 7, "messages": 1, "surface": 1, "requests": 5, "projections":2,
-                "generations": 2, "auxiliary_audit": 4,"inherited_auxiliary_audit":4, "publication_audits": 1,
-                "inherited_responses": 2, "inherited_turns": 2,
+                "messages": 1, "surface": 1, "requests": 5, "projections":2,
             })
         );
         assert_eq!(manifest["session"]["id"], f.sessions[0].as_str());
@@ -5346,12 +5443,10 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
         assert_eq!(manifest["artifacts"][0]["bytes"], bytes.len());
         assert!(!workspace.exists());
         assert_standalone_product_files(bin.path());
-        let mut auxiliary_audit = String::new();
-        zip.by_name(&format!("sessions/{conversation}/auxiliary_audit.jsonl"))
-            .unwrap()
-            .read_to_string(&mut auxiliary_audit)
-            .unwrap();
-        assert_eq!(auxiliary_audit, "");
+        assert!(
+            zip.by_name(&format!("sessions/{conversation}/journal.jsonl"))
+                .is_err()
+        );
         client.close().await;
         detach_then_shutdown(&mut child).await;
         assert!(child.wait().await.unwrap().success());
@@ -5696,7 +5791,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v85, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v88, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )
@@ -5728,7 +5823,7 @@ async fn await_original_stdio_completion(
                 continue;
             }
             match envelope.event {
-                RuntimeEvent::AssistantMessageCommitted { message_id } => {
+                RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
                     assert!(canonical.replace((message_id, envelope.sequence)).is_none());
                 }
                 RuntimeEvent::AttemptCompleted { attempt_id, .. } => {
@@ -5938,7 +6033,7 @@ async fn app_server_startup_repairs_the_user_source_before_process_policy() {
         // Strictly, every one of these rejects the document before policy
         // parsing; the process policy itself is authored and must survive.
         let original = format!(
-            "schema_version = 8\nlegacy_root = true\n{valid}\n[app_server]\nmax_connections = 7\nfuture_isolation = \"none\"\n"
+            "legacy_root = true\n{valid}\n[app_server]\nmax_connections = 7\nfuture_isolation = \"none\"\n"
         );
         std::fs::write(&authored, &original).unwrap();
         let cwd_source = f.root.path().join("rustx.toml");
@@ -5977,7 +6072,6 @@ async fn app_server_startup_repairs_the_user_source_before_process_policy() {
         assert_eq!(
             receipt.changes,
             vec![
-                ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 14 },
                 ConfigRepairChange::RemovedField { object_path: String::new() },
                 ConfigRepairChange::RemovedField {
                     object_path: "app_server".into()
@@ -7240,7 +7334,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         .unwrap();
         let attempts = database
             .query_row(
-                "SELECT count(*) FROM events WHERE event_kind = 'attempt_started'",
+                "SELECT count(*) FROM entries WHERE event_kind = 'attempt_started'",
                 [],
                 |row| row.get::<_, u32>(0),
             )
@@ -7578,8 +7672,13 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
         assert_eq!(writer.read(&mut [0]).await.unwrap(), 0);
         assert_eq!(reports.next_line().await.unwrap().as_deref(), Some("settled 137"));
         assert!(guardian.wait().await.unwrap().success());
-        assert_eq!(std::fs::read(&remote_proof).unwrap(), token);
-        std::fs::rename(remote_proof, &proof).unwrap();
+        let receipt = std::fs::read(&remote_proof).unwrap();
+        assert_eq!(receipt, token);
+        // The trusted deployment and the Server can be on different filesystems.
+        let mut staged = tempfile::NamedTempFile::new_in(proof.parent().unwrap()).unwrap();
+        staged.write_all(&receipt).unwrap();
+        staged.as_file().sync_all().unwrap();
+        staged.persist_noclobber(&proof).unwrap();
         let mut replacement = remote_exec_command(&executable, &fixture, Some(session.as_str()), &fresh)
             .spawn().unwrap();
         let restored = driver::jsonl(replacement.stdout.take().unwrap(), replacement.stdin.take().unwrap());

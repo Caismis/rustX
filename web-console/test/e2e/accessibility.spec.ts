@@ -58,7 +58,7 @@ for (const width of [390, 820, 1280, 1600]) test(`one product keyboard and edito
     await tabTo(mode);
     await page.keyboard.press('Enter');
     const remote = page.getByRole('option', { name: 'Remote server', exact: true });
-    await expect(remote).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Local', exact: true })).toBeFocused();
     await page.keyboard.press('End');
     await expect(remote).toBeFocused();
     await page.keyboard.press('Enter');

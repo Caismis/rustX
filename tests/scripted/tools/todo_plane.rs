@@ -453,6 +453,7 @@ async fn a_new_tool_runtime_rebuilds_the_list_from_conversation_history() {
     let history = vec![
         rustx::message::types::MessageBlock::Assistant(
             rustx::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: rustx::runtime::identity::MessageId::new("assistant"),
                 content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                     rustx::tools::types::ToolCall {

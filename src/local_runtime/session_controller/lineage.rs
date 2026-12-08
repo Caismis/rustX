@@ -1,4 +1,4 @@
-//! Coherent Session graph/node queries, boundary resolution, clone/fork/branch, and lineage copy.
+//! Coherent Session graph/node queries, boundary resolution, fork and branch.
 
 use super::{
     SessionController, SessionError, SessionId, SessionNode, SessionNodeId, SessionPersistentState,
@@ -120,28 +120,6 @@ impl SessionController {
     ) -> Result<SessionSnapshot, SessionError> {
         self.catalog.lock().await.set_current_node(id, Some(node))
     }
-    /// Clone structure through Surface revision R into an independent Session.
-    /// `read_lineage_cut(R)` captures invocation-time native cut C for temporal
-    /// evidence. Repeating R at a newer C may inherit a newer historical outcome;
-    /// later source activity cannot alter the captured (R, C).
-    /// # Errors
-    /// Identity, allocation and storage failures are returned without fallback.
-    pub async fn clone_session(
-        &self,
-        id: &SessionId,
-        node: Option<&SessionNodeId>,
-        revision: crate::conversation::SurfaceRevision,
-    ) -> Result<SessionTransitionResult, SessionError> {
-        self.copy_lineage(
-            id,
-            node,
-            revision,
-            None,
-            false,
-            super::super::session::LineageSide::Before,
-        )
-        .await
-    }
     /// Branch an explicitly addressed Session graph at a user-message boundary.
     /// The boundary narrows structure through R; temporal facts remain bounded
     /// by invocation-time C captured by the native lineage read.
@@ -158,7 +136,7 @@ impl SessionController {
             id,
             Some(node),
             revision,
-            Some(boundary),
+            boundary,
             true,
             super::super::session::LineageSide::Before,
         )
@@ -176,7 +154,7 @@ impl SessionController {
         id: &SessionId,
         node: Option<&SessionNodeId>,
         revision: crate::conversation::SurfaceRevision,
-        boundary: Option<&crate::runtime::identity::MessageId>,
+        boundary: &crate::runtime::identity::MessageId,
     ) -> Result<SessionTransitionResult, SessionError> {
         self.copy_lineage(
             id,
@@ -202,11 +180,9 @@ impl SessionController {
     ) -> Result<SessionTransitionResult, SessionError> {
         let _preparation = self.preparation.lock().await;
         let access = self.acquire_session(id, node).await?;
-        let snapshot = self.catalog.lock().await.clone();
-        let path = snapshot.database_path(id, &access.node.conversation_id);
         let store = crate::durable::SqliteConversationStore::open_existing(
             access.node.conversation_id.clone(),
-            &path,
+            &access.database_path,
         )
         .map_err(SessionError::Store)?;
         let source = store
@@ -229,50 +205,44 @@ impl SessionController {
         id: &SessionId,
         node: Option<&SessionNodeId>,
         revision: crate::conversation::SurfaceRevision,
-        boundary: Option<&crate::runtime::identity::MessageId>,
+        boundary: &crate::runtime::identity::MessageId,
         tree: bool,
         side: super::super::session::LineageSide,
     ) -> Result<SessionTransitionResult, SessionError> {
         let _preparation = self.preparation.lock().await;
         let access = self.acquire_session(id, node).await?;
-        let snapshot = self.catalog.lock().await.clone();
-        let path = snapshot.database_path(id, &access.node.conversation_id);
         let store = crate::durable::SqliteConversationStore::open_existing(
             access.node.conversation_id.clone(),
-            &path,
+            &access.database_path,
         )
         .map_err(SessionError::Store)?;
-        if side == super::super::session::LineageSide::After {
-            let Some(message) = boundary else {
-                return Err(SessionError::Seed {
-                    detail: "A post-response cut requires a completed response".into(),
-                });
-            };
-            if store
-                .message_append_revision(message)
+        if side == super::super::session::LineageSide::After
+            && store
+                .message_append_revision(boundary)
                 .map_err(SessionError::Store)?
                 != Some(revision)
-            {
-                return Err(SessionError::Seed { detail: "Stale or mismatched response boundary revision; choose an exact historical cut".into() });
-            }
+        {
+            return Err(SessionError::Seed {
+                detail:
+                    "Stale or mismatched response boundary revision; choose an exact historical cut"
+                        .into(),
+            });
         }
-        let source = match boundary {
-            Some(message) => store.read_message_lineage_cut(
+        let source = store
+            .read_message_lineage_cut(
                 revision,
-                message,
+                boundary,
                 side == super::super::session::LineageSide::After,
-            ),
-            None => store.read_lineage_cut(revision),
-        }
-        .map_err(SessionError::Store)?;
+            )
+            .map_err(SessionError::Store)?;
         if side == super::super::session::LineageSide::After
             && !source
                 .completed_responses
                 .iter()
-                .any(|response| Some(&response.closing_message_id) == boundary)
+                .any(|response| &response.closing_message_id == boundary)
         {
             return Err(SessionError::UnknownBoundary {
-                message_id: boundary.expect("After cut checked above").clone(),
+                message_id: boundary.clone(),
             });
         }
         self.copy_admitted_lineage(
@@ -280,7 +250,7 @@ impl SessionController {
             &access.node,
             &access.settings,
             &source,
-            boundary,
+            Some(boundary),
             tree,
             side,
         )
@@ -290,7 +260,7 @@ impl SessionController {
     /// Both durable and already-attached callers retain their allocation access
     /// and the preparation mutex before entering this one lifecycle owner.
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One admitted lineage publication transaction.
-    pub(crate) async fn copy_admitted_lineage(
+    async fn copy_admitted_lineage(
         &self,
         id: &SessionId,
         node: &SessionNode,
@@ -316,7 +286,7 @@ impl SessionController {
             // mutation boundary. Display reads never bind a giant original ID.
             let store = crate::durable::SqliteConversationStore::open_existing(
                 node.conversation_id.clone(),
-                &snapshot.database_path(id, &node.conversation_id),
+                &snapshot.database_path(id),
             )
             .map_err(SessionError::Store)?;
             let position = store
@@ -328,6 +298,10 @@ impl SessionController {
                 })?;
             let source_locator =
                 crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position };
+            let retained = position - u64::from(side == super::super::session::LineageSide::Before);
+            let retained = usize::try_from(retained).map_err(|_| SessionError::Seed {
+                detail: "Lineage boundary exceeds platform size".into(),
+            })?;
             let (prepared, editor) = if tree {
                 snapshot.prepare_tree_node(id, settings, source, message, side)?
             } else {
@@ -342,15 +316,16 @@ impl SessionController {
                     source_surface_revision: revision,
                     source_message: message.clone(),
                     source_journal_through: source.source_journal_through,
+                    source_retained: source.whole_prefix(retained) as u64,
                     source_locator,
                     side,
                 },
             )
         } else {
             (
-                snapshot.prepare_clone_session(settings, source)?,
+                snapshot.prepare_projection_fork(settings, source)?,
                 None,
-                super::super::session::SessionNodeOrigin::Clone {
+                super::super::session::SessionNodeOrigin::ProjectionFork {
                     source_session: id.clone(),
                     source_node: node.id.clone(),
                     source_surface_revision: revision,

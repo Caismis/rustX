@@ -28,19 +28,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest};
-use rustx::durable::ConversationStore;
 use rustx::events::types::{AttemptOutcome, RuntimeEvent};
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
-    ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    AssistantContentBlock, ContentBlockIndex, InboundKind, MessageBlock, UserContentBlock,
+    UserMessageBlock, UserSource,
 };
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
-use rustx::publication::{
-    CoalescePolicy, PublicationAuditBlock, PublicationAuditKind, PublicationPayload,
-};
+use rustx::publication::{CoalescePolicy, PublicationPayload};
 use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
-use rustx::runtime::types::{CancellationReason, RuntimeClock};
+use rustx::runtime::types::CancellationReason;
 use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{ToolCall, ToolCallStart};
@@ -76,8 +74,6 @@ fn request(conversation: &str, model: &Arc<FakeModel>) -> AgentExecutionRequest 
 struct Run {
     audit: common::DurableExecutionAudit,
     clock: Arc<ManualMonotonicClock>,
-    publication_opened: Vec<rustx::publication::PublicationStreamStart>,
-    publication_trace: Vec<common::PublicationObservation>,
 }
 
 /// A policy that never flushes on bytes or latency by itself, so a test that
@@ -86,17 +82,6 @@ fn quiet_policy() -> CoalescePolicy {
     CoalescePolicy {
         max_bytes: usize::MAX,
         max_latency_millis: u64::MAX,
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct FixedRecoveryClock;
-
-impl RuntimeClock for FixedRecoveryClock {
-    fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-08-24T12:00:00Z")
-            .expect("fixed recovery timestamp")
-            .with_timezone(&chrono::Utc)
     }
 }
 
@@ -109,9 +94,7 @@ async fn run_with(
     policy: CoalescePolicy,
     store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> Run {
-    let erased: Option<Arc<dyn ConversationStore>> =
-        store.map(|store| store as Arc<dyn ConversationStore>);
-    let fixture = common::tool_runtime_with_store(conversation, erased);
+    let fixture = common::tool_runtime_with_store(conversation, store);
     let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
     let durable = tool_runtime.durable_store();
     let capability = common::capability_lease(tools, &tool_runtime).await;
@@ -131,8 +114,6 @@ async fn run_with(
     execution.install_publication_policy(policy, Arc::clone(&clock) as Arc<dyn MonotonicClock>);
     execution.observe(&publication);
     let result = execution.run().await;
-    let publication_opened = publication.opened();
-    let publication_trace = publication.trace();
     Run {
         audit: common::durable_agent_result_with_publication(
             result,
@@ -140,8 +121,6 @@ async fn run_with(
             &publication,
         ),
         clock,
-        publication_opened,
-        publication_trace,
     }
 }
 
@@ -158,6 +137,66 @@ fn text(chunk: &str) -> FakeStep {
         block_index: ContentBlockIndex::new(0),
         text: chunk.to_owned(),
     })
+}
+
+#[tokio::test]
+async fn phase_b_cancel_retains_held_and_coalesced_output() {
+    let (_release, receiver) = support::fake::model_release();
+    let model = fake_model(vec![vec![
+        started(),
+        text("held prefix "),
+        text("tail"),
+        FakeStep::ParkUntilReleased(receiver),
+    ]]);
+    let conversation = "conv_5088f8c6-d684-7d86-8008-bcdd7b9ac230";
+    let fixture = common::tool_runtime_with_store(conversation, None);
+    let tool_runtime = (*fixture).clone();
+    let capability = common::capability_lease(ToolRegistry::new(), &tool_runtime).await;
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let publication = common::RecordingPublicationObserver::default();
+    let mut execution = AgentExecution::new(
+        request(conversation, &model),
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        context_runtime(&model),
+        &tool_runtime,
+        rustx::agent::AttemptLifecycle::inert(),
+    )
+    .unwrap();
+    execution.install_publication_policy(
+        CoalescePolicy {
+            max_bytes: "held prefix ".len(),
+            ..quiet_policy()
+        },
+        Arc::new(ManualMonotonicClock::new()),
+    );
+    execution.observe(&publication);
+    let execution = execution.run();
+    tokio::pin!(execution);
+    let mut parked = model.parked();
+    tokio::select! {
+        result = &mut execution => panic!("ended before cancellation: {result:?}"),
+        ready = parked.wait_for(|ready| *ready) => { ready.unwrap(); }
+    }
+    assert_eq!(publication.released_text(), "held prefix ");
+    cancellation.cancel();
+    let audit = common::durable_agent_result_with_publication(
+        execution.await,
+        tool_runtime.durable_store().as_ref(),
+        &publication,
+    );
+    assert!(
+        matches!(
+            audit.canonical_history.as_slice(),
+            [MessageBlock::User(_), MessageBlock::Assistant(message)]
+                if message.aborted && message.content == [AssistantContentBlock::Text(TextBlock {
+                    text: "held prefix tail".to_owned(),
+                })]
+        ),
+        "{:?}",
+        audit.canonical_history
+    );
 }
 
 fn done(reason: ModelFinishReason) -> FakeStep {
@@ -242,10 +281,6 @@ async fn many_provider_deltas_coalesce_into_few_publication_writes() {
         .map(|frame| frame.sequence)
         .collect();
     assert_eq!(sequences, vec![0, 1, 2, 3]);
-    assert_eq!(
-        run.audit.publication_audits,
-        [] as [crate::publication::frame::PublicationAudit; 0]
-    );
 }
 
 /// Committed partial frames preserve interleaved block arrival order, while
@@ -307,10 +342,6 @@ async fn partial_block_order_and_final_canonical_content_are_both_exact() {
                 })
             )
             .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        observed.audit.publication_audits,
-        [] as [crate::publication::frame::PublicationAudit; 0]
     );
 }
 
@@ -703,28 +734,16 @@ async fn a_failed_publication_terminal_releases_no_final_payload() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. })),
         "the failed final transaction publishes no provider completion"
     );
-    let audit = run
-        .audit
-        .publication_audits
-        .first()
-        .expect("the stream settled as an audit");
-    assert_eq!(
-        audit.kind,
-        PublicationAuditKind::Incomplete,
-        "neither P nor U survived the failed final transaction"
-    );
 }
 
 // ---------------------------------------------------------------------------
 // Settlement per control-flow exit (regressions 9, 12, 14)
 // ---------------------------------------------------------------------------
 
-/// **Regression 9.** A structural `assembler.finish()` rejection after frames
-/// were already published terminalizes as **Incomplete**, and no provider
-/// outcome (P) is committed at all — the physically ended stream was never
-/// structurally accepted.
+/// A structural `assembler.finish()` rejection can retain the visible prefix
+/// as aborted output without accepting the provider completion or the proposal.
 #[tokio::test]
-async fn assembler_finish_failure_after_published_frames_is_incomplete() {
+async fn assembler_finish_failure_retains_aborted_output_without_accepting_proposal() {
     // The proposal starts and the stream terminates without completing it:
     // `assembler.finish()` rejects the turn.
     let model = fake_model(vec![vec![
@@ -754,35 +773,25 @@ async fn assembler_finish_failure_after_published_frames_is_incomplete() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. })),
         "a structurally rejected stream commits no provider outcome"
     );
-    let audit = run
-        .audit
-        .publication_audits
-        .first()
-        .expect("the stream settled as an audit");
-    assert_eq!(
-        audit.kind,
-        PublicationAuditKind::Incomplete,
-        "published frames plus a structural rejection is Incomplete, never Unaccepted"
-    );
-    assert!(
-        audit.content.iter().any(|block| matches!(
-            block,
-            PublicationAuditBlock::ProposedToolCall { complete, .. } if !complete
-        )),
-        "the audit records the released proposal as incomplete"
-    );
-    assert_eq!(
-        run.audit.messages().len(),
-        1,
-        "no Assistant message became canonical"
-    );
+    let messages = run.audit.messages();
+    let [MessageBlock::User(_), MessageBlock::Assistant(partial)] = messages else {
+        panic!("expected the input and aborted reply, got {messages:?}");
+    };
+    assert!(partial.aborted);
+    assert!(matches!(
+        partial.content.first(),
+        Some(AssistantContentBlock::Text(block)) if block.text == "visible"
+    ));
+    assert!(!run.audit.event_history.iter().any(|event| matches!(
+        event,
+        RuntimeEvent::ToolExecutionStarted { .. } | RuntimeEvent::ToolMessageCommitted { .. }
+    )));
 }
 
-/// **Regression 12.** A complete model-proposed tool call whose preflight
-/// contract fails settles as an **Unaccepted** proposal audit: no canonical
-/// Assistant message, no `ToolExecutionStarted`, and no `ToolResult`.
+/// A complete proposal rejected at preflight is retained as stopped output
+/// without creating a `ToolExecutionStarted` or `ToolResult`.
 #[tokio::test]
-async fn preflight_failure_after_a_complete_proposal_is_unaccepted() {
+async fn preflight_failure_after_a_complete_proposal_retains_aborted_output() {
     // The tool registry is empty, so preflight rejects the proposed call as an
     // unregistered tool after the model output is structurally complete.
     let model = fake_model(vec![vec![
@@ -807,29 +816,10 @@ async fn preflight_failure_after_a_complete_proposal_is_unaccepted() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. })),
         "the provider outcome (P) committed before the preflight boundary"
     );
-    let audit = run
-        .audit
-        .publication_audits
-        .first()
-        .expect("the stream settled as an audit");
-    assert_eq!(
-        audit.kind,
-        PublicationAuditKind::Unaccepted,
-        "U reached, C never: the output was complete but was never accepted"
-    );
-    assert!(
-        audit.content.iter().any(|block| matches!(
-            block,
-            PublicationAuditBlock::ProposedToolCall { complete, .. } if *complete
-        )),
-        "the audit records a complete model proposal"
-    );
-
-    assert_eq!(
-        run.audit.messages().len(),
-        1,
-        "no Assistant message became canonical"
-    );
+    assert!(matches!(
+        run.audit.messages(),
+        [MessageBlock::User(_), MessageBlock::Assistant(assistant)] if assistant.aborted
+    ));
     assert!(
         !run.audit.event_history.iter().any(|event| matches!(
             event,
@@ -843,7 +833,7 @@ async fn preflight_failure_after_a_complete_proposal_is_unaccepted() {
 /// **Regression 14.** A canonically accepted turn creates no publication
 /// audit at all, and the durable plane retains no staging for it.
 #[tokio::test]
-async fn a_canonically_accepted_turn_creates_no_audit_and_no_staging() {
+async fn a_canonically_accepted_turn_leaves_no_staging() {
     let store = Arc::new(
         rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
             "conv_5fae99b2-17ed-70c2-8c0a-d9455f2477d8",
@@ -870,10 +860,6 @@ async fn a_canonically_accepted_turn_creates_no_audit_and_no_staging() {
         AttemptOutcome::Completed { .. }
     ));
     assert!(
-        run.audit.publication_audits.is_empty(),
-        "canonical acceptance and audit terminalization are mutually exclusive"
-    );
-    assert!(
         store
             .load_unsettled_publication_streams()
             .expect("unsettled")
@@ -897,162 +883,6 @@ async fn a_canonically_accepted_turn_creates_no_audit_and_no_staging() {
         run.audit.canonical_notifications,
         vec![MessageBlock::Assistant(assistant.clone())],
         "the complete canonical content was actually released for display"
-    );
-}
-
-/// A failing audit terminalization leaves the stream durably unsettled rather
-/// than pretending it settled, so the next startup recovery still classifies
-/// it truthfully. Every committed prefix of settlement is a valid input to a
-/// later recovery.
-#[tokio::test]
-async fn a_failed_audit_terminalization_leaves_the_stream_unsettled() {
-    let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
-            "conv_6d41dbd2-3d82-7b3c-8f38-47d602ea7b7e",
-        ))
-        .expect("durable store"),
-    );
-    store.arm_fail_publication_audit_times(1);
-    // A proposal that never completes rejects `assembler.finish()`, so the
-    // turn exits through the audit path.
-    let model = fake_model(vec![vec![
-        started(),
-        text("visible"),
-        proposal_start("call-1"),
-        done(ModelFinishReason::ToolCalls),
-    ]]);
-    let run = run_with(
-        "conv_6d41dbd2-3d82-7b3c-8f38-47d602ea7b7e",
-        &model,
-        ToolRegistry::new(),
-        quiet_policy(),
-        Some(Arc::clone(&store)),
-    )
-    .await;
-
-    assert!(
-        run.audit.publication_audits.is_empty(),
-        "no audit is observed when its transaction failed"
-    );
-    assert_eq!(
-        run.audit
-            .durable_failure_kind
-            .map(rustx::agent::DurableFailureKind::as_str),
-        Some("publication"),
-        "the failed terminalization is reported as a publication durability failure"
-    );
-    let unsettled = store
-        .load_unsettled_publication_streams()
-        .expect("unsettled");
-    assert_eq!(unsettled.len(), 1, "the stream is still recoverable");
-    assert_eq!(
-        unsettled[0].audit_kind(),
-        PublicationAuditKind::Incomplete,
-        "a later recovery reaches the same classification from the same evidence"
-    );
-}
-
-/// Overflow retry preparation is allowed to begin only after the abandoned
-/// publication's audit is durable. If that settlement fails, the attempt
-/// stops at the original stream: no second Request Snapshot, provider start,
-/// adapter invocation, or publication open may exist.
-#[tokio::test]
-async fn failed_overflow_audit_blocks_the_retry_request() {
-    let store = Arc::new(
-        rustx::durable::SqliteConversationStore::in_memory(ConversationId::new(
-            "conv_487d78b2-8e80-7af8-85a4-30ac967fb263",
-        ))
-        .expect("durable store"),
-    );
-    store.arm_fail_publication_audit_times(1);
-    let model = fake_model(vec![
-        vec![
-            started(),
-            FakeStep::Emit(ModelEvent::Failed {
-                error: rustx::model::ModelError {
-                    kind: rustx::model::ModelErrorKind::ContextWindowExceeded,
-                    message: "context window exceeded".to_owned(),
-                    retry_disposition: rustx::model::error::ModelRetryDisposition::Never,
-                    retry_after_ms: None,
-                    provider_code: None,
-                    context_overflow: None,
-                    malformed_tool_proposal: None,
-                    timeout_phase: None,
-                    generation: None,
-                },
-            }),
-        ],
-        vec![started(), done(ModelFinishReason::Stop)],
-    ]);
-    let run = run_with(
-        "conv_487d78b2-8e80-7af8-85a4-30ac967fb263",
-        &model,
-        ToolRegistry::new(),
-        quiet_policy(),
-        Some(Arc::clone(&store)),
-    )
-    .await;
-
-    assert_eq!(
-        model.requests().len(),
-        1,
-        "the retry adapter is never invoked after audit failure"
-    );
-    assert_eq!(run.audit.snapshot_history().len(), 1);
-    assert_eq!(
-        run.audit
-            .event_history
-            .iter()
-            .filter(|event| matches!(event, RuntimeEvent::ModelRequestStarted { .. }))
-            .count(),
-        1,
-        "only the original Request Snapshot reached ModelRequestStarted"
-    );
-    assert!(
-        !run.audit
-            .event_history
-            .iter()
-            .any(|event| matches!(event, RuntimeEvent::ModelRetryScheduled { .. }))
-    );
-    assert_eq!(run.publication_opened.len(), 1);
-    assert!(matches!(
-        run.publication_trace.as_slice(),
-        [common::PublicationObservation::Opened(_)]
-    ));
-    assert_eq!(
-        run.audit
-            .durable_failure_kind
-            .map(rustx::agent::DurableFailureKind::as_str),
-        Some("publication")
-    );
-    assert!(matches!(run.audit.outcome, AttemptOutcome::Failed { .. }));
-
-    let unsettled = store
-        .load_unsettled_publication_streams()
-        .expect("unsettled stream");
-    assert!(
-        unsettled.is_empty(),
-        "failed first-write admission leaves no empty stream"
-    );
-    assert!(
-        store
-            .load_publication_audit(&run.publication_opened[0].stream_id)
-            .expect("audit")
-            .is_none()
-    );
-
-    let report = rustx::runtime::recovery::recover(&*store, &FixedRecoveryClock)
-        .expect("startup recovery classifies the original stream");
-    assert!(
-        report.publication_classes().is_empty(),
-        "no output was durably published, so recovery cannot invent an empty audit"
-    );
-    assert_eq!(
-        report.reconciliation().publication_audits,
-        [] as [(
-            crate::runtime::identity::PublicationStreamId,
-            crate::publication::frame::PublicationAuditKind
-        ); 0]
     );
 }
 

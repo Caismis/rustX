@@ -21,7 +21,7 @@ import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { TodoDock } from '../../src/app/composer/TodoDock';
 import { todoDock } from '../../src/bindings/composer-context';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
-import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, RuntimeClientGoalSnapshot, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v85';
+import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, RuntimeClientGoalSnapshot, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v88';
 import { Server, snapshot, checkpoint, projectionHead } from '../fixture';
 import { foldRuntimeEvent } from '../../../protocol/app-server/projection';
 import '../../src/components/ui/coss.css';
@@ -52,7 +52,7 @@ const readingSnapshot = (id = 'A') => {
 server.snapshots.set('A', { ...snapshot(), todos: { tasks: [], next_id: '4' } });
 if (scene === 'reading' || deferredReading) server.snapshots.set('A', readingSnapshot());
 if (deferredReading) {
-  const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'reading-A-5' }, block_index: 0 }, representation: 'utf8_text', version: 1, content_revision: 1, readable_end: deferredText.length };
+  const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'reading-A-5' }, block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: deferredText.length };
   server.handlers.set('session/checkpoint', request => { if (request.method !== 'session/checkpoint') throw Error('checkpoint'); const value = request.params.target.conversation_id === 'conversation-A' ? server.snapshots.get('A')! : readingSnapshot('B'); return { type: 'checkpoint', checkpoint: { ...checkpoint(value), content: value.conversation_id === 'conversation-A' ? [{ path: ['messages', '5', 'content', '0', 'text'], content_ref: ref, deferred: true }] : [] } }; });
   server.handlers.set('conversation/contentRead', request => { if (request.method !== 'conversation/contentRead') throw Error('content'); const offset = request.params.offset, part = deferredText.slice(offset, offset + request.params.max_bytes), end = offset + part.length; return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset, end_offset: end, readable_end: deferredText.length, data_base64: btoa(part), next_offset: end < deferredText.length ? end : null, complete: end === deferredText.length } }; });
 }
@@ -70,7 +70,7 @@ const process: TurnProcessView = { attempt_id_source: null, conversation_id: des
 const committed: RuntimeClientTranscriptEntry = { cursor: '100', turn_process: process, item: { type: 'message', message: { role: 'assistant', id: 'live-message', content: [{ type: 'reasoning', text }] } } };
 const live = { ...snapshot(), conversation_id: 'c', attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, in_flight: { message_id: 'live-message', blocks: [{ type: 'reasoning' as const, block_index: 0, text }] } } };
 const prefix = 'Released paragraph.\n'.repeat(1500), suffix = 'An extended prefix.\n';
-const reference: ContentRef = { conversation_id: 'c', source: { type: 'live_publication_prefix', component: 'payload', stream_id: 'stream', message_id: 'message', attempt_id: 'a', turn_id: 't', publication_request_id: 'request', block_index: 0 }, representation: 'utf8_text', version: 1, content_revision: 1, readable_end: prefix.length };
+const reference: ContentRef = { conversation_id: 'c', source: { type: 'live_publication_prefix', component: 'payload', stream_id: 'stream', message_id: 'message', attempt_id: 'a', turn_id: 't', publication_request_id: 'request', block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: prefix.length };
 const contentChunk = (ref: ContentRef): ContentChunk => ({ content_ref: ref, offset: 0, end_offset: ref.readable_end, readable_end: ref.readable_end, data_base64: btoa(prefix + (ref.content_revision === 2 ? suffix : '')), next_offset: null, complete: true });
 let finishPrefix: (() => void) | undefined;
 const readPrefix = async (ref: ContentRef) => ref.content_revision === 1 ? contentChunk(ref) : new Promise<ContentChunk>(resolve => { finishPrefix = () => resolve(contentChunk(ref)); });

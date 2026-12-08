@@ -15,7 +15,7 @@ Issue #254 establishes authority, not a deletion operation.
 | Environments / capability resources / caches | Runtime resource composition, independent of node artifacts | No | No | Shared | Yes |
 | Config / credentials / source | User and project authority | No | No | External | Yes |
 
-`/tree` nodes are members of one Session. `/fork` and `/clone` materialize independent
+`/tree` nodes are members of one Session. `/fork` materializes independent
 Sessions; origin references never grant ownership. The existing durable child
 commit includes both parent (envelope) and child ConversationId. These typed
 native facts can be read without model-visible text searches or a live registry.
@@ -181,16 +181,15 @@ parent physical lease also blocks destructive exclusion until its exact proof.
 
 ## Development storage boundary
 
-Catalog schema **4 -> 5** establishes separated workspace allocation semantics.
-Issue #480 replaces the original schema-33 rollback-journal policy with WAL/NORMAL
-without changing logical schema. Existing-only management validates bound WAL
-stores and never initializes, converts journal mode or repairs application state.
+The catalog establishes separated workspace allocation semantics, and the store
+uses WAL/NORMAL. Existing-only management validates bound WAL stores and never
+initializes, converts journal mode or repairs application state.
 SQLite can create/rebuild physical WAL/SHM sidecars even on read-only access;
 management therefore makes no no-sidecar promise. A compatible DELETE store or
 hot rollback journal requires explicit writer-owned startup recovery first.
 Startup traverses known graph lineages and typed child ownership before read-only
 Session selection. `recover_existing` retains the product writer and allocation
-guards, never uses CREATE, validates the current schema/identity, and establishes
+guards, never uses CREATE, validates the store identity, and establishes
 WAL/NORMAL. There is no obsolete-schema migration or compatibility reader.
 See [the fault and lifetime contract](issue-480/durability.md). Child IPC **20 -> 22** (after integrating Issue #256) carries canonical product identity and an incarnation name instead of an independent absolute child runtime path. Obsolete wire shapes are rejected.
 
@@ -222,7 +221,7 @@ files.
 
 ## Deterministic regression map
 
-The original tree/fork/clone, nested restart ownership, unknown/missing lookup,
+The original tree/fork, nested restart ownership, unknown/missing lookup,
 malformed/cyclic metadata and stale-inspection regressions remain. The revised exclusion and semantic-token contracts are proved by:
 
 | Contract | Exact regression |
@@ -280,7 +279,7 @@ the Session workspace binding. Capability-profile metadata, including
 
 ## SESSION-DELETE-02 lifecycle extension
 
-The ownership/preflight protocol above now feeds schema 7's atomic logical
+The ownership/preflight protocol above now feeds the catalog's atomic logical
 commit and frozen cleanup record. Preview releases all guards before confirmation;
 execute reacquires them. Conversation admission checks catalog deletion authority
 after acquiring its allocation lock. Cleanup begins only after file/parent-directory
@@ -311,7 +310,7 @@ return existing cleanup-pending semantics. Open spill/background sinks keep the
 ConversationAccess pin even after external unlink. Process exit, runtime detach,
 Session switching and tool completion never clean published output.
 
-Fork/clone references and imported archive history do not transfer namespace
+Fork references and imported archive history do not transfer namespace
 ownership. Child Conversation bindings belong to the Session selected by native
 ownership commits. Temporary removal cannot corrupt required history or artifacts.
 See [the output contract](issue-520/README.md).

@@ -58,8 +58,8 @@ impl Family<'_> {
             | Method::SessionUploadStatus { target, .. }
             | Method::Trace { target, .. }
             | Method::Projections { target, .. }
-            | Method::ProjectionDetail { target, .. }
             | Method::TraceDetail { target, .. }
+            | Method::TraceLive { target, .. }
             | Method::TraceLocateTool { target, .. }
             | Method::TraceLocateWorkflow { target, .. }
             | Method::AgentTraceLocateWorkflow { target, .. }
@@ -161,6 +161,7 @@ impl Family<'_> {
             | Method::SessionMessageVersions { .. }
             | Method::SessionNodeOriginHistory { .. }
             | Method::SessionTraceHistory { .. }
+            | Method::SessionTraceSearch { .. }
             | Method::SessionTraceHistoryDetail { .. }
             | Method::SessionTracePage { .. }
             | Method::SessionTraceValueRead { .. }

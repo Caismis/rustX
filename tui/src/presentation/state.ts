@@ -40,7 +40,6 @@ import type {
   RuntimeClientTranscriptCursor,
   InteractionSettlement,
   InteractionSubject,
-  PublicationAudit,
   SessionModelView,
   TodoSnapshot,
   ToolCallId,
@@ -91,14 +90,6 @@ export interface StreamingMessage {
   blocks: StreamingBlock[];
 }
 
-/** A noncanonical Assistant publication audit shown as historical output. */
-export interface TranscriptPublicationAudit {
-  kind: "publication_audit";
-  key: string;
-  cursor: RuntimeClientTranscriptCursor;
-  audit: PublicationAudit;
-}
-
 /** A historical interaction request audit, never an actionable prompt. */
 export interface TranscriptInteractionRequested {
   kind: "interaction_requested";
@@ -138,7 +129,6 @@ export type TranscriptEntry =
   | { kind: "attempt_terminal"; key: string; cursor: RuntimeClientTranscriptCursor; turn: Extract<import("../protocol/app-server.ts").RuntimeClientTranscriptItem, { type: "attempt_terminal" }>["turn"] }
   | TranscriptCommitted
   | StreamingMessage
-  | TranscriptPublicationAudit
   | TranscriptInteractionRequested
   | TranscriptInteractionSettled
   | TranscriptConfigurationApplied;
@@ -178,9 +168,8 @@ export interface PresentationState {
   inbound: InboundDiagnostics;
   /** Runtime-owned live interactions, reconstructed from snapshot/events. */
   pendingInteractions: DisplayInteraction[];
-  publicationSettlements: import("../../../protocol/app-server/v85.ts").RuntimeClientPublicationSettlementRecord[];
-  deferredTranscriptEntries: import("../../../protocol/app-server/v85.ts").CheckpointPageItem[];
-  messageDescriptors: import("../../../protocol/app-server/v85.ts").RuntimeClientMessageDescriptor[];
+  deferredTranscriptEntries: import("../../../protocol/app-server/v88.ts").CheckpointPageItem[];
+  messageDescriptors: import("../../../protocol/app-server/v88.ts").RuntimeClientMessageDescriptor[];
   jobs: RuntimeClientJob[];
   agents: RuntimeClientAgent[];
   /**
@@ -202,11 +191,11 @@ export interface PresentationState {
   /** The active runtime resource generation: context files, agent profile. */
   resources: RuntimeClientResourcesView;
   /** Published origins for visible qualified Skills when the inspection is deferred. */
-  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v85.ts').SkillProvenance[];
+  pluginSkillOrigins?: readonly import('../../../protocol/app-server/v88.ts').SkillProvenance[];
   /** The session's *desired* model configuration. */
   sessionModel: SessionModelView | null;
   /** Availability and deferral published by the native Session model owner. */
-  modelStatus: import("../../../protocol/app-server/v85.ts").RuntimeClientModelStatus | null;
+  modelStatus: import("../../../protocol/app-server/v88.ts").RuntimeClientModelStatus | null;
   /**
    * The attached Agent runtime's frozen native Agent Extension composition.
    *

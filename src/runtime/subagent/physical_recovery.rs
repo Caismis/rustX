@@ -505,11 +505,8 @@ fn evidence_path(
     conversation: &ConversationId,
     activation: &SubagentId,
 ) -> std::io::Result<PathBuf> {
-    let store = super::child_conversation_store_path(product.root(), session, conversation);
     product.confined(
-        &store
-            .parent()
-            .expect("conversation parent")
+        &super::child_conversation_allocation_path(product.root(), session, conversation)
             .join(EVIDENCE)
             .join(activation.as_str()),
     )
@@ -558,9 +555,9 @@ pub(crate) fn consumed_activation_ids(
     session: &SessionId,
     conversation: &ConversationId,
 ) -> std::io::Result<Vec<SubagentId>> {
-    let store = super::child_conversation_store_path(product.root(), session, conversation);
-    let directory =
-        product.confined(&store.parent().expect("conversation parent").join(EVIDENCE))?;
+    let allocation =
+        super::child_conversation_allocation_path(product.root(), session, conversation);
+    let directory = product.confined(&allocation.join(EVIDENCE))?;
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

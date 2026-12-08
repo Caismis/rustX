@@ -10,7 +10,7 @@
 
 use crate::inbound::InboundSequence;
 use chrono::{DateTime, Utc};
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
@@ -62,9 +62,6 @@ pub struct PendingObservationReceipt {
     /// A shared native family owns publication at this final Journal member.
     /// The mailbox callback still runs for independent observers in owner order.
     pub native_release_sequence: Option<u64>,
-    pub ready_through: Option<u64>,
-    /// Existing owner-published T prefix captured in this native transaction.
-    pub ready_t_through: Option<u64>,
     pub read_cut: super::reading::ConversationReadCut,
     pub total: u64,
     pub pending_through: u64,
@@ -320,7 +317,6 @@ pub fn inbound_adoption_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         // The durable owner allocates the identity with the sequence.
         event_id: EventId::new(""),
         sequence: 0,
@@ -337,20 +333,23 @@ pub fn inbound_adoption_event(
 
 /// The one composition-time binding of a conversation's durable authority.
 ///
-/// A binding owns the full backend-independent store handle and is the only
+/// A binding owns the full store handle and is the only
 /// production composition object from which the narrow inbound capability is
 /// derived. Keeping those handles together means a mailbox cannot be selected
 /// independently from the full store used by the conversation runtime.
 #[derive(Clone)]
 pub struct ConversationStoreBinding {
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::sqlite::SqliteConversationStore>,
 }
 
 impl std::fmt::Debug for ConversationStoreBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ConversationStoreBinding")
-            .field("conversation_id", self.store.conversation_id())
+            .field(
+                "conversation_id",
+                ConversationStore::conversation_id(self.store.as_ref()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -358,19 +357,19 @@ impl std::fmt::Debug for ConversationStoreBinding {
 impl ConversationStoreBinding {
     /// Binds one full durable authority for composition.
     #[must_use]
-    pub fn new(store: Arc<dyn ConversationStore>) -> Self {
+    pub fn new(store: Arc<crate::sqlite::SqliteConversationStore>) -> Self {
         Self { store }
     }
 
     /// The conversation identity enforced by the bound store.
     #[must_use]
     pub fn conversation_id(&self) -> &ConversationId {
-        self.store.conversation_id()
+        ConversationStore::conversation_id(self.store.as_ref())
     }
 
     /// Returns the full authority to the owning conversation runtime.
     #[must_use]
-    pub fn full_store(&self) -> Arc<dyn ConversationStore> {
+    pub fn full_store(&self) -> Arc<crate::sqlite::SqliteConversationStore> {
         Arc::clone(&self.store)
     }
 
@@ -378,7 +377,7 @@ impl ConversationStoreBinding {
     #[must_use]
     pub fn inbound_capability(&self) -> Arc<dyn ConversationInboundCapability> {
         Arc::new(StoreInboundCapability {
-            store: Arc::clone(&self.store),
+            store: self.store.clone(),
         })
     }
 }
@@ -1167,6 +1166,9 @@ pub fn canonical_block(message: &UserMessageBlock) -> MessageBlock {
     MessageBlock::User(message)
 }
 
+/// The pending adoption and journal events produced by a new attempt start.
+pub type AttemptStart = (AdoptedBatch, [RuntimeEventEnvelope; 2]);
+
 /// The Pending Inbound Inbox and Goal domain of the conversation Store.
 ///
 /// Implementations must hold the following invariants:
@@ -1189,38 +1191,33 @@ pub fn canonical_block(message: &UserMessageBlock) -> MessageBlock {
 ///   been durably accepted the answer stays `true` forever.
 #[allow(clippy::missing_errors_doc)]
 pub trait InboxStore: Send + Sync + 'static {
+    /// Accepts and starts one idle attempt. A retry of an already-adopted
+    /// correlated input returns its existing acceptance and no new transition.
+    fn accept_and_start_attempt(
+        &self,
+        draft: InboundDraft,
+        attempt_id: rustx_types::runtime::identity::AttemptId,
+    ) -> Result<(AcceptedInbound, Option<AttemptStart>), ConversationStoreError>;
     /// Current Goal state, independent of history and Event Journal.
-    fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError> {
-        Err(ConversationStoreError::Storage(
-            "Goal state is unsupported by this store".to_owned(),
-        ))
-    }
+    fn load_goal(&self) -> Result<Option<rustx_types::goal::GoalSnapshot>, ConversationStoreError>;
     /// One authoritative Goal mutation, validated and revisioned atomically.
     fn write_goal(
         &self,
-        _write: rustx_types::goal_lifecycle::GoalWrite,
+        write: rustx_types::goal_lifecycle::GoalWrite,
     ) -> Result<
         (
             rustx_types::goal_lifecycle::GoalResult,
             Option<std::sync::Arc<GoalObservationReceipt>>,
         ),
         ConversationStoreError,
-    > {
-        Err(ConversationStoreError::Storage(
-            "Goal state is unsupported by this store".to_owned(),
-        ))
-    }
+    >;
     /// Atomically CAS Goal accounting and accept ordinary pending inbound.
     /// Pending inbound or stale state wins without consuming a round.
     fn accept_goal_round(
         &self,
-        _expected: &rustx_types::goal::GoalRef,
-        _draft: InboundDraft,
-    ) -> Result<Option<AcceptedInbound>, ConversationStoreError> {
-        Err(ConversationStoreError::Storage(
-            "Goal admission is unsupported by this store".to_owned(),
-        ))
-    }
+        expected: &rustx_types::goal::GoalRef,
+        draft: InboundDraft,
+    ) -> Result<Option<AcceptedInbound>, ConversationStoreError>;
     fn lookup_inbound(
         &self,
         correlation: &str,

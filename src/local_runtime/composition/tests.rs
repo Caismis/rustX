@@ -153,7 +153,7 @@ compat = { chat_reasoning_replay = "omit" }
     // Tool-execution composition fixtures must not sit on Plan: MCP defaults
     // are ExternalOrDelegated and Plan denies them without elevation_reason,
     // so the parent never commits a ToolResult or continues into turn two.
-    let mut config_document = serde_json::json!({"schema_version": 14, "agent_id": "agent-parent", "approval_mode": "full_access", "mcp_servers": {
+    let mut config_document = serde_json::json!({"agent_id": "agent-parent", "approval_mode": "full_access", "mcp_servers": {
             SERVER_NAME: {
                 "command": executable,
                 "args": fixture_spawn_args(test_name),
@@ -203,11 +203,7 @@ compat = { chat_reasoning_replay = "omit" }
     .unwrap();
     let session_id = catalog.persisted_session_ids().remove(0);
     let session = catalog.snapshot(&session_id).unwrap();
-    let output_root = catalog
-        .database_path(&session.id, &session.active_conversation_id)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let output_root = catalog.allocation_path(&session.id, &session.active_conversation_id);
     let runtime = LocalConversationCore::compose_from_config(
         &launch,
         &LocalRuntimeDependencies::default(),
@@ -216,6 +212,7 @@ compat = { chat_reasoning_replay = "omit" }
         super::super::session::SessionPersistentState::from_input(&launch.input),
         session.active_conversation_id,
         output_root,
+        catalog.database_path(&session.id),
         controller,
     )
     .await
@@ -630,7 +627,6 @@ async fn headless_first_submission_waits_ten_seconds_for_exact_selected_tools() 
     crate::launch_fixture::write_document(
         &root.path().join("rustx.toml"),
         &toml::to_string_pretty(&serde_json::json!({
-            "schema_version":14,
             "agent":{"model":{"model":"scripted/scripted"},
                 "tools":{"builtin":["read"],"sources":{SERVER_NAME:[TOOL_NAME]}}},
             "providers":{"scripted":{"protocol":"openai_chat_completions","base_url":provider.url("/v1"),"api_key":"fixture"}},

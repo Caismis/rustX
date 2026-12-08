@@ -309,8 +309,8 @@ async fn native_composition_failure_does_not_touch_running_b() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
     bounded(async {
-        use crate::durable::{SqliteConversationStore};
-        use crate::events::types::{RuntimeEventEnvelope, EVENT_SCHEMA_VERSION};
+        use crate::durable::SqliteConversationStore;
+        use crate::events::types::RuntimeEventEnvelope;
         use crate::runtime::identity::{AttemptId, EventId, MessageId, ToolCallId, ToolId, TurnId};
         use crate::message::types::{MessageBlock, AssistantMessageBlock, AssistantContentBlock};
         use crate::tools::types::{ToolCall, ToolExecutionStatus};
@@ -321,7 +321,7 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
         let envelope = |key: &str, event| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
- schema_version: EVENT_SCHEMA_VERSION, event_id: EventId::new(key), sequence: 0,
+            event_id: EventId::new(key), sequence: 0,
             conversation_id: id.clone(), attempt_id: Some(attempt.clone()), turn_id: Some(TurnId::new("0")),
             timestamp: chrono::DateTime::from_timestamp(1, 0).unwrap(), event,
         };
@@ -331,12 +331,13 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
             let store = SqliteConversationStore::open(id.clone(), &access.database_path).unwrap().with_lifecycle(access.allocation.clone());
             store.append_event(envelope("attempt", RuntimeEvent::AttemptStarted { attempt_id: attempt.clone() })).unwrap();
             let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("assistant"), content: vec![AssistantContentBlock::ToolCall(ToolCall {
                     id: ToolCallId::new("call"), tool_id: ToolId::new("tool-write"), name: "write".into(),
                     arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({"path":"must-not-exist", "content":"never replay"})),
                 })],
             });
-            store.append_canonical_with_event(&assistant, envelope("assistant", RuntimeEvent::AssistantMessageCommitted { message_id: MessageId::new("assistant") })).unwrap();
+            store.append_canonical_with_event(&assistant, envelope("assistant", RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: MessageId::new("assistant") })).unwrap();
             store.append_event(envelope("tool", RuntimeEvent::ToolExecutionStarted { tool_call_id: ToolCallId::new("call"), tool_id: ToolId::new("tool-write") })).unwrap();
         }
         drop(access);

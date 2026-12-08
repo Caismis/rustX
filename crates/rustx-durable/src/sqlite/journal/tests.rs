@@ -289,7 +289,7 @@ fn background_terminal_publication_is_idempotent_and_terminal_unique() {
 }
 
 #[test]
-fn agent_authorities_reopen_from_private_capture_without_journal_secrets() {
+fn agent_authority_documents_reopen_from_private_capture_without_journal_secrets() {
     use rustx_types::runtime::identity::SubagentId;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
@@ -330,7 +330,7 @@ fn agent_authorities_reopen_from_private_capture_without_journal_secrets() {
     let journal: String = store
         .lock()
         .unwrap()
-        .query_row("SELECT event_json FROM events", [], |row| row.get(0))
+        .query_row("SELECT event_json FROM entries", [], |row| row.get(0))
         .unwrap();
     for secret in ["private-literal", "captured-provider", "captured-source"] {
         assert!(
@@ -351,7 +351,7 @@ fn agent_authorities_reopen_from_private_capture_without_journal_secrets() {
     reopened
         .lock()
         .unwrap()
-        .execute("DELETE FROM agent_authorities", [])
+        .execute("DELETE FROM document_revisions WHERE kind='authority'", [])
         .unwrap();
     assert!(
         reopened.load_agent_authority(&agent_id).is_err(),
@@ -370,6 +370,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
     let child = ConversationId::generate();
     let call_message = |message: &str, call: &str, name: &str| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(message),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new(call),
@@ -1043,7 +1044,11 @@ fn workflow_ownership_requires_matching_kind_origin_and_parent_conversation() {
         let lifecycle_count: i64 = target
             .lock()
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM lifecycle_state", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE terminal_key IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(lifecycle_count, 0, "no partial lifecycle: {case}");
         // The same exact identity is still admissible after rejection.
@@ -1396,11 +1401,10 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("transaction");
         transaction
             .execute(
-                "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(?1,?2,?3,?4,NULL,NULL,?5,json_extract(?5,'$.timestamp'))",
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(?1,?2,?3,NULL,NULL,?4,json_extract(?4,'$.timestamp'),(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)",
                 params![
                     1i64,
                     malformed.event_id.as_str(),
-                    i64::from(malformed.schema_version),
                     conversation_id.as_str(),
                     encode(&malformed, "raw subagent ownership").expect("encode")
                 ],
@@ -1408,13 +1412,7 @@ fn subagent_terminal_provenance_revalidates_the_embedded_subagent_identity() {
             .expect("raw ownership row");
         transaction
             .execute(
-                "INSERT INTO lifecycle_state(lifecycle_key,terminal_sequence) VALUES(?1,NULL)",
-                [format!("subagent:{s1}")],
-            )
-            .expect("raw lifecycle opening");
-        transaction
-            .execute(
-                "UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1",
+                "UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1",
                 [1i64],
             )
             .expect("bump event sequence");
@@ -1479,6 +1477,7 @@ fn event_journal_enforces_dependencies_order_and_terminal_absorption() {
         "missing-assistant",
         Some(attempt_id.clone()),
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: MessageId::new("assistant-missing"),
         },
     );
@@ -1496,6 +1495,7 @@ fn event_journal_enforces_dependencies_order_and_terminal_absorption() {
                 "assistant-committed",
                 Some(attempt_id.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("assistant-1"),
                 },
             ),
@@ -1663,7 +1663,7 @@ fn journal_cut_observer_reports_commits_but_never_reads_or_rollbacks() {
         let transaction = connection.transaction().unwrap();
         transaction
             .execute(
-                "UPDATE rustx_store SET next_event_sequence = next_event_sequence + 1 WHERE id = 1",
+                "UPDATE conversations SET record=json_set(record,'$.event_seq',(record->>'$.event_seq') + 1) WHERE rowid=1",
                 [],
             )
             .unwrap();
@@ -1677,7 +1677,7 @@ fn journal_cut_observer_reports_commits_but_never_reads_or_rollbacks() {
 }
 
 #[test]
-fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
+fn t10_t19_large_native_terminal_remains_readable_alongside_its_witness() {
     let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936179");
     let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
     let attempt = AttemptId::new("terminal-layout-failure");
@@ -1691,7 +1691,6 @@ fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
             },
         ))
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_display_body BEFORE INSERT ON content_frontiers WHEN NEW.source_kind='oj' BEGIN SELECT RAISE(ABORT,'derived source unavailable'); END").unwrap();
     let event = store
         .append_event(envelope(
             &id,
@@ -1708,18 +1707,30 @@ fn t10_t19_derived_journal_body_failure_preserves_native_terminal_witness() {
         ))
         .unwrap();
     assert_eq!(event.sequence, 2);
-    store.mark_observation_ready(1, 2).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 2).unwrap(), 2);
     let witness = store.observation_event_witness(2, 2).unwrap().unwrap();
     assert_eq!(witness.event_kind, "attempt_failed");
     assert_eq!(witness.value["error"]["type"], "runtime");
     assert_eq!(witness.value["error"]["error"]["type"], "internal");
     assert!(witness.deferred);
-    assert!(
-        store
-            .event_value_read(2, 2, &["event".into(), "error".into()], 0, 65536)
-            .is_err()
+    let diagnostic = store
+        .event_value_read(
+            2,
+            2,
+            &[
+                "event".into(),
+                "error".into(),
+                "error".into(),
+                "message".into(),
+            ],
+            0,
+            65_536,
+        )
+        .unwrap();
+    assert_eq!(
+        diagnostic.readable_end,
+        "native diagnostic".len() as u64 * 10_000 + 2
     );
+    assert_eq!(diagnostic.next_offset, Some(65_536));
     let terminal = store.observation_attempt_summary(&attempt, 2).unwrap();
     assert_eq!(terminal.terminal_kind.as_deref(), Some("attempt_failed"));
     assert!(terminal.failure.is_some());
@@ -1803,6 +1814,7 @@ fn issue136_cancellation_phases_survive_durable_reload() {
     let conversation_id = ConversationId::new("conv_d865e314-7198-7c52-8c86-68581b290333");
     let base = user_message("user-issue-136", "Run the tools");
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("assistant-issue-136"),
         content: vec![
             AssistantContentBlock::ToolCall(ToolCall {

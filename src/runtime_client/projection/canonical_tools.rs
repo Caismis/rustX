@@ -13,7 +13,7 @@ impl RuntimeClientProjection {
         events: &mut Vec<RuntimeClientEvent>,
     ) {
         let Some(attempt_id) = attempt_id else { return };
-        if header.role != "assistant" {
+        if header.kind != "assistant" {
             return;
         }
         let Some(attempt) = self

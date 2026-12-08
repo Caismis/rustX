@@ -186,7 +186,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
-use crate::events::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope, RuntimeEventSink};
+use crate::events::{RuntimeEvent, RuntimeEventEnvelope, RuntimeEventSink};
 use crate::message::content::TextBlock;
 use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
 use crate::runtime::RuntimeClock;
@@ -3386,7 +3386,6 @@ fn background_ownership_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(format!("background-committed-event:{execution_id}")),
         sequence: 0,
         conversation_id: conversation_id.clone(),

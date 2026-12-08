@@ -4,11 +4,10 @@ use super::{
     AUXILIARY_TERMINAL_ENVELOPE_ENCODED_MAX, AuxiliaryAuditCut, AuxiliaryCallId,
     AuxiliaryCallOutcome, AuxiliaryCommitConfirmation, AuxiliaryCommitDisposition,
     AuxiliaryRequestEvidence, AuxiliaryWriteFailure, Connection, ConversationId,
-    ConversationStoreError, EVENT_SCHEMA_VERSION, ModelRequestOwner, OptionalExtension, RequestId,
-    RequestRow, RuntimeEvent, RuntimeEventEnvelope, SqliteConversationStore, Transaction,
-    bounded_encoded_len, call_row_tx, commit, event_at_connection, params, persist_event_tx,
-    request_audit_at_tx, request_row_query, request_row_tx, require_audit_fact,
-    same_terminal_envelope, seq_to_i64, sequence_from_i64, storage, validate_request_evidence,
+    ConversationStoreError, ModelRequestOwner, RequestId, RequestRow, RuntimeEvent,
+    RuntimeEventEnvelope, SqliteConversationStore, Transaction, bounded_encoded_len, call_row_tx,
+    event_at_connection, persist_event_tx, request_audit_at_tx, request_row_query, request_row_tx,
+    require_audit_fact, same_terminal_envelope, storage, validate_request_evidence,
     validate_terminal_envelope_shape,
 };
 use crate::AuxiliaryRetryCommit;
@@ -36,7 +35,6 @@ fn pair<'a>(
         return Err(storage("retry settlement requires AuxiliaryRetryScheduled"));
     };
     if retry.conversation_id != *conversation
-        || retry.schema_version != EVENT_SCHEMA_VERSION
         || retry.attempt_id.is_some()
         || retry.turn_id.is_some()
         || retry.tool_occurrence.is_some()
@@ -89,20 +87,10 @@ fn receipt(
     retry: &RuntimeEventEnvelope,
 ) -> Result<Option<AuxiliaryRetryCommit>, ConversationStoreError> {
     let (_, request_id) = pair(conversation, terminal, retry)?;
-    let sequence: Option<i64> = connection
-        .query_row(
-            "SELECT sequence FROM auxiliary_retries WHERE request_id=?1",
-            [request_id.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let Some(sequence) = sequence else {
+    let Some(stored_retry) = retry_event(connection, request_id, u64::MAX)? else {
         return Ok(None);
     };
-    let stored_retry = event_at_connection(connection, sequence_from_i64(sequence)?)?
-        .ok_or_else(|| storage("retry index missing its Journal event"))?;
-    let request = request_row_query(connection, "request_id=?1", [request_id.as_str()])?
+    let request = request_row_query(connection, request_id)?
         .ok_or_else(|| storage("retry request missing"))?;
     let stored_terminal = event_at_connection(
         connection,
@@ -156,24 +144,28 @@ impl SqliteConversationStore {
             )));
         }
 
-        let mut connection = self.lock().map_err(AuxiliaryWriteFailure::known)?;
-        commit::run_auxiliary_write(&mut connection, |transaction| {
-            if let Some(existing) = receipt(transaction, &self.conversation_id, terminal, retry)? {
+        let store = self.clone();
+        let terminal = terminal.clone();
+        let retry = retry.clone();
+        self.run_auxiliary_write(move |transaction| {
+            let terminal = &terminal;
+            let retry = &retry;
+            if let Some(existing) = receipt(transaction, &store.conversation_id, terminal, retry)? {
                 return Ok(existing);
             }
             persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 terminal.clone(),
             )?;
             persist_event_tx(
-                &self.conn.event_guard,
+                &store.conn.event_guard,
                 transaction,
-                &self.conversation_id,
+                &store.conversation_id,
                 retry.clone(),
             )?;
-            let mut result = receipt(transaction, &self.conversation_id, terminal, retry)?
+            let mut result = receipt(transaction, &store.conversation_id, terminal, retry)?
                 .ok_or_else(|| storage("committed retry receipt missing"))?;
             result.disposition = AuxiliaryCommitDisposition::NewlyCommitted;
             Ok(result)
@@ -197,6 +189,19 @@ impl SqliteConversationStore {
     }
 }
 
+pub fn retry_event(
+    connection: &Connection,
+    request_id: &RequestId,
+    through: u64,
+) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
+    let sequence = super::rows::event_sequence(connection, &retry_event_id(request_id))?;
+    sequence
+        .filter(|sequence| *sequence <= through)
+        .map(|sequence| event_at_connection(connection, sequence))
+        .transpose()
+        .map(Option::flatten)
+}
+
 pub fn request_evidence(
     connection: &Connection,
     conversation: &ConversationId,
@@ -204,19 +209,9 @@ pub fn request_evidence(
     cut: AuxiliaryAuditCut,
     terminal: Option<&RuntimeEventEnvelope>,
 ) -> Result<Option<AuxiliaryRequestEvidence>, ConversationStoreError> {
-    let sequence: Option<i64> = connection
-        .query_row(
-            "SELECT sequence FROM auxiliary_retries WHERE request_id=?1 AND sequence<=?2",
-            params![request.request_id.as_str(), seq_to_i64(cut.journal)?],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let Some(sequence) = sequence else {
+    let Some(retry) = retry_event(connection, &request.request_id, cut.journal)? else {
         return Ok(None);
     };
-    let retry = event_at_connection(connection, sequence_from_i64(sequence)?)?
-        .ok_or_else(|| storage("retry evidence event missing"))?;
     let terminal = terminal.ok_or_else(|| storage("retry evidence has no terminal"))?;
     pair(conversation, terminal, &retry)?;
     require_audit_fact(
@@ -240,21 +235,16 @@ pub fn request_evidence(
 /// way to discard final request evidence or fabricate accepted completion.
 pub fn validate_call_only(
     connection: &Connection,
+    conversation: &ConversationId,
     call_id: &AuxiliaryCallId,
     outcome: AuxiliaryCallOutcome,
     settled_sequence: Option<u64>,
 ) -> Result<(), ConversationStoreError> {
-    let last: Option<(String,u32)> = connection.query_row(
-        "SELECT request_id,ordinal FROM auxiliary_requests WHERE call_id=?1 ORDER BY ordinal DESC LIMIT 1",
-        [call_id.as_str()],|row|Ok((row.get(0)?,row.get(1)?)),
-    ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let Some((request_id, ordinal)) = last else {
+    let ids = super::rows::call_request_ids(connection, conversation, call_id)?;
+    let Some(request_id) = ids.last() else {
         return Ok(());
     };
-    let scheduled:Option<u64>=connection.query_row(
-        "SELECT sequence FROM auxiliary_retries WHERE call_id=?1 AND request_id=?2 AND next_ordinal=?3",
-        params![call_id.as_str(),request_id,ordinal+1],|row|row.get(0),
-    ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let scheduled = retry_event(connection, request_id, u64::MAX)?.map(|event| event.sequence);
     if outcome == AuxiliaryCallOutcome::Completed
         || scheduled
             .is_none_or(|scheduled| settled_sequence.is_some_and(|terminal| scheduled >= terminal))

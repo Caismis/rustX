@@ -4,7 +4,6 @@ use crate::durable::PublicationStore;
 use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::sqlite::request::persist_event_tx;
 use crate::durable::sqlite::request::snapshot::*;
-use rusqlite::OptionalExtension;
 use rusqlite::TransactionBehavior;
 use rustx_publication::PublicationStreamStart;
 use rustx_types::events::types::RuntimeEventEnvelope;
@@ -128,82 +127,6 @@ fn request_owner_is_atomic_with_start_and_exact_replay_after_reopen() {
     assert_eq!(store.load_canonical().unwrap().len(), 2);
 }
 
-fn assert_primary_start_replay_rejects_corrupt_owner(corruption: &str, diagnostic: &str) {
-    let (_directory, store, snapshot) = owner_fixture();
-    let committed = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap();
-    let replay = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap();
-    assert_eq!(
-        replay.disposition,
-        ModelTurnStartCommitDisposition::IdempotentReplay
-    );
-    assert_eq!(replay.started, committed.started);
-    let events = store.read_events(None, 16).unwrap().events;
-    let frontier = store.presentation_frontier().unwrap();
-
-    store
-        .conn
-        .lock()
-        .unwrap()
-        .execute(corruption, [snapshot.request_id.as_str()])
-        .unwrap();
-    let owner_row = || {
-        store
-            .conn
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT json_object(
-                'request_id',request_id,'owner_kind',owner_kind,
-                'attempt_id',attempt_id,'turn_id',turn_id,'retry_number',retry_number,
-                'call_id',call_id,'auxiliary_ordinal',auxiliary_ordinal,
-                'start_sequence',start_sequence,'terminal_sequence',terminal_sequence,
-                'terminal_kind',terminal_kind)
-             FROM request_owners WHERE request_id=?1",
-                [snapshot.request_id.as_str()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .unwrap()
-    };
-    let corrupted = owner_row();
-    assert!(store.load_request_owner(&snapshot.request_id).is_err());
-    let error = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap_err();
-    assert!(
-        matches!(error, ConversationStoreError::InvalidReference(ref message)
-        if message.contains(diagnostic)),
-        "{error:?}"
-    );
-    assert_eq!(store.read_events(None, 16).unwrap().events, events);
-    assert_eq!(store.presentation_frontier().unwrap(), frontier);
-    assert_eq!(
-        owner_row(),
-        corrupted,
-        "replay must neither reconstruct nor repair the owner row"
-    );
-}
-
-#[test]
-fn primary_start_replay_rejects_missing_mandatory_owner_without_reconstructing_it() {
-    assert_primary_start_replay_rejects_corrupt_owner(
-        "DELETE FROM request_owners WHERE request_id=?1",
-        "no mandatory owner row",
-    );
-}
-
-#[test]
-fn primary_start_replay_rejects_mismatched_owner_identity_without_repairing_it() {
-    assert_primary_start_replay_rejects_corrupt_owner(
-        "UPDATE request_owners SET attempt_id='foreign-attempt' WHERE request_id=?1",
-        "owner identity disagrees",
-    );
-}
-
 #[test]
 fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_facts() {
     let (_directory, store, snapshot) = owner_fixture();
@@ -222,14 +145,14 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
         .unwrap()
         .join("\n");
     assert!(
-        plans.contains("SEARCH events USING INDEX events_request_id_kind_idx"),
+        plans.contains("SEARCH entries USING INDEX entries_journal_request_id_kind_idx"),
         "{plans}"
     );
-    assert!(!plans.contains("SCAN events"), "{plans}");
+    assert!(!plans.contains("SCAN entries"), "{plans}");
     assert!(!plans.contains("TEMP B-TREE"), "{plans}");
     // An unrelated, undecodable envelope would fail a full-Journal scan.
     connection.execute(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_json,event_timestamp) VALUES(2,'unrelated',1,?1,'{}','2026-10-18T00:00:00Z')",
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_json,event_timestamp,id,context,kind,at) VALUES(2,'unrelated',?1,'{}','2026-10-18T00:00:00Z',(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         [store.conversation_id().as_str()],
     ).unwrap();
     drop(connection);
@@ -250,14 +173,14 @@ fn request_owner_lookup_uses_exact_request_index_without_hydrating_unrelated_fac
 #[test]
 fn request_owner_missing_conflicting_or_mismatched_facts_fail_closed() {
     for corruption in [
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.owner')",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.retry_number',7)",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','foreign')",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.turn','foreign')",
-        "UPDATE events SET attempt_id='foreign'",
-        "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','conv_36524fd8-f674-7fc2-8125-06d01fee0e18')",
-        "DELETE FROM events",
-        "DELETE FROM request_snapshots",
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.owner')",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.retry_number',7)",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.attempt_id','foreign')",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.identity.turn','foreign')",
+        "UPDATE entries SET attempt_id='foreign'",
+        "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','conv_36524fd8-f674-7fc2-8125-06d01fee0e18')",
+        "DELETE FROM entries",
+        "DELETE FROM document_revisions WHERE kind='request'",
     ] {
         let (_directory, store, snapshot) = owner_fixture();
         store
@@ -355,7 +278,7 @@ fn request_owner_orphaned_success_or_failure_is_an_integrity_error() {
             .append_event(outcome_envelope(&store, &snapshot, outcome))
             .unwrap();
         store.conn.lock().unwrap().execute_batch(
-            "PRAGMA foreign_keys=OFF; DELETE FROM events WHERE event_kind='model_request_started'; DELETE FROM request_snapshots; PRAGMA foreign_keys=ON;",
+            "PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE event_kind='model_request_started'; DELETE FROM document_revisions WHERE kind='request'; PRAGMA foreign_keys=ON;",
         ).unwrap();
         assert!(
             matches!(store.load_request_owner(&snapshot.request_id), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("without its request-start owner"))
@@ -393,7 +316,7 @@ fn request_owner_rejects_duplicate_start_in_transaction_and_corrupt_duplicate_fa
     duplicate.sequence = 2;
     duplicate.event_id = EventId::new("duplicate");
     store.conn.lock().unwrap().execute(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) VALUES(2,'duplicate',1,?1,?2,?3,?4,?5)",
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) VALUES(2,'duplicate',?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)",
         params![store.conversation_id().as_str(), snapshot.identity.attempt_id.as_str(), snapshot.identity.turn.as_str(), serde_json::to_string(&duplicate).unwrap(), duplicate.timestamp.to_rfc3339()],
     ).unwrap();
     assert!(
@@ -442,39 +365,6 @@ fn request_owner_rejects_auxiliary_start_without_call_transaction() {
     );
 }
 
-#[test]
-fn falsely_current_ownerless_or_malformed_start_schema_is_rejected_without_rewrite() {
-    for corruption in [
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.owner')",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner',NULL)",
-        "UPDATE events SET event_json=json_remove(event_json,'$.event.owner.identity.retry_number')",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.identity.retry_number',-1)",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.owner.extra',1)",
-    ] {
-        let (directory, store, snapshot) = owner_fixture();
-        store
-            .commit_model_turn_start(&[], &snapshot, Utc::now())
-            .unwrap();
-        let conversation_id = store.conversation_id().clone();
-        store
-            .conn
-            .lock()
-            .unwrap()
-            .execute_batch(&format!(
-                "PRAGMA foreign_keys=OFF; {corruption}; PRAGMA foreign_keys=ON;"
-            ))
-            .unwrap();
-        drop(store);
-        let path = directory.path().join("owner.sqlite");
-        let before = std::fs::read(&path).unwrap();
-        assert!(
-            matches!(SqliteConversationStore::open(conversation_id, &path), Err(ConversationStoreError::IncompatibleSchema(detail)) if detail.contains("explicit typed ownership")),
-            "{corruption}"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-}
-
 fn commit_primary_completion(
     store: &SqliteConversationStore,
     attempt_id: &str,
@@ -508,7 +398,7 @@ fn agent_request_presentation_start_requires_its_mandatory_owner_row() {
         .lock()
         .unwrap()
         .execute(
-            "DELETE FROM request_owners WHERE request_id=?1",
+            "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
         )
         .unwrap();
@@ -527,9 +417,9 @@ fn agent_request_presentation_start_requires_its_mandatory_owner_row() {
 #[test]
 fn agent_request_presentation_refuses_corrupt_latest_owner_without_fallback() {
     for corruption in [
-        "DELETE FROM request_owners WHERE request_id=?1",
-        "UPDATE request_owners SET request_id='foreign-request' WHERE request_id=?1",
-        "UPDATE request_owners SET terminal_kind='failed' WHERE request_id=?1",
+        "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
+        "UPDATE documents SET key_value='foreign-request' WHERE kind='request' AND scope_kind='conversation' AND owner_id=rustx_conversation_row() AND key_value=?1",
+        "UPDATE document_revisions SET position=position+1000 WHERE kind='request' AND key=?1",
     ] {
         let (_directory, store, _) = owner_fixture();
         let (_older, _) = commit_primary_completion(&store, "attempt-older");

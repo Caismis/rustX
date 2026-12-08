@@ -9,7 +9,7 @@ use rusqlite::{TransactionState, hooks::PreUpdateCase, types::ValueRef};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 
 const CAPACITY: usize = 32;
@@ -21,7 +21,6 @@ pub struct Dependencies {
     pub journal: u64,
     pub ledger: u64,
     pub transcript: u64,
-    pub execution_from: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,11 +48,9 @@ struct Entry {
     selection: ResponsePageSelection,
     cut: ObservationReadCut,
     item: Arc<ResponsePageItem>,
-    execution_from: Option<u64>,
 }
 pub struct Hit {
     pub item: Arc<ResponsePageItem>,
-    pub execution_from: Option<u64>,
 }
 struct Row {
     header: super::super::observation::TranscriptRowProof,
@@ -73,7 +70,6 @@ pub struct Owner {
     journal: AtomicU64,
     ledger: AtomicU64,
     transcript: AtomicU64,
-    identity_fields: AtomicBool,
     installed_schema: (u64, u64),
     columns: BTreeMap<&'static str, Vec<(i32, Domain)>>,
     state: Mutex<State>,
@@ -83,7 +79,6 @@ enum Domain {
     Journal,
     Ledger,
     Transcript,
-    TranscriptEntry,
 }
 
 impl Owner {
@@ -91,40 +86,15 @@ impl Owner {
         let mut columns = BTreeMap::new();
         for (table, wanted) in [
             (
-                "events",
+                "entries",
                 vec![
-                    ("sequence", Domain::Journal),
-                    ("observation_execution_owner", Domain::Journal),
-                    ("observation_member_anchor", Domain::Journal),
+                    ("wire_sequence", Domain::Journal),
                     ("observation_assistant_ledger", Domain::Ledger),
-                    ("observation_transcript", Domain::Transcript),
+                    ("message_ordinal", Domain::Ledger),
+                    ("id", Domain::Transcript),
                 ],
             ),
-            (
-                "message_ledger",
-                vec![
-                    ("position", Domain::Ledger),
-                    ("native_transcript", Domain::Transcript),
-                ],
-            ),
-            (
-                "transcript_entries",
-                vec![
-                    ("ledger_position", Domain::Ledger),
-                    ("position", Domain::TranscriptEntry),
-                ],
-            ),
-            (
-                "canonical_tool_calls",
-                vec![
-                    ("observation_ledger", Domain::Ledger),
-                    ("result_ledger_position", Domain::Ledger),
-                ],
-            ),
-            (
-                "request_snapshots",
-                vec![("started_sequence", Domain::Journal)],
-            ),
+            ("document_revisions", vec![("position", Domain::Journal)]),
         ] {
             // xinfo preserves SQLite's logical column ordinals across virtual columns.
             let mut statement = connection
@@ -155,7 +125,6 @@ impl Owner {
             journal: AtomicU64::new(0),
             ledger: AtomicU64::new(0),
             transcript: AtomicU64::new(0),
-            identity_fields: AtomicBool::new(false),
             installed_schema: (versions.main, versions.temp),
             columns,
             state: Mutex::new(State::default()),
@@ -168,7 +137,6 @@ impl Owner {
             journal: AtomicU64::new(0),
             ledger: AtomicU64::new(0),
             transcript: AtomicU64::new(0),
-            identity_fields: AtomicBool::new(false),
             installed_schema: (0, 0),
             columns: BTreeMap::new(),
             state: Mutex::new(State::default()),
@@ -185,18 +153,11 @@ impl Owner {
         let frontier = match domain {
             Domain::Journal => &self.journal,
             Domain::Ledger => &self.ledger,
-            Domain::Transcript | Domain::TranscriptEntry => &self.transcript,
+            Domain::Transcript => &self.transcript,
         }
         .load(Ordering::Relaxed);
         match value {
             Ok(ValueRef::Null) => false,
-            // Negative carrier rowids are not T cursors. Ledger dependencies
-            // still invalidate changes to already observed hidden messages.
-            Ok(ValueRef::Integer(value))
-                if matches!(domain, Domain::TranscriptEntry) && *value < 0 =>
-            {
-                false
-            }
             Ok(ValueRef::Integer(value)) => {
                 u64::try_from(*value).map_or(true, |value| value <= frontier)
             }
@@ -222,13 +183,7 @@ impl Owner {
                 PreUpdateCase::Unknown => true,
             })
         } else {
-            // Inherited proof tables are initialized once. Response identity
-            // frontiers are small optional descriptors; do not retain a cached
-            // descriptor across any content-frontier rewrite. Ordinary reads
-            // do not consult them, so this broad rule only applies when needed.
-            table.starts_with("inherited_")
-                || (matches!(table, "content_frontiers" | "content_source_ids")
-                    && self.identity_fields.load(Ordering::Relaxed))
+            false
         };
         if invalidates {
             self.invalidate();
@@ -265,7 +220,6 @@ impl Owner {
             self.journal.store(0, Ordering::Relaxed);
             self.ledger.store(0, Ordering::Relaxed);
             self.transcript.store(0, Ordering::Relaxed);
-            self.identity_fields.store(false, Ordering::Relaxed);
         }
         drop(state);
         if epoch == u64::MAX || (versions.main, versions.temp) != self.installed_schema {
@@ -312,7 +266,6 @@ impl Owner {
             })
             .map(|entry| Hit {
                 item: entry.item.clone(),
-                execution_from: entry.execution_from,
             }))
     }
     pub fn insert(
@@ -352,14 +305,6 @@ impl Owner {
             .fetch_max(dependencies.ledger, Ordering::Relaxed);
         self.transcript
             .fetch_max(dependencies.transcript, Ordering::Relaxed);
-        if matches!(selection.kind, ResponsePageSelectionKind::Deferred(_))
-            || item
-                .response
-                .as_ref()
-                .is_some_and(|response| !response.deferred_fields.is_empty())
-        {
-            self.identity_fields.store(true, Ordering::Relaxed);
-        }
         // Only admitted, authenticated facts acquire a shared owner. Rejected
         // items remain owned by the caller and move directly into its page.
         #[cfg(any(test, feature = "test-hooks"))]
@@ -372,7 +317,6 @@ impl Owner {
             selection: selection.clone(),
             cut: cut.clone(),
             item: item.clone(),
-            execution_from: dependencies.execution_from,
         });
         Ok(Some(item))
     }

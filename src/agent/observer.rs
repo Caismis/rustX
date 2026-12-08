@@ -31,7 +31,7 @@
 
 use crate::events::types::RuntimeEvent;
 use crate::message::types::MessageBlock;
-use crate::publication::{PublicationAudit, PublicationFrame, PublicationStreamStart};
+use crate::publication::{PublicationFrame, PublicationStreamStart};
 use crate::runtime::identity::{AttemptId, ToolCallId, ToolId};
 use crate::tools::types::ToolProgress;
 
@@ -116,6 +116,10 @@ pub trait AgentExecutionObserver: Sync {
     /// The observation carries the frozen stream identity: the attempt,
     /// turn, request, and provisional message the stream is pinned to. A
     /// projection uses it to open its in-flight read model.
+    fn observe_publication_discarded(&self, _start: &PublicationStreamStart) {}
+
+    fn observe_first_output(&self, _request: &crate::runtime::identity::RequestId, _millis: u64) {}
+
     fn observe_publication_opened(&self, attempt_id: &AttemptId, start: &PublicationStreamStart);
 
     /// Observes one publication frame **after** its durable commit.
@@ -129,20 +133,6 @@ pub trait AgentExecutionObserver: Sync {
         attempt_id: &AttemptId,
         frame: &PublicationFrame,
         receipt: &crate::publication::PublicationFrameReceipt,
-    );
-
-    /// Observes one publication stream settling as an audit.
-    ///
-    /// The audit is an upper bound on what may have been displayed, never
-    /// proof of perception, and its tool-call entries are model proposals
-    /// that were never authorized or executed. A projection must be able to
-    /// present them as such and must never treat them as canonical Message
-    /// Ledger history or execution facts.
-    fn observe_publication_settled(
-        &self,
-        attempt_id: &AttemptId,
-        audit: &PublicationAudit,
-        receipt: &crate::durable::PublicationAuditReceipt,
     );
 
     /// Observes one LIVE (not yet durable) foreground tool progress report

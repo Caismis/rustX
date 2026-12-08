@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest';
 import { ContentCache } from '../../protocol/app-server/content-cache';
-import type { ContentChunk, ContentRef } from '../../protocol/app-server/v85';
+import type { ContentChunk, ContentRef } from '../../protocol/app-server/v88';
 import { contentRefKey, contentSourceKey, sameContentRef } from '../../protocol/app-server/content-identity';
 
 const reference = (position: number, end = 0): ContentRef => ({
   conversation_id: 'c', source: {type: 'canonical_message_block', component: 'payload', locator: {type: 'by_ledger_position', position}, block_index: 0},
-  representation: 'utf8_text', version: 1, content_revision: 1, readable_end: end,
+  representation: 'utf8_text', content_revision: 1, readable_end: end,
 });
 const chunk = (ref: ContentRef): ContentChunk => ({content_ref: ref, offset: 0, end_offset: ref.readable_end, readable_end: ref.readable_end, data_base64: btoa('x'.repeat(ref.readable_end)), next_offset: null, complete: true});
 
@@ -34,7 +34,7 @@ it('T20 simultaneous exact-range completions retain one decoded-byte charge', as
 
 it('T08/T11 exact ContentRef identity survives reordered native structural fields', async () => {
   const ref = reference(3, 4);
-  const reordered: ContentRef = {readable_end:4,content_revision:1,version:1,representation:'utf8_text',
+  const reordered: ContentRef = {readable_end:4,content_revision:1,representation:'utf8_text',
     source:{block_index:0,locator:{position:3,type:'by_ledger_position'},component:'payload',type:'canonical_message_block'},conversation_id:'c'};
   expect(sameContentRef(ref, reordered)).toBe(true);
   let physical = 0;
@@ -48,8 +48,6 @@ it('T09/T12 each closed source and its read evidence remain distinct', () => {
   const canonical = reference(1, 4);
   const publication = {component:'payload' as const,stream_id:'s',message_id:'m',attempt_id:'a',turn_id:'t',publication_request_id:'r',block_index:0};
   const live: ContentRef = {...canonical,source:{type:'live_publication_prefix',...publication}};
-  const audit: ContentRef = {...live,source:{type:'durable_transcript_audit',...publication}};
-  expect(contentSourceKey(live)).not.toBe(contentSourceKey(audit));
   expect(contentSourceKey(canonical)).not.toBe(contentSourceKey(live));
   const reordered: ContentRef = {...live,source:{block_index:0,publication_request_id:'r',turn_id:'t',attempt_id:'a',message_id:'m',stream_id:'s',component:'payload',type:'live_publication_prefix'}};
   expect(sameContentRef(live,reordered)).toBe(true);
@@ -57,7 +55,7 @@ it('T09/T12 each closed source and its read evidence remain distinct', () => {
     expect(sameContentRef(live,{...live,source:{...live.source,[field]:'changed'}})).toBe(false);
   }
   const variants: ContentRef[] = [
-    {...live,conversation_id:'foreign'}, {...live,version:2}, {...live,representation:'raw_json_utf8'},
+    {...live,conversation_id:'foreign'}, {...live,representation:'raw_json_utf8'},
     {...live,content_revision:2}, {...live,readable_end:3},
     {...live,source:{type:'live_publication_prefix',...publication,block_index:1}},
     {...live,source:{type:'live_publication_prefix',...publication,component:'block_metadata'}},

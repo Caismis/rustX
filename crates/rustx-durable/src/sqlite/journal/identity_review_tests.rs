@@ -7,10 +7,10 @@ use crate::sqlite::test_support::store;
 fn identity_review_conflict_modes_preserve_constraints() {
     for policy in ["ABORT", "FAIL", "ROLLBACK", "IGNORE", "REPLACE"] {
         for action in [
-            "INSERT OR {policy} INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) SELECT 3,event_id,1,conversation_id,'time','{}' FROM events WHERE sequence=1",
-            "UPDATE OR {policy} events SET event_id=(SELECT event_id FROM events WHERE sequence=1) WHERE sequence=2",
-            "UPDATE OR {policy} events SET sequence=3 WHERE sequence=1",
-            "UPDATE OR {policy} events SET conversation_id='foreign' WHERE sequence=1",
+            "INSERT OR {policy} INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,id,context,kind,at,event_json) SELECT 3,event_id,wire_conversation_id,'time',3,0,'test',0,'{}' FROM entries WHERE wire_sequence=1",
+            "UPDATE OR {policy} entries SET event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=2",
+            "UPDATE OR {policy} entries SET wire_sequence=3 WHERE wire_sequence=1",
+            "UPDATE OR {policy} entries SET wire_conversation_id='foreign' WHERE wire_sequence=1",
         ] {
             let store = store();
             let first = append(&store, "").unwrap();
@@ -42,11 +42,11 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
         for timing in ["BEFORE", "AFTER"] {
             for policy in ["REPLACE", "IGNORE"] {
                 for action in [
-                    "UPDATE OR {policy} events SET event_id=NEW.event_id WHERE sequence=1;",
-                    "UPDATE OR {policy} events SET sequence=3 WHERE sequence=NEW.sequence;",
-                    "INSERT OR {policy} INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) VALUES(3,NEW.event_id,1,NEW.conversation_id,'time','{}');",
+                    "UPDATE OR {policy} entries SET event_id=NEW.event_id WHERE wire_sequence=1;",
+                    "UPDATE OR {policy} entries SET wire_sequence=3 WHERE wire_sequence=NEW.wire_sequence;",
+                    "INSERT OR {policy} INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,id,context,kind,at,event_json) VALUES(3,NEW.event_id,NEW.wire_conversation_id,'time',3,0,'test',0,'{}');",
                 ] {
-                    if timing == "BEFORE" && action.contains("SET sequence=3") {
+                    if timing == "BEFORE" && action.contains("SET wire_sequence=3") {
                         continue;
                     }
                     let store = store();
@@ -57,8 +57,8 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
                         .unwrap()
                         .execute_batch(&format!(
                             "CREATE TABLE identity_effects(value INTEGER);
-                         CREATE {schema}TRIGGER conflict_identity {timing} INSERT ON events
-                         WHEN NEW.sequence=2 BEGIN
+                         CREATE {schema}TRIGGER conflict_identity {timing} INSERT ON entries
+                         WHEN NEW.wire_sequence=2 BEGIN
                            INSERT INTO identity_effects VALUES(1);
                            {rewrite}
                          END;"
@@ -102,39 +102,36 @@ fn identity_review_trigger_conflict_paths_keep_rollback_and_high_watermark() {
 #[test]
 fn identity_review_parent_nonkey_writes_do_not_scan_history() {
     use rusqlite::StatementStatus;
-    let writes = [
-        "next_inbound_sequence=next_inbound_sequence+1",
-        "next_event_sequence=next_event_sequence+1",
-        "next_transcript_position=next_transcript_position+1,retained_transcript_count=retained_transcript_count+1",
-        "pending_observation_count=pending_observation_count+1",
-        "retained_transcript_count=retained_transcript_count,reading_mutation_revision=reading_mutation_revision+1",
-        "observation_statistics=observation_statistics",
-        "logical_step_sequence=logical_step_sequence+1",
-        "pending_unresolved_output_stream_id='probe'",
-        "bootstrap_initialized=1",
+    let fields = [
+        "inbound_seq",
+        "event_seq",
+        "pending_count",
+        "mutation",
+        "step_seq",
+        "initialized",
     ];
     let store = store();
-    let mut expected_steps = vec![None; writes.len()];
+    let mut expected_steps = vec![None; fields.len()];
     for history in [8, 64, 512] {
         while store.event_high_watermark().unwrap() < history {
             append(&store, "").unwrap();
         }
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        for (write, expected) in writes.iter().zip(&mut expected_steps) {
+        for (field, expected) in fields.iter().zip(&mut expected_steps) {
             let mut statement = transaction
-                .prepare(&format!("UPDATE rustx_store SET {write} WHERE id=1"))
+                .prepare(&format!("UPDATE conversations SET record=json_set(record,'$.{field}',(record->>'$.{field}')+1) WHERE rowid=1"))
                 .unwrap();
             assert_eq!(statement.execute([]).unwrap(), 1);
             let steps = statement.get_status(StatementStatus::VmStep);
             assert_eq!(
                 *expected.get_or_insert(steps),
                 steps,
-                "H={history}: {write}"
+                "H={history}: {field}"
             );
             assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);
             assert_eq!(statement.get_status(StatementStatus::Sort), 0);
-            println!("parent write H={history}: {steps} steps, no scan/sort: {write}");
+            println!("parent write H={history}: {steps} steps, no scan/sort: {field}");
         }
         transaction.rollback().unwrap();
     }
@@ -145,8 +142,8 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
     for schema in ["", "TEMP "] {
         for timing in ["BEFORE", "AFTER"] {
             for rewrite in [
-                "event_id=(SELECT event_id FROM events WHERE sequence=1)",
-                "sequence=3",
+                "event_id=(SELECT event_id FROM entries WHERE wire_sequence=1)",
+                "wire_sequence=3",
                 "conversation_id='foreign'",
             ] {
                 let store = store();
@@ -166,10 +163,10 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                     )
                     .unwrap();
                 connection.execute_batch(&format!(
-                    "CREATE {schema}TRIGGER move_observation {timing} UPDATE OF observation_readiness_missing ON events
-                     WHEN NEW.sequence=2 BEGIN
+                    "CREATE {schema}TRIGGER move_observation {timing} UPDATE OF observation_witness ON entries
+                     WHEN NEW.wire_sequence=2 BEGIN
                        SELECT observe_move();
-                       UPDATE events SET {rewrite} WHERE sequence=NEW.sequence;
+                       UPDATE entries SET {rewrite} WHERE wire_sequence=NEW.wire_sequence;
                      END;"
                 )).unwrap();
                 drop(connection);
@@ -184,7 +181,7 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                     .lock()
                     .unwrap()
                     .query_row(
-                        "SELECT observation_readiness_missing FROM events WHERE sequence=2",
+                        "SELECT observation_witness IS NULL FROM entries WHERE wire_sequence=2",
                         [],
                         |row| row.get(0),
                     )
@@ -192,65 +189,5 @@ fn identity_review_observation_triggers_cannot_move_new_rows() {
                 assert!(missing);
             }
         }
-    }
-}
-
-#[test]
-fn identity_review_parent_schema_cannot_enable_multiple_conversations() {
-    for (original, replacement) in [
-        ("CHECK(id=1)", "CHECK(1)"),
-        ("CHECK(id=1)", "CHECK(id=1 OR 1)"),
-        ("CHECK(id=1)", "CHECK(1) /* CHECK(id=1) */"),
-        ("INTEGER PRIMARY KEY CHECK(id=1)", "INTEGER CHECK(id=1)"),
-        (
-            "conversation_id TEXT NOT NULL",
-            "conversation_id TEXT COLLATE NOCASE NOT NULL",
-        ),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("identity.sqlite");
-        let id = ConversationId::generate();
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        append(&store, "prior-alias").unwrap();
-        {
-            let connection = store.lock().unwrap();
-            let ddl: String = connection
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='rustx_store'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(ddl.contains(original));
-            connection
-                .execute_batch("PRAGMA writable_schema=ON")
-                .unwrap();
-            connection
-                .execute(
-                    "UPDATE sqlite_schema SET sql=?1 WHERE name='rustx_store'",
-                    [ddl.replace(original, replacement)],
-                )
-                .unwrap();
-            connection
-                .execute_batch("PRAGMA writable_schema=OFF")
-                .unwrap();
-            assert!(matches!(
-                super::super::schema::shape::verify_schema_shape(&connection),
-                Err(ConversationStoreError::IncompatibleSchema(_))
-            ));
-        }
-        drop(store);
-        let assert_rejected =
-            |result: Result<SqliteConversationStore, ConversationStoreError>| match result {
-                Err(ConversationStoreError::IncompatibleSchema(_)) => {}
-                // Removing a rowid alias also changes the physical record layout:
-                // the existing schema-version read can reject it before the DDL check.
-                Err(ConversationStoreError::Storage(_))
-                    if original == "INTEGER PRIMARY KEY CHECK(id=1)" => {}
-                Err(error) => panic!("{replacement}: unexpected error: {error:?}"),
-                Ok(_) => panic!("{replacement}: tampered parent accepted"),
-            };
-        assert_rejected(SqliteConversationStore::open(id.clone(), &path));
-        assert_rejected(SqliteConversationStore::open_existing(id, &path));
     }
 }

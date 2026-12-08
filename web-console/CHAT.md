@@ -371,7 +371,7 @@ completed-response tail, tied to the native destination `closing_message_id` and
 For local responses, the Runtime Client joins canonical acceptance with a successful Attempt terminal;
 provider completion and intermediate tool/model requests do not create tails.
 
-Branch/Fork/Clone preserve finalized historical responses through immutable native
+Branch and Fork preserve finalized historical responses through immutable native
 bootstrap provenance. `CompletedResponseProvenance` carries the destination
 closing/Retry addresses, original execution owner, completion time, and exact
 optional usage. The same identity map remaps messages, Surface operations, and
@@ -484,8 +484,8 @@ no-overwrite rules, mutable file semantics, fork copies and deletion recovery.
 
 ## WEB-02 review corrections
 
-The mandatory App Server vocabulary is v83 (`rustx.app-server.v85` and generated
-`protocol/app-server/v85.ts` / `v83.schema.json`). v62 and earlier initialization and
+The mandatory App Server vocabulary is v83 (`rustx.app-server.v88` and generated
+`protocol/app-server/v88.ts` / `v83.schema.json`). v62 and earlier initialization and
 WebSocket offers are rejected; there is no compatibility mode. Runtime Client
 retains its independently versioned contract.
 

@@ -162,6 +162,9 @@ pub struct UsageDetails {
     /// Input tokens served from cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
+    /// Input tokens written to the provider cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
 }
 
 use crate::model::input::ModelInputMessage;
@@ -542,6 +545,7 @@ mod tests {
             details: Some(UsageDetails {
                 reasoning_tokens: Some(10),
                 cached_input_tokens: Some(40),
+                cache_write_input_tokens: None,
             }),
         };
         let json = serde_json::to_string(&usage).expect("serialize usage");
@@ -574,6 +578,7 @@ mod continuation_work_tests {
             opaque: serde_json::json!({"type":"redacted_thinking","data":"a".repeat(8192)}).into(),
         });
         let output = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("accepted"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,
@@ -649,6 +654,7 @@ mod continuation_work_tests {
             opaque: serde_json::json!({"type":"redacted_thinking","data":"a".repeat(8192)}).into(),
         });
         let output = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("accepted"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,
@@ -739,6 +745,7 @@ mod continuation_work_tests {
             opaque: serde_json::json!({"type":"redacted_thinking","data":"a".repeat(64)}).into(),
         });
         let output = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("accepted"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,

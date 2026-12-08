@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v85';
+import type { CheckpointPage, TraceArtifact, TraceContentBlock, TraceInspectionHead, TraceInspectionMessage, TraceToolDefinition, TraceToolResult, TraceToolSource, TraceText, UserSource } from '../../../../protocol/app-server/v88';
 import { traceFields } from '../../../../protocol/app-server/trace-identity';
-import { readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
+import { readBinding, readRequestField, readTraceBlocks, readTraceMessages, readTraceSource, traceProgram } from '../../client/trace-content';
 import { traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import type { InspectableDisplayItem, TrajectoryFacet } from './layout';
 
@@ -71,12 +71,21 @@ export function useTraceContent(page: CheckpointPage | undefined, reader: TraceF
         const blocks = await readTraceBlocks(reader, cut, [{ domain, total: first.total, revision: '1', loaded: '0' }], current, first, locator);
         return { blocks, attachments: item.context.attachments };
       }
+      if (item.record.kind === 'configuration' && item.record.configuration_instructions) {
+        const text = await readBinding(reader, cut, { path: [], deferred: true, content_ref: item.record.configuration_instructions }, current);
+        if (typeof text !== 'string') throw Error('Original system prompt is unavailable.');
+        return { request: { effective_system_prompt: { text, truncated: false } } };
+      }
       if (item.record.kind !== 'request') return {};
       const request: RequestContent = {}, domain = `${page.domain}.request`;
       if (facet === 'overview' || facet === 'options') {
         const values: Record<string, unknown> = {};
         for (const field of optionFields) values[field] = await readRequestField(reader, cut, `${domain}.${field}`, current);
+        const metadata = item.record.request;
         request.options = { model: values.model, protocol: values.protocol, ...(values.profile ? { profile: values.profile } : {}), maxTokens: values.max_output_tokens, contextWindowTokens: values.context_window_tokens,
+          ...(metadata?.provider_id == null ? {} : { provider: metadata.provider_id }),
+          ...(metadata?.max_retries == null ? {} : { maxRetries: metadata.max_retries }),
+          ...(metadata?.retry_delay_ms == null ? {} : { retryDelayMs: metadata.retry_delay_ms }),
           ...Object.fromEntries((values.options as { name: string; value: { value: unknown } }[]).map(option => [option.name, option.value.value])) };
       }
       const previousRequestDomain = previousDomain?.replace(/\.effective_system_prompt$/, '');

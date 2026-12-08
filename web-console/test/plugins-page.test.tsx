@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v85';
+import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../../protocol/app-server/v88';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
@@ -184,6 +184,7 @@ it('confirms server directory changes and restores focus after removal', async (
   fireEvent.click(within(confirm).getByRole('button', { name: 'Remove installation' }));
   await screen.findByText('Installation removed.');
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Plugins' }));
+  await waitFor(() => expect((button('Import plugin directory') as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button('Import plugin directory'));
   const form = within(screen.getByRole('dialog', { name: 'Import plugin directory' }));
   expect(form.getByText('Install in Global.')).toBeTruthy();

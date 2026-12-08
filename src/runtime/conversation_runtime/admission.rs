@@ -558,78 +558,22 @@ impl RuntimeInner {
             contended.notify_one();
         }
         let mut state = self.lock_state();
-        if !self.lifecycle.is_running()
-            || state.foreground.slot.is_foreground_active()
-            || state.foreground.manual_tail.is_unreaped()
-            || state
-                .child()
-                .and_then(|child| child.parent_turn_permits)
-                .is_some_and(|permits| state.foreground.admitted_attempts >= permits)
-        {
+        if !self.ready_for_attempt(&mut state) {
             return;
         }
-        self.publish_runtime_catalogs_locked(&mut state);
-        // A ready configuration commits before this independent Attempt is
-        // admitted; a candidate a real owner still blocks stays staged and the
-        // Attempt runs with the last committed configuration.
-        self.commit_staged_configuration_locked(&mut state);
-        if state.config.configuration_commit_waiting {
-            // A ready candidate is only waiting for the capability commit
-            // boundary: this Attempt must capture it, so the pass is resumed
-            // by the worker once that boundary is released.
-            state.config.configuration_admission_deferred = true;
-            return;
-        }
-        if self.runtime_catalog_preparer.get().is_some()
-            && (state.config.catalog_commit_blocked
-                || state.config.pending_runtime_catalog.is_some()
-                || state.config.catalog_revision != self.capability.catalog_revision())
-        {
-            state.config.catalog_admission_deferred = true;
-            // Transfer this existing kick to the worker's native frontier wait.
-            self.wake.eligibility.notify_one();
-            return;
-        }
-        // Persistent durable failure: no new admission may begin. The one
-        // authoritative failure fact lives in the runtime-owned DurabilityGate;
-        // this is not a hot loop because the fact is absorbing and the worker
-        // is not re-kicked once it exists.
-        if self.durability_gate.is_failed() {
-            return;
-        }
-        // A Session whose published Model Catalog no longer admits its
-        // configured selection admits nothing — no accepted inbound, recovered
-        // continuation or Goal round — until a valid selection is committed;
-        // committing one wakes this pass. The invocation it last resolved is
-        // never a substitute.
-        if state.config.model.unavailable().is_some() {
-            return;
-        }
-        // Live admission guard: the coordinator may only adopt inbound when
-        // the active conversation is at a safe boundary (no incomplete tool
-        // call without its committed ToolResult sibling). This closes the
-        // window a failed tool-result batch would otherwise leave open.
-        match self.store.unsettled_canonical_tool_calls(1) {
-            Ok(calls) if !calls.is_empty() => {
-                self.record_durability_failure(
-                    &mut state,
-                    DurableOperation::IncompleteToolTurn,
-                    format!(
-                        "canonical Tool occurrence {:?} has no committed ToolResult",
-                        calls[0].0
-                    ),
-                );
-                return;
+        if let Some(retained) = state.foreground.retained_inbox {
+            match self.store.conversation_read_cut() {
+                Ok(cut) if retained == (cut.pending_through, cut.mutation_revision) => return,
+                Ok(_) => state.foreground.retained_inbox = None,
+                Err(error) => {
+                    self.record_durability_failure(
+                        &mut state,
+                        DurableOperation::SelectPendingBatch,
+                        error.to_string(),
+                    );
+                    return;
+                }
             }
-            Err(error) => {
-                self.record_durability_failure(
-                    &mut state,
-                    DurableOperation::IncompleteToolTurn,
-                    error.to_string(),
-                );
-                return;
-            }
-            Ok(_) => {}
         }
         if matches!(
             state.foreground.recovered_continuation,
@@ -762,6 +706,33 @@ impl RuntimeInner {
                 }
             }
         }
+        if batch
+            .items()
+            .iter()
+            .any(|item| item.message().kind == InboundKind::QueuedMessage)
+        {
+            let fresh = FreshInboundTurn::new(
+                batch
+                    .items()
+                    .iter()
+                    .map(|item| item.message().id.clone())
+                    .collect(),
+            )
+            .expect("selected pending input is nonempty");
+            let provenance = adopted_provenance(batch.items());
+            state.foreground.recovered_continuation = None;
+            Self::complete_admission_cycle(&mut state);
+            let conversation = state.foreground.slot.lend().expect("idle conversation");
+            self.publish_attempt(
+                state,
+                conversation,
+                Some(fresh),
+                provenance,
+                None,
+                Some(batch),
+            );
+            return;
+        }
         let adopted = match self.mailbox.adopt_pending_batch(&batch, None) {
             Ok(adopted) => adopted,
             Err(error) => {
@@ -773,6 +744,15 @@ impl RuntimeInner {
                 return;
             }
         };
+        self.publish_adoption(state, adopted, None);
+    }
+
+    fn publish_adoption(
+        self: &Arc<Self>,
+        mut state: MutexGuard<'_, CoordinatorState>,
+        adopted: crate::runtime::inbound::AdoptedInbound,
+        start_events: Option<[crate::events::types::RuntimeEventEnvelope; 2]>,
+    ) {
         let adoption = adopted.adoption;
         let canonical_receipts = adopted.canonical_receipts;
         let adopted = adopted.items;
@@ -800,29 +780,7 @@ impl RuntimeInner {
                 .collect(),
         )
         .expect("nonempty ordered committed identities");
-        // Issue #351: admission provenance is derived here, from the durable
-        // inbound this coordinator actually adopted — the only place that
-        // knows it. A Goal continuation is accepted into an empty pending
-        // queue at the Goal-round frontier, so a batch carrying one is
-        // pursuing that committed round even if ordinary inbound joined it
-        // before adoption.
-        let provenance = adopted
-            .iter()
-            .find_map(|item| {
-                if let InboundKind::GoalContinuation(reference) = &item.message().kind {
-                    // Atomic acceptance advanced this exact authority once. Never
-                    // sample today's Goal here: it may already have been replaced.
-                    let mut admitted = reference.clone();
-                    admitted.revision = admitted
-                        .revision
-                        .checked_add(1)
-                        .expect("accepted Goal round advanced its revision");
-                    Some(AttemptProvenance::GoalContinuation(admitted))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(AttemptProvenance::Inbound);
+        let provenance = adopted_provenance(&adopted);
         // Durable adoption completes this finite admission cycle. The next
         // cycle starts with a fresh select/adopt retry allowance.
         Self::complete_admission_cycle(&mut state);
@@ -859,12 +817,19 @@ impl RuntimeInner {
                 .as_ref()
                 .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>())
             {
-                RuntimeObserver::publish_native_batch(self, fanout, receipt, adoption.sequence);
+                RuntimeObserver::publish_native_batch(fanout, receipt, adoption.sequence);
             } else {
                 fanout.source_failed();
             }
         }
-        self.publish_attempt(state, conversation, Some(fresh), provenance);
+        self.publish_attempt(
+            state,
+            conversation,
+            Some(fresh),
+            provenance,
+            start_events,
+            None,
+        );
     }
 
     /// Admits one **continuation** attempt over the already-canonical adopted
@@ -901,7 +866,84 @@ impl RuntimeInner {
             .recovered_continuation
             .take()
             .expect("recovered answer obligation");
-        self.publish_attempt(state, conversation, None, provenance);
+        self.publish_attempt(state, conversation, None, provenance, None, None);
+    }
+
+    fn ready_for_attempt(&self, state: &mut CoordinatorState) -> bool {
+        if !self.lifecycle.is_running()
+            || state.foreground.slot.is_foreground_active()
+            || state.foreground.manual_tail.is_unreaped()
+            || state
+                .child()
+                .and_then(|child| child.parent_turn_permits)
+                .is_some_and(|permits| state.foreground.admitted_attempts >= permits)
+        {
+            return false;
+        }
+        self.publish_runtime_catalogs_locked(state);
+        // A ready configuration commits before this independent Attempt is
+        // admitted; a candidate a real owner still blocks stays staged and the
+        // Attempt runs with the last committed configuration.
+        self.commit_staged_configuration_locked(state);
+        if state.config.configuration_commit_waiting {
+            // A ready candidate is only waiting for the capability commit
+            // boundary: this Attempt must capture it, so the pass is resumed
+            // by the worker once that boundary is released.
+            state.config.configuration_admission_deferred = true;
+            return false;
+        }
+        if self.runtime_catalog_preparer.get().is_some()
+            && (state.config.catalog_commit_blocked
+                || state.config.pending_runtime_catalog.is_some()
+                || state.config.catalog_revision != self.capability.catalog_revision())
+        {
+            state.config.catalog_admission_deferred = true;
+            // Transfer this existing kick to the worker's native frontier wait.
+            self.wake.eligibility.notify_one();
+            return false;
+        }
+        // Persistent durable failure: no new admission may begin. The one
+        // authoritative failure fact lives in the runtime-owned DurabilityGate;
+        // this is not a hot loop because the fact is absorbing and the worker
+        // is not re-kicked once it exists.
+        if self.durability_gate.is_failed() {
+            return false;
+        }
+        // A Session whose published Model Catalog no longer admits its
+        // configured selection admits nothing — no accepted inbound, recovered
+        // continuation or Goal round — until a valid selection is committed;
+        // committing one wakes this pass. The invocation it last resolved is
+        // never a substitute.
+        if state.config.model.unavailable().is_some() {
+            return false;
+        }
+        // Live admission guard: the coordinator may only adopt inbound when
+        // the active conversation is at a safe boundary (no incomplete tool
+        // call without its committed ToolResult sibling). This closes the
+        // window a failed tool-result batch would otherwise leave open.
+        match self.store.unsettled_canonical_tool_calls(1) {
+            Ok(calls) if !calls.is_empty() => {
+                self.record_durability_failure(
+                    state,
+                    DurableOperation::IncompleteToolTurn,
+                    format!(
+                        "canonical Tool occurrence {:?} has no committed ToolResult",
+                        calls[0].0
+                    ),
+                );
+                return false;
+            }
+            Err(error) => {
+                self.record_durability_failure(
+                    state,
+                    DurableOperation::IncompleteToolTurn,
+                    error.to_string(),
+                );
+                return false;
+            }
+            Ok(_) => {}
+        }
+        true
     }
 
     /// The shared tail of every admission: allocate the attempt identity,
@@ -918,6 +960,8 @@ impl RuntimeInner {
         conversation: ConversationState,
         fresh: Option<FreshInboundTurn>,
         provenance: AttemptProvenance,
+        start_events: Option<[crate::events::types::RuntimeEventEnvelope; 2]>,
+        staged: Option<crate::runtime::inbound::InboundBatch>,
     ) {
         let attempt_id = if let AttemptProvenance::RecoveredStop(id) = &provenance {
             id.clone()
@@ -1054,6 +1098,19 @@ impl RuntimeInner {
             resource_revision: resources.revision(),
             approval_mode,
         });
+        if let Some([_, turn]) = &start_events
+            && let Some(fanout) = self.pending.get()
+        {
+            if let Some(batch) = turn
+                .observation
+                .as_ref()
+                .and_then(|o| o.get::<NativeObservationBatch>())
+            {
+                RuntimeObserver::publish_native_batch(fanout, batch, turn.sequence);
+            } else {
+                fanout.source_failed();
+            }
+        }
         #[cfg(test)]
         self.enter_probe_gate(|probe| probe.admission_committed_gate.clone());
         // The attempt **task** is a runtime-owned operation in its own
@@ -1070,10 +1127,10 @@ impl RuntimeInner {
             .expect("the coordinator lock owns the attempt admission boundary");
         let activity = self.activity.lease();
         drop(state);
-        #[cfg(test)]
-        self.enter_attempt_execution_probe();
         let inner = Arc::clone(self);
         self.executor.spawn(async move {
+            #[cfg(test)]
+            inner.enter_attempt_execution_probe();
             // The poison guard arms for the entire lending window: an unwind
             // before the state is returned transitions the slot to
             // `Poisoned` instead of leaving a phantom `Attempt` that hangs
@@ -1084,6 +1141,8 @@ impl RuntimeInner {
                     attempt_id.clone(),
                     conversation,
                     fresh,
+                    start_events.is_some(),
+                    staged,
                     &cancellation,
                     model,
                     model_timeout_policy,
@@ -1103,6 +1162,24 @@ impl RuntimeInner {
             drop(activity);
         });
     }
+}
+
+fn adopted_provenance(items: &[crate::runtime::inbound::InboundItem]) -> AttemptProvenance {
+    items
+        .iter()
+        .find_map(|item| {
+            let InboundKind::GoalContinuation(reference) = &item.message().kind else {
+                return None;
+            };
+            // Atomic acceptance advanced this exact round once.
+            let mut admitted = reference.clone();
+            admitted.revision = admitted
+                .revision
+                .checked_add(1)
+                .expect("accepted Goal round advanced its revision");
+            Some(AttemptProvenance::GoalContinuation(admitted))
+        })
+        .unwrap_or(AttemptProvenance::Inbound)
 }
 
 impl ConversationRuntime {
@@ -1145,12 +1222,10 @@ impl ConversationRuntime {
         if vetted.is_none() {
             return self.submit_sourced_inbound(UserSource::Human, content);
         }
-        let result = self.accept_sourced_inbound_locked(
-            &self.inner.lock_state(),
+        let result = self.submit_or_queue(
             UserSource::Human,
             content,
             SemanticInboundClass::Ordinary,
-            InboundKind::Message,
             Some(key),
         );
         self.finish_vetted(vetted.as_ref(), result)
@@ -1209,15 +1284,99 @@ impl ConversationRuntime {
         // guard is deliberately kept alive (underscore binding) for the
         // whole acceptance even though the absorbing failure fact itself is
         // read from the DurabilityGate.
-        let state = self.inner.lock_state();
-        self.accept_sourced_inbound_locked(
-            &state,
-            source,
-            content,
-            class,
-            InboundKind::Message,
-            None,
-        )
+        self.submit_or_queue(source, content, class, None)
+    }
+
+    fn submit_or_queue(
+        &self,
+        source: UserSource,
+        content: Vec<UserContentBlock>,
+        class: SemanticInboundClass,
+        correlation: Option<String>,
+    ) -> Result<InboundAdmission, InboundAdmissionError> {
+        let mut state = self.inner.lock_state();
+        #[cfg(test)]
+        let admission_parked = self
+            .inner
+            .probe
+            .lock()
+            .expect("coordinator probe")
+            .as_ref()
+            .is_some_and(|probe| {
+                probe
+                    .admission_gate
+                    .as_ref()
+                    .is_some_and(|gate| gate.state.lock().expect("admission gate").armed)
+                    || probe
+                        .admission_committed_gate
+                        .as_ref()
+                        .is_some_and(|gate| gate.state.lock().expect("admission gate").armed)
+            });
+        #[cfg(not(test))]
+        let admission_parked = false;
+        let permission = self.allow_inbound(&state, class, &content)?;
+        if admission_parked
+            || state.foreground.retained_inbox.is_some()
+            || state.config.staged_configuration.is_some()
+            || state.config.pending_runtime_catalog.is_some()
+            || state.foreground.recovered_continuation.is_some()
+            || !self.inner.ready_for_attempt(&mut state)
+        {
+            return self.accept_permitted_inbound_locked(
+                source,
+                content,
+                InboundKind::Message,
+                correlation,
+                permission,
+            );
+        }
+        state
+            .foreground
+            .slot
+            .hydrate(self.inner.store.as_ref())
+            .map_err(|error| InboundAdmissionError::DurabilityFailed {
+                message: error.to_string(),
+            })?;
+        let attempt_id = AttemptId::for_conversation(
+            &self.inner.conversation_id,
+            state.foreground.next_attempt_seq,
+        );
+        let publication = self.inner.mailbox.pending_publication();
+        let _journal = self
+            .inner
+            .pending
+            .get()
+            .map(|fanout| fanout.admission_publication());
+        let (accepted, started) = self
+            .inner
+            .store
+            .accept_and_start_attempt(
+                InboundDraft {
+                    message_id: None,
+                    source,
+                    kind: InboundKind::Message,
+                    content,
+                    timestamp: self.inner.clock.now(),
+                    correlation,
+                },
+                attempt_id,
+            )
+            .map_err(|error| InboundAdmissionError::Mailbox(MailboxError::Durable(error)))?;
+        let Some((adopted, events)) = started else {
+            return Ok(InboundAdmission {
+                message_id: accepted.message_id,
+                inbound_sequence: accepted.sequence,
+            });
+        };
+        publication.publish_acceptance(&accepted);
+        let adopted = publication.publish_adoption(adopted);
+        drop(publication);
+        drop(permission);
+        self.inner.publish_adoption(state, adopted, Some(events));
+        Ok(InboundAdmission {
+            message_id: accepted.message_id,
+            inbound_sequence: accepted.sequence,
+        })
     }
 
     pub(super) fn accept_sourced_inbound_locked(
@@ -1229,6 +1388,47 @@ impl ConversationRuntime {
         kind: InboundKind,
         correlation: Option<String>,
     ) -> Result<InboundAdmission, InboundAdmissionError> {
+        let permission = self.allow_inbound(state, class, &content)?;
+        self.accept_permitted_inbound_locked(source, content, kind, correlation, permission)
+    }
+
+    fn accept_permitted_inbound_locked(
+        &self,
+        source: UserSource,
+        content: Vec<UserContentBlock>,
+        kind: InboundKind,
+        correlation: Option<String>,
+        permission: crate::runtime::types::DurabilityCommitGuard,
+    ) -> Result<InboundAdmission, InboundAdmissionError> {
+        // The durable acceptance linearization point: the sequence, the
+        // deterministic message identity, the pending record, and (when a
+        // producer supplies one) the correlation commit here before success
+        // is returned.
+        let accepted = self
+            .inner
+            .mailbox
+            .accept_draft(InboundDraft {
+                message_id: None,
+                source,
+                kind,
+                content,
+                timestamp: self.inner.clock.now(),
+                correlation,
+            })
+            .map_err(InboundAdmissionError::Mailbox)?;
+        drop(permission);
+        Ok(InboundAdmission {
+            message_id: accepted.message_id,
+            inbound_sequence: accepted.sequence,
+        })
+    }
+
+    fn allow_inbound(
+        &self,
+        state: &CoordinatorState,
+        class: SemanticInboundClass,
+        content: &[UserContentBlock],
+    ) -> Result<crate::runtime::types::DurabilityCommitGuard, InboundAdmissionError> {
         if content.is_empty() {
             return Err(InboundAdmissionError::EmptyContent);
         }
@@ -1290,27 +1490,7 @@ impl ConversationRuntime {
         if let Some(gate) = submit_gate {
             gate.enter();
         }
-        // The durable acceptance linearization point: the sequence, the
-        // deterministic message identity, the pending record, and (when a
-        // producer supplies one) the correlation commit here before success
-        // is returned.
-        let accepted = self
-            .inner
-            .mailbox
-            .accept_draft(InboundDraft {
-                message_id: None,
-                source,
-                kind,
-                content,
-                timestamp: self.inner.clock.now(),
-                correlation,
-            })
-            .map_err(InboundAdmissionError::Mailbox)?;
-        drop(permission);
-        Ok(InboundAdmission {
-            message_id: accepted.message_id,
-            inbound_sequence: accepted.sequence,
-        })
+        Ok(permission)
     }
 
     /// Admit input and its precise routing decision under the native

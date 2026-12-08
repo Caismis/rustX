@@ -33,7 +33,7 @@ fn journal_pages_reuse_statement_and_recheck_current_rows() {
                 if matches!(
                     context.action,
                     AuthAction::Read {
-                        table_name: "events",
+                        table_name: "entries",
                         column_name: "event_json"
                     }
                 ) {
@@ -60,7 +60,10 @@ fn journal_pages_reuse_statement_and_recheck_current_rows() {
             .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
             .unwrap();
         connection
-            .execute("UPDATE events SET event_json='{}' WHERE sequence=2", [])
+            .execute(
+                "UPDATE entries SET event_json='{}' WHERE wire_sequence=2",
+                [],
+            )
             .unwrap();
     }
     assert!(store.read_events(Some(1), 1).is_err());
@@ -112,7 +115,7 @@ fn numeric_identity_keeps_custom_aliases_and_rejects_reserved_defaults() {
         .unwrap();
     transaction
         .execute(
-            "UPDATE events SET event_id=?1 WHERE sequence=?2",
+            "UPDATE entries SET event_id=?1 WHERE wire_sequence=?2",
             params![first.event_id.as_str(), second.sequence],
         )
         .unwrap();
@@ -138,7 +141,7 @@ fn default_event_alias_tree_stays_empty_and_identity_seeks_stay_bounded() {
         let connection = store.lock().unwrap();
         let cells: u64 = connection
             .query_row(
-                "SELECT coalesce(sum(ncell),0) FROM dbstat WHERE name='events_alias_idx'",
+                "SELECT coalesce(sum(ncell),0) FROM dbstat WHERE name='entries_journal_alias_idx'",
                 [],
                 |row| row.get(0),
             )
@@ -196,7 +199,7 @@ fn transcript_identity_lookup_preserves_decode_error_domain() {
         let connection = store.lock().unwrap();
         connection
             .execute(
-                "UPDATE events SET event_json='{}' WHERE sequence=?1",
+                "UPDATE entries SET event_json='{}' WHERE wire_sequence=?1",
                 [event.sequence],
             )
             .unwrap();
@@ -229,7 +232,7 @@ fn physical_settlement_identity_lookup_preserves_decode_error_domain() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET event_json='{}' WHERE event_id=?1",
+            "UPDATE entries SET event_json='{}' WHERE event_id=?1",
             [terminal_id.as_str()],
         )
         .unwrap();
@@ -296,7 +299,7 @@ fn identity_constraints_reject_direct_updates_without_append_probes() {
     ] {
         let error = connection
             .execute(
-                "UPDATE events SET event_id=?1 WHERE sequence=?2",
+                "UPDATE entries SET event_id=?1 WHERE wire_sequence=?2",
                 params![id, sequence],
             )
             .unwrap_err();
@@ -305,8 +308,18 @@ fn identity_constraints_reject_direct_updates_without_append_probes() {
             Some(rusqlite::ErrorCode::ConstraintViolation)
         );
     }
+    for sql in [
+        "UPDATE entries SET event_id=NULL WHERE wire_sequence=?1",
+        "UPDATE entries SET event_timestamp=NULL WHERE wire_sequence=?1",
+    ] {
+        let error = connection.execute(sql, [first.sequence]).unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+    }
     let distinct: u64 = connection
-        .query_row("SELECT count(DISTINCT event_id) FROM events", [], |row| {
+        .query_row("SELECT count(DISTINCT event_id) FROM entries", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -326,7 +339,7 @@ fn identity_parent_foreign_key_keeps_high_watermark_updates_bounded() {
         let transaction = connection.transaction().unwrap();
         {
             let mut statement = transaction
-                .prepare("UPDATE rustx_store SET next_event_sequence=?1 WHERE id=1")
+                .prepare("UPDATE conversations SET record=json_set(record,'$.event_seq',?1) WHERE rowid=1")
                 .unwrap();
             statement.execute([history + 1]).unwrap();
             assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);
@@ -342,9 +355,9 @@ fn identity_parent_foreign_key_keeps_high_watermark_updates_bounded() {
 #[test]
 fn identity_new_row_trigger_cannot_rewrite_identity_or_sequence() {
     for rewrite in [
-        "event_id=(SELECT event_id FROM events WHERE sequence=1)",
-        "sequence=3",
-        "sequence=3,event_id=(SELECT event_id FROM events WHERE sequence=1)",
+        "event_id=(SELECT event_id FROM entries WHERE wire_sequence=1)",
+        "wire_sequence=3",
+        "wire_sequence=3,event_id=(SELECT event_id FROM entries WHERE wire_sequence=1)",
     ] {
         let store = store();
         let first = append(&store, "").unwrap();
@@ -352,9 +365,9 @@ fn identity_new_row_trigger_cannot_rewrite_identity_or_sequence() {
             .lock()
             .unwrap()
             .execute_batch(&format!(
-                "CREATE TEMP TRIGGER rewrite_new AFTER INSERT ON events
-             WHEN NEW.sequence=2 BEGIN
-               UPDATE events SET {rewrite} WHERE sequence=NEW.sequence;
+                "CREATE TEMP TRIGGER rewrite_new AFTER INSERT ON entries
+             WHEN NEW.wire_sequence=2 BEGIN
+               UPDATE entries SET {rewrite} WHERE wire_sequence=NEW.wire_sequence;
              END;"
             ))
             .unwrap();
@@ -371,12 +384,12 @@ fn identity_insert_triggers_cannot_rewrite_old_or_new_rows() {
     for schema in ["", "TEMP "] {
         for timing in ["BEFORE", "AFTER"] {
             for rewrite in [
-                "UPDATE events SET event_id=NEW.event_id WHERE sequence=1;",
-                "UPDATE events SET event_id=(SELECT event_id FROM events WHERE sequence=1) WHERE sequence=NEW.sequence;",
-                "UPDATE events SET sequence=3 WHERE sequence=NEW.sequence;",
-                "UPDATE events SET sequence=3,event_id=(SELECT event_id FROM events WHERE sequence=1) WHERE sequence=NEW.sequence;",
+                "UPDATE entries SET event_id=NEW.event_id WHERE wire_sequence=1;",
+                "UPDATE entries SET event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=NEW.wire_sequence;",
+                "UPDATE entries SET wire_sequence=3 WHERE wire_sequence=NEW.wire_sequence;",
+                "UPDATE entries SET wire_sequence=3,event_id=(SELECT event_id FROM entries WHERE wire_sequence=1) WHERE wire_sequence=NEW.wire_sequence;",
             ] {
-                if timing == "BEFORE" && !rewrite.contains("WHERE sequence=1;") {
+                if timing == "BEFORE" && !rewrite.contains("WHERE wire_sequence=1;") {
                     continue;
                 }
                 let store = store();
@@ -384,16 +397,16 @@ fn identity_insert_triggers_cannot_rewrite_old_or_new_rows() {
                 let lifecycles: u64 = store
                     .lock()
                     .unwrap()
-                    .query_row("SELECT count(*) FROM lifecycle_state", [], |row| row.get(0))
+                    .query_row("SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')", [], |row| row.get(0))
                     .unwrap();
                 store
                     .lock()
                     .unwrap()
                     .execute_batch(&format!(
                         "CREATE TABLE identity_effects(value INTEGER);
-                     CREATE {schema}TRIGGER rewrite_identity {timing} INSERT ON events
-                     WHEN NEW.sequence=2 BEGIN
-                       INSERT INTO identity_effects VALUES(NEW.sequence);
+                     CREATE {schema}TRIGGER rewrite_identity {timing} INSERT ON entries
+                     WHEN NEW.wire_sequence=2 BEGIN
+                       INSERT INTO identity_effects VALUES(NEW.wire_sequence);
                        {rewrite}
                      END;"
                     ))
@@ -406,10 +419,10 @@ fn identity_insert_triggers_cannot_rewrite_old_or_new_rows() {
                 let connection = store.lock().unwrap();
                 let state: (u64, u64, u64, String) = connection
                     .query_row(
-                        "SELECT (SELECT count(*) FROM events),
+                        "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),
                             (SELECT count(*) FROM identity_effects),
-                            (SELECT count(*) FROM lifecycle_state),
-                            (SELECT event_id FROM events WHERE sequence=1)",
+                            (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')),
+                            (SELECT event_id FROM entries WHERE wire_sequence=1)",
                         [],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
@@ -434,9 +447,9 @@ fn identity_old_alias_cannot_reserve_default_from_insert_trigger() {
             .lock()
             .unwrap()
             .execute_batch(&format!(
-                "CREATE TEMP TRIGGER reserve_default {timing} INSERT ON events
-             WHEN NEW.sequence=2 BEGIN
-               UPDATE events SET event_id=NEW.event_id WHERE sequence=1;
+                "CREATE TEMP TRIGGER reserve_default {timing} INSERT ON entries
+             WHEN NEW.wire_sequence=2 BEGIN
+               UPDATE entries SET event_id=NEW.event_id WHERE wire_sequence=1;
              END;"
             ))
             .unwrap();
@@ -471,10 +484,10 @@ fn identity_observation_update_contains_trigger_rewrites() {
                 )
                 .unwrap();
             connection.execute_batch(&format!(
-                "CREATE {schema}TRIGGER rewrite_observation {timing} UPDATE OF observation_readiness_missing ON events
-                 WHEN NEW.sequence=2 BEGIN
+                "CREATE {schema}TRIGGER rewrite_observation {timing} UPDATE OF observation_witness ON entries
+                 WHEN NEW.wire_sequence=2 BEGIN
                    SELECT observe_identity_rewrite();
-                   UPDATE events SET event_id=NEW.event_id WHERE sequence=1;
+                   UPDATE entries SET event_id=NEW.event_id WHERE wire_sequence=1;
                  END;"
             )).unwrap();
             drop(connection);
@@ -486,9 +499,9 @@ fn identity_observation_update_contains_trigger_rewrites() {
             let connection = store.lock().unwrap();
             let state: (String, String, bool) = connection
                 .query_row(
-                    "SELECT (SELECT event_id FROM events WHERE sequence=1),
-                        (SELECT event_id FROM events WHERE sequence=2),
-                        (SELECT observation_readiness_missing FROM events WHERE sequence=2)",
+                    "SELECT (SELECT event_id FROM entries WHERE wire_sequence=1),
+                        (SELECT event_id FROM entries WHERE wire_sequence=2),
+                        (SELECT observation_witness IS NULL FROM entries WHERE wire_sequence=2)",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
@@ -508,91 +521,18 @@ fn identity_observation_update_contains_trigger_rewrites() {
 }
 
 #[test]
-fn identity_schema_rejects_tampered_check_and_alias_index() {
-    for replacement in [
-        "CHECK(1)",
-        "CHECK(event_id = conversation_id || '-event-' || sequence OR 1)",
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("identity.sqlite");
-        let id = ConversationId::generate();
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        {
-            let connection = store.lock().unwrap();
-            let ddl: String = connection
-                .query_row(
-                    "SELECT sql FROM sqlite_schema WHERE name='events'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let start = ddl
-                .find("CONSTRAINT events_identity ")
-                .expect("identity CHECK required");
-            let mut changed = format!("{}CONSTRAINT events_identity {replacement})", &ddl[..start]);
-            if replacement == "CHECK(1)" {
-                changed.push_str(" --");
-                changed.push_str(&ddl[start..]);
-            }
-            connection
-                .execute_batch("PRAGMA writable_schema=ON")
-                .unwrap();
-            connection
-                .execute(
-                    "UPDATE sqlite_schema SET sql=?1 WHERE name='events'",
-                    [changed],
-                )
-                .unwrap();
-            connection
-                .execute_batch("PRAGMA writable_schema=OFF")
-                .unwrap();
-        }
-        drop(store);
-        assert!(matches!(
-            SqliteConversationStore::open(id, &path),
-            Err(ConversationStoreError::IncompatibleSchema(_))
-        ));
-    }
-    for ddl in [
-        "CREATE INDEX events_alias_idx ON events(event_id) WHERE event_id != conversation_id || '-event-' || sequence",
-        "CREATE UNIQUE INDEX events_alias_idx ON events(event_id) WHERE sequence<0",
-        "CREATE UNIQUE INDEX events_alias_idx ON events(event_id COLLATE NOCASE) WHERE event_id != conversation_id || '-event-' || sequence",
-    ] {
-        let store = store();
-        let connection = store.lock().unwrap();
-        connection
-            .execute_batch(&format!("DROP INDEX events_alias_idx; {ddl}"))
-            .unwrap();
-        assert!(matches!(
-            super::super::schema::shape::verify_schema_shape(&connection),
-            Err(ConversationStoreError::IncompatibleSchema(_))
-        ));
-    }
-    let store = store();
-    let connection = store.lock().unwrap();
-    connection.execute_batch(
-        "DROP INDEX rustx_store_conversation_idx;
-         CREATE UNIQUE INDEX rustx_store_conversation_idx ON rustx_store(conversation_id COLLATE NOCASE)"
-    ).unwrap();
-    assert!(matches!(
-        super::super::schema::shape::verify_schema_shape(&connection),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-}
-
-#[test]
 fn identity_triggers_cannot_escape_via_conversation_rewrites() {
     for timing in ["BEFORE", "AFTER"] {
-        for target in ["1", "NEW.sequence"] {
+        for target in ["1", "NEW.wire_sequence"] {
             let store = store();
             let first = append(&store, "prior-alias").unwrap();
             store.lock().unwrap().execute_batch(&format!(
-                "CREATE TEMP TRIGGER move_conversation {timing} INSERT ON events
-                 WHEN NEW.sequence=2 BEGIN
-                   UPDATE events SET conversation_id='foreign',event_id=NEW.event_id WHERE sequence={target};
+                "CREATE TEMP TRIGGER move_conversation {timing} INSERT ON entries
+                 WHEN NEW.wire_sequence=2 BEGIN
+                   UPDATE entries SET wire_conversation_id='foreign',event_id=NEW.event_id WHERE wire_sequence={target};
                  END;"
             )).unwrap();
-            if timing == "BEFORE" && target == "NEW.sequence" {
+            if timing == "BEFORE" && target == "NEW.wire_sequence" {
                 continue;
             }
             assert!(matches!(

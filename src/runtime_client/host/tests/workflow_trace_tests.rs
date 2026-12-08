@@ -7,7 +7,6 @@ fn append(inner: &Arc<super::super::ClientInner>, event: RuntimeEvent, ordinal: 
     let envelope = RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(format!("workflow-live-{ordinal}")),
         sequence: 0,
         conversation_id: inner.conversation_id.clone(),

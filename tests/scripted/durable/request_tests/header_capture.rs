@@ -39,21 +39,21 @@ pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnaps
 pub(super) fn captured_header_rows(connection: &Connection, sequence: u64) -> Vec<Vec<u8>> {
     let count: u64 = connection
         .query_row(
-            "SELECT input_count FROM request_snapshots WHERE started_sequence=?1",
+            "SELECT json_array_length(content,'$.input') FROM request_documents WHERE wire_sequence=?1",
             [sequence],
             |row| row.get(0),
         )
         .unwrap();
     (0..count)
         .map(|ordinal| {
-            observation_request::field_from(
+            let header = observation_request::field_header_at(
                 connection,
-                "request_source_roots",
-                &sequence.to_string(),
+                sequence,
+                sequence,
                 &["messages".into(), ordinal.to_string()],
             )
-            .unwrap()
-            .3
+            .unwrap();
+            serde_json::to_vec(&header.value).unwrap()
         })
         .collect()
 }
@@ -90,16 +90,13 @@ pub(super) fn original_provenance_bytes(
 }
 
 #[test]
-fn t08_t14_t19_request_headers_are_constructed_once_with_exact_legacy_headers_and_raw_provenance() {
+fn request_headers_match_legacy_headers_and_raw_provenance() {
     let (store, snapshot) = header_capture_fixture();
     let canonical = store.load_canonical().unwrap();
-    observation_request::composed::take_work();
     let started = store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap()
         .started;
-    let work = observation_request::composed::take_work();
-    assert_eq!(work.new_leaves, snapshot.input.len());
     let headers = captured_header_rows(&store.lock().unwrap(), started.sequence);
     assert_eq!(headers.len(), snapshot.input.len());
     assert!(headers.iter().all(|bytes| bytes.len() <= 16_384));
@@ -146,8 +143,11 @@ fn t08_t14_t19_request_headers_are_constructed_once_with_exact_legacy_headers_an
     for (item, header) in headers.iter().enumerate() {
         let path = vec!["messages".to_owned(), item.to_string()];
         assert_eq!(
-            *header,
-            oracle.iter().find(|field| field.0 == path).unwrap().4
+            serde_json::from_slice::<serde_json::Value>(header).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(
+                &oracle.iter().find(|field| field.0 == path).unwrap().4,
+            )
+            .unwrap()
         );
     }
     for (item, bytes) in provenance.iter().enumerate() {
@@ -160,107 +160,17 @@ fn t08_t14_t19_request_headers_are_constructed_once_with_exact_legacy_headers_an
     assert_eq!(store.presentation_frontier().unwrap(), started.sequence);
 }
 
-pub(super) fn assert_header_capture_fault(trigger: &str) {
-    let (store, snapshot) = header_capture_fixture();
-    let canonical = store.load_canonical().unwrap();
-    store.lock().unwrap().execute_batch(trigger).unwrap();
-    let started = store
-        .commit_model_turn_start(&[], &snapshot, Utc::now())
-        .unwrap()
-        .started;
-    assert_eq!(
-        store.load_request_snapshot(&snapshot.request_id).unwrap(),
-        snapshot
-    );
-    assert_eq!(store.load_canonical().unwrap(), canonical);
-    assert_eq!(store.presentation_frontier().unwrap(), started.sequence);
-    assert!(
-        store
-            .request_summary_header(&snapshot.request_id, started.sequence)
-            .is_err()
-    );
-    let connection = store.lock().unwrap();
-    for (sql, id) in [
-        (
-            "SELECT count(*) FROM request_source_roots WHERE source_id=?1",
-            started.sequence.to_string(),
-        ),
-        (
-            "SELECT count(*) FROM content_segments WHERE source_kind='trace_request' AND source_id=?1",
-            started.sequence.to_string(),
-        ),
-        (
-            "SELECT count(*) FROM content_frontiers WHERE source_kind='trace_request' AND source_id=?1",
-            started.sequence.to_string(),
-        ),
-    ] {
-        assert_eq!(
-            connection
-                .query_row(sql, [id], |row| row.get::<_, u64>(0))
-                .unwrap(),
-            0
-        );
-    }
-    drop(connection);
-    let (healthy, same_input) = header_capture_fixture();
-    let accepted = healthy
-        .commit_model_turn_start(&[], &same_input, Utc::now())
-        .unwrap()
-        .started;
-    healthy
-        .request_summary_header(&same_input.request_id, accepted.sequence)
-        .unwrap();
-    assert_eq!(
-        captured_header_rows(&healthy.lock().unwrap(), accepted.sequence).len(),
-        same_input.input.len()
-    );
-}
-
-#[test]
-fn t10_t19_request_header_placeholder_failure_rolls_back_only_optional_layout() {
-    for trigger in [
-        "CREATE TEMP TRIGGER refuse_captured_offsets BEFORE UPDATE OF source_metadata ON native_input_nodes WHEN NEW.source_metadata IS NOT NULL BEGIN SELECT RAISE(FAIL,'optional Source node'); END;",
-        "CREATE TEMP TRIGGER remove_captured_header BEFORE INSERT ON request_source_roots BEGIN SELECT RAISE(FAIL,'optional original witness'); END;",
-    ] {
-        assert_header_capture_fault(trigger);
-    }
-}
-
 #[test]
 fn t08_t19_generic_json_message_lookalikes_never_claim_native_header_placeholders() {
-    let store = store();
-    store.initialize(&[]).unwrap();
     let opaque = serde_json::json!({"messages":[{"content":{"opaque":true},"collections":["original"],"deferred":true,"integer":u64::MAX}]});
-    let connection = store.lock().unwrap();
-    observation_request::take_header_constructions();
-    crate::durable::read_layout::take_field_preview_work();
-    observation_request::index_state(&connection, "opaque-header-test", "original", &opaque)
+    let source = crate::durable::read_layout::SeekableObservationSource::new(&opaque).unwrap();
+    let bytes = source
+        .byte_reader()
+        .unwrap()
+        .indexed_span(0, source.byte_length(), 65_536)
         .unwrap();
-    assert_eq!(observation_request::take_header_constructions(), 0);
-    let (computed, skipped) = crate::durable::read_layout::take_field_preview_work();
-    assert_eq!(computed, 0, "generic state previews are now lazy too");
-    assert!(skipped > 0);
     assert_eq!(
-        connection
-            .query_row("SELECT count(*) FROM request_source_roots", [], |row| row
-                .get::<_, u64>(
-                0
-            ))
-            .unwrap(),
-        0
-    );
-    let chunk = observation_request::read_from(
-        &connection,
-        "opaque-header-test",
-        "state_observation_fields",
-        "original",
-        &[],
-        0,
-        65_536,
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&chunk.bytes).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         opaque
     );
 }
@@ -270,6 +180,7 @@ pub(super) fn inline_originals(unicode: &str, large: &str) -> Vec<MessageBlock> 
         user_message("inline-utf8", unicode),
         user_message("deferred-utf8", large),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("inline-answer"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {
@@ -370,8 +281,11 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
     for (item, header) in current.iter().enumerate() {
         let path = vec!["messages".to_owned(), item.to_string()];
         assert_eq!(
-            *header,
-            oracle.iter().find(|field| field.0 == path).unwrap().4
+            serde_json::from_slice::<serde_json::Value>(header).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(
+                &oracle.iter().find(|field| field.0 == path).unwrap().4,
+            )
+            .unwrap()
         );
     }
     for (item, original) in provenance.iter().enumerate() {

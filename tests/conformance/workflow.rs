@@ -201,12 +201,7 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
             .unwrap();
         let store = SqliteConversationStore::open_existing(
             driver.runtime.runtime().conversation_id().clone(),
-            &driver
-                .runtime
-                .tool_runtime()
-                .artifacts()
-                .root()
-                .join("conversation.sqlite"),
+            &driver.database,
         )
         .unwrap();
         let cut = store.auxiliary_audit_cut().unwrap();
@@ -295,8 +290,7 @@ fn models_json(emulator: &ProviderEmulator) -> String {
     models_json_for_base_url(&emulator.openai_base_url())
 }
 
-const CONFIG: &str = r#"schema_version = 14
-agent_id = "agent-issue83"
+const CONFIG: &str = r#"agent_id = "agent-issue83"
 approval_mode = "full_access"
 
 
@@ -389,6 +383,7 @@ block:
 struct Driver {
     #[allow(dead_code)]
     root: tempfile::TempDir,
+    database: std::path::PathBuf,
     runtime: LocalConversationRuntime,
     #[allow(dead_code)]
     attachment: RuntimeAttachment,
@@ -397,6 +392,19 @@ struct Driver {
 }
 
 impl Driver {
+    fn database(paths: &LaunchFixture) -> std::path::PathBuf {
+        let catalog = rustx::local_runtime::SessionCatalog::open_existing(&paths.runtime_root)
+            .unwrap()
+            .unwrap();
+        let sessions = catalog.persisted_session_ids();
+        assert_eq!(sessions.len(), 1);
+        paths
+            .runtime_root
+            .join("sessions")
+            .join(sessions[0].as_str())
+            .join("store.sqlite")
+    }
+
     /// Failure-only bounded evidence from the genuine provider/native owners.
     async fn failure_diagnostics(&self, emulator: &ProviderEmulator, stage: &str) {
         let requests = emulator.requests().await;
@@ -444,23 +452,11 @@ impl Driver {
             .checkpoint()
             .expect("original Workflow cut");
         let children = self.workflow_children_at(&checkpoint).await;
-        let conversations = self
-            .runtime
-            .tool_runtime()
-            .artifacts()
-            .root()
-            .parent()
-            .expect("native conversations directory")
-            .to_path_buf();
         let mut budget = 16 * 1024;
         for child in &children {
-            let store = SqliteConversationStore::open_existing(
-                child.conversation.clone(),
-                &conversations
-                    .join(child.conversation.as_str())
-                    .join("conversation.sqlite"),
-            )
-            .expect("original Workflow-owned Child diagnostic store");
+            let store =
+                SqliteConversationStore::open_existing(child.conversation.clone(), &self.database)
+                    .expect("original Workflow-owned Child diagnostic store");
             // new() captures one authentic native Child Source cut; every field
             // below uses that same page cut, never a later capture or fake A.
             let page = rustx::runtime_client::trace::TraceProjection::new(&store)
@@ -507,12 +503,7 @@ impl Driver {
             .collect::<std::collections::BTreeSet<_>>();
         let store = SqliteConversationStore::open_existing(
             self.runtime.runtime().conversation_id().clone(),
-            &self
-                .runtime
-                .tool_runtime()
-                .artifacts()
-                .root()
-                .join("conversation.sqlite"),
+            &self.database,
         )
         .expect("original Root ownership Journal");
         let mut children = Vec::new();
@@ -641,12 +632,7 @@ impl Driver {
         assert_eq!(source_cut.read.journal, checkpoint.read_cut.through);
         let store = SqliteConversationStore::open_existing(
             checkpoint.read_cut.conversation_id.clone(),
-            &self
-                .runtime
-                .tool_runtime()
-                .artifacts()
-                .root()
-                .join("conversation.sqlite"),
+            &self.database,
         )
         .expect("original held Workflow Journal");
         let facts = store
@@ -785,12 +771,7 @@ impl Driver {
     fn canonical_history(&self) -> Vec<rustx::message::types::MessageBlock> {
         let store = SqliteConversationStore::open_existing(
             self.runtime.runtime().conversation_id().clone(),
-            &self
-                .runtime
-                .tool_runtime()
-                .artifacts()
-                .root()
-                .join("conversation.sqlite"),
+            &self.database,
         )
         .expect("original native history read handle");
         let cut = store
@@ -1015,6 +996,7 @@ impl Driver {
             .expect("subscribe");
         Self {
             root,
+            database: Self::database(&paths),
             runtime,
             attachment,
             events,
@@ -1910,6 +1892,7 @@ impl Driver {
             .unwrap();
         Self {
             root,
+            database: Self::database(&paths),
             runtime,
             attachment,
             events,

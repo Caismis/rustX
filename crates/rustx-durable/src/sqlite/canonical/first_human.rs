@@ -1,11 +1,10 @@
 //! Bounded native first-Human source metadata, independent of optional observation.
 use super::{
     Connection, ConversationId, ConversationStoreError, MessageBlock, MessageId, OptionalExtension,
-    storage,
 };
 use crate::store::canonical::FirstHumanSource;
 
-pub const FIRST_HUMAN_SQL: &str = "SELECT l.position,l.message_id,l.title_source_text,l.position>(SELECT message_count FROM bootstrap_identity WHERE id=1),s.consumed,s.call_sequence,EXISTS(SELECT 1 FROM auxiliary_title_calls b WHERE b.ledger_position=l.position),EXISTS(SELECT 1 FROM auxiliary_requests r WHERE r.call_id=c.call_id),c.settled_sequence FROM message_ledger l INDEXED BY message_ledger_first_human_idx LEFT JOIN auxiliary_title_sources s ON s.ledger_position=l.position LEFT JOIN auxiliary_calls c ON c.started_sequence=s.call_sequence WHERE l.ordinary_human=1 ORDER BY l.position LIMIT 1";
+pub const FIRST_HUMAN_SQL: &str = "SELECT message_ordinal,message_id,title_source_text,message_ordinal>(SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL) FROM entries INDEXED BY entries_first_human_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 ORDER BY message_ordinal LIMIT 1";
 
 pub fn read(
     connection: &Connection,
@@ -15,50 +14,28 @@ pub fn read(
         .query_row(FIRST_HUMAN_SQL, [], |row| {
             Ok((
                 row.get::<_, u64>(0)?,
-                row.get::<_, String>(1)?,
+                MessageId::new(row.get::<_, String>(1)?),
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, bool>(3)?,
-                row.get::<_, Option<bool>>(4)?,
-                row.get::<_, Option<u64>>(5)?,
-                row.get::<_, bool>(6)?,
-                row.get::<_, bool>(7)?,
-                row.get::<_, Option<u64>>(8)?,
             ))
         })
         .optional()
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("first Human source: {error}"))
         })?;
-    let Some((
-        position,
-        message_id,
-        text,
-        local,
-        consumed,
-        association,
-        has_binding,
-        has_start,
-        settled,
-    )) = row
-    else {
+    let Some((position, message_id, text, local)) = row else {
         return Ok(None);
     };
-    if (consumed.is_none() && has_binding)
-        || consumed == Some(true) && (association.is_none() || !has_start)
-        || consumed == Some(false) && has_start
-        || consumed == Some(false) && association.is_some() && settled.is_some()
-    {
-        return Err(storage(
-            "native Title source association disagrees with durable Call/request evidence",
-        ));
-    }
+    let eligible =
+        crate::sqlite::auxiliary::title::reservation(connection, conversation, &message_id)?
+            .is_none();
     Ok(Some(FirstHumanSource {
         conversation_id: conversation.clone(),
-        message_id: MessageId::new(message_id),
+        message_id,
         position,
         text,
         local,
-        eligible: !consumed.unwrap_or(false) && association.is_none(),
+        eligible,
     }))
 }
 
@@ -145,7 +122,7 @@ mod tests {
             .unwrap();
         assert!(
             plan.iter()
-                .any(|line| line.contains("message_ledger_first_human_idx"))
+                .any(|line| line.contains("entries_first_human_idx"))
         );
         assert!(!plan.iter().any(|line| line.contains("TEMP B-TREE")));
     }
@@ -203,7 +180,10 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .execute("DELETE FROM bootstrap_identity", [])
+            .execute(
+                "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=rustx_conversation_row()",
+                [],
+            )
             .unwrap();
         assert!(store.first_human_source().is_err());
     }

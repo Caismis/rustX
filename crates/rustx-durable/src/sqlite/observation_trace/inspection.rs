@@ -5,80 +5,8 @@ use super::{
 };
 use crate::observation::TraceAdoptionPage;
 use crate::sqlite::statements::FixedStatements;
-use rustx_types::events::types::{RuntimeEventEnvelope, ToolObservationOccurrence};
+use rustx_types::events::types::ToolObservationOccurrence;
 
-pub fn tool_identity_digest(id: &rustx_types::runtime::identity::ToolId) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"rustx/trace/original-tool-id/v1\0");
-    digest.update((id.as_str().len() as u64).to_be_bytes());
-    digest.update(id.as_str().as_bytes());
-    digest.finalize().into()
-}
-
-/// Called under a nested optional savepoint after native Assistant C/J assignment.
-/// Exact original provisional identity and native owner select a unique request;
-/// neither request recency nor a wire call/name participates in this relationship.
-pub fn capture_definitions(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    position: u64,
-    message: &rustx_types::runtime::identity::MessageId,
-) -> Result<(), ConversationStoreError> {
-    let mut candidates = connection.prepare_cached(
-        "SELECT c.source_sequence FROM request_trace_catalogs c INDEXED BY request_trace_catalog_identity_idx JOIN events e ON e.sequence=c.source_sequence WHERE c.provisional_message_id=?1 AND e.attempt_id IS ?2 AND e.turn_id IS ?3 AND c.source_sequence<?4 ORDER BY c.source_sequence LIMIT 2",
-    ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let mut rows = candidates
-        .query(params![
-            message.as_str(),
-            event
-                .attempt_id
-                .as_ref()
-                .map(rustx_types::runtime::identity::AttemptId::as_str),
-            event
-                .turn_id
-                .as_ref()
-                .map(rustx_types::runtime::identity::TurnId::as_str),
-            event.sequence
-        ])
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let row = rows
-        .next()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .ok_or_else(|| storage("original Tool definition request relationship unavailable"))?;
-    let start: u64 = row.get(0).map_err(|error| storage(error.to_string()))?;
-    if rows
-        .next()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .is_some()
-    {
-        return Err(storage(
-            "original Tool definition request relationship ambiguous",
-        ));
-    }
-    if !super::event::accepted_identity_equal(connection, start, event.sequence, message.as_str())?
-    {
-        return Err(storage(
-            "original Tool definition provisional identity differs",
-        ));
-    }
-    let catalog = super::catalog::binding(connection, start)?;
-    connection
-        .execute_cached(
-            "UPDATE request_snapshots SET observation_accepted_ledger=?2 WHERE started_sequence=?1",
-            params![start, position],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    // Native historical_definition uses the first exact ToolId in the frozen Vec.
-    // This work belongs to original capture; public reads never compare giant IDs.
-    connection.execute_cached(
-        "UPDATE canonical_tool_calls SET observation_definition_start=?2,observation_definition_commit=?3,observation_definition_ordinal=(SELECT ordinal FROM request_trace_definitions d INDEXED BY request_trace_definition_identity_idx WHERE d.catalog_id=?4 AND d.tool_id=canonical_tool_calls.tool_id ORDER BY ordinal LIMIT 1),observation_definition_ready=1 WHERE observation_ledger=?1",
-        params![position,start,event.sequence,catalog.id],
-    ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-
-type DefinitionRow = (u64, Option<u64>, bool, Option<u64>, Option<u64>);
 pub fn tool_definition(
     connection: &Connection,
     cut: &ObservationReadCut,
@@ -89,16 +17,17 @@ pub fn tool_definition(
             "Tool definition beyond original C cut".into(),
         ));
     }
-    let row: Option<DefinitionRow> = connection.query_row(
-        "SELECT observation_tool_ordinal,observation_definition_commit,observation_definition_ready,observation_definition_start,observation_definition_ordinal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 AND block_index=?2",
-        params![occurrence.ledger_position,occurrence.block_index.get()],
-        |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
-    ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let (ordinal, committed, ready, start, definition) = row.ok_or_else(|| {
-        ConversationStoreError::InvalidReference(
-            "original Tool definition occurrence absent".into(),
+    let owner = super::super::canonical::tools::assistant(connection, occurrence.ledger_position)?;
+    let (ordinal, call) = super::super::canonical::tools::call_at(&owner, occurrence.block_index)?;
+    let committed = super::super::canonical::tools::assistant_commit(connection, &owner.id)?
+        .map(|event| event.sequence);
+    let start: Option<u64> = connection
+        .query_row_cached(
+            "SELECT r.wire_sequence FROM conversation_entries m LEFT JOIN request_documents r ON r.scope=m.conversation_id AND r.kind='request' AND r.key=m.producing_request_id WHERE m.message_ordinal=?1",
+            [occurrence.ledger_position],
+            |row| row.get(0),
         )
-    })?;
+        .map_err(|error| storage(error.to_string()))?;
     if ordinal != occurrence.tool_ordinal {
         return Err(ConversationStoreError::InvalidReference(
             "Tool definition occurrence differs from original C".into(),
@@ -109,68 +38,51 @@ pub fn tool_definition(
         .ok_or_else(|| {
             storage("original Tool definition request relationship unavailable at cut")
         })?;
-    if !matches!(header(connection,committed,cut.read.journal)?.fact,TraceFactData::AssistantCommit{ledger_position} if ledger_position==occurrence.ledger_position)
+    if !matches!(header(connection, committed, cut.read.journal)?.fact,
+        TraceFactData::AssistantCommit { ledger_position } if ledger_position == occurrence.ledger_position)
     {
         return Err(storage("Tool definition accepted C relationship differs"));
-    }
-    if !ready {
-        return Err(storage("original Tool definition capture unavailable"));
     }
     let start = start
         .filter(|start| *start < committed)
         .ok_or_else(|| storage("original Tool definition request relationship unavailable"))?;
     super::super::observation_request::validate_start(connection, start, cut.read.journal)?;
-    let accepted: bool = connection.query_row_cached(
-        "SELECT EXISTS(SELECT 1 FROM request_snapshots WHERE started_sequence=?1 AND observation_accepted_ledger=?2)",
-        params![start,occurrence.ledger_position], |row| row.get(0),
-    ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if !accepted {
-        return Err(storage("original Tool definition catalog unavailable"));
-    }
-    let catalog = super::catalog::binding(connection, start)?;
-    let Some(definition) = definition else {
-        // A cleared positive pointer cannot claim native catalog absence.
-        // Both the native Tool digest and the indexed original catalog must
-        // positively prove no matching definition, without loading either ID.
-        let (valid, found): (bool, bool) = connection.query_row(
-            "SELECT typeof(c.observation_tool_identity_digest)='blob' AND length(c.observation_tool_identity_digest)=32,EXISTS(SELECT 1 FROM request_trace_definitions d INDEXED BY request_trace_definition_digest_idx WHERE d.catalog_id=?3 AND d.tool_identity_digest=c.observation_tool_identity_digest LIMIT 1) FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_observation_idx WHERE c.observation_ledger=?1 AND c.block_index=?2",
-            params![occurrence.ledger_position,occurrence.block_index.get(),catalog.id],|row|Ok((row.get(0)?,row.get(1)?)),
-        ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if !valid || found {
-            return Err(storage(
-                "original Tool definition positive pointer unavailable",
-            ));
-        }
+    definition_at(connection, start, call.tool_id.as_str())
+}
+
+pub(in crate::sqlite) fn definition_at(
+    connection: &Connection,
+    start: u64,
+    tool_id: &str,
+) -> Result<Option<TraceFieldSource>, ConversationStoreError> {
+    let catalog = crate::sqlite::request::configuration::catalog_at(connection, start)
+        .map_err(|error| storage(error.to_string()))?;
+    let Some((definition, tool)) = catalog
+        .iter()
+        .enumerate()
+        .find(|(_, definition)| definition.id.as_str() == tool_id)
+    else {
         return Ok(None);
     };
-    if definition >= catalog.count || definition > 9_007_199_254_740_991 {
-        return Err(storage("original Tool definition ordinal differs"));
-    }
-    let same: bool = connection.query_row(
-        "SELECT CASE WHEN typeof(c.observation_tool_identity_digest)='blob' AND length(c.observation_tool_identity_digest)=32 AND typeof(d.tool_identity_digest)='blob' AND length(d.tool_identity_digest)=32 AND c.observation_tool_identity_digest=d.tool_identity_digest AND d.ordinal=(SELECT ordinal FROM request_trace_definitions f INDEXED BY request_trace_definition_digest_idx WHERE f.catalog_id=d.catalog_id AND f.tool_identity_digest=c.observation_tool_identity_digest ORDER BY ordinal LIMIT 1) THEN 1 ELSE 0 END FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_observation_idx JOIN request_trace_definitions d ON d.catalog_id=?3 AND d.ordinal=?4 WHERE c.observation_ledger=?1 AND c.block_index=?2",
-        params![occurrence.ledger_position,occurrence.block_index.get(),catalog.id,definition],|row|row.get(0),
-    ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false);
-    if !same {
-        return Err(storage(
-            "original Tool definition identity or first ordinal differs",
-        ));
-    }
-    let path = ["tools".to_owned(), definition.to_string()];
-    let (start_offset, end_offset, _) = super::super::observation_request::field_coordinates(
-        connection,
-        "request_source_roots",
-        &start.to_string(),
-        &path,
-    )?;
-    let bytes = end_offset
-        .checked_sub(start_offset)
-        .ok_or_else(|| storage("original Tool definition field geometry unavailable"))?;
+    let value = crate::observation::trace::TraceToolDefinition {
+        tool_id: tool.id.clone(),
+        name: tool.name.clone(),
+        description: crate::observation::trace::TraceText {
+            text: tool.description.clone(),
+            truncated: false,
+        },
+        input_schema: crate::observation::trace::TraceJson {
+            value: tool.input_schema.as_ref().clone(),
+            truncated: false,
+        },
+    };
+    let source = crate::read_layout::SeekableObservationSource::new(&value).map_err(storage)?;
     Ok(Some(TraceFieldSource::Value {
         field: TraceFieldKind::Definition,
         domain: format!("trace.records.{start}.detail.request.tools"),
-        item_offset: definition,
+        item_offset: definition as u64,
         path: Vec::new(),
-        encoded_bytes: bytes,
+        encoded_bytes: source.byte_length(),
     }))
 }
 
@@ -186,71 +98,70 @@ pub fn adoption_page(
             "invalid bounded adoption page".into(),
         ));
     }
-    let TraceFactData::Adoption {
-        total,
-        first_ledger_positions,
-        ..
-    } = header(connection, sequence, cut.read.journal)?.fact
-    else {
+    if sequence == 0 || sequence > cut.read.journal {
         return Err(ConversationStoreError::InvalidReference(
-            "Trace source is not an original adoption".into(),
+            "Trace adoption beyond original J cut".into(),
         ));
-    };
-    // One adoption appends contiguous Ledger positions in the same order as
-    // its member ordinals. The header bounds ordinary paging without scanning
-    // the batch. A cut through the batch must prove its first omitted member.
-    let visible = first_ledger_positions.first().map_or(total, |first| {
-        cut.ledger_through
-            .saturating_add(1)
-            .saturating_sub(*first)
-            .min(total)
-    });
-    if visible < total {
-        let verified: bool = connection.query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM trace_adoption_members m JOIN message_ledger c ON c.position=m.ledger_position WHERE m.source_sequence=?1 AND m.ordinal=?2 AND m.ledger_position>?3 AND typeof(m.identity_digest)='blob' AND length(m.identity_digest)=32 AND typeof(c.observation_identity_digest)='blob' AND length(c.observation_identity_digest)=32 AND m.identity_digest=c.observation_identity_digest)",
-            params![sequence, visible, cut.ledger_through],
-            |row| row.get(0),
-        ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if !verified {
-            return Err(storage("original adoption boundary evidence differs"));
-        }
     }
-    let total = visible;
-    if offset > total {
+    let (total, first): (u64, Option<u64>) = connection
+        .query_row_cached(
+            "SELECT json_array_length(e.event_json,'$.event.message_ids'), l.message_ordinal
+             FROM conversation_entries e LEFT JOIN conversation_entries l
+               ON l.message_id=json_extract(e.event_json,'$.event.message_ids[0]')
+             WHERE e.wire_sequence=?1 AND e.event_kind='inbound_turn_adopted'",
+            [sequence],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| storage(error.to_string()))?
+        .ok_or_else(|| {
+            ConversationStoreError::InvalidReference(
+                "Trace source is not an original adoption".into(),
+            )
+        })?;
+    let first = if total == 0 {
+        0
+    } else {
+        first.ok_or_else(|| storage("original adoption member evidence differs"))?
+    };
+    let visible = cut
+        .ledger_through
+        .saturating_add(1)
+        .saturating_sub(first)
+        .min(total);
+    if offset > visible {
         return Err(ConversationStoreError::InvalidReference(
             "adoption offset exceeds original total".into(),
         ));
     }
-    let mut statement=connection.prepare_cached(
-        "SELECT m.ordinal,m.ledger_position,CASE WHEN typeof(m.identity_digest)='blob' AND length(m.identity_digest)=32 AND typeof(c.observation_identity_digest)='blob' AND length(c.observation_identity_digest)=32 AND m.identity_digest=c.observation_identity_digest THEN 1 ELSE 0 END FROM trace_adoption_members m JOIN message_ledger c ON c.position=m.ledger_position WHERE m.source_sequence=?1 AND m.ordinal>=?2 AND m.ordinal<?3 ORDER BY m.ordinal LIMIT ?4",
-    ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(params![sequence, offset, total, limit], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, u64>(1)?,
-                row.get::<_, bool>(2)?,
-            ))
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut items = Vec::with_capacity(limit);
-    for row in rows {
-        let (ordinal, position, identity) = row.map_err(|error| storage(error.to_string()))?;
-        if ordinal != offset + items.len() as u64
-            || !identity
-            || position > cut.ledger_through
-            || usize::try_from(ordinal)
-                .ok()
-                .and_then(|index| first_ledger_positions.get(index))
-                .is_some_and(|original| *original != position)
-        {
+    let mut member = connection
+        .prepare_cached(
+            "SELECT l.message_id = json_extract(e.event_json,'$.event.message_ids[' || ?2 || ']')
+         FROM conversation_entries e JOIN conversation_entries l ON l.message_ordinal = ?3 WHERE e.wire_sequence = ?1",
+        )
+        .map_err(|error| storage(error.to_string()))?;
+    let mut verify = |ordinal| {
+        let position = first + ordinal;
+        let matches = member
+            .query_row(params![sequence, ordinal, position], |row| {
+                row.get::<_, Option<bool>>(0)
+            })
+            .optional()
+            .map_err(|error| storage(error.to_string()))?
+            .flatten();
+        if matches != Some(true) {
             return Err(storage("original adoption member evidence differs"));
         }
-        items.push(super::canonical(connection, cut, position)?);
+        Ok(position)
+    };
+    if visible < total {
+        verify(visible)?;
     }
-    let next = offset + items.len() as u64;
-    if next < total && items.len() < limit {
-        return Err(storage("original adoption member evidence missing"));
+    let total = visible;
+    let next = offset.saturating_add(limit as u64).min(total);
+    let mut items = Vec::with_capacity(limit);
+    for ordinal in offset..next {
+        items.push(super::canonical(connection, cut, verify(ordinal)?)?);
     }
     Ok(TraceAdoptionPage {
         total,

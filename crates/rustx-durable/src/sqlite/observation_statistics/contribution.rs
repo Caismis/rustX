@@ -1,4 +1,4 @@
-//! Independent, bounded statistical facts. Historical reads never open `event_json`.
+//! The statistics contribution of one native event.
 use super::{
     ActivityFold, Connection, ConversationStatistics, ConversationStoreError,
     ConversationTurnClock, NativeFacts, RuntimeEvent, RuntimeEventEnvelope, StatisticsLayout,
@@ -17,19 +17,6 @@ const TOOL: u8 = 5;
 const COMPLETE: u8 = 6;
 const TERMINAL: u8 = 7;
 
-// The second slot is the encoded size of a deferred ID. Timestamp, row
-// coordinate, fixed path and presence flags are derived rather than repeated.
-type StoredIdentity = (Option<AttemptId>, Option<u64>);
-pub type Stored = (
-    u8,
-    (i64, u32),
-    Option<StoredIdentity>,
-    u8,
-    bool,
-    Option<ModelUsage>,
-    Option<GenerationEvidence>,
-    Option<u64>,
-);
 pub struct Contribution {
     kind: u8,
     at: chrono::DateTime<chrono::Utc>,
@@ -72,15 +59,12 @@ impl Contribution {
                 same |= 2;
             }
         }
-        if kind != START
-            && let Some(start) = state.local.active_start
-        {
-            let matches: bool = connection
-                .prepare_cached("SELECT attempt_id=?2 FROM events WHERE sequence=?1")
-                .and_then(|mut statement| {
-                    statement.query_row(params![start, attempt.as_str()], |row| row.get(0))
-                })
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        if kind != START && state.local.view.duration.active.is_some() {
+            let matches = if matches!(kind, COMPLETE | TERMINAL) {
+                same & 2 != 0
+            } else {
+                clock_matches(connection, &state.local.view.statistics, attempt)?
+            };
             if matches {
                 same |= 4;
             }
@@ -124,89 +108,6 @@ impl Contribution {
             usage,
             generation,
             tool_ms: facts.tool_span,
-        })
-    }
-    pub fn fields(&self) -> impl serde::Serialize + '_ {
-        (
-            self.kind,
-            (self.at.timestamp(), self.at.timestamp_subsec_nanos()),
-            self.clock.as_ref().map(|clock| {
-                (
-                    &clock.attempt_id,
-                    clock
-                        .attempt_id_source
-                        .as_ref()
-                        .map(|source| source.encoded_bytes),
-                )
-            }),
-            self.same,
-            self.completed,
-            &self.usage,
-            &self.generation,
-            self.tool_ms,
-        )
-    }
-    pub fn restore(stored: Stored, sequence: u64) -> Result<Self, ConversationStoreError> {
-        let (kind, (seconds, nanos), identity, same, completed, usage, generation, tool_ms) =
-            stored;
-        let at = chrono::DateTime::from_timestamp(seconds, nanos)
-            .ok_or_else(|| storage("statistics contribution time invalid"))?;
-        let clock = identity.map(|(attempt_id, encoded_bytes)| ConversationTurnClock {
-            attempt_id,
-            attempt_id_deferred: encoded_bytes.is_some(),
-            attempt_id_source: encoded_bytes.map(|encoded_bytes| {
-                crate::observation::tool::JournalFieldRef {
-                    sequence,
-                    path: vec!["attempt_id".into()],
-                    encoded_bytes,
-                }
-            }),
-            started_at: at,
-            ended_at: None,
-        });
-        if kind > TERMINAL
-            || same > 7
-            || (kind == START) != clock.is_some()
-            || (kind != OUTCOME && (usage.is_some() || generation.is_some()))
-            || (kind != TOOL && tool_ms.is_some())
-            || (kind != COMPLETE && completed)
-            || (!matches!(kind, COMPLETE | TERMINAL) && same & 3 != 0)
-            || (kind == START && same != 0)
-        {
-            return Err(storage("statistics contribution shape invalid"));
-        }
-        if let Some(clock) = &clock {
-            let bounded = clock
-                .attempt_id
-                .as_ref()
-                .is_none_or(|id| id.as_str().len() <= 512);
-            let identity = matches!(
-                (
-                    &clock.attempt_id,
-                    &clock.attempt_id_source,
-                    clock.attempt_id_deferred
-                ),
-                (Some(_), None, false) | (None, Some(_), true)
-            );
-            if !bounded
-                || !identity
-                || clock
-                    .attempt_id_source
-                    .as_ref()
-                    .is_some_and(|source| source.encoded_bytes <= 512)
-            {
-                return Err(storage("statistics contribution clock invalid"));
-            }
-        }
-        Ok(Self {
-            kind,
-            at,
-            clock,
-            same,
-            completed,
-            usage,
-            generation,
-            tool_ms,
         })
     }
     pub fn terminal(&self) -> bool {
@@ -264,11 +165,7 @@ impl Contribution {
         fold.record(activity);
         Ok(())
     }
-    pub fn apply(
-        &self,
-        sequence: u64,
-        state: &mut StatisticsLayout,
-    ) -> Result<(), ConversationStoreError> {
+    pub fn apply(&self, state: &mut StatisticsLayout) -> Result<(), ConversationStoreError> {
         let was_shared = shared(state);
         self.totals(&mut state.statistics, &mut state.activity, 1)?;
         if was_shared && self.same & 1 == (self.same & 2) >> 1 {
@@ -292,7 +189,6 @@ impl Contribution {
             {
                 settle_duration(&mut state.local, at);
             }
-            state.local.active_start = Some(sequence);
             state.local.view.duration.active =
                 Some(crate::observation::statistics::AgentActiveInterval {
                     started_at: self.at,
@@ -326,7 +222,7 @@ fn clock_matches(
         .as_ref()
         .ok_or_else(|| storage("native turn clock identity evidence unavailable"))?;
     connection
-        .prepare_cached("SELECT attempt_id=?2 FROM events WHERE sequence=?1")
+        .prepare_cached("SELECT attempt_id=?2 FROM conversation_entries WHERE wire_sequence=?1")
         .and_then(|mut statement| {
             statement.query_row(params![source.sequence, attempt.as_str()], |row| row.get(0))
         })

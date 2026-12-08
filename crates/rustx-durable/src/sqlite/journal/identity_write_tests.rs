@@ -1,5 +1,5 @@
 use super::*;
-use crate::sqlite::schema::events::constraint;
+use crate::records::sql::journal::constraint;
 
 fn write_bytes() -> u64 {
     std::fs::read_to_string("/proc/self/io")
@@ -28,12 +28,12 @@ fn fixture(mode: &str) -> (tempfile::TempDir, SqliteConversationStore) {
                 .unwrap();
             connection
                 .execute(
-                    "UPDATE sqlite_schema SET sql=replace(sql,?1,?2) WHERE name='events'",
+                    "UPDATE sqlite_schema SET sql=replace(sql,?1,?2) WHERE name='entries'",
                     params![
                         constraint!(),
                         format!(
                             "{:<width$}",
-                            "CONSTRAINT events_identity CHECK(1)",
+                            "CONSTRAINT entries_event_identity CHECK(1)",
                             width = constraint!().len()
                         )
                     ],
@@ -44,7 +44,7 @@ fn fixture(mode: &str) -> (tempfile::TempDir, SqliteConversationStore) {
                 .unwrap();
         } else if mode == "full_unique" {
             connection.execute_batch(
-                "DROP INDEX events_alias_idx; CREATE UNIQUE INDEX events_alias_idx ON events(event_id)",
+                "DROP INDEX entries_journal_alias_idx; CREATE UNIQUE INDEX entries_journal_alias_idx ON entries(event_id)",
             ).unwrap();
         }
         let version: i64 = connection
@@ -77,11 +77,11 @@ fn measure(mode: &str) -> Vec<serde_json::Value> {
             u64,
         ) = connection
             .query_row(
-                "SELECT (SELECT count(*) FROM events),
-                    (SELECT count(*) FROM dbstat WHERE name='events'),
-                    (SELECT count(*) FROM dbstat WHERE name='events_alias_idx'),
-                    (SELECT coalesce(sum(ncell),0) FROM dbstat WHERE name='events_alias_idx'),
-                    (SELECT coalesce(sum(payload),0) FROM dbstat WHERE name='events_alias_idx')",
+                "SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),
+                    (SELECT count(*) FROM dbstat WHERE name='entries'),
+                    (SELECT count(*) FROM dbstat WHERE name='entries_journal_alias_idx'),
+                    (SELECT coalesce(sum(ncell),0) FROM dbstat WHERE name='entries_journal_alias_idx'),
+                    (SELECT coalesce(sum(payload),0) FROM dbstat WHERE name='entries_journal_alias_idx')",
                 [],
                 |row| {
                     Ok((
@@ -102,7 +102,7 @@ fn measure(mode: &str) -> Vec<serde_json::Value> {
             .unwrap();
         let (conversation_pages, conversation_cells): (u64, u64) = connection
             .query_row(
-                "SELECT count(*),sum(ncell) FROM dbstat WHERE name='rustx_store_conversation_idx'",
+                "SELECT count(*),sum(ncell) FROM dbstat WHERE name='sqlite_autoindex_conversations_1'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

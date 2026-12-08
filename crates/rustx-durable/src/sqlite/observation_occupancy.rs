@@ -22,10 +22,9 @@ pub fn compaction_capture_fault() -> CompactionCaptureFault {
     CompactionCaptureFault
 }
 
-pub fn witness_with_pending(
+pub fn witness(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    pending: bool,
 ) -> Result<Option<crate::observation::OccupancyObservation>, ConversationStoreError> {
     Ok(match &event.event {
         RuntimeEvent::CompactionCompleted { occupancy, .. } => {
@@ -34,17 +33,10 @@ pub fn witness_with_pending(
                 // missing derived capture cannot refuse this original fact.
                 return Ok(None);
             };
-            let projection_head = if pending {
-                super::optional_display_value(super::observation_projection::pending_completion(
-                    connection, event,
-                ))?
-            } else {
-                super::optional_display_value(super::observation_projection::read(
-                    connection,
-                    event.sequence,
-                ))?
-                .flatten()
-            };
+            let projection_head = super::optional_display_value(
+                super::observation_projection::read(connection, event.sequence),
+            )?
+            .flatten();
             let Some(projection_head) = projection_head else {
                 return Ok(None);
             };
@@ -109,25 +101,11 @@ pub fn read_work() -> (usize, usize) {
     READ_WORK.with(std::cell::Cell::get)
 }
 
-pub fn event(
+fn reading(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    if let Some(bytes) = prepare(connection, event)? {
-        connection
-            .execute(
-                "UPDATE events SET observation_occupancy=?1 WHERE sequence=?2",
-                params![bytes, event.sequence],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
-    Ok(())
-}
-pub fn prepare(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<Option<Vec<u8>>, ConversationStoreError> {
-    let value = match &event.event {
+) -> Result<Option<RuntimeClientContextOccupancy>, ConversationStoreError> {
+    Ok(match &event.event {
         RuntimeEvent::ModelRequestCompleted {
             owner: crate::model::snapshot::ModelRequestOwner::Agent { .. },
             request_id,
@@ -151,41 +129,8 @@ pub fn prepare(
                 Some(format!("context.occupancy.{}.model", event.sequence)),
             )
         }),
-        _ => return Ok(None),
-    };
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
-        .ok_or_else(|| storage("native occupancy header exceeds bound"))?;
-    Ok(Some(bytes))
-}
-
-pub fn inherited(
-    connection: &Connection,
-    occupancy: Option<&rustx_types::context::occupancy::ContextOccupancy>,
-) -> Result<(), ConversationStoreError> {
-    #[derive(serde::Serialize, schemars::JsonSchema)]
-    struct Source<'a> {
-        occupancy: Option<&'a rustx_types::context::occupancy::ContextOccupancy>,
-    }
-    let value = occupancy.map(|value| {
-        RuntimeClientContextOccupancy::from_native(
-            value,
-            Some("context.occupancy.inherited.model".into()),
-        )
-    });
-    let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
-        .ok_or_else(|| storage("inherited occupancy header exceeds bound"))?;
-    connection
-        .execute(
-            "UPDATE bootstrap_identity SET occupancy_observation=?1 WHERE id=1",
-            [bytes],
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    super::observation_request::index_state(
-        connection,
-        "observation_context",
-        "context/inherited",
-        &Source { occupancy },
-    )
+        _ => None,
+    })
 }
 
 pub fn read(
@@ -194,94 +139,64 @@ pub fn read(
 ) -> Result<Option<RuntimeClientContextOccupancy>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     READ_WORK.with(|work| work.set((0, 0)));
-    let mut selected: Option<(u64, Option<Vec<u8>>)> = None;
+    let mut selected = None;
     for kind in [
         "model_request_completed",
         "model_request_failed",
         "compaction_completed",
     ] {
-        let row: Option<(u64, Option<Vec<u8>>)> = if kind == "compaction_completed" {
-            // Fix the index's middle expression even though the kind implies
-            // eligibility, so SQLite can seek and order directly by sequence.
-            connection
-                .query_row_cached(
-                    "SELECT sequence,observation_occupancy
-                     FROM events INDEXED BY events_context_reading_idx
-                     WHERE event_kind=?1
-                       AND (event_kind='compaction_completed'
-                            OR (COALESCE(json_type(event_json,'$.event.usage.input_tokens'),'null')!='null'
-                                AND event_owner_kind='agent'))=1
-                       AND sequence<=?2
-                     ORDER BY sequence DESC LIMIT 1",
-                    params![kind, through],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-        } else {
-            let terminal_kind = if kind == "model_request_completed" {
-                "completed"
-            } else {
-                "failed"
-            };
-            let candidate: Option<(u64, Option<Vec<u8>>, bool)> = connection.query_row_cached(
-                "SELECT e.sequence,e.observation_occupancy,
-                    EXISTS(SELECT 1 FROM request_owners o JOIN request_snapshots s
-                        ON s.started_sequence=o.start_sequence
-                        WHERE o.terminal_sequence=e.sequence AND o.owner_kind='agent'
-                          AND o.terminal_kind=?3 AND o.attempt_id=e.attempt_id AND o.turn_id=e.turn_id
-                          AND o.request_id='request:' || octet_length(o.attempt_id) || ':' || o.attempt_id || ':' || octet_length(o.turn_id) || ':' || o.turn_id || ':' || o.retry_number)
-                 FROM events e INDEXED BY events_context_reading_idx
-                 WHERE e.event_kind=?1
-                   AND (e.event_kind='compaction_completed'
-                        OR (COALESCE(json_type(e.event_json,'$.event.usage.input_tokens'),'null')!='null'
-                            AND e.event_owner_kind='agent'))=1
-                   AND e.sequence<=?2 ORDER BY e.sequence DESC LIMIT 1",
-                params![kind, through, terminal_kind],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            candidate.map(|(sequence, bytes, valid)| {
-                if !valid {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "primary occupancy fact has missing or inconsistent mandatory ownership".into(),
-                    ));
-                }
-                Ok((sequence, bytes))
-            }).transpose()?
-        };
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let Some((_, bytes)) = &row {
-            READ_WORK.with(|work| {
-                let (rows, total) = work.get();
-                work.set((rows + 1, total + bytes.as_ref().map_or(0, Vec::len)));
-            });
-        }
-        if row
-            .as_ref()
-            .is_some_and(|row| selected.as_ref().is_none_or(|old| row.0 > old.0))
-        {
-            selected = row;
-        }
-    }
-    let bytes = if let Some((_, bytes)) = selected {
-        bytes.ok_or_else(|| storage("native occupancy reading source unavailable"))?
-    } else {
-        let row: Option<Option<Vec<u8>>> = connection
+        let sequence: Option<u64> = connection
             .query_row_cached(
-                "SELECT occupancy_observation FROM bootstrap_identity WHERE id=1",
-                [],
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_context_reading_idx
+             WHERE conversation_id=rustx_conversation_row() AND event_kind=?1 AND wire_sequence<=?2
+               AND (event_kind='compaction_completed'
+                    OR (COALESCE(json_type(event_json,'$.event.usage.input_tokens'),'null')!='null'
+                        AND event_owner_kind='agent'))=1
+             ORDER BY wire_sequence DESC LIMIT 1",
+                params![kind, through],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let Some(bytes) = row else {
-            return Ok(None);
-        };
-        #[cfg(any(test, feature = "test-hooks"))]
-        READ_WORK.with(|work| work.set((1, bytes.as_ref().map_or(0, Vec::len))));
-        bytes.ok_or_else(|| storage("inherited occupancy reading source unavailable"))?
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        selected = selected.max(sequence);
+    }
+    let value = if let Some(sequence) = selected {
+        let event = super::journal::find_event_at_sequence(connection, sequence)?
+            .ok_or_else(|| storage("native occupancy fact unavailable"))?;
+        if !matches!(event.event, RuntimeEvent::CompactionCompleted { .. }) {
+            let valid: bool = connection.query_row_cached(
+                "SELECT EXISTS(SELECT 1 FROM conversation_entries e
+                    JOIN addressed_revisions d ON d.scope=e.conversation_id AND d.kind='request' AND d.key=e.event_request_id
+                    JOIN conversation_entries started ON started.conversation_id=d.scope AND started.position=d.position
+                    WHERE e.wire_sequence=?1 AND started.wire_sequence<e.wire_sequence
+                      AND started.event_kind='model_request_started' AND started.event_owner_kind='agent'
+                      AND started.event_request_id=d.key AND started.attempt_id=e.attempt_id AND started.turn_id=e.turn_id
+                      AND started.event_json->'$.event.owner.identity'=e.event_json->'$.event.owner.identity')",
+                [sequence], |row| row.get(0),
+            ).map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+            if !valid {
+                return Err(ConversationStoreError::InvalidReference(
+                    "primary occupancy fact has missing or inconsistent mandatory ownership".into(),
+                ));
+            }
+        }
+        reading(connection, &event)?
+    } else {
+        super::canonical::read_lineage_occupancy(connection)?
+            .as_ref()
+            .map(|value| {
+                RuntimeClientContextOccupancy::from_native(
+                    value,
+                    Some("context.occupancy.inherited.model".into()),
+                )
+            })
     };
-    serde_json::from_slice(&bytes).map_err(|_| storage("native occupancy header is corrupt"))
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(value) = &value {
+        READ_WORK
+            .with(|work| work.set((1, serde_json::to_vec(value).map_or(0, |bytes| bytes.len()))));
+    }
+    Ok(value)
 }
 
 pub fn model_read(
@@ -291,41 +206,5 @@ pub fn model_read(
     offset: u64,
     max_bytes: u32,
 ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-    let source = if let Some(sequence) = sequence {
-        if sequence == 0 || sequence > through {
-            return Err(ConversationStoreError::InvalidContentRange);
-        }
-        let kind = super::observation_event::kind(connection, sequence, through)?
-            .ok_or_else(|| storage("occupancy native kind unavailable"))?;
-        if kind != "compaction_completed" {
-            return Err(ConversationStoreError::InvalidReference(
-                "occupancy model source is not a compaction reading".into(),
-            ));
-        }
-        format!("context/{sequence}")
-    } else {
-        let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM bootstrap_identity WHERE id=1)",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if !exists {
-            return Err(ConversationStoreError::InvalidReference(
-                "inherited occupancy source unavailable".into(),
-            ));
-        }
-        "context/inherited".into()
-    };
-    let chunk = super::observation_request::read_from(
-        connection,
-        "observation_context",
-        "state_observation_fields",
-        &source,
-        &["occupancy".into(), "model".into()],
-        offset,
-        max_bytes,
-    )?;
-    Ok(chunk)
+    super::observation_state::occupancy_model(connection, sequence, through, offset, max_bytes)
 }

@@ -117,9 +117,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 
 use crate::{ConversationStore, ConversationStoreError, PendingInboundItem};
-use rustx_publication::{
-    PublicationAuditKind, PublicationStreamRecord, select_unresolved_output_source,
-};
+use rustx_publication::PublicationStreamRecord;
 use rustx_types::events::types::{
     AttemptFailure, RuntimeEvent, RuntimeEventEnvelope, SubagentOwnershipKind,
     SubagentTerminalState,
@@ -456,21 +454,18 @@ impl RecoveryEvidence {
         frontier: &RecoveryFrontier,
         fact: &mut impl FnMut(u64) -> Result<RuntimeEventEnvelope, RecoveryError>,
     ) -> Result<Option<RequestId>, RecoveryError> {
-        let Some(pointer) = &frontier.latest_primary_request else {
+        let Some(sequence) = frontier.latest_primary_request else {
             return Ok(None);
         };
-        Self::pointer_in_fold(frontier, pointer.source_sequence)?;
-        let row = fact(pointer.source_sequence)?;
-        match &row.event {
+        Self::pointer_in_fold(frontier, sequence)?;
+        let row = fact(sequence)?;
+        match row.event {
             RuntimeEvent::ModelRequestStarted {
                 owner: rustx_types::model::snapshot::ModelRequestOwner::Agent { identity },
                 request_id,
                 ..
-            } if row.sequence == pointer.source_sequence
-                && request_id == &pointer.request_id
-                && identity.request_id() == pointer.request_id =>
-            {
-                Ok(Some(request_id.clone()))
+            } if row.sequence == sequence && identity.request_id() == request_id => {
+                Ok(Some(request_id))
             }
             _ => Err(RecoveryError::Durable(
                 "recovery frontier primary request pointer does not match its Journal row".into(),
@@ -885,34 +880,7 @@ pub struct RecoveryPlan {
     /// The classification itself is fully determined by the enum; this field
     /// is diagnostic context, never class evidence.
     tool_summary: Option<ToolExternalSummary>,
-    /// The latest canonical Assistant accepted by the classified attempt.
-    /// Recovery compares this identity with the last durably started request's
-    /// provisional identity so an internally recovered retry that eventually
-    /// reached canonical acceptance cannot create carryover from an older
-    /// retry audit.
-    last_accepted_assistant: Option<MessageId>,
-    /// The request start of the currently open logical model step, when that
-    /// step crossed the durable model-start frontier.
-    last_started_request: Option<RequestId>,
-    /// The publication streams that must terminalize as audits, with the kind
-    /// derived from durable P/U evidence alone.
-    publications: Vec<PublicationRecoveryClass>,
-}
-
-/// The recovery classification of one unsettled publication stream.
-///
-/// ```text
-/// staging + no U  -> IncompletePublicationAudit
-/// U + no C        -> UnacceptedPublicationAudit
-/// C               -> canonical authority; the stream already settled and is
-///                    never seen here
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicationRecoveryClass {
-    /// The exact unsettled stream generation.
-    pub start: rustx_publication::PublicationStreamStart,
-    /// The audit settlement this stream must reach.
-    pub kind: PublicationAuditKind,
+    publications: Vec<rustx_publication::PublicationStreamStart>,
 }
 
 /// One structurally incomplete canonical tool turn and its repair batch.
@@ -956,15 +924,6 @@ impl RecoveryPlan {
                 state: stop.clone(),
             };
         }
-        let attempt_id = match &attempt {
-            AttemptRecoveryClass::StopBoundaryOpen { attempt_id, .. }
-            | AttemptRecoveryClass::AdmittedWithoutExternalStart { attempt_id }
-            | AttemptRecoveryClass::IndeterminateExternalOutcome { attempt_id, .. }
-            | AttemptRecoveryClass::ExternalOutcomeKnown { attempt_id, .. } => {
-                Some(attempt_id.clone())
-            }
-            AttemptRecoveryClass::NotStarted | AttemptRecoveryClass::AlreadyTerminal => None,
-        };
         // Continuation follows from two independent durable questions, and
         // from nothing else — no canonical-shape inference, no attempt class
         // special case, no bootstrap-prefix probe:
@@ -1029,21 +988,10 @@ impl RecoveryPlan {
             pending_inbound: evidence.pending.len(),
             unsettled_attempts: evidence.unsettled_attempts.keys().cloned().collect(),
             tool_summary: evidence.unsettled_attempts.values().next().map(|a| a.tools),
-            last_accepted_assistant: attempt_id
-                .as_ref()
-                .and_then(|attempt_id| evidence.unsettled_attempts.get(attempt_id))
-                .and_then(|attempt| attempt.last_accepted_assistant.clone()),
-            last_started_request: attempt_id
-                .as_ref()
-                .and_then(|attempt_id| evidence.unsettled_attempts.get(attempt_id))
-                .and_then(|attempt| attempt.last_started_request.clone()),
             publications: evidence
                 .unsettled_publications
                 .iter()
-                .map(|record| PublicationRecoveryClass {
-                    start: record.start.clone(),
-                    kind: record.audit_kind(),
-                })
+                .map(|record| record.start.clone())
                 .collect(),
         }
     }
@@ -1274,7 +1222,7 @@ impl RecoveryPlan {
 
     /// The publication streams classified as needing audit terminalization.
     #[must_use]
-    pub fn publication_classes(&self) -> &[PublicationRecoveryClass] {
+    pub fn publication_classes(&self) -> &[rustx_publication::PublicationStreamStart] {
         &self.publications
     }
 
@@ -1290,7 +1238,7 @@ impl RecoveryPlan {
     /// The order is fixed and load-bearing:
     ///
     /// ```text
-    /// 1. publication audit settlement -> no old stream remains unsettled staging
+    /// 1. publication retirement     -> no old stream remains open
     /// 2. canonical tool-turn repair   -> the Surface can form a valid model request again
     /// 3. attempt recovery terminal    -> the interrupted attempt settles exactly once
     /// 4. background/subagent terminal publication -> model-visible notifications, exactly once
@@ -1339,7 +1287,7 @@ impl RecoveryPlan {
         // attempt terminal is committed, so a crash inside the remaining
         // reconciliation still leaves a state the next startup classifies
         // exactly as truthfully.
-        self.terminalize_publications(store, clock, &mut committed)?;
+        self.abort_publications(store, clock, &mut committed)?;
         self.repair_tool_turns(store, clock, &mut committed)?;
         crate::process_death::reach("after:repair_tool_turns");
         self.settle_interrupted_attempt(store, clock, &mut committed)?;
@@ -1360,26 +1308,17 @@ impl RecoveryPlan {
         })
     }
 
-    /// **Reconciliation 0.** Terminalizes every unsettled publication stream
-    /// as a bounded immutable audit.
-    ///
-    /// Classification is entirely durable: the store derives Incomplete from
-    /// an absent publication terminal and Unaccepted from a present one. No
-    /// provider is consulted, no current resource generation is read, and no
-    /// canonical Assistant is ever produced from an audit. Consolidation
-    /// replaces the stream's staging rows, so a stream that staged thousands
-    /// of frames leaves exactly one bounded object behind.
-    fn terminalize_publications(
+    fn abort_publications(
         &self,
         store: &dyn ConversationStore,
         clock: &dyn RuntimeClock,
         committed: &mut RecoveryReconciliation,
     ) -> Result<(), RecoveryError> {
-        for class in &self.publications {
-            let (audit, _) = store.terminalize_publication_audit(&class.start, clock.now())?;
+        for start in &self.publications {
+            store.abort_publication(start, clock.now())?;
             committed
-                .publication_audits
-                .push((audit.stream_id.clone(), audit.kind));
+                .discarded_publications
+                .push(start.stream_id.clone());
         }
         Ok(())
     }
@@ -1423,11 +1362,13 @@ impl RecoveryPlan {
                     clock.now(),
                 ));
             }
-            let hooks = repair.attempt_id.as_ref().map_or(
-                crate::hooks::ToolBatchHooks::None,
-                crate::hooks::ToolBatchHooks::Repair,
-            );
-            let _ = store.commit_tool_result_batch(&blocks, &events, hooks)?;
+            let hooks = repair
+                .attempt_id
+                .as_ref()
+                .map_or(crate::hooks::ToolBatchHooks::None, |attempt| {
+                    crate::hooks::ToolBatchHooks::Repair(attempt.clone())
+                });
+            let _ = store.commit_tool_result_batch(&blocks, &events, hooks, None)?;
             committed
                 .repaired_tool_results
                 .extend(repair.missing.iter().map(|missing| missing.call_id.clone()));
@@ -1571,38 +1512,9 @@ impl RecoveryPlan {
                 return Ok(());
             }
         };
-        // A started model request is the durable identity of the unresolved
-        // logical step. Publication audits are terminalized before this
-        // point, so the same keyed descending-ordinal selector used by live
-        // settlement can now choose the one source (or prove there is none).
-        // An admitted attempt that never reached a primary model start must
-        // preserve an older pending source: it has not crossed the consumer
-        // frontier and therefore is not allowed to consume or clear it.
-        let pending_source = self
-            .last_started_request_id()
-            .map(|request_id| {
-                let snapshot = store.load_request_snapshot(&request_id)?;
-                if self.last_accepted_assistant.as_ref() == Some(&snapshot.provisional_message_id) {
-                    // The latest logical model step reached canonical
-                    // Assistant acceptance. Any older retry audits are
-                    // internal generations of that recovered step, not a
-                    // pending carryover source.
-                    Ok(None)
-                } else {
-                    select_unresolved_output_source(&snapshot.identity, |stream_id| {
-                        store.load_publication_audit(stream_id)
-                    })
-                }
-            })
-            .transpose()?
-            .flatten();
-        self.terminalize(store, attempt_id, clock.now(), &diagnostic, pending_source)?;
+        self.terminalize(store, attempt_id, clock.now(), &diagnostic)?;
         committed.attempt_terminal = Some(attempt_id.clone());
         Ok(())
-    }
-
-    fn last_started_request_id(&self) -> Option<RequestId> {
-        self.last_started_request.clone()
     }
 
     /// **Reconciliation 3.** Publishes the terminal notification of every
@@ -1703,7 +1615,6 @@ impl RecoveryPlan {
         attempt_id: &AttemptId,
         timestamp: DateTime<Utc>,
         diagnostic: &str,
-        pending_source: Option<PublicationStreamId>,
     ) -> Result<(), RecoveryError> {
         // The one terminal fact of the interrupted attempt. Its envelope
         // carries the attempt identity so the durable
@@ -1714,7 +1625,6 @@ impl RecoveryPlan {
         let envelope = RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: rustx_types::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(format!("recovery-attempt-terminal:{attempt_id}")),
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -1730,11 +1640,7 @@ impl RecoveryPlan {
                 },
             },
         };
-        if self.last_started_request_id().is_some() {
-            store.commit_attempt_terminal_with_carryover(envelope, pending_source)?;
-        } else {
-            store.append_event(envelope)?;
-        }
+        store.append_event(envelope)?;
         Ok(())
     }
 
@@ -1752,7 +1658,6 @@ impl RecoveryPlan {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: rustx_types::events::types::EVENT_SCHEMA_VERSION,
             event_id,
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -1782,7 +1687,7 @@ pub struct RecoveryReconciliation {
     pub subagent_terminals: Vec<SubagentId>,
     /// Publication streams terminalized as bounded immutable audits, with the
     /// settlement each one reached (Issue #108).
-    pub publication_audits: Vec<(PublicationStreamId, PublicationAuditKind)>,
+    pub discarded_publications: Vec<PublicationStreamId>,
 }
 
 impl RecoveryReconciliation {
@@ -1796,7 +1701,7 @@ impl RecoveryReconciliation {
             && self.attempt_terminal.is_none()
             && self.background_terminals.is_empty()
             && self.subagent_terminals.is_empty()
-            && self.publication_audits.is_empty()
+            && self.discarded_publications.is_empty()
     }
 }
 
@@ -1806,7 +1711,7 @@ pub struct RecoveryReport {
     attempt: AttemptRecoveryClass,
     background: Vec<BackgroundRecoveryClass>,
     subagents: Vec<SubagentRecoveryClass>,
-    publications: Vec<PublicationRecoveryClass>,
+    publications: Vec<rustx_publication::PublicationStreamStart>,
     resume: ResumeDisposition,
     reconciliation: RecoveryReconciliation,
     next_attempt_ordinal: u64,
@@ -1851,7 +1756,7 @@ impl RecoveryReport {
 
     /// The publication streams classified as needing audit terminalization.
     #[must_use]
-    pub fn publication_classes(&self) -> &[PublicationRecoveryClass] {
+    pub fn publication_classes(&self) -> &[rustx_publication::PublicationStreamStart] {
         &self.publications
     }
 
@@ -1947,7 +1852,6 @@ fn unknown_outcome_result() -> ToolExecutionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustx_types::events::types::EVENT_SCHEMA_VERSION;
     use rustx_types::model::finish::ModelFinishReason;
     use rustx_types::runtime::identity::{
         AttemptId, ConversationId, EventId, MessageId, RequestId, ToolCallId, ToolId,
@@ -1967,7 +1871,6 @@ mod tests {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("evt"),
             sequence: 0,
             conversation_id: conversation(),
@@ -2020,7 +1923,7 @@ mod tests {
         let mut owners: BTreeMap<MessageId, AttemptId> = BTreeMap::new();
         let mut frontier = RecoveryFrontier::default();
         for envelope in &events {
-            if let (Some(attempt), RuntimeEvent::AssistantMessageCommitted { message_id }) =
+            if let (Some(attempt), RuntimeEvent::AssistantMessageCommitted { message_id, .. }) =
                 (&envelope.attempt_id, &envelope.event)
             {
                 owners.insert(message_id.clone(), attempt.clone());
@@ -2233,7 +2136,7 @@ mod tests {
     }
 
     /// The same trailing canonical shape with no adoption behind it — a
-    /// lineage's immutable bootstrap prefix, a fork/clone seed, a persona
+    /// lineage's immutable bootstrap prefix, a fork, a persona
     /// lineage — is supplied context, never work rustX accepted, and acquires
     /// no answer obligation.
     #[test]
@@ -2613,6 +2516,7 @@ mod tests {
         let mut evidence = base_evidence();
         evidence.active = vec![rustx_types::message::types::MessageBlock::Assistant(
             rustx_types::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: assistant_id.clone(),
                 content: Vec::new(),
             },
@@ -2624,6 +2528,7 @@ mod tests {
                 started(a.clone()),
                 envelope(
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: assistant_id.clone(),
                     },
                     Some(a.clone()),
@@ -2983,32 +2888,24 @@ mod tests {
             Some("human-later")
         );
         let mut outside = restored.clone();
-        outside
-            .latest_primary_request
-            .as_mut()
-            .unwrap()
-            .source_sequence = 0;
+        outside.latest_primary_request = Some(0);
         let error = materialize(&outside, &rows, &messages)
             .unwrap_err()
             .to_string();
         assert!(error.contains("outside the authenticated fold"), "{error}");
         let mut corrupted = restored.clone();
-        corrupted
-            .latest_primary_request
-            .as_mut()
-            .unwrap()
-            .source_sequence = 2;
+        corrupted.latest_primary_request = Some(2);
         let error = materialize(&corrupted, &rows, &messages)
             .unwrap_err()
             .to_string();
         assert!(error.contains("primary request pointer"), "{error}");
-        let mut wrong_request = restored.clone();
-        wrong_request
-            .latest_primary_request
-            .as_mut()
-            .unwrap()
-            .request_id = RequestId::new("wrong");
-        let error = materialize(&wrong_request, &rows, &messages)
+        let mut wrong_request_rows = rows.clone();
+        if let RuntimeEvent::ModelRequestStarted { request_id, .. } =
+            &mut wrong_request_rows[0].event
+        {
+            *request_id = RequestId::new("wrong");
+        }
+        let error = materialize(&restored, &wrong_request_rows, &messages)
             .unwrap_err()
             .to_string();
         assert!(error.contains("primary request pointer"), "{error}");

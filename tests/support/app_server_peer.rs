@@ -1,7 +1,11 @@
 //! Small public-protocol peer for real socket and process boundary scenarios.
 #![allow(dead_code)]
 use futures_util::{SinkExt, StreamExt};
-use rustx::{app_server::protocol::*, runtime_client::RuntimeClientEvent};
+use rustx::{
+    app_server::protocol::*,
+    runtime::identity::AttemptId,
+    runtime_client::{RuntimeClientAttemptPhase, RuntimeClientEvent, RuntimeClientOutcome},
+};
 use std::collections::VecDeque;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
@@ -147,14 +151,55 @@ impl Peer {
                     ServerOutput::Response(_) => panic!("unsolicited response"),
                 }
             };
-            if let NotificationMethod::Event { event, .. } = notification.notification
-                && event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { attempt_id,.. } if attempt_id==expected))
-            {
-                return;
+            match notification.notification {
+                NotificationMethod::Event { event, .. } => {
+                    if event
+                        .facts()
+                        .iter()
+                        .any(|fact| settlement_outcome(fact, expected).is_some())
+                    {
+                        return;
+                    }
+                }
+                NotificationMethod::ObservationUnavailable { message, .. } => {
+                    panic!("settlement source is unavailable: {message}");
+                }
+                NotificationMethod::ResyncRequired { reason, .. } => {
+                    panic!("settlement subscription requires recovery: {reason:?}");
+                }
+                _ => {}
             }
         }
+    }
+}
+
+pub(crate) fn settlement_outcome<'a>(
+    event: &'a RuntimeClientEvent,
+    expected: &AttemptId,
+) -> Option<&'a RuntimeClientOutcome> {
+    let attempt = match event {
+        RuntimeClientEvent::AttemptSettled {
+            attempt_id,
+            outcome,
+            ..
+        } if attempt_id == expected => {
+            return Some(outcome);
+        }
+        // A bounded publication can carry the settlement in a replacement
+        // checkpoint, which may then be encoded relative to its baseline.
+        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
+            checkpoint.snapshot.attempt.as_ref()
+        }
+        RuntimeClientEvent::CheckpointPatched { checkpoint, .. } => {
+            checkpoint.snapshot.attempt.as_ref()?.value.as_ref()
+        }
+        _ => None,
+    }?;
+    if attempt.attempt_id.as_ref() == Some(expected)
+        && let RuntimeClientAttemptPhase::Settled { outcome, .. } = &attempt.phase
+    {
+        Some(outcome)
+    } else {
+        None
     }
 }

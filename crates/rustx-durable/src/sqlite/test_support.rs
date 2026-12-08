@@ -2,20 +2,17 @@
 
 use crate::model::snapshot::RequestSnapshot;
 use crate::observation::EnvelopeNativeObservation;
-use crate::sqlite::{HiddenContextAuditFixture, LineageSeed, SqliteConversationStore};
-use crate::{
-    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, PublicationStore, RequestStore,
-};
+use crate::sqlite::{LineageSeed, SqliteConversationStore};
+use crate::{CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore};
 use crate::{ConversationStore, InboundDraft};
 use chrono::TimeZone;
 use chrono::{DateTime, Utc};
 use rustx_conversation::surface::SurfaceOp;
 use rustx_identity::ToolId;
-use rustx_publication::{PublicationFrame, PublicationPayload, PublicationStreamStart};
 use rustx_types::context::assembly::ContextGeneration;
 use rustx_types::context::contribution::ContributionStart;
 use rustx_types::events::types::SubagentTerminalState;
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::ToolMessageBlock;
 use rustx_types::message::types::{
@@ -34,11 +31,66 @@ use rustx_types::model::snapshot::RequestIdentity;
 use rustx_types::model::types::ModelProtocol;
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::{
-    AgentId, AttemptId, ConversationId, EventId, MessageId, PublicationStreamId, ToolCallId, TurnId,
+    AgentId, AttemptId, ConversationId, EventId, MessageId, ToolCallId, TurnId,
 };
 use rustx_types::runtime::types::{TokenMeasurement, TokenMeasurementSource};
 use rustx_types::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+use std::path::Path;
 use std::sync::Arc;
+
+/// Corrupt the derived occupancy checksum and retain the exact seed for repair.
+pub struct OccupancySourceFault {
+    connection: rusqlite::Connection,
+    seed: String,
+}
+
+impl OccupancySourceFault {
+    #[must_use]
+    pub fn new(path: &Path) -> Self {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let seed = connection
+            .query_row(
+                "SELECT record->'$.seed' FROM conversations WHERE rowid=1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the initialized conversation has a seed");
+        // Expand a compact empty seed so the occupancy reader reaches the
+        // checksum check. Keep any existing full seed fields intact.
+        assert_eq!(
+            connection
+                .execute(
+                    "UPDATE conversations SET record=json_set(record,'$.seed',json_set(
+                        json_patch(json_object('responses',0,'history_digest','','provenance_digest',''),
+                            record->'$.seed'),
+                        '$.occupancy_json',coalesce(record->'$.seed.occupancy_json',json('null')),
+                        '$.occupancy_digest','')) WHERE rowid=1",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+        Self { connection, seed }
+    }
+
+    pub fn repair(&self) {
+        assert_eq!(
+            self.connection
+                .execute(
+                    "UPDATE conversations SET record=json_set(record,'$.seed',json(?1)) WHERE rowid=1",
+                    [&self.seed],
+                )
+                .unwrap(),
+            1
+        );
+    }
+}
+
+impl Drop for OccupancySourceFault {
+    fn drop(&mut self) {
+        self.repair();
+    }
+}
 
 #[must_use]
 pub fn draft(text: &str) -> InboundDraft {
@@ -111,6 +163,7 @@ pub fn agent_status_message(
 #[must_use]
 pub fn assistant_message(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: text.to_owned(),
@@ -128,7 +181,6 @@ pub fn envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -247,59 +299,6 @@ pub fn progress_request_snapshot(
         None,
         request_context_ids,
     )
-}
-
-#[must_use]
-pub fn hidden_context_audit_fixture() -> HiddenContextAuditFixture {
-    let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936190");
-    let store = Arc::new(SqliteConversationStore::in_memory(id).unwrap());
-    store.initialize(&[]).unwrap();
-    let snapshot = context_start_snapshot(store.load_head().unwrap().revision, Vec::new());
-    let time = Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap();
-    let started = store.commit_model_turn_start(&[], &snapshot, time).unwrap();
-    store
-        .mark_observation_ready(started.started.sequence, started.started.sequence)
-        .unwrap();
-    let start = PublicationStreamStart {
-        stream_id: PublicationStreamId::for_request(
-            &snapshot.identity.attempt_id,
-            &snapshot.provisional_message_id,
-        ),
-        message_id: snapshot.provisional_message_id.clone(),
-        attempt_id: snapshot.identity.attempt_id.clone(),
-        turn_id: snapshot.identity.turn.clone(),
-        request_id: snapshot.request_id.clone(),
-    };
-    store
-        .stage_publication_frames(
-            &start,
-            &[PublicationFrame {
-                stream_id: start.stream_id.clone(),
-                message_id: start.message_id.clone(),
-                sequence: 0,
-                payload: PublicationPayload::TextSuffix {
-                    block_index: ContentBlockIndex::new(0),
-                    suffix: "original audit prefix".into(),
-                },
-            }],
-        )
-        .unwrap();
-    let before = store.observation_read_cut().unwrap();
-    let context = store
-        .append_canonical(&request_context_message(
-            "hidden-before-audit",
-            "future context",
-        ))
-        .unwrap();
-    assert!(context.transcript_cursor.is_none());
-    let (_, audit) = store.terminalize_publication_audit(&start, time).unwrap();
-    assert_eq!(audit.read_cut.ledger_through, context.ledger_position);
-    HiddenContextAuditFixture {
-        store,
-        before,
-        context,
-        audit,
-    }
 }
 
 #[must_use]
@@ -610,22 +609,6 @@ pub fn workflow_terminal_fixture(
     (store, terminal, output)
 }
 
-/// The exact `events.event_json` a schema-30 runtime writes for a
-/// Questionnaire request, produced by `origin/main`'s own serializer.
-///
-/// It is the obsolete choice-only shape: each question carries `options`
-/// and `multi_select` instead of a typed `answer`, and the subject records
-/// no requester identity at all.
-pub const V30_QUESTIONNAIRE_REQUESTED: &str = r#"{"schema_version":1,"event_id":"interaction-requested-v31","sequence":1,"conversation_id":"conv_7ee23a93-1fb2-7d39-84d8-def51c2d5f73","timestamp":"2026-01-01T00:00:00Z","event":{"type":"interaction_requested","interaction_id":"interaction-v31","subject":{"type":"questionnaire","invocation_id":{"caller":"agent","call_id":"legacy-call"},"questionnaire":{"questions":[{"question":"Which direction?","header":"Direction","options":[{"label":"First","description":"The first authored option."},{"label":"Second","description":"The second authored option."}],"multi_select":false}]}}}}"#;
-
-/// The matching schema-30 settlement: the answer names the authored
-/// **label**, which the typed vocabulary replaced with an option index.
-pub const V30_QUESTIONNAIRE_SETTLED: &str = r#"{"schema_version":1,"event_id":"interaction-settled-v31","sequence":2,"conversation_id":"conv_7ee23a93-1fb2-7d39-84d8-def51c2d5f73","timestamp":"2026-01-01T00:00:01Z","event":{"type":"interaction_settled","interaction_id":"interaction-v31","settlement":{"type":"questionnaire_submitted","submission":{"answers":[{"question_index":0,"answer":{"type":"single_option","value":{"label":"First"}}}]}}}}"#;
-
-/// A schema-31 subagent ownership fact: `(agent, definition_digest)` and
-/// no effective execution-profile identity at all.
-pub const V31_SUBAGENT_OWNERSHIP: &str = r#"{"schema_version":1,"event_id":"subagent-committed-event:conv-v31-subagent-1","sequence":1,"conversation_id":"conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd","timestamp":"2026-01-01T00:00:00Z","event":{"type":"subagent_ownership_committed","subagent_id":"conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd-subagent-1","child_agent_id":"agent-child","child_conversation_id":"conv_5b135cc1-effd-7c32-88a8-1e18c1b056bd-subagent-1","tool_call_id":"call-sub","agent":"explore","definition_digest":"sha256:d1","ownership":"normal","workspace":{"logical_workspace":"<shared-workspace>","isolation":{"mode":"shared"}}}}"#;
-
 pub fn assert_status_original_ranges(
     store: &SqliteConversationStore,
     view: &crate::observation::status::AgentStatusView,
@@ -668,8 +651,6 @@ pub fn assert_status_original_ranges(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
         target.as_str()
     );
-    let (rows, materialized) = SqliteConversationStore::content_read_work();
-    assert!(rows <= 2 && materialized <= 131_072);
 }
 
 impl SqliteConversationStore {
@@ -698,8 +679,8 @@ impl SqliteConversationStore {
         connection
             .execute_batch(&format!(
                 "CREATE TEMP TRIGGER auxiliary_request_fault
-            AFTER INSERT ON auxiliary_requests
-            WHEN auxiliary_request_fault_once() = 1
+            AFTER UPDATE OF status ON tasks
+            WHEN NEW.kind='auxiliary_call' AND NEW.status='running' AND auxiliary_request_fault_once() = 1
             BEGIN SELECT RAISE({raise}, 'consumed required RequestStart storage fault'); END;"
             ))
             .unwrap();
@@ -729,7 +710,7 @@ impl SqliteConversationStore {
             )
             .unwrap();
         connection.execute_batch("CREATE TEMP TRIGGER auxiliary_request_interrupt
-            AFTER INSERT ON auxiliary_requests BEGIN
+            AFTER UPDATE OF status ON tasks WHEN NEW.kind='auxiliary_call' AND NEW.status='running' BEGIN
                 SELECT auxiliary_request_insert_entered();
                 SELECT (WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n);
             END;").unwrap();
@@ -790,6 +771,7 @@ pub fn response_message(store: &SqliteConversationStore, attempt: &AttemptId, id
                 &format!("event-{id}"),
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),
@@ -910,6 +892,7 @@ pub fn append_completed_turns(
             };
             phase("canonical:tool_call");
             let proposal = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: first_request.provisional_message_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(call.clone())],
             });
@@ -921,6 +904,7 @@ pub fn append_completed_turns(
                         "",
                         Some(attempt.clone()),
                         RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
                             message_id: proposal.id().clone(),
                         },
                     ),
@@ -1230,6 +1214,7 @@ pub fn derived_enrichment_proposal() -> (MessageBlock, ToolCall) {
     };
     (
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("derived-native-proposal"),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         }),
@@ -1275,6 +1260,7 @@ pub fn original_tool_before_result() -> (SqliteConversationStore, AttemptId, Mes
                 "original-proposal",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: proposal.id().clone(),
                 },
             ),
@@ -1496,7 +1482,6 @@ pub fn occupancy_origin_cut(
     let source = store.observation_read_cut().unwrap();
     crate::observation::cut::CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         conversation_id: store.conversation_id().clone(),
         activation_id: None,
         revision: source.read.journal,
@@ -1595,38 +1580,8 @@ pub fn deny_selected_original_columns(
             column_name,
         } if matches!(
             (table_name, column_name),
-            ("message_ledger", "message_id" | "message_json")
-                | ("inherited_message_membership", "assistant_message_id")
-                | (
-                    "inherited_turn_provenance" | "inherited_response_provenance",
-                    "payload"
-                )
-        ) =>
-        {
-            Authorization::Deny
-        }
-        _ => Authorization::Allow,
-    }
-}
-
-#[must_use]
-pub fn deny_trace_original_columns(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name,
-            column_name,
-        } if matches!(
-            (table_name, column_name),
-            (
-                "events",
-                "event_json" | "attempt_id" | "turn_id" | "event_id"
-            ) | ("request_snapshots", "previous_started_sequence")
-                | ("request_snapshot_payloads", "snapshot_json")
-                | ("request_owners", "request_id")
-                | ("message_ledger", "message_id" | "message_json")
+            ("entries", "message_id" | "message_json" | "record")
+                | ("document_revisions", "provenance_payload" | "content")
         ) =>
         {
             Authorization::Deny

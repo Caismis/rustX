@@ -5,7 +5,7 @@ import { ObservationChain } from '../../protocol/app-server/observation.ts';
 import { ChildObservation } from '../../protocol/app-server/child-observation.ts';
 import { ContentCache } from '../../protocol/app-server/content-cache.ts';
 import { readEditor } from '../../protocol/app-server/editor.ts';
-import type { ContentRef, ContentChunk, EditorLocator, EditorPage, AgentObservation } from '../../protocol/app-server/v85.ts';
+import type { ContentRef, ContentChunk, EditorLocator, EditorPage, AgentObservation } from '../../protocol/app-server/v88.ts';
 import { JsonlDecoder, encodeRecord } from '../src/protocol/jsonl.ts';
 import { checkpoint, snapshot } from './support/fixtures.ts';
 
@@ -54,7 +54,7 @@ it('T18 DurableOnly has no Live cursor or execution outcome, and old Activation 
  assert.throws(()=>successor.apply({type:'events',after:{...live.cursor,activation_id:'activation-a'},cursor:{...live.cursor,cursor:'1'},events:[]}),/continuity lost/);
  assert.equal(successor.cursor?.cursor,'0');
 });
-function reference(length:number):ContentRef{return {conversation_id:snapshot().conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:"by_message_id",message_id:'content'},block_index:0},representation:'utf8_text',version:1,content_revision:1,readable_end:length};}
+function reference(length:number):ContentRef{return {conversation_id:snapshot().conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:"by_message_id",message_id:'content'},block_index:0},representation:'utf8_text',content_revision:1,readable_end:length};}
 function chunk(ref:ContentRef,offset:number,bytes:Uint8Array):ContentChunk {const end=offset+bytes.length;return {content_ref:ref,offset,data_base64:Buffer.from(bytes).toString('base64'),end_offset:end,readable_end:ref.readable_end,next_offset:end<ref.readable_end?end:null,complete:end===ref.readable_end};}
 it('T19 byte cache preserves UTF8 split boundaries and refuses changed source/frontier evidence',async()=>{
  const bytes=Buffer.from('🙂水'),ref=reference(bytes.length);
@@ -62,7 +62,7 @@ it('T19 byte cache preserves UTF8 split boundaries and refuses changed source/fr
  const result:number[]=[];let offset=0;
  for(;;){const read=await cache.read(ref,offset,()=>true);result.push(...read.bytes);if(read.next===undefined)break;offset=read.next;}
  assert.deepEqual(Buffer.from(result),bytes);
- const forged=new ContentCache(async(source,offset)=>({...chunk(source,offset,new Uint8Array([1])),content_ref:{...source,version:2}}));
+ const forged=new ContentCache(async(source,offset)=>({...chunk(source,offset,new Uint8Array([1])),content_ref:{...source,content_revision:2}}));
  await assert.rejects(forged.read(reference(1),0,()=>true),/authoritative content chunk/);
  const nonadvancing=new ContentCache(async(source,offset)=>chunk(source,offset,new Uint8Array()));
  await assert.rejects(nonadvancing.read(reference(1),0,()=>true),/authoritative content chunk/);
@@ -134,7 +134,7 @@ it('T05 T15 native tool ordinal heads remain finite despite sparse provider bloc
  const {replaceFromSnapshot,reduce}=await import('../src/presentation/projection.ts');
  const {attemptView}=await import('./support/fixtures.ts');
  let state=replaceFromSnapshot(snapshot({attempt:attemptView({attempt_id:'a1'})}),'0');
- state=reduce(state,{cursor:'1',event:{type:'assistant_message_started',attempt_id:'a1',message_id:'m1'}});
+ state=reduce(state,{cursor:'1',event:{type:'assistant_message_started',attempt_id:'a1',message_id:'m1',request_id:'r1'}});
  for(let position=0;position<45;position++){
   const block_index=1000-position*7;
   state=reduce(state,{cursor:String(position+2),event:{type:'tool_call_started',position,foreground_position:position,attempt_id:'a1',message_id:'m1',block_index,call:{id:`call-${position}`,tool_id:`tool-${position}`,name:'native Tool'}}});
@@ -232,7 +232,7 @@ it('a deferred native turn clock reads its original attempt identity without inv
 
 it('native completed process retains its final metadata source while canonical content alone exposes no terminal identity',async()=>{
  const {deferredContent,replaceFromSnapshot}=await import('../src/presentation/projection.ts');
- const base=snapshot(),reference:ContentRef={conversation_id:base.conversation_id,source:{type:'canonical_message_block',component:'message_metadata',block_index:0,locator:{type:'by_ledger_position',position:17}},representation:'canonical_json_v1',version:1,content_revision:1,readable_end:900};
+ const base=snapshot(),reference:ContentRef={conversation_id:base.conversation_id,source:{type:'canonical_message_block',component:'message_metadata',block_index:0,locator:{type:'by_ledger_position',position:17}},representation:'canonical_json_v1',content_revision:1,readable_end:900};
  const process={attempt_id_source:null,conversation_id:base.conversation_id,attempt_id:'a',outcome:'completed' as const,control_cursor:'1',message_count:2,tool_call_count:0,
    final_message_id:null,final_message_locator:{type:'by_ledger_position' as const,position:17},final_message_id_deferred:true,final_message_id_source:reference};
  const entry={cursor:'1',turn_process:process,item:{type:'message' as const,message:{role:'assistant' as const,id:'member',content:[{type:'text' as const,text:'native member'}]}}};
@@ -330,7 +330,7 @@ it('T14 deferred native descriptor process keeps exact completion metadata witho
  const {renderTranscript}=await import('../src/ui/components/transcript.ts');
  const {defaultPreferences}=await import('../src/ui/preferences.ts');
  const base=snapshot(),locator={type:'by_ledger_position' as const,position:17};
- const reference:ContentRef={conversation_id:base.conversation_id,source:{type:'canonical_message_block',component:'message_metadata',block_index:0,locator},representation:'canonical_json_v1',version:1,content_revision:1,readable_end:900};
+ const reference:ContentRef={conversation_id:base.conversation_id,source:{type:'canonical_message_block',component:'message_metadata',block_index:0,locator},representation:'canonical_json_v1',content_revision:1,readable_end:900};
  const owner={attempt_id_source:null,conversation_id:base.conversation_id,attempt_id:'original-attempt',outcome:'completed' as const,control_cursor:'22',message_count:2,tool_call_count:0,
    final_message_id:null,final_message_locator:locator,final_message_id_deferred:true,final_message_id_source:reference};
  const descriptor={identity:null,locator,role:'assistant',kind:'message',block_count:'1',tool_call_count:'0',tool_calls:[],turn_process:owner,completed_response:null,content:[],collections:[]};

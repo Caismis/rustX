@@ -15,7 +15,6 @@ fn reference(position: u64) -> ContentRef {
             block_index: ContentBlockIndex::new(0),
         },
         representation: ContentRepresentation::Utf8Text,
-        version: 1,
         content_revision: 1,
         readable_end: position,
     }

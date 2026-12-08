@@ -1,38 +1,29 @@
 //! Message Ledger and Surface appends and replay inside the caller's transaction.
 
+pub(super) mod seed_copy;
+
 use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
-    content, decode, encode, map_insert_error, nonnegative, observation, observation_state,
-    observation_tools, observation_trace, optional_display_layout, projection, seq_to_i64, storage,
+    decode, encode, map_insert_error, nonnegative, observation, observation_state,
+    optional_display_layout, projection, seq_to_i64, storage,
 };
 use crate::{ConversationStoreError, DurableConversationHead, TranscriptCursor};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
-use rustx_types::message::types::{AssistantContentBlock, InboundKind, MessageBlock, UserSource};
-use rustx_types::runtime::identity::{ConversationId, MessageId};
-use std::collections::{BTreeMap, BTreeSet};
+use rustx_types::events::types::RuntimeEventEnvelope;
+use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
+use rustx_types::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId, TurnId};
+use std::collections::BTreeSet;
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
-    let (has_revision, has_generation): (bool, bool) = transaction
-        .query_row_cached(
-            "SELECT surface_revision IS NOT NULL,surface_compaction_generation IS NOT NULL FROM rustx_store WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    if has_revision != has_generation {
-        return Err(ConversationStoreError::InvalidReference(
-            "canonical frontier metadata is incomplete".into(),
-        ));
-    }
-    if has_revision {
+    if read_surface_head(transaction)?.is_some() {
         return Ok(());
     }
     let ledger: i64 = transaction
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -44,7 +35,7 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     }
     transaction
         .execute(
-            "UPDATE rustx_store SET surface_revision=0,surface_compaction_generation=0 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0,'$.surface_generation',0) WHERE rowid=rustx_conversation_row()",
             [],
         )
         .map_err(|e| storage(e.to_string()))?;
@@ -54,16 +45,22 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
 pub fn read_surface_head(
     connection: &Connection,
 ) -> Result<Option<(i64, i64)>, ConversationStoreError> {
-    connection
-        .query_row(
-            "SELECT surface_revision,surface_compaction_generation FROM rustx_store WHERE id=1 AND (surface_revision IS NOT NULL OR surface_compaction_generation IS NOT NULL)",
+    let (revision, generation): (Option<i64>, Option<i64>) = connection
+        .query_row_cached(
+            "SELECT record->>'$.surface_revision',record->>'$.surface_generation' FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("load Surface head: {error}"))
-        })
+        })?;
+    match (revision, generation) {
+        (Some(revision), Some(generation)) => Ok(Some((revision, generation))),
+        (None, None) => Ok(None),
+        _ => Err(ConversationStoreError::InvalidReference(
+            "canonical frontier metadata is incomplete".into(),
+        )),
+    }
 }
 
 pub fn head_frontier(
@@ -71,22 +68,12 @@ pub fn head_frontier(
 ) -> Result<(i64, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
     let ledger: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM ledger_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
         .map_err(|e| storage(e.to_string()))?;
-    let revision: Option<i64> = connection
-        .query_row_cached(
-            "SELECT surface_revision,surface_compaction_generation FROM rustx_store WHERE id=1 AND (surface_revision IS NOT NULL OR surface_compaction_generation IS NOT NULL)",
-            [],
-            |row| {
-                let _: i64 = row.get(1)?;
-                row.get(0)
-            },
-        )
-        .optional()
-        .map_err(|e| storage(e.to_string()))?;
+    let revision = read_surface_head(connection)?.map(|(revision, _)| revision);
     if revision.is_none_or(|revision| revision != ledger) && ledger != 0 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical frontier metadata is missing or inconsistent".into(),
@@ -111,7 +98,7 @@ pub fn load_head(
     materialize_head(connection, ledger, checkpoint)
 }
 
-pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM message_ledger WHERE position>?1 AND position<=?2 ORDER BY position LIMIT 8193";
+pub const CANONICAL_SUFFIX_IDS: &str = "SELECT CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM ledger_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 8193";
 
 pub fn materialize_head(
     connection: &Connection,
@@ -219,7 +206,7 @@ pub fn record_identity_frontier(
 ) -> Result<(), ConversationStoreError> {
     connection
         .execute_cached(
-            "UPDATE rustx_store SET canonical_identity_through=?1,canonical_identity_count=?2 WHERE id=1 AND (canonical_identity_through!=?1 OR canonical_identity_count!=?2)",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',?1,'$.identity_count',?2) WHERE rowid=rustx_conversation_row() AND ((record->>'$.identity_through')!=?1 OR (record->>'$.identity_count')!=?2)",
             params![ledger, i64::try_from(count).map_err(|_| storage("canonical identity count"))?],
         )
         .map_err(|error| {
@@ -249,7 +236,7 @@ pub fn validate_append_identities(
     } else {
         connection
         .query_row_cached(
-            "SELECT canonical_identity_through,canonical_identity_count FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.identity_through'),(record->>'$.identity_count') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -297,7 +284,7 @@ fn ledger_position_exists(
 ) -> Result<bool, ConversationStoreError> {
     connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM message_ledger WHERE position=?1)",
+            "SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_ordinal=?1)",
             [position],
             |row| row.get(0),
         )
@@ -318,7 +305,7 @@ fn advance_identity_frontier(
     }
     transaction
         .execute_cached(
-            "UPDATE rustx_store SET canonical_identity_through=?2,canonical_identity_count=canonical_identity_count+1 WHERE id=1 AND canonical_identity_through=?1",
+            "UPDATE conversations SET record=json_set(record,'$.identity_through',?2,'$.identity_count',(record->>'$.identity_count')+1) WHERE rowid=rustx_conversation_row() AND (record->>'$.identity_through')=?1",
             params![seq_to_i64(previous.get())?, seq_to_i64(appended.get())?],
         )
         .map_err(|error| {
@@ -334,11 +321,12 @@ pub fn update_surface_head(
     transaction: &Transaction<'_>,
     revision: SurfaceRevision,
     generation: u64,
+    transcript: Option<TranscriptCursor>,
 ) -> Result<(), ConversationStoreError> {
     transaction
         .execute_cached(
-            "UPDATE rustx_store SET surface_revision=?1,surface_compaction_generation=?2 WHERE id=1 AND surface_revision IS NOT NULL",
-            params![seq_to_i64(revision.get())?, seq_to_i64(generation)?],
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',?1,'$.surface_generation',?2,'$.transcript',max((record->>'$.transcript'),coalesce(?3,0)),'$.transcript_count',(record->>'$.transcript_count')+coalesce(?3>(record->>'$.transcript'),0)) WHERE rowid=rustx_conversation_row() AND (record->>'$.surface_revision') IS NOT NULL",
+            params![seq_to_i64(revision.get())?, seq_to_i64(generation)?, transcript.map(TranscriptCursor::get)],
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("update Surface head: {error}"))
@@ -346,89 +334,174 @@ pub fn update_surface_head(
     Ok(())
 }
 
-/// Validates explicit canonical ownership; this index contains no independent
-/// relationship evidence. Both ordinary commits and lineage seeds derive it from
-/// the canonical Tool message itself, atomically with its Ledger append.
-pub fn associate_canonical_tool_result(
+/// Resolves the latest canonical occurrence of a provider call alias in its turn.
+pub fn canonical_generation_owner(
     transaction: &Transaction<'_>,
-    message: &MessageBlock,
+    call_id: &ToolCallId,
+    attempt_id: &AttemptId,
+    turn_id: &TurnId,
+) -> Result<Option<MessageId>, ConversationStoreError> {
+    super::tools::scoped_call(
+        transaction,
+        attempt_id,
+        call_id,
+        i64::MAX as u64,
+        i64::MAX as u64,
+        Some(turn_id),
+    )
+    .map(|call| call.map(|(message, _, _)| message))
+}
+
+pub fn validate_tool_dependency(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+    envelope: &RuntimeEventEnvelope,
+    expected: Option<&ToolId>,
+    detached: bool,
 ) -> Result<(), ConversationStoreError> {
-    let MessageBlock::Tool(tool) = message else {
-        return Ok(());
+    let owner = match (&envelope.attempt_id, &envelope.turn_id) {
+        (Some(attempt), Some(turn)) => {
+            match canonical_generation_owner(transaction, call_id, attempt, turn)? {
+                Some(owner) => canonical_message_tool_id(transaction, &owner, call_id)?,
+                None => seeded_surface_tool_id(transaction, call_id)?,
+            }
+        }
+        _ => canonical_surface_tool_id(transaction, call_id)?,
     };
-    let owner = &tool.occurrence;
-    let association: Option<(String, String, Option<String>)> = transaction
+    let dependency = crate::sqlite::journal::runtime_event_dependency_name(&envelope.event);
+    match (owner, expected) {
+        (Some(tool), Some(expected)) if &tool != expected => {
+            Err(ConversationStoreError::PublicationViolation(format!(
+                "{dependency} for tool call {call_id} uses tool id {expected}, but the canonical Assistant owner freezes {tool}"
+            )))
+        }
+        (None, _) if !detached => Err(ConversationStoreError::PublicationViolation(format!(
+            "{dependency} for tool call {call_id} has no canonical Assistant owner"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn seeded_surface_tool_id(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+) -> Result<Option<ToolId>, ConversationStoreError> {
+    let exists = transaction.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM entries m INDEXED BY entries_tool_owner
+         CROSS JOIN json_each(m.record,'$.message.content') b
+         WHERE m.conversation_id=rustx_conversation_row() AND m.record->>'$.message.role'='assistant'
+         AND NOT coalesce(m.record->>'$.message.aborted',0)
+         AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
+         AND NOT EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=m.message_id AND event_kind='assistant_message_committed'))",
+        [call_id.as_str()],
+        |row| row.get(0),
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    if exists {
+        canonical_surface_tool_id(transaction, call_id)
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn canonical_surface_tool_id(
+    transaction: &Transaction<'_>,
+    call_id: &ToolCallId,
+) -> Result<Option<ToolId>, ConversationStoreError> {
+    let (ledger, checkpoint) = crate::sqlite::canonical::ledger::head_frontier(transaction)?;
+    let base = checkpoint
+        .as_ref()
+        .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
+    // A checkpoint's Original order precedes the appended suffix. Only probe
+    // its explicitly selected identities; never materialize the suffix.
+    let originals = checkpoint
+        .iter()
+        .flat_map(|checkpoint| &checkpoint.candidate.items)
+        .filter_map(|item| {
+            if let rustx_types::context::checkpoint::CheckpointMessage::Original(reference) =
+                &item.message
+            {
+                Some(&reference.message_id)
+            } else {
+                None
+            }
+        });
+    for message_id in originals {
+        if let Some(tool) = canonical_message_tool_id(transaction, message_id, call_id)? {
+            return Ok(Some(tool));
+        }
+    }
+    let owner: Option<String> = transaction
         .query_row_cached(
-            "SELECT call_id,tool_id,result_message_id FROM canonical_tool_calls
-         WHERE assistant_message_id=?1 AND block_index=?2",
-            params![owner.assistant_message_id.as_str(), owner.block_index.get()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            CANONICAL_SURFACE_TOOL_SQL,
+            params![call_id.as_str(), base, ledger],
+            |row| row.get(0),
         )
         .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("canonical Tool occurrence: {error}"))
-        })?;
-    let Some((call_id, tool_id, previous)) = association else {
-        return Err(ConversationStoreError::InvalidReference(
-            "Tool result occurrence does not name a canonical ToolCall block".into(),
-        ));
-    };
-    if call_id != tool.tool_call_id.as_str() || tool_id != tool.tool_id.as_str() {
-        return Err(ConversationStoreError::InvalidReference(
-            "Tool result correlation differs from its canonical occurrence".into(),
-        ));
-    }
-    if previous.is_some() {
-        return Err(ConversationStoreError::InvalidReference(
-            "canonical Tool occurrence already has a result".into(),
-        ));
-    }
-    transaction.execute_cached("UPDATE canonical_tool_calls SET result_message_id=?1,result_ledger_position=(SELECT position FROM message_ledger WHERE message_id=?1) WHERE assistant_message_id=?2 AND block_index=?3", params![tool.id.as_str(), owner.assistant_message_id.as_str(), owner.block_index.get()])
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical Tool result index: {error}")))?;
-    Ok(())
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    owner
+        .map(|owner| canonical_message_tool_id(transaction, &MessageId::new(owner), call_id))
+        .transpose()
+        .map(Option::flatten)
+}
+
+pub const CANONICAL_SURFACE_TOOL_SQL: &str =
+    "SELECT m.message_id FROM entries m INDEXED BY entries_tool_owner
+     CROSS JOIN json_each(m.record,'$.message.content') b
+     WHERE m.conversation_id=rustx_conversation_row() AND m.message_ordinal>?2 AND m.message_ordinal<=?3
+     AND m.record->>'$.message.role'='assistant' AND NOT coalesce(m.record->>'$.message.aborted',0)
+     AND json_extract(b.value,'$.type')='tool_call' AND json_extract(b.value,'$.id')=?1
+     ORDER BY m.message_ordinal LIMIT 1";
+
+fn canonical_message_tool_id(
+    transaction: &Transaction<'_>,
+    message_id: &MessageId,
+    call_id: &ToolCallId,
+) -> Result<Option<ToolId>, ConversationStoreError> {
+    let message = load_message_tx(transaction, message_id)?;
+    Ok(match message {
+        MessageBlock::Assistant(assistant) => super::tools::calls(&assistant)
+            .find(|(_, call)| call.id == *call_id)
+            .map(|(_, call)| call.tool_id.clone()),
+        _ => None,
+    })
 }
 
 pub fn append_message_and_surface(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    append_message_with_head(transaction, message, None, append_head(transaction)?, None)
+    append_message_with_head(
+        transaction,
+        message,
+        None,
+        append_head(transaction)?,
+        false,
+        |entry| entry.insert(transaction, None),
+    )
+    .map(|(cursor, ())| cursor)
 }
 
-/// Appends a destination-owned immutable canonical fact during lineage bootstrap.
-/// Typed projections and historical activations are installed independently in
-/// the same bootstrap transaction, without replaying source execution events.
-pub fn append_seeded_ledger_message(
-    transaction: &Transaction<'_>,
-    message: &MessageBlock,
-) -> Result<(), ConversationStoreError> {
-    append_message_ledger(transaction, message, None).map(|_| ())
-}
-
-pub fn append_message_with_head(
+pub fn append_message_with_head<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
     allowed_pending_message_id: Option<&MessageId>,
     (head_revision, generation): (SurfaceRevision, u64),
-    publication_header: Option<&mut Option<observation::PublicationHeader>>,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
+    final_publication: bool,
+    insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
+) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
     let id = rustx_conversation::message_id_of(message);
-    let transcript_cursor = append_message_ledger_with_capture(
+    let revision = head_revision.next();
+    let appended = append_message_entry(
         transaction,
         message,
-        allowed_pending_message_id,
-        publication_header,
-    )?;
-    let revision = head_revision.next();
-    advance_identity_frontier(transaction, head_revision, revision, &id)?;
-    append_surface_op(
-        transaction,
         revision,
-        generation,
-        &SurfaceOp::Append { message_id: id },
+        allowed_pending_message_id,
+        final_publication,
+        insert,
     )?;
-    update_surface_head(transaction, revision, generation)?;
-    Ok(transcript_cursor)
+    advance_identity_frontier(transaction, head_revision, revision, &id)?;
+    update_surface_head(transaction, revision, generation, appended.0)?;
+    Ok(appended)
 }
 
 fn human_activity_max(
@@ -446,13 +519,88 @@ fn human_activity_max(
     Ok(previous.unwrap_or(current).max(current))
 }
 
-#[allow(clippy::too_many_lines)] // Identity, canonical append, and observation capture share one transaction.
-fn append_message_ledger_with_capture(
+#[derive(serde::Serialize)]
+struct MessageRecord<'a> {
+    id: &'a MessageId,
+    message_ordinal: i64,
+    surface_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inherited_adoption: Option<usize>,
+    message: &'a MessageBlock,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_result: Option<&'a super::tools::ExecutionResultReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    producing_request_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw_tool_arguments: Option<&'a std::collections::BTreeMap<u32, String>>,
+}
+
+pub struct PendingMessage<'a> {
+    pub message: &'a MessageBlock,
+    pub ordinal: u64,
+    revision: SurfaceRevision,
+    pub context: u8,
+    pub position: u64,
+    pub transcript: Option<TranscriptCursor>,
+    tool_result: Option<super::tools::ExecutionResultReference>,
+    ordinary_user: bool,
+    human_activity_at: Option<chrono::DateTime<chrono::Utc>>,
+    activity_max: Option<(i64, u32)>,
+    opening_preview: Option<String>,
+    ordinary_human: bool,
+    title_source_text: Option<String>,
+}
+
+impl PendingMessage<'_> {
+    pub fn references_tool_result(&self) -> bool {
+        self.tool_result.is_some()
+    }
+    pub fn record(
+        &self,
+        producing_request_id: Option<&str>,
+        raw_tool_arguments: Option<&std::collections::BTreeMap<u32, String>>,
+        inherited_adoption: Option<usize>,
+    ) -> Result<String, ConversationStoreError> {
+        encode(
+            &MessageRecord {
+                id: self.message.id(),
+                message_ordinal: seq_to_i64(self.ordinal)?,
+                surface_revision: self.revision.get(),
+                inherited_adoption,
+                message: self.message,
+                tool_result: self.tool_result.as_ref(),
+                producing_request_id,
+                raw_tool_arguments: raw_tool_arguments.filter(|arguments| !arguments.is_empty()),
+            },
+            "canonical entry",
+        )
+    }
+
+    pub fn insert(
+        &self,
+        transaction: &Transaction<'_>,
+        inherited_adoption: Option<usize>,
+    ) -> Result<(), ConversationStoreError> {
+        transaction.execute_cached("INSERT INTO entries(id,context,kind,at,record,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication,transcript_kind,transcript_rank,observation_identity_digest)
+             VALUES(?15,?1,'message',CAST(unixepoch('subsec')*1000 AS INTEGER),
+                    CASE WHEN ?12 THEN json_remove(?2,'$.message.result') ELSE ?2 END,
+                    ?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,
+                    CASE WHEN ?13 IS NOT NULL THEN coalesce((SELECT transcript_rank FROM conversation_entries WHERE transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)+1 END,?14)",
+            params![self.context,self.record(None, None, inherited_adoption)?,self.ordinary_user,self.human_activity_at.map(|time|time.to_rfc3339()),self.activity_max.map(|value|value.0),self.activity_max.map(|value|value.1),self.opening_preview,observation_state::todo_value(self.message).is_some(),self.ordinary_human,self.title_source_text,rustx_types::tools::todo::is_publication(self.message),self.tool_result.is_some(),self.transcript.map(|_| "message"),crate::sqlite::observation_membership::identity(self.message.id()).as_slice(),self.position],
+        ).map_err(|error| map_insert_error(&error, self.message.id()))?;
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn append_message_entry<T>(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
+    revision: SurfaceRevision,
     allowed_pending_message_id: Option<&MessageId>,
-    publication_header: Option<&mut Option<observation::PublicationHeader>>,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
+    final_publication: bool,
+    insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
+) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
     let id = rustx_conversation::message_id_of(message);
     if pending_message_exists(transaction, &id)? && allowed_pending_message_id != Some(&id) {
         return Err(ConversationStoreError::DuplicateMessageId(id));
@@ -460,11 +608,13 @@ fn append_message_ledger_with_capture(
     if ledger_message_exists(transaction, &id)? {
         return Err(ConversationStoreError::DuplicateMessageId(id));
     }
-    let position: i64 = transaction
+    super::tools::validate_message(transaction, message)?;
+    let (position, ordinal): (u64, i64) = transaction
         .query_row_cached(
-            "SELECT COALESCE(MAX(position),0)+1 FROM message_ledger",
+            "SELECT coalesce((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1,
+                    coalesce((SELECT message_ordinal FROM ledger_entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC LIMIT 1),0)+1",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("next Ledger position: {error}"))
@@ -486,93 +636,72 @@ fn append_message_ledger_with_capture(
         None
     };
     let activity_max = human_activity_at
-        .map(|time| human_activity_max(transaction, position, time))
+        .map(|time| human_activity_max(transaction, ordinal, time))
         .transpose()?;
-    transaction
-        .execute_cached(
-            "INSERT INTO message_ledger(position,message_id,message_json,ordinary_user,human_activity_at,human_activity_max_seconds,human_activity_max_nanos,opening_preview,native_todo,ordinary_human,title_source_text,todo_publication) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![position, id.as_str(), encode(message, "canonical message")?,ordinary_user,human_activity_at.map(|time|time.to_rfc3339()),activity_max.map(|value|value.0),activity_max.map(|value|value.1),opening_preview,observation_state::todo_value(message).is_some(),ordinary_human,title_source_text,rustx_types::tools::todo::is_publication(message)],
-        )
-        .map_err(|error| map_insert_error(&error, &id))?;
-    // The physical carrier is allocated first, but descriptor admission must
-    // still see the cursor that existed before this append, as it did before
-    // co-location. Admitting the new cursor early can discard an inline body.
-    let prior_cursor = match load_transcript_reference(transaction, "message", id.as_str()) {
-        Err(error @ ConversationStoreError::OperationCancelled) => return Err(error),
-        result => result,
+    let tool_result = match message {
+        MessageBlock::Tool(tool) => super::tools::completed_result(transaction, tool)?,
+        _ => None,
     };
-    let transcript_cursor = transcript_visible_message(message)
-        .then(|| append_transcript_reference(transaction, "message", id.as_str()))
-        .transpose()?;
-    let retain_publication = publication_header.is_some();
-    let captured = optional_display_layout(transaction, || {
-        if allowed_pending_message_id.is_some() && transcript_cursor.is_some() {
-            // The canonical header takes over the unique message reference
-            // from the mailbox's temporary display row.
-            transaction.execute_cached(
-                "DELETE FROM transcript_entries WHERE position<0 AND reference_kind='message' AND reference_id=?1",
-                [id.as_str()],
-            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        content::index_message(transaction, message)?;
-        let position = nonnegative(position, "header ledger position")?;
+    let context = if matches!(message, MessageBlock::User(user) if matches!(user.kind, InboundKind::Context(_)))
+    {
+        2
+    } else {
+        1
+    };
+    let ordinal = nonnegative(ordinal, "header ledger position")?;
+    let transcript_cursor =
+        transcript_visible_message(message).then(|| TranscriptCursor::new(position));
+    let inserted = insert(&PendingMessage {
+        message,
+        ordinal,
+        revision,
+        context,
+        position,
+        transcript: transcript_cursor,
+        tool_result,
+        ordinary_user,
+        human_activity_at,
+        activity_max,
+        opening_preview,
+        ordinary_human,
+        title_source_text,
+    })?;
+    let _ = optional_display_layout(transaction, || {
         observation::index::index_message_capture(
             transaction,
             message,
-            Some(position),
-            retain_publication,
-            prior_cursor?,
+            Some(ordinal),
+            false,
+            transcript_cursor,
+            allowed_pending_message_id.is_some(),
+            !final_publication,
         )
     })?;
-    if let Some(publication_header) = publication_header {
-        // A proof escapes only after the whole original optional domain commits.
-        *publication_header = captured.flatten();
-    }
-    if let MessageBlock::Assistant(assistant) = message {
-        let mut tool_ordinal = 0_u64;
-        for (index, block) in assistant.content.iter().enumerate() {
-            if let AssistantContentBlock::ToolCall(call) = block {
-                let block_index =
-                    u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?;
-                transaction
-                    .execute_cached(
-                        "INSERT INTO canonical_tool_calls(assistant_message_id,block_index,call_id,tool_id,observation_ledger,observation_call_id,observation_tool_id,observation_tool_ordinal,observation_name,assistant_ledger_position)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?5)",
-                        params![assistant.id.as_str(), block_index, call.id.as_str(), call.tool_id.as_str(),position,(call.id.as_str().len()<=256).then_some(call.id.as_str()),(call.tool_id.as_str().len()<=256).then_some(call.tool_id.as_str()),tool_ordinal, observation_tools::name_preview(&call.name)],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical Tool occurrence: {error}")))?;
-                tool_ordinal = tool_ordinal
-                    .checked_add(1)
-                    .ok_or_else(|| storage("Tool ordinal overflow"))?;
-            }
-        }
-    }
-    associate_canonical_tool_result(transaction, message)?;
-    let _ = optional_display_layout(transaction, || {
-        let conversation: String = transaction
-            .query_row_cached(
-                "SELECT conversation_id FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let conversation = ConversationId::parse(conversation).map_err(storage)?;
-        let position = nonnegative(position, "native Trace C position")?;
-        observation_trace::index_proposals(transaction, &conversation, position, message)?;
-        observation_trace::index_canonical(transaction, &conversation, position, message)
-    })?;
-    if let Some(cursor) = transcript_cursor {
-        patch_message_transcript(transaction, &id, cursor)?;
-    }
-    Ok(transcript_cursor)
+    record_pending_change(transaction, message)?;
+    Ok((transcript_cursor, inserted))
 }
 
-pub fn append_message_ledger(
+/// Keep the zero-pending check on the existing root page. Recovery only reads
+/// canonical proposal bodies when there is at least one unresolved call.
+fn record_pending_change(
     transaction: &Transaction<'_>,
     message: &MessageBlock,
-    allowed_pending_message_id: Option<&MessageId>,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    append_message_ledger_with_capture(transaction, message, allowed_pending_message_id, None)
+) -> Result<(), ConversationStoreError> {
+    let change = match message {
+        MessageBlock::Assistant(assistant) => i64::try_from(super::tools::calls(assistant).count())
+            .map_err(|_| storage("canonical tool call count exceeds integer range"))?,
+        MessageBlock::Tool(_) => -1,
+        MessageBlock::User(_) => 0,
+    };
+    if change != 0 {
+        transaction
+            .execute_cached(
+                "UPDATE conversations SET record=json_set(record,'$.open_tools',(record->>'$.open_tools')+?1) WHERE rowid=rustx_conversation_row()",
+                [change],
+            )
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Whether one canonical message is ordinary user-facing transcript content.
@@ -589,197 +718,42 @@ pub fn transcript_visible_message(message: &MessageBlock) -> bool {
     )
 }
 
-/// Appends one low-frequency transcript reference, or verifies the existing
-/// reference when an accepted Pending Inbound message is adopted into the
-/// Ledger. No message, audit, or event body is stored here.
-pub fn append_transcript_reference(
-    transaction: &Transaction<'_>,
-    reference_kind: &str,
-    reference_id: &str,
-) -> Result<TranscriptCursor, ConversationStoreError> {
-    let existing: Option<i64> = transaction
-        .query_row_cached(
-            "SELECT position FROM transcript_entries
-             WHERE native_reference_kind=?1 AND native_reference_id=?2",
-            params![reference_kind, reference_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript reference probe: {error}"))
-        })?;
-    if let Some(position) = existing {
-        if reference_kind == "message" {
-            transaction
-                .execute_cached(
-                    "UPDATE message_ledger SET native_transcript=?1 WHERE message_id=?2",
-                    params![position, reference_id],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        return Ok(TranscriptCursor::new(
-            u64::try_from(position).map_err(|_| storage("negative transcript position"))?,
-        ));
-    }
-    let current: i64 = transaction
-        .query_row_cached(
-            "SELECT next_transcript_position FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read transcript position: {error}"))
-        })?;
-    let position = current
-        .checked_add(1)
-        .ok_or_else(|| storage("transcript position exhausted"))?;
-    transaction
-        .execute_cached(
-            "INSERT INTO transcript_entries(position,native_reference_kind,native_reference_id) VALUES(?1,?2,?3)",
-            params![position, reference_kind, reference_id],
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("insert transcript reference: {error}"),
-            )
-        })?;
-    let _ = optional_display_layout(transaction, || {
-        transaction
-            .execute_cached(
-                "INSERT INTO transcript_observation_readiness(position) VALUES(?1)",
-                [position],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        transaction
-            .execute_cached(
-                "UPDATE transcript_entries SET observation_readiness_missing=0 WHERE position=?1",
-                [position],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(())
-    })?;
-    transaction . execute_cached ( "UPDATE rustx_store SET next_transcript_position=?1,retained_transcript_count=retained_transcript_count+1 WHERE id=1" , [ position ] , ) . map_err ( | error | crate::sqlite::sqlite_error(&error, format ! ( "update transcript position: {error}" ) ) ) ? ;
-    if reference_kind == "message" {
-        transaction
-            .execute_cached(
-                "UPDATE message_ledger SET native_transcript=?1 WHERE message_id=?2",
-                params![position, reference_id],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
-    Ok(TranscriptCursor::new(
-        u64::try_from(position).map_err(|_| storage("negative transcript position"))?,
-    ))
-}
-
 pub fn load_transcript_reference(
-    transaction: &Connection,
+    connection: &Connection,
     reference_kind: &str,
     reference_id: &str,
 ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    transaction
-        .query_row_cached(
-            "SELECT position FROM transcript_entries
-             WHERE native_reference_kind=?1 AND native_reference_id=?2",
-            params![reference_kind, reference_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript reference lookup: {error}"))
-        })?
-        .map(|position| {
-            u64::try_from(position)
-                .map(TranscriptCursor::new)
-                .map_err(|_| storage("negative transcript position"))
-        })
-        .transpose()
-}
-
-pub fn patch_message_transcript(
-    connection: &Connection,
-    id: &MessageId,
-    cursor: TranscriptCursor,
-) -> Result<(), ConversationStoreError> {
-    // Preserve the separate, optional post-admission JSON patch and its failure
-    // boundary. It must not rerun typed admission or roll back native authority.
-    let _ = optional_display_layout(connection, || {
-        connection.execute_cached(
-            "UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.transcript_cursor',?1) AS BLOB) WHERE reference_kind='message' AND reference_id=?2",
-            params![cursor.get(), id.as_str()],
-        ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(())
-    })?;
-    Ok(())
-}
-
-pub fn append_surface_op(
-    transaction: &Transaction<'_>,
-    revision: SurfaceRevision,
-    generation: u64,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    let SurfaceOp::Append { message_id } = operation;
-    let inserted=transaction
-        .execute_cached(
-            "INSERT INTO surface_ops(revision,compaction_generation,ledger_position,message_id) SELECT ?1,?2,position,?3 FROM message_ledger WHERE message_id=?3",
-            params![
-                seq_to_i64(revision.get())?,
-                seq_to_i64(generation)?,
-                message_id.as_str()
-            ],
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(
-                &error,
-                format!("append Surface operation: {error}"),
-            )
-        })?;
-    if inserted != 1 {
-        return Err(ConversationStoreError::InvalidReference(
-            "Surface append requires a canonical Ledger position".into(),
-        ));
-    }
-    {
-        transaction.execute_cached("UPDATE message_ledger SET first_append_revision=COALESCE(first_append_revision,?1) WHERE message_id=?2",params![revision.get(),message_id.as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        // Existing native Surface commit owns first appearance. This index
-        // never rewrites Surface membership, Compaction or canonical history.
-        let _ = optional_display_layout(transaction, || {
-            let boundary: Option<u64> = transaction
-                .query_row_cached(
-                    "SELECT position FROM message_ledger WHERE message_id=?1 AND ordinary_user=1",
-                    [message_id.as_str()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            if let Some(position) = boundary {
-                transaction.execute_cached("INSERT OR IGNORE INTO surface_observation_boundaries SELECT COALESCE((SELECT MAX(ordinal)+1 FROM surface_observation_boundaries),0),?1,?2",params![position,seq_to_i64(revision.get())?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-                transaction
-                    .execute_cached(
-                        "UPDATE message_ledger SET boundary_indexed=1 WHERE position=?1",
-                        [position],
-                    )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            }
-            Ok(())
-        })?;
-    }
-    Ok(())
+    let position = match reference_kind {
+        "message" => connection.query_row_cached(
+            "SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message'",
+            [reference_id],
+            |row| row.get(0),
+        ).optional(),
+        "inherited_turn" => connection.query_row_cached(
+            "SELECT position FROM conversation_entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)=?1",
+            [reference_id],
+            |row| row.get(0),
+        ).optional(),
+        _ => {
+            let Some(sequence) = crate::sqlite::journal::find_event_sequence(connection, reference_id)? else {
+                return Ok(None);
+            };
+            connection.query_row_cached(
+                "SELECT position FROM conversation_entries WHERE wire_sequence=?1 AND transcript_kind=?2",
+                params![sequence, reference_kind],
+                |row| row.get(0),
+            ).optional()
+        }
+    }.map_err(|error| crate::sqlite::sqlite_error(&error, format!("transcript reference lookup: {error}")))?;
+    Ok(position.map(TranscriptCursor::new))
 }
 
 pub fn message_exists(
     connection: &Connection,
     message_id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
-    connection
-        .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM pending_inbound WHERE message_id=?1) OR EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1)",
-            [message_id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("message identity probe: {error}")))
+    Ok(pending_message_exists(connection, message_id)?
+        || ledger_message_exists(connection, message_id)?)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -795,7 +769,7 @@ pub fn load_message(
     message_id: &MessageId,
 ) -> Result<MessageBlock, ConversationStoreError> {
     let json: String = connection
-        .prepare_cached("SELECT message_json FROM message_ledger WHERE message_id=?1")
+        .prepare_cached("SELECT resolved_message_json FROM canonical_messages WHERE message_id=?1")
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("Ledger lookup prepare: {error}"))
         })?
@@ -825,41 +799,11 @@ pub fn load_message_tx(
     load_message(transaction, message_id)
 }
 
-pub fn validate_surface_operation_references_from_ledger(
-    ledger: &BTreeMap<MessageId, MessageBlock>,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    let SurfaceOp::Append { message_id } = operation;
-    let references = [message_id];
-    for message_id in references {
-        if !ledger.contains_key(message_id) {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Surface operation references missing Ledger message {message_id}"
-            )));
-        }
-    }
-
-    Ok(())
-}
-
 pub fn reconstruct_surface(
     connection: &Connection,
     revision: SurfaceRevision,
 ) -> Result<Vec<MessageId>, ConversationStoreError> {
     Ok(replay_surface_history(connection, revision)?.0)
-}
-
-/// Reads the retained operations through `revision`, validating the same
-/// contiguity, generation, and reference invariants a reconstruction does,
-/// and returns both the Surface they denote and the operations themselves.
-///
-/// The operations are the half a lineage copy needs: they are what a later
-/// fork or tree of the copy reads when it looks for its own branch points.
-pub fn load_surface_history(
-    connection: &Connection,
-    through: SurfaceRevision,
-) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
-    Ok(replay_surface_history(connection, through)?.1)
 }
 
 pub fn surface_append_operation(
@@ -880,9 +824,22 @@ pub fn replay_surface_history(
     connection: &Connection,
     revision: SurfaceRevision,
 ) -> Result<(Vec<MessageId>, Vec<SurfaceOp>), ConversationStoreError> {
+    let history = load_surface_history(connection, revision)?;
+    let active = history
+        .iter()
+        .map(|entry| entry.introduces().clone())
+        .collect();
+    Ok((active, history))
+}
+
+/// Reconstructs the logical append history from canonical entry positions.
+pub fn load_surface_history(
+    connection: &Connection,
+    revision: SurfaceRevision,
+) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
     let Some((head_revision, _)) = read_surface_head(connection)? else {
         if revision == SurfaceRevision::INITIAL {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         }
         return Err(ConversationStoreError::InvalidReference(format!(
             "Surface revision {revision} has no durable head"
@@ -894,12 +851,11 @@ pub fn replay_surface_history(
             "Surface revision {revision} is newer than head {head_revision}"
         )));
     }
-    let mut active = Vec::new();
-    let mut history = Vec::new();
     let mut statement = connection
-        .prepare(
-            "SELECT s.revision,s.compaction_generation,s.message_id,m.message_id
-             FROM surface_ops s LEFT JOIN message_ledger m ON m.position=s.ledger_position AND m.message_id=s.message_id WHERE s.revision <= ?1 ORDER BY s.revision",
+        .prepare_cached(
+            "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
+             FROM ledger_entries WHERE wire_conversation_id=rustx_conversation()
+             AND surface_revision<=?1 ORDER BY surface_revision",
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("read Surface history: {error}"))
@@ -907,68 +863,35 @@ pub fn replay_surface_history(
     let rows = statement
         .query_map([seq_to_i64(revision.get())?], |row| {
             Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
+                row.get::<_, u64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
             ))
         })
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("read Surface history query: {error}"))
         })?;
-    let mut expected_revision = 1_u64;
+    let mut history = Vec::new();
     for row in rows {
-        let (stored_revision, stored_generation, message_id, ledger_message_id) =
-            row.map_err(|error| storage(format!("Surface history row: {error}")))?;
-        if u64::try_from(stored_revision).ok() != Some(expected_revision) {
+        let (position, message_id, ledger_message_id) = row.map_err(|error| {
+            ConversationStoreError::InvalidReference(format!("invalid Surface entry: {error}"))
+        })?;
+        if position != history.len() as u64 + 1 {
             return Err(ConversationStoreError::InvalidReference(
-                "Surface operation revisions are not contiguous from revision 1".to_owned(),
+                "Surface entry positions are not contiguous from revision 1".to_owned(),
             ));
         }
-        let _ = nonnegative(stored_generation, "canonical append metadata")?;
-        let operation = surface_append_operation(message_id, ledger_message_id.as_deref())?;
-        apply_surface_op(&mut active, &operation)?;
-        history.push(operation);
-        expected_revision = expected_revision
-            .checked_add(1)
-            .ok_or_else(|| storage("Surface revision is exhausted"))?;
+        history.push(surface_append_operation(
+            message_id,
+            ledger_message_id.as_deref(),
+        )?);
     }
-    let count: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM surface_ops WHERE revision <= ?1",
-            [seq_to_i64(revision.get())?],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("Surface history count: {error}"))
-        })?;
-    let expected_next_revision = revision
-        .get()
-        .checked_add(1)
-        .ok_or_else(|| storage("Surface revision is exhausted"))?;
-    if expected_revision != expected_next_revision || count != seq_to_i64(revision.get())? {
+    if history.len() as u64 != revision.get() {
         return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {revision} has a non-contiguous operation history"
+            "Surface revision {revision} has a non-contiguous entry history"
         )));
     }
-    Ok((active, history))
-}
-
-pub fn validate_surface_operation_references(
-    connection: &Connection,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    let SurfaceOp::Append { message_id } = operation;
-    let references = [message_id];
-    for message_id in references {
-        if !ledger_message_exists(connection, message_id)? {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Surface operation references missing Ledger message {message_id}"
-            )));
-        }
-    }
-
-    Ok(())
+    Ok(history)
 }
 
 pub fn validate_canonical_frontier(
@@ -977,7 +900,7 @@ pub fn validate_canonical_frontier(
 ) -> Result<(), ConversationStoreError> {
     let head: i64 = connection
         .query_row_cached(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM ledger_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -990,24 +913,12 @@ pub fn validate_canonical_frontier(
     Ok(())
 }
 
-/// The one definition of what a Surface operation means lives in
-/// `conversation::surface`; this is the durable domain's error wrapper for
-/// it, so a reconstruction here and a seed validation there can never
-/// disagree about the Surface an operation log denotes.
-pub fn apply_surface_op(
-    active: &mut Vec<MessageId>,
-    operation: &SurfaceOp,
-) -> Result<(), ConversationStoreError> {
-    rustx_conversation::apply_surface_op(active, operation)
-        .map_err(ConversationStoreError::InvalidReference)
-}
-
 pub fn ledger_message_exists(
     connection: &Connection,
     message_id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_ledger WHERE message_id=?1)")
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_id=?1)")
         .and_then(|mut statement| statement.query_row([message_id.as_str()], |row| row.get(0)))
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("event Ledger reference: {error}"))

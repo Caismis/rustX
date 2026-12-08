@@ -410,6 +410,7 @@ impl Capture {
         let id = &assistant.id;
 
         MessageBlock::Assistant(rustx_types::message::types::AssistantMessageBlock {
+            aborted: assistant.aborted,
             id: assistant.id.clone(),
             content: assistant
                 .content
@@ -647,7 +648,6 @@ impl Capture {
                         ),
                     },
                     representation,
-                    version: 1,
                     content_revision: 1,
                     readable_end,
                 }
@@ -702,148 +702,6 @@ impl Capture {
         None
     }
 
-    fn audit_block(
-        &mut self,
-        audit: &rustx_publication::PublicationAudit,
-        block: &rustx_publication::PublicationAuditBlock,
-        index: usize,
-        conversation: &rustx_types::runtime::identity::ConversationId,
-        path: &[String],
-    ) -> rustx_publication::PublicationAuditBlock {
-        use rustx_publication::PublicationAuditBlock as Block;
-        let mut field = path.to_vec();
-        field.extend([
-            "item".into(),
-            "audit".into(),
-            "content".into(),
-            index.to_string(),
-        ]);
-        let (block_index, text, representation) = match block {
-            Block::Text { block_index, text }
-            | Block::Reasoning { block_index, text }
-            | Block::Refusal { block_index, text } => (
-                *block_index,
-                text,
-                crate::observation::content::ContentRepresentation::Utf8Text,
-            ),
-            Block::ProposedToolCall {
-                block_index,
-                arguments,
-                ..
-            } => (
-                *block_index,
-                arguments,
-                crate::observation::content::ContentRepresentation::RawJsonUtf8,
-            ),
-        };
-        let displayed = if text.len() <= 1024 {
-            text.clone()
-        } else {
-            field.push(
-                if representation == crate::observation::content::ContentRepresentation::RawJsonUtf8 {
-                    "arguments"
-                } else {
-                    "text"
-                }
-                .into(),
-            );
-            self.content.push(ContentBinding {
-                source_path: None,
-                path: field,
-                deferred: true,
-                content_ref: ContentRef {
-                    conversation_id: conversation.clone(),
-                    source: crate::observation::content::ContentSource::DurableTranscriptAudit {
-                        component:
-                            crate::observation::content::PublicationContentComponent::Payload,
-                        stream_id: audit.stream_id.clone(),
-                        message_id: audit.message_id.clone(),
-                        attempt_id: audit.attempt_id.clone(),
-                        turn_id: audit.turn_id.clone(),
-                        publication_request_id: audit.request_id.clone(),
-                        block_index,
-                    },
-                    representation,
-                    version: 1,
-                    content_revision: 1,
-                    readable_end: text.len() as u64,
-                }.into(),
-            }.into());
-            String::new()
-        };
-        match block {
-            Block::Text { block_index, .. } => Block::Text {
-                block_index: *block_index,
-                text: displayed,
-            },
-            Block::Reasoning { block_index, .. } => Block::Reasoning {
-                block_index: *block_index,
-                text: displayed,
-            },
-            Block::Refusal { block_index, .. } => Block::Refusal {
-                block_index: *block_index,
-                text: displayed,
-            },
-            Block::ProposedToolCall {
-                block_index,
-                call_id,
-                tool_id,
-                name,
-                complete,
-                ..
-            } => Block::ProposedToolCall {
-                block_index: *block_index,
-                call_id: call_id.clone(),
-                tool_id: tool_id.clone(),
-                name: name.chars().take(256).collect(),
-                arguments: displayed,
-                complete: *complete,
-            },
-        }
-    }
-    pub fn audit(
-        &mut self,
-        audit: &rustx_publication::PublicationAudit,
-        conversation: &rustx_types::runtime::identity::ConversationId,
-        path: &[String],
-    ) -> Option<rustx_publication::PublicationAudit> {
-        if [
-            audit.stream_id.as_str(),
-            audit.message_id.as_str(),
-            audit.attempt_id.as_str(),
-            audit.turn_id.as_str(),
-            audit.request_id.as_str(),
-        ]
-        .iter()
-        .any(|id| id.len() > 256)
-        {
-            return None;
-        }
-        let mut body = audit
-            .content
-            .iter()
-            .take(CHECKPOINT_PAGE_ITEMS)
-            .take_while(|block| !matches!(block,rustx_publication::PublicationAuditBlock::ProposedToolCall{call_id,tool_id,..} if call_id.as_str().len()>256 || tool_id.as_str().len()>256))
-            .enumerate()
-            .map(|(index,block)|self.audit_block(audit,block,index,conversation,path))
-            .collect::<Vec<_>>();
-        self.frontier(
-            &format!("{}/item/audit/content", path.join("/")),
-            audit.content.len() as u64,
-            body.len() as u64,
-            (body.len() < audit.content.len()).then_some(body.len() as u64),
-        );
-        Some(rustx_publication::PublicationAudit {
-            stream_id: audit.stream_id.clone(),
-            attempt_id: audit.attempt_id.clone(),
-            turn_id: audit.turn_id.clone(),
-            request_id: audit.request_id.clone(),
-            message_id: audit.message_id.clone(),
-            kind: audit.kind,
-            content: std::mem::take(&mut body),
-            settled_at: audit.settled_at,
-        })
-    }
     pub fn transcript_entry(
         &mut self,
         entry: &super::transcript::RuntimeClientTranscriptEntry,
@@ -862,9 +720,6 @@ impl Capture {
                     message: self.message(message, conversation, &path),
                 }
             }
-            Item::PublicationAudit { audit } => Item::PublicationAudit {
-                audit: self.audit(audit, conversation, path)?,
-            },
             other => bounded_clone(other, CHECKPOINT_ITEM_BYTES)?,
         };
         Some(super::transcript::RuntimeClientTranscriptEntry {

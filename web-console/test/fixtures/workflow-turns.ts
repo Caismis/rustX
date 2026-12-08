@@ -1,4 +1,4 @@
-import type { MessageBlock, RuntimeClientSnapshot, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v85';
+import type { MessageBlock, RuntimeClientSnapshot, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v88';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 
@@ -40,7 +40,7 @@ export function workflowTurnsFixture(server: Server, current: RuntimeClientSnaps
     opportunities: { fresh_inbound: { target_message_id: 'workflow-turn-user-0' } },
     sections: [{ type: 'temporal', current_time: '2026-11-03T06:34:00Z', timezone: 'Asia/Shanghai' }], rendered: 'Native time observation' }];
   server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
-    cut: { conversation_id: current.conversation_id, journal: String(entries.length), transcript: String(entries.length), mutation_revision: '0', ledger_through: String(entries.length), surface_revision: '1', transcript_total: String(entries.length), pending_through: '0', pending_total: '0' },
+    cut: { conversation_id: current.conversation_id, through: String(entries.length), journal: String(entries.length), transcript: String(entries.length), mutation_revision: '0', ledger_through: String(entries.length), surface_revision: '1', transcript_total: String(entries.length), pending_through: '0', pending_total: '0' },
     offset: 0, total: '2', turns: [0, 1].map(index => ({ id: { conversation_id: current.conversation_id, attempt_id: `workflow-turn-${index + 1}`, attempt_id_source: null },
       ordinal: index + 1, cursor: cursors[index], prompt: '请再运行一次工作流。', response: '工作流已完成。' })),
   } }));

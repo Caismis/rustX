@@ -521,14 +521,14 @@ async fn unpublished_memory_reservation_never_exposes_an_unconsumed_activation_i
         assert!(futures_util::poll!(&mut interrupting).is_pending());
         if fail_allocation {
             // Refuse allocation before its consumed-ID directory exists.
-            let child_store = super::super::super::child_conversation_store_path(
+            let allocation = super::super::super::child_conversation_allocation_path(
                 plane.registry.config.spawn.product_root.root(),
                 &plane.registry.config.spawn.session_id,
                 &first.child_conversation_id,
             );
-            std::fs::create_dir_all(child_store.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&allocation).unwrap();
             std::fs::write(
-                child_store.parent().unwrap().join("physical-settlement"),
+                allocation.join("physical-settlement"),
                 b"blocked allocation",
             )
             .unwrap();

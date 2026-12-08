@@ -27,6 +27,7 @@ fn request(protocol: ModelProtocol) -> ModelRequest {
         messages: vec![
             rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
                 AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("msg-agent-1"),
                     content: vec![rustx::message::types::AssistantContentBlock::Text(
                         TextBlock {

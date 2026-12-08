@@ -64,12 +64,14 @@ pub use inspection::{
     TraceToolDefinitionSelection,
 };
 mod live;
+pub(crate) mod live_inspection;
 mod locate;
 #[cfg(test)]
 mod provenance_tests;
 mod record;
 #[cfg(test)]
 mod request;
+mod search;
 mod summary;
 #[cfg(test)]
 mod tool;
@@ -123,6 +125,7 @@ pub(crate) const ANCHORS: &[&str] = &[
     "workflow_started",
     "interaction_requested",
     "configuration_applied",
+    "context_contribution_emitted",
     "hook_run_started",
     "hook_run_settled",
 ];
@@ -183,7 +186,6 @@ impl<'a> TraceProjection<'a> {
             through: native.read.journal,
             source_cut: Some(native),
             canonical_foreground: None,
-            live_publication: None,
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         })

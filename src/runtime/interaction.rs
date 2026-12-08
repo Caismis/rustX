@@ -66,7 +66,7 @@ use crate::events::interaction::{
     normalize_questionnaire_response, validate_interaction_settlement,
     validate_interaction_subject,
 };
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::runtime::cancellation::ExecutionCancellation;
 #[cfg(test)]
 use crate::runtime::identity::ToolCallId;
@@ -256,7 +256,6 @@ fn requested_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: interaction_requested_event_id(&request.id),
         sequence: 0,
         conversation_id: request.conversation_id.clone(),
@@ -283,7 +282,6 @@ fn settled_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: interaction_settled_event_id(&request.id),
         sequence: 0,
         conversation_id: request.conversation_id.clone(),
@@ -2268,7 +2266,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[allow(clippy::too_many_lines)] // Complete real-store staged publication and settlement regression.
-    async fn durable_interaction_request_waits_for_native_publication_in_the_snapshot_cut() {
+    async fn durable_interaction_request_is_readable_before_owner_publication() {
         use crate::durable::{ConversationStore, SqliteConversationStore};
         use crate::runtime::observation::{ConversationObservation, PendingObservations};
         struct ReleaseCommit(Arc<crate::tools::background::test_sync::CommitBoundaryHook>);
@@ -2308,7 +2306,6 @@ mod tests {
         }
         struct Observer {
             fanout: crate::runtime::observation::ObservationFanout,
-            store: Arc<SqliteConversationStore>,
         }
         impl Observer {
             fn publish(&self, sequence: u64, observation: ConversationObservation) {
@@ -2317,7 +2314,6 @@ mod tests {
                     observation: Box::new(observation),
                 };
                 self.fanout.push(&observation);
-                observation.publish_journal_source(self.store.as_ref(), &self.fanout);
             }
         }
         impl InteractionObserver for Observer {
@@ -2377,7 +2373,6 @@ mod tests {
         ));
         coordinator.install_observer(Arc::new(Observer {
             fanout: crate::runtime::observation::ObservationFanout::new(queue.clone()),
-            store: store.clone(),
         }));
         coordinator.set_provider_available(true);
         let mut projection = crate::runtime_client::projection::RuntimeClientProjection::new(
@@ -2407,17 +2402,10 @@ mod tests {
             committed_cut.read.journal,
             before_source_cut.read.journal + 1
         );
-        assert_eq!(
-            store
-                .observation_ready_frontier(
-                    before_source_cut.read.journal,
-                    committed_cut.read.journal
-                )
-                .unwrap(),
-            before_source_cut.read.journal,
-            "original J readiness waits for actual pending-owner installation"
-        );
-        assert!(queue.drain().is_empty());
+        let committed = queue.drain();
+        assert!(committed.iter().flat_map(ConversationObservation::facts).any(|fact|
+            matches!(fact, ConversationObservation::JournalFact(witness) if witness.sequence == committed_cut.read.journal)
+        ));
         let (before, cursor, through) = projection.snapshot_cut().unwrap();
         assert_eq!(cursor, before_cursor);
         assert_eq!(through, before_through);
@@ -2438,7 +2426,7 @@ mod tests {
         );
         gate.proceed();
         let ticket = task.await.unwrap();
-        for observation in queue.drain() {
+        for observation in committed.into_iter().chain(queue.drain()) {
             projection.apply(observation);
         }
         let (after, cursor, through) = projection.snapshot_cut().unwrap();

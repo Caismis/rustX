@@ -293,7 +293,6 @@ mod tests {
     ) -> CheckpointReadCut {
         CheckpointReadCut {
             canonical_foreground: None,
-            live_publication: None,
             conversation_id: source.read.conversation_id.clone(),
             activation_id: None,
             revision: 1,
@@ -316,7 +315,6 @@ mod tests {
         event: crate::events::types::RuntimeEvent,
     ) -> crate::events::types::RuntimeEventEnvelope {
         crate::events::types::RuntimeEventEnvelope {
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(event_id),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -511,6 +509,7 @@ mod tests {
             details: Some(UsageDetails {
                 reasoning_tokens: Some(u64::MAX),
                 cached_input_tokens: Some(u64::MAX),
+                cache_write_input_tokens: None,
             }),
         };
         let observed_provider_terminal = AuxiliaryObservedProviderTerminal::Completed {
@@ -616,6 +615,7 @@ mod tests {
             details: Some(UsageDetails {
                 reasoning_tokens: Some(u64::MAX),
                 cached_input_tokens: Some(u64::MAX),
+                cache_write_input_tokens: None,
             }),
         };
         let terminal = envelope(

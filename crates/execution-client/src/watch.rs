@@ -19,6 +19,8 @@ const CLEANUP_BUDGET: Duration = Duration::from_millis(250);
 
 pub(super) struct Watches {
     active: Mutex<State>,
+    #[cfg(target_os = "linux")]
+    shared: Mutex<Option<std::sync::Arc<native::SharedWatcher>>>,
     #[cfg(target_os = "macos")]
     children: Arc<tokio::sync::Semaphore>,
 }
@@ -126,9 +128,44 @@ impl Watches {
     pub(super) fn new() -> Self {
         Self {
             active: Mutex::new(State::default()),
+            #[cfg(target_os = "linux")]
+            shared: Mutex::new(None),
             #[cfg(target_os = "macos")]
             children: Arc::new(tokio::sync::Semaphore::new(1024)),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shared_watcher(&self) -> io::Result<std::sync::Arc<native::SharedWatcher>> {
+        let mut shared = self.shared.lock().expect("shared watch setup");
+        if let Some(shared) = shared.as_ref() {
+            return Ok(shared.clone());
+        }
+        let created = Arc::new(native::SharedWatcher::new()?);
+        *shared = Some(created.clone());
+        Ok(created)
+    }
+
+    fn native_watcher(
+        &self,
+        file: File,
+        authorized: PathBuf,
+        event_root: PathBuf,
+        event_path: PathBuf,
+        pending: Arc<Mutex<Pending>>,
+        finished_sender: Finished,
+    ) -> io::Result<native::Watcher> {
+        let observe = move |event| {
+            let _finished = &finished_sender;
+            pending
+                .lock()
+                .expect("watch delta")
+                .observe(&event_root, &event_path, event);
+        };
+        #[cfg(target_os = "linux")]
+        return native::Watcher::new(&self.shared_watcher()?, file, authorized, observe);
+        #[cfg(target_os = "macos")]
+        native::Watcher::new(file, authorized, observe, self.children.clone())
     }
 
     pub(super) fn dispatch(
@@ -198,8 +235,6 @@ impl Watches {
                 None
             },
         };
-        let event_root = workspace.to_path_buf();
-        let event_path = path.clone();
         let mut state = self.active.lock().expect("watch registry");
         if state.closed {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -221,18 +256,13 @@ impl Watches {
 
         #[cfg(test)]
         checkpoint(RegistrationPhase::BeforeAttach);
-        let watcher = native::Watcher::new(
+        let watcher = self.native_watcher(
             file,
             workspace.join(&path),
-            move |event| {
-                let _finished = &finished_sender;
-                pending
-                    .lock()
-                    .expect("watch delta")
-                    .observe(&event_root, &event_path, event);
-            },
-            #[cfg(target_os = "macos")]
-            self.children.clone(),
+            workspace.to_path_buf(),
+            path.clone(),
+            pending,
+            finished_sender,
         )?;
         #[cfg(test)]
         checkpoint(RegistrationPhase::AfterAttach);

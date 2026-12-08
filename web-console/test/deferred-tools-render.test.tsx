@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v85';
+import type { ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v88';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isFinalTurnDescriptor } from '../src/bindings/turn-process';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
@@ -67,7 +67,7 @@ it('deferred completion metadata stays in the native owner without adding raw-va
  const server=new Server();await server.attached('A');
  try {
   const base=snapshot(),cut=checkpoint(base).read_cut,locator={type:'by_ledger_position' as const,position:17};
-  const reference={conversation_id:base.conversation_id,source:{type:'canonical_message_block' as const,component:'message_metadata' as const,block_index:0,locator},representation:'canonical_json_v1' as const,version:1,content_revision:1,readable_end:16384};
+  const reference={conversation_id:base.conversation_id,source:{type:'canonical_message_block' as const,component:'message_metadata' as const,block_index:0,locator},representation:'canonical_json_v1' as const,content_revision:1,readable_end:16384};
   const descriptor:RuntimeClientMessageDescriptor={locator,role:'assistant',kind:'message',block_count:'1',tool_call_count:'0',tool_calls:[],content:[],collections:[],completed_response:null,turn_process:{attempt_id_source:null,conversation_id:base.conversation_id,attempt_id:'original',outcome:'completed',control_cursor:'22',message_count:2,tool_call_count:0,final_message_id:null,final_message_locator:locator,final_message_id_deferred:true,final_message_id_source:reference}};
   const ui=render(<JournalSourceProvider source={{client:server.client,target:server.target('A'),cut:()=>cut,owned:()=>true}}><AgentTranscript snapshot={{...base,message_descriptors:[descriptor]}}/></JournalSourceProvider>);
   expect(ui.getByRole('button',{name:'Worked'})).toBeTruthy();expect(ui.queryByText(/Content deferred|16384|Read content|Read original/)).toBeNull();

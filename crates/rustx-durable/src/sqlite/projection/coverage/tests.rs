@@ -313,7 +313,7 @@ fn head_competition_is_distinct_from_corruption_and_preserves_receipt_replay() {
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM projection_head WHERE id=1", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3", [])
         .unwrap();
     assert!(matches!(
         store.commit_projection(stale),
@@ -325,7 +325,7 @@ fn head_competition_is_distinct_from_corruption_and_preserves_receipt_replay() {
 fn restart_evidence_refuses_missing_or_corrupted_atomic_commit_parts() {
     use rustx_types::runtime::cancellation::CancellationSignal;
     use rustx_types::runtime::types::{TokenMeasurement, TokenMeasurementSource};
-    for damage in ["receipt", "receipt_digest", "checkpoint"] {
+    for damage in ["head", "activation_digest", "checkpoint"] {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize(&[message(1), message(2)]).unwrap();
         let record = record(&store, 1);
@@ -359,9 +359,9 @@ fn restart_evidence_refuses_missing_or_corrupted_atomic_commit_parts() {
         );
         let connection = store.lock().unwrap();
         match damage {
-            "receipt" => connection.execute("DELETE FROM compaction_operations WHERE operation_id=?1", [operation.as_str()]),
-            "receipt_digest" => connection.execute("UPDATE compaction_operations SET receipt_digest=?1 WHERE operation_id=?2", rusqlite::params!["0".repeat(64), operation.as_str()]),
-            "checkpoint" => connection.execute("UPDATE projection_checkpoints SET candidate_fingerprint=?1 WHERE checkpoint_id='coverage-new'", ["0".repeat(64)]),
+            "head" => connection.execute("UPDATE entries SET context=0,head=NULL WHERE event_operation_id=?1 AND context=3", [operation.as_str()]),
+            "activation_digest" => connection.execute("UPDATE entries SET record=json_set(record,'$.activation_digest',?1) WHERE event_operation_id=?2 AND context=3", rusqlite::params!["0".repeat(64), operation.as_str()]),
+            "checkpoint" => connection.execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='coverage-new'", ["0".repeat(64)]),
             _ => unreachable!(),
         }.unwrap();
         drop(connection);

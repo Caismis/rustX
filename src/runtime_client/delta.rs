@@ -139,8 +139,6 @@ pub struct ReadCutDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_cut_patch: Option<ObservationCutDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live_publication: Option<Changed<Option<crate::observation::cut::LivePublicationReadCut>>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_foreground:
         Option<Changed<Option<crate::observation::cut::CanonicalForegroundReadCut>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,9 +166,6 @@ impl ReadCutDelta {
             source_cut_patch: (base.source_cut != next.source_cut)
                 .then(|| patch_source.map(|(a, b)| ObservationCutDelta::between(a, b)))
                 .flatten(),
-            live_publication: (base.live_publication != next.live_publication).then(|| Changed {
-                value: next.live_publication.clone(),
-            }),
             canonical_foreground: (base.canonical_foreground != next.canonical_foreground).then(
                 || Changed {
                     value: next.canonical_foreground.clone(),
@@ -199,9 +194,6 @@ impl ReadCutDelta {
                 return None;
             }
             next.source_cut = Some(value.apply_to(base.source_cut.as_ref()?)?);
-        }
-        if let Some(value) = &self.live_publication {
-            next.live_publication.clone_from(&value.value);
         }
         if let Some(value) = &self.canonical_foreground {
             next.canonical_foreground.clone_from(&value.value);
@@ -261,7 +253,7 @@ macro_rules! object_delta {
 object_delta!(ReadEvidenceDelta, crate::durable::reading::ConversationReadCut,
     |a:&crate::durable::reading::ConversationReadCut,b:&crate::durable::reading::ConversationReadCut|a.conversation_id==b.conversation_id,
     scalars {
-        journal:u64, transcript:u64, mutation_revision:u64, ledger_through:u64,
+        through:u64, journal:u64, transcript:u64, mutation_revision:u64, ledger_through:u64,
         surface_revision:crate::conversation::SurfaceRevision, transcript_total:u64,
         pending_through:u64,pending_total:u64,
     } lists {});
@@ -331,7 +323,6 @@ impl ItemDelta<crate::observation::content::ContentRef> for RefDelta {
         a.conversation_id == b.conversation_id
             && a.source == b.source
             && a.representation == b.representation
-            && a.version == b.version
     }
     fn between(
         a: &crate::observation::content::ContentRef,
@@ -477,7 +468,6 @@ snapshot_delta! {
     lists {
         messages: crate::message::types::MessageBlock => (),
         message_descriptors: Arc<crate::observation::transcript::RuntimeClientMessageDescriptor> => DescriptorDelta,
-        publication_settlements: crate::observation::transcript::RuntimeClientPublicationSettlementRecord => (),
         trace_updates: crate::observation::trace::TraceLifecycle => (),
         pending_interactions: crate::observation::interaction::RuntimeClientInteractionHeader => (),
         jobs: super::snapshot::RuntimeClientJob => (),
@@ -759,7 +749,7 @@ mod tests {
     #[test]
     fn source_cut_edit_keeps_exact_unchanged_historical_evidence() {
         let source = serde_json::from_value(serde_json::json!({
-            "read":{"conversation_id":"conv_00000000-0000-7000-8000-000000000001","journal":1,"transcript":2,
+            "read":{"conversation_id":"conv_00000000-0000-7000-8000-000000000001","through":10,"journal":1,"transcript":2,
                 "mutation_revision":3,"ledger_through":4,"surface_revision":5,
                 "transcript_total":6,"pending_through":7,"pending_total":8},
             "ledger_through":4,"transcript_total":6,"surface_revision":5,"inherited_through":0,
@@ -771,20 +761,20 @@ mod tests {
             revision: 1,
             through: 1,
             source_cut: Some(source),
-            live_publication: None,
             canonical_foreground: None,
             domain_revisions: super::MetadataFragment::default(),
             collection_cuts: super::MetadataFragment::default(),
         };
         let mut next = base.clone();
         next.revision = 2;
+        next.source_cut.as_mut().unwrap().read.through = 14;
         next.source_cut.as_mut().unwrap().read.journal = 9;
         let edit = super::ReadCutDelta::between(&base, &next);
         assert_eq!(edit.apply(&base), Some(next));
         assert!(edit.source_cut.is_none());
         assert_eq!(
             serde_json::to_value(edit.source_cut_patch).unwrap(),
-            serde_json::json!({"read":{"journal":{"value":9}}})
+            serde_json::json!({"read":{"through":{"value":14},"journal":{"value":9}}})
         );
         next = base.clone();
         next.source_cut = None;

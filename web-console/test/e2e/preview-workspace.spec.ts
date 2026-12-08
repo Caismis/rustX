@@ -5,6 +5,8 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, choose, expectSettled } from './shell-actions';
 import { wireProbe } from './wire-probe';
+import { OFFICE_LIMITS } from '../../host/documents/limits';
+import { PDF_LIMITS } from '../../src/client/pdf-limits';
 
 test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard geometry and detached reading', async ({ page }, info) => {
   page.setDefaultTimeout(15_000);
@@ -155,14 +157,11 @@ test('bounded preview workspace keeps exact occurrences, two live PDFs, keyboard
     await textPane.getByRole('button', { name: 'Move tab to other pane', exact: true }).focus(); await page.keyboard.press('Enter');
     await expect(panes).toHaveCount(2); await expect(tabs).toHaveCount(3);
 
-    const [derivation] = await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/product-host/document-preview')),
-      open('sample.docx'),
-    ]);
-    expect(derivation.ok()).toBe(true);
+    await open('sample.docx');
     const officePage = panel.locator('[data-pdf-page="1"] .textLayer').filter({ hasText: 'rustX document preview' });
-    // Check rendering after the Product Host has completed conversion.
-    await expect.poll(() => officePage.isVisible(), { timeout: 5_000, intervals: [50] }).toBe(true);
+    // The fixture forwards the response after conversion. Wait for the rendered
+    // page within the actual Host conversion and browser PDF load budgets.
+    await expect(officePage).toBeVisible({ timeout: OFFICE_LIMITS.runtimeSeconds * 1000 + PDF_LIMITS.loadWatchdogMs });
     await expect(panel.locator('[data-pdf-preview]')).toHaveCount(2); await expect.poll(liveWorkers).toBe(2);
     const officePane = panes.filter({ has: page.getByRole('tab', { name: 'sample.docx', exact: true }) });
     const pdfPane = panes.filter({ hasNot: page.getByRole('tab', { name: 'sample.docx', exact: true }) });

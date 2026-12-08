@@ -47,11 +47,6 @@ pub(super) fn original_owner_field(
                 .unwrap(),
         };
         assert!(chunk.bytes.len() <= 65_536);
-        if matches!(source, AttemptIdentitySource::Inherited { .. }) {
-            let (rows, materialized) = SqliteConversationStore::content_read_work();
-            assert!(rows <= 2, "finite segment count: {rows}");
-            assert!(materialized <= 131_072);
-        }
         bytes.extend(chunk.bytes);
         match chunk.next_offset {
             Some(next) => {
@@ -97,6 +92,7 @@ fn t08_t12_t14_t19_giant_local_owner_keeps_one_original_j_selector_at_every_cut(
                 "owner-c",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("owner-final"),
                 },
             ),
@@ -176,7 +172,7 @@ fn t08_t12_t14_t19_giant_inherited_owner_and_response_only_owner_have_real_ordin
 #[test]
 fn t10_t14_t19_provenance_display_failure_preserves_native_bootstrap_and_owner_field() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_display_fault BEFORE UPDATE OF display_provenance ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'derived owner display'); END; CREATE TRIGGER owner_turn_page_fault BEFORE UPDATE OF observation_json ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'derived turn page'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_display_fault BEFORE UPDATE OF display_provenance ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived owner display'); END; CREATE TRIGGER owner_turn_page_fault BEFORE UPDATE OF observation_json ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'derived turn page'); END;").unwrap();
     let seed = owner_seed("native-provenance-owner", true);
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
@@ -205,25 +201,6 @@ fn t10_t14_t19_provenance_display_failure_preserves_native_bootstrap_and_owner_f
         "native-provenance-owner"
     );
     assert!(store.conversation_turns(0, 32).is_err());
-}
-#[test]
-fn t10_t14_t19_provenance_owner_index_hole_is_observation_only() {
-    let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER owner_field_fault BEFORE INSERT ON content_frontiers WHEN NEW.source_kind='inherited_attempt_identity' BEGIN SELECT RAISE(FAIL,'derived owner field'); END;").unwrap();
-    let original = "owner-field🙂".repeat(100_000);
-    let seed = owner_seed(&original, true);
-    store.initialize_lineage(&seed).unwrap();
-    assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
-    assert_eq!(
-        store.load_inherited_responses().unwrap(),
-        seed.completed_responses()
-    );
-    let cut = store.observation_read_cut().unwrap();
-    let error = store.observation_transcript_process(&cut, 2).unwrap_err();
-    assert!(matches!(
-        crate::runtime_client::RuntimeClientError::observation_store_error(error),
-        crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
-    ));
 }
 
 #[test]

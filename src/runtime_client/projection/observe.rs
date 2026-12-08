@@ -21,10 +21,9 @@ pub(super) fn invalidates_read_domains(observation: &ConversationObservation) ->
                 Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
             ) && witness.auxiliary_call_id.is_none()
         }
-        ConversationObservation::JournalSourceReady
-        | ConversationObservation::TranscriptSourceReady(_) => false,
+        ConversationObservation::JournalSourceReady => false,
         ConversationObservation::CanonicalCommitted { .. }
-        | ConversationObservation::AuditSettled { .. }
+        | ConversationObservation::PublicationDiscarded { .. }
         | ConversationObservation::PendingReceipt(_) => true,
         #[cfg(test)]
         ConversationObservation::InboundEnqueued(_)
@@ -107,20 +106,6 @@ impl RuntimeClientProjection {
     /// observation.
     #[allow(clippy::too_many_lines)] // Observation folding and publication share one synchronization boundary.
     pub(crate) fn apply(&mut self, observation: ConversationObservation) {
-        if let ConversationObservation::TranscriptSourceReady(proof) = observation {
-            if self.observe_transcript_source_prefix(proof.prefix, &proof.read_cut) {
-                self.read_domains_dirty = true;
-                if let Some(staged) = &mut self.staged_publication {
-                    staged.2 = true;
-                }
-                self.publish(RuntimeClientEvent::ProjectionTransition {
-                    events: Vec::new(),
-                    metadata: self.projection_metadata(),
-                });
-            }
-            return;
-        }
-
         let observation = match observation {
             ConversationObservation::Workflow(mut cuts) => {
                 cuts.retain(|source| source.revision() > self.snapshot.workflows.revision);
@@ -180,20 +165,27 @@ impl RuntimeClientProjection {
             self.apply_journal_batch(through, observations);
             return;
         }
-        if let ConversationObservation::JournalFact(witness) = &observation
-            && ((!self.publication_state.installing_native_batch
-                && witness.native_direct
+        if let ConversationObservation::JournalFact(witness) = &observation {
+            let from_journal = !self.publication_state.installing_native_batch;
+            let canonical_pending = from_journal
                 && !witness.source_unavailable
-                && witness.auxiliary_call_id.is_none()
-                && !matches!(
-                    witness.owner.as_ref(),
-                    Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
-                ))
-                || self.already_installed_tool_start(witness))
-        {
-            self.prepared_journal.remove(&witness.sequence);
-            self.prepared_outcomes.remove(&witness.sequence);
-            return;
+                && self.journal_canonical_pending(witness);
+            if self.awaits_attempt_receipt(witness, from_journal)
+                || (canonical_pending && witness.event_kind == "tool_execution_started")
+                || (from_journal
+                    && witness.sequence <= self.journal_through
+                    && !witness.source_unavailable
+                    && witness.auxiliary_call_id.is_none()
+                    && !matches!(
+                        witness.owner.as_ref(),
+                        Some(crate::durable::observation::RequestOwnerKind::Auxiliary)
+                    ))
+                || self.already_installed_tool_start(witness)
+            {
+                self.prepared_journal.remove(&witness.sequence);
+                self.prepared_outcomes.remove(&witness.sequence);
+                return;
+            }
         }
         if !self.prepare_observation_revision(&observation) {
             return;
@@ -214,16 +206,68 @@ impl RuntimeClientProjection {
         }
     }
 
-    // A worker may prepare this witness before the native owner marks its row
-    // direct, then deliver it after that exact occurrence has started. Only
-    // that repeated Started fact is redundant; terminal and other Journal facts
-    // still fold in their native order.
+    // The admitted Attempt publishes its lifecycle and turn boundary as a
+    // native receipt. The Journal can become readable before that callback
+    // installs the related canonical state and prepared outcome.
+    fn awaits_attempt_receipt(
+        &mut self,
+        witness: &crate::durable::observation::ObservationEventWitness,
+        from_journal: bool,
+    ) -> bool {
+        if witness.source_unavailable
+            || !matches!(
+                witness.event_kind.as_str(),
+                "attempt_started"
+                    | "attempt_completed"
+                    | "attempt_failed"
+                    | "attempt_cancelled"
+                    | "attempt_timed_out"
+                    | "attempt_limit_exceeded"
+                    | "turn_started"
+            )
+            || !self.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                attempt.execution_settings.is_some()
+                    && witness.attempt_id.is_some()
+                    && attempt.attempt_id == witness.attempt_id
+            })
+        {
+            return false;
+        }
+        let publication = &mut self.publication_state;
+        if from_journal {
+            publication.attempt_receipt_required =
+                publication.attempt_receipt_required.max(witness.sequence);
+        } else {
+            publication.attempt_receipt_through =
+                publication.attempt_receipt_through.max(witness.sequence);
+        }
+        from_journal
+    }
+
+    // A committed Journal fact can reference a canonical message before that
+    // message's receipt has installed the matching projection. Hold the published
+    // cut until the dependency is installed. A tool start whose proposal has
+    // yet to arrive is left to its native receipt so it is folded with its slot.
+    fn journal_canonical_pending(
+        &mut self,
+        witness: &crate::durable::observation::ObservationEventWitness,
+    ) -> bool {
+        let required = witness.canonical_ledger_position.unwrap_or_default().max(
+            witness
+                .tool_occurrence
+                .as_ref()
+                .map_or(0, |occurrence| occurrence.ledger_position),
+        );
+        self.native_canonical_highwater = self.native_canonical_highwater.max(required);
+        required > self.canonical_observed_through
+    }
+
+    // Either the journal reader or the native receipt may install the start first.
     pub(super) fn already_installed_tool_start(
         &self,
         witness: &crate::durable::observation::ObservationEventWitness,
     ) -> bool {
-        if self.publication_state.installing_native_batch
-            || witness.source_unavailable
+        if witness.source_unavailable
             || witness.event_kind != "tool_execution_started"
             || witness.sequence > self.journal_through
         {
@@ -459,7 +503,6 @@ impl RuntimeClientProjection {
         batch: &crate::durable::observation::NativeObservationBatch,
     ) {
         use crate::durable::observation::NativeObservationTransition;
-        self.observe_released_journal_prefix(batch.ready_before);
         let mut observations = Vec::with_capacity(34);
         self.install_native_trace_total(batch.trace_total);
         let model_turn = matches!(
@@ -556,23 +599,12 @@ impl RuntimeClientProjection {
                 );
             }
         }
-        if let Some((first, last)) = batch.journal_range {
-            self.native_journal_highwater = self.native_journal_highwater.max(last);
-            // Native owners may finish their independent callbacks out of J
-            // order. Their bounded working heads can install immediately, but
-            // only the contiguous prefix authorizes historical source bytes.
-            if first <= self.journal_through.saturating_add(1) {
-                self.journal_through = self.journal_through.max(last);
-                self.read_through = self.journal_through;
-            }
-        }
         self.record_native_cut(batch.read_cut.clone());
         self.source_state.source_unavailable = false;
         self.publication_state.installing_native_batch = true;
         self.apply(ConversationObservation::ObservationBatch(observations));
         self.publication_state.installing_native_batch = false;
-        self.observe_released_transcript_prefix(batch.ready_t_through, &batch.read_cut);
-        if batch.source_unavailable || batch.ready_before.is_none() {
+        if batch.source_unavailable {
             self.mark_observation_unavailable("native Journal display family unavailable".into());
         }
     }
@@ -765,15 +797,13 @@ impl RuntimeClientProjection {
     pub(super) fn advance_domain_revisions(&mut self, observation: &ConversationObservation) {
         let owners: &[&'static str] = match observation {
             ConversationObservation::CanonicalCommitted { .. } => {
-                &["messages", "transcript", "attempt", "todos"]
+                &["messages", "transcript", "attempt"]
             }
             #[cfg(test)]
-            ConversationObservation::Committed { .. } => {
-                &["messages", "transcript", "attempt", "todos"]
-            }
+            ConversationObservation::Committed { .. } => &["messages", "transcript", "attempt"],
             ConversationObservation::PublicationOpened { .. }
             | ConversationObservation::Publication { .. } => &["attempt"],
-            ConversationObservation::AuditSettled { .. } => &["attempt", "transcript"],
+            ConversationObservation::PublicationDiscarded { .. } => &["attempt"],
             ConversationObservation::PendingReceipt(_) => &["inbound"],
             #[cfg(test)]
             ConversationObservation::InboundEnqueued(_)
@@ -789,7 +819,7 @@ impl RuntimeClientProjection {
                 &["pending_interactions", "transcript"]
             }
             ConversationObservation::NativeToolResultCommit(_) => &["attempt.foreground"],
-            ConversationObservation::GoalChanged(_) => &["goal"],
+            ConversationObservation::GoalChanged(_) => &[],
             ConversationObservation::Background(_) => &["jobs"],
             ConversationObservation::SubagentLifecycle { .. }
             | ConversationObservation::SubagentActivity(_) => &["agents"],
@@ -804,14 +834,14 @@ impl RuntimeClientProjection {
             ConversationObservation::SessionModelChanged { .. } => &["model", "capabilities"],
             ConversationObservation::Status(_) => &["statuses"],
             #[cfg(test)]
-            ConversationObservation::ManualCompactionEvent { .. } => &["context"],
+            ConversationObservation::ManualCompactionEvent { .. } => &[],
             ConversationObservation::ToolProgress { .. }
             | ConversationObservation::AttemptAdmitted { .. } => &["attempt"],
             #[cfg(test)]
             ConversationObservation::Event {
                 event: RuntimeEvent::CompactionChunkAccepted { .. },
                 ..
-            } => &["context"],
+            } => &[],
             #[cfg(test)]
             ConversationObservation::Event { event, .. }
                 if event.is_auxiliary_model_request() || event.auxiliary_call_id().is_some() =>
@@ -821,7 +851,7 @@ impl RuntimeClientProjection {
             ConversationObservation::JournalFact(witness)
                 if witness.event_kind == "compaction_chunk_accepted" =>
             {
-                &["context"]
+                &[]
             }
             ConversationObservation::JournalFact(witness)
                 if witness.auxiliary_call_id.is_some()
@@ -832,7 +862,7 @@ impl RuntimeClientProjection {
             {
                 &["auxiliary"]
             }
-            _ => &["attempt", "context", "trace"],
+            _ => &["attempt", "trace"],
         };
         for owner in owners {
             let Some(revision) = self.domain_revisions.advance_revision(owner) else {

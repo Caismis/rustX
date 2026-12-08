@@ -1,16 +1,679 @@
-//! Bounded auxiliary audit reads at a captured cut.
+//! Derived auxiliary reads over the Journal and Call tasks.
+
+use super::super::sqlite_error;
 
 use super::{
-    AUXILIARY_AUDIT_PAGE_LIMIT_MAX, AUXILIARY_AUDIT_RECORD_ENCODED_MAX,
-    AUXILIARY_CALL_REQUESTS_SQL, AuditFactRow, AuxiliaryAuditCut, AuxiliaryAuditFact,
-    AuxiliaryAuditPage, AuxiliaryAuditRecord, AuxiliaryCallAudit, AuxiliaryCallId,
-    AuxiliaryRequestAudit, ConversationStoreError, ModelRequestOwner, OptionalExtension, RequestId,
-    SqliteConversationStore, audit_fact_row, audit_record_bytes, audit_total_at_connection,
-    bounded_encoded_len, call_audit_at_tx, event_at_connection, has_call_journal_fact_through_tx,
-    has_request_journal_fact_through_tx, journal_prefix, owner_row_query, params,
-    request_audit_at_tx, request_row_query, seq_to_i64, sequence_from_i64, storage,
-    validate_audit_fact_event, validate_owner_row_tx,
+    AUXILIARY_AUDIT_PAGE_LIMIT_MAX, AUXILIARY_AUDIT_RECORD_ENCODED_MAX, AuxiliaryAuditCut,
+    AuxiliaryAuditFact, AuxiliaryAuditPage, AuxiliaryAuditRecord, AuxiliaryCallAudit,
+    AuxiliaryCallId, AuxiliaryCallStart, AuxiliaryRequestAudit, AuxiliaryRequestEvidence,
+    AuxiliaryRequestStart, AuxiliaryRequestTerminal, Connection, ConversationId,
+    ConversationStoreError, ModelRequestOwner, OptionalExtension, RequestId, RequestRow,
+    RuntimeEvent, RuntimeEventEnvelope, SqliteConversationStore, Transaction, audit_fact_row,
+    bounded_encoded_len, call_outcome_for_terminal, call_row_query, call_started_event_id,
+    event_at_connection, journal_prefix, open_request_query, owner_row_query, params,
+    request_row_query, request_start_matches, require_audit_fact, seq_to_i64, sequence_from_i64,
+    storage, terminal_kind, validate_call_start_input, validate_owner_row_tx,
+    validate_request_evidence, validate_request_start_input, validate_request_terminal_for_row,
+    validate_terminal_envelope_shape,
 };
+
+pub fn has_call_journal_fact_through_tx(
+    transaction: &Transaction<'_>,
+    call_id: &AuxiliaryCallId,
+    through: u64,
+) -> Result<bool, ConversationStoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
+               WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
+                 AND event_kind IN
+                     ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled')
+                 AND wire_sequence<=?2
+             )",
+            params![call_id.as_str(), seq_to_i64(through)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, format!("auxiliary Call Journal probe: {error}")))
+}
+
+pub fn has_call_journal_fact_tx(
+    transaction: &Transaction<'_>,
+    call_id: &AuxiliaryCallId,
+) -> Result<bool, ConversationStoreError> {
+    has_call_journal_fact_through_tx(transaction, call_id, journal_prefix(transaction)?)
+}
+
+pub fn has_request_journal_fact_through_tx(
+    transaction: &Transaction<'_>,
+    request_id: &RequestId,
+    through: u64,
+) -> Result<bool, ConversationStoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
+               WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
+                 AND wire_sequence<=?2
+             )",
+            params![request_id.as_str(), seq_to_i64(through)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, format!("auxiliary request Journal probe: {error}")))
+}
+
+pub fn has_request_terminal_journal_tx(
+    transaction: &Transaction<'_>,
+    request_id: &RequestId,
+) -> Result<bool, ConversationStoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
+               WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
+                 AND event_kind IN
+                     ('model_request_completed','model_request_failed')
+             )",
+            [request_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, format!("auxiliary request terminal probe: {error}")))
+}
+
+pub fn has_call_settlement_journal_tx(
+    transaction: &Transaction<'_>,
+    call_id: &AuxiliaryCallId,
+) -> Result<bool, ConversationStoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
+               WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
+                 AND event_kind='auxiliary_call_settled'
+             )",
+            [call_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, format!("auxiliary Call settlement probe: {error}")))
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn call_audit_at_tx(
+    connection: &Connection,
+    conversation_id: &ConversationId,
+    call_id: &AuxiliaryCallId,
+    cut: AuxiliaryAuditCut,
+) -> Result<Option<AuxiliaryCallAudit>, ConversationStoreError> {
+    let Some(call) = call_row_query(connection, call_id)? else {
+        return Ok(None);
+    };
+    if call.started_sequence > cut.journal {
+        return Ok(None);
+    }
+    let start = event_at_connection(connection, call.started_sequence)?.ok_or_else(|| {
+        ConversationStoreError::InvalidReference("auxiliary Call index has no start event".into())
+    })?;
+    if start.conversation_id != *conversation_id || start.event_id != call_started_event_id(call_id)
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary Call start belongs to a foreign or noncanonical event".into(),
+        ));
+    }
+    let (
+        purpose,
+        trigger,
+        business_source,
+        input,
+        semantic_input_fingerprint,
+        invocation_fingerprint,
+        selected_message_ids,
+    ) = match &start.event {
+        RuntimeEvent::AuxiliaryCallStarted {
+            call_id: event_call,
+            purpose,
+            trigger,
+            business_source,
+            input,
+            semantic_input_fingerprint,
+            invocation_fingerprint,
+            selected_message_ids,
+        } if event_call == call_id => (
+            purpose.clone(),
+            trigger.clone(),
+            business_source.clone(),
+            input.clone(),
+            semantic_input_fingerprint.clone(),
+            invocation_fingerprint.clone(),
+            selected_message_ids.clone(),
+        ),
+        _ => {
+            return Err(ConversationStoreError::InvalidReference(
+                "auxiliary Call index names a non-Call-start event".into(),
+            ));
+        }
+    };
+    let start_projection = AuxiliaryCallStart {
+        call_id: call_id.clone(),
+        purpose: purpose.clone(),
+        trigger: trigger.clone(),
+        business_source: business_source.clone(),
+        input: input.clone(),
+        semantic_input_fingerprint: semantic_input_fingerprint.clone(),
+        invocation_fingerprint: invocation_fingerprint.clone(),
+        selected_message_ids: selected_message_ids.clone(),
+    };
+    validate_call_start_input(&start_projection)?;
+    require_audit_fact(
+        connection,
+        call.started_sequence,
+        "call_started",
+        call_id,
+        None,
+        None,
+    )?;
+
+    let settled_visible = call
+        .settled_sequence
+        .filter(|sequence| *sequence <= cut.journal);
+    let settlement_facts = connection
+        .prepare_cached(
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_call_id_kind_idx
+         WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1
+           AND event_kind='auxiliary_call_settled'
+           AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 2",
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?
+        .query_map(params![call_id.as_str(), seq_to_i64(cut.journal)?], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(|error| sqlite_error(&error, error.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    if settlement_facts.len() > 1
+        || settlement_facts
+            .first()
+            .copied()
+            .map(sequence_from_i64)
+            .transpose()?
+            != settled_visible
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary Call settlement index disagrees with its captured Journal facts".into(),
+        ));
+    }
+    let outcome = if let Some(sequence) = settled_visible {
+        let settlement = event_at_connection(connection, sequence)?.ok_or_else(|| {
+            ConversationStoreError::InvalidReference(
+                "auxiliary Call settlement index has no event".into(),
+            )
+        })?;
+        validate_terminal_envelope_shape(&settlement, conversation_id, false)?;
+        let RuntimeEvent::AuxiliaryCallSettled {
+            call_id: event_call,
+            outcome: event_outcome,
+            request_evidence,
+        } = &settlement.event
+        else {
+            return Err(ConversationStoreError::InvalidReference(
+                "auxiliary Call settlement index names another event kind".into(),
+            ));
+        };
+        if event_call != call_id || call.outcome != Some(*event_outcome) {
+            return Err(ConversationStoreError::InvalidReference(
+                "auxiliary Call settlement index disagrees with its event".into(),
+            ));
+        }
+        require_audit_fact(connection, sequence, "call_settled", call_id, None, None)?;
+        if open_request_query(connection, conversation_id, call_id)?.is_some() {
+            return Err(ConversationStoreError::InvalidReference(
+                "a settled auxiliary Call cannot retain an open request".into(),
+            ));
+        }
+        if request_evidence.is_none() {
+            super::retry::validate_call_only(
+                connection,
+                conversation_id,
+                call_id,
+                *event_outcome,
+                Some(sequence),
+            )?;
+        }
+        if let Some(evidence) = request_evidence {
+            let request =
+                request_row_query(connection, &evidence.request_id)?.ok_or_else(|| {
+                    ConversationStoreError::InvalidReference(
+                        "auxiliary Call request evidence names a missing request".into(),
+                    )
+                })?;
+            if request.call_id != *call_id {
+                return Err(ConversationStoreError::InvalidReference(
+                    "auxiliary Call request evidence names another Call".into(),
+                ));
+            }
+            let terminal_sequence = request
+                .terminal_sequence
+                .filter(|terminal| *terminal <= cut.journal)
+                .ok_or_else(|| {
+                    ConversationStoreError::InvalidReference(
+                        "auxiliary Call request evidence has no visible request terminal".into(),
+                    )
+                })?;
+            if call.started_sequence >= request.started_sequence
+                || request.started_sequence >= terminal_sequence
+                || terminal_sequence >= sequence
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "auxiliary Call/request start and terminal order is invalid".into(),
+                ));
+            }
+            let terminal =
+                event_at_connection(connection, terminal_sequence)?.ok_or_else(|| {
+                    ConversationStoreError::InvalidReference(
+                        "auxiliary request terminal index has no Journal fact".into(),
+                    )
+                })?;
+            validate_request_terminal_for_row(conversation_id, &request, &terminal)?;
+            if !call_outcome_for_terminal(&terminal.event)
+                .is_some_and(|outcomes| outcomes.contains(event_outcome))
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "auxiliary Call outcome disagrees with its request terminal".into(),
+                ));
+            }
+            require_audit_fact(
+                connection,
+                terminal_sequence,
+                "request_settled",
+                call_id,
+                Some(&request.request_id),
+                Some(request.ordinal),
+            )?;
+            let owner = owner_row_query(connection, &request.request_id)?.ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "auxiliary request terminal has no owner index".into(),
+                )
+            })?;
+            validate_owner_row_tx(connection, conversation_id, &request.request_id, &owner)?;
+            if owner.start_sequence != request.started_sequence
+                || owner.terminal_sequence != Some(terminal_sequence)
+                || owner.terminal_kind != terminal_kind(&terminal.event)
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "auxiliary request owner and request rows disagree".into(),
+                ));
+            }
+            validate_request_evidence(evidence, &terminal)?;
+        }
+        Some(*event_outcome)
+    } else {
+        None
+    };
+    if (call.settled_sequence.is_some() && call.outcome.is_none())
+        || (call.settled_sequence.is_none() && call.outcome.is_some())
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary Call settlement sequence/outcome pair is incomplete".into(),
+        ));
+    }
+    Ok(Some(AuxiliaryCallAudit {
+        call_id: call_id.clone(),
+        purpose,
+        trigger,
+        business_source,
+        input,
+        semantic_input_fingerprint,
+        invocation_fingerprint,
+        selected_message_ids,
+        started_sequence: call.started_sequence,
+        settled_sequence: settled_visible,
+        outcome,
+    }))
+}
+
+pub fn request_evidence_at_tx(
+    connection: &Connection,
+    conversation_id: &ConversationId,
+    request: &RequestRow,
+    cut: AuxiliaryAuditCut,
+    request_terminal: Option<&RuntimeEventEnvelope>,
+) -> Result<Option<AuxiliaryRequestEvidence>, ConversationStoreError> {
+    if let Some(evidence) =
+        super::retry::request_evidence(connection, conversation_id, request, cut, request_terminal)?
+    {
+        return Ok(Some(evidence));
+    }
+    let Some(call) = call_row_query(connection, &request.call_id)? else {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary request has no Call index".into(),
+        ));
+    };
+    let Some(sequence) = call
+        .settled_sequence
+        .filter(|sequence| *sequence <= cut.journal)
+    else {
+        return Ok(None);
+    };
+    let settlement = event_at_connection(connection, sequence)?.ok_or_else(|| {
+        ConversationStoreError::InvalidReference(
+            "auxiliary Call settlement index has no Journal event".into(),
+        )
+    })?;
+    validate_terminal_envelope_shape(&settlement, conversation_id, false)?;
+    let RuntimeEvent::AuxiliaryCallSettled {
+        call_id,
+        outcome,
+        request_evidence,
+        ..
+    } = &settlement.event
+    else {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary Call settlement index names a non-settlement event".into(),
+        ));
+    };
+    if call_id != &request.call_id {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary request and Call settlement name different Calls".into(),
+        ));
+    }
+    if call.outcome != Some(*outcome) {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary Call settlement index disagrees with its outcome".into(),
+        ));
+    }
+    require_audit_fact(connection, sequence, "call_settled", call_id, None, None)?;
+    let Some(evidence) = request_evidence else {
+        return Ok(None);
+    };
+    if evidence.request_id != request.request_id {
+        return Ok(None);
+    }
+    let terminal = request_terminal.ok_or_else(|| {
+        ConversationStoreError::InvalidReference(
+            "auxiliary Call carries request evidence while its request has no terminal".into(),
+        )
+    })?;
+    if !call_outcome_for_terminal(&terminal.event)
+        .is_some_and(|outcomes| outcomes.contains(outcome))
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary Call outcome disagrees with its request terminal".into(),
+        ));
+    }
+    validate_request_evidence(evidence, terminal)?;
+    Ok(Some(evidence.clone()))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+type AfterRequestRowReadHook = std::cell::RefCell<Option<(RequestId, Box<dyn FnOnce()>)>>;
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static AFTER_REQUEST_ROW_READ: AfterRequestRowReadHook =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn install_after_request_row_read_hook(request_id: RequestId, hook: impl FnOnce() + 'static) {
+    AFTER_REQUEST_ROW_READ.with(|slot| {
+        assert!(
+            slot.borrow().is_none(),
+            "a request-row read hook is already installed on this thread"
+        );
+        *slot.borrow_mut() = Some((request_id, Box::new(hook)));
+    });
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn after_request_row_read(request_id: &RequestId) {
+    let hook = AFTER_REQUEST_ROW_READ.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|(installed_request_id, _)| installed_request_id == request_id)
+        {
+            slot.take().map(|(_, hook)| hook)
+        } else {
+            None
+        }
+    });
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn request_audit_at_tx(
+    connection: &Connection,
+    conversation_id: &ConversationId,
+    request_id: &RequestId,
+    cut: AuxiliaryAuditCut,
+) -> Result<Option<AuxiliaryRequestAudit>, ConversationStoreError> {
+    let request = request_row_query(connection, request_id)?;
+    let Some(request) = request else {
+        return Ok(None);
+    };
+    if request.started_sequence > cut.journal {
+        return Ok(None);
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    after_request_row_read(request_id);
+    let call =
+        call_audit_at_tx(connection, conversation_id, &request.call_id, cut)?.ok_or_else(|| {
+            ConversationStoreError::InvalidReference(
+                "auxiliary request has no visible Call authority".into(),
+            )
+        })?;
+    if call.started_sequence >= request.started_sequence {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary request start does not follow its Call start".into(),
+        ));
+    }
+    let start = event_at_connection(connection, request.started_sequence)?.ok_or_else(|| {
+        ConversationStoreError::InvalidReference(
+            "auxiliary request index has no start event".into(),
+        )
+    })?;
+    let start_input = AuxiliaryRequestStart {
+        call_id: request.call_id.clone(),
+        ordinal: request.ordinal,
+        request_id: request.request_id.clone(),
+        model: request.model.clone(),
+        invocation: request.invocation.clone(),
+    };
+    validate_request_start_input(&start_input)?;
+    if request.ordinal > 0 {
+        let first = super::rows::first_call_request(connection, conversation_id, &request.call_id)?
+            .ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "auxiliary retry lacks its original request identity".into(),
+                )
+            })?;
+        if first.started_sequence >= request.started_sequence
+            || first.model != request.model
+            || first.invocation != request.invocation
+        {
+            return Err(ConversationStoreError::InvalidReference(
+                "auxiliary retry changed its frozen model binding".into(),
+            ));
+        }
+    }
+    if start.conversation_id != *conversation_id || !request_start_matches(&start, &start_input) {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary request index disagrees with its start event".into(),
+        ));
+    }
+    let owner = owner_row_query(connection, request_id)?.ok_or_else(|| {
+        ConversationStoreError::InvalidReference(
+            "auxiliary request has no authoritative owner index".into(),
+        )
+    })?;
+    validate_owner_row_tx(connection, conversation_id, request_id, &owner)?;
+    if owner.owner
+        != (ModelRequestOwner::Auxiliary {
+            call_id: request.call_id.clone(),
+            ordinal: request.ordinal,
+        })
+        || owner.start_sequence != request.started_sequence
+        || owner.terminal_sequence != request.terminal_sequence
+        || owner.terminal_kind
+            != request.terminal_kind.map(|kind| match kind {
+                AuxiliaryRequestTerminal::Completed => "completed",
+                AuxiliaryRequestTerminal::Failed => "failed",
+            })
+    {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary request owner and request rows disagree".into(),
+        ));
+    }
+    require_audit_fact(
+        connection,
+        request.started_sequence,
+        "request_started",
+        &request.call_id,
+        Some(request_id),
+        Some(request.ordinal),
+    )?;
+
+    let terminal_sequence = request
+        .terminal_sequence
+        .filter(|sequence| *sequence <= cut.journal);
+    let mut request_terminal_event = None;
+    let mut local_terminal = None;
+    let mut normalized_failure_kind = None;
+    let mut generation = None;
+    let mut usage = None;
+    if let Some(sequence) = terminal_sequence {
+        let terminal = event_at_connection(connection, sequence)?.ok_or_else(|| {
+            ConversationStoreError::InvalidReference(
+                "auxiliary request terminal index has no Journal event".into(),
+            )
+        })?;
+        validate_request_terminal_for_row(conversation_id, &request, &terminal)?;
+        match &terminal.event {
+            RuntimeEvent::ModelRequestCompleted {
+                owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+                request_id: event_request_id,
+                usage: event_usage,
+                generation: event_generation,
+                ..
+            } if call_id == &request.call_id
+                && *ordinal == request.ordinal
+                && event_request_id == request_id =>
+            {
+                local_terminal = Some(AuxiliaryRequestTerminal::Completed);
+                generation = *event_generation;
+                usage.clone_from(event_usage);
+            }
+            RuntimeEvent::ModelRequestFailed {
+                owner: ModelRequestOwner::Auxiliary { call_id, ordinal },
+                request_id: event_request_id,
+                error,
+                usage: event_usage,
+                generation: event_generation,
+            } if call_id == &request.call_id
+                && *ordinal == request.ordinal
+                && event_request_id == request_id =>
+            {
+                local_terminal = Some(AuxiliaryRequestTerminal::Failed);
+                normalized_failure_kind = Some(error.kind.clone());
+                generation = *event_generation;
+                usage.clone_from(event_usage);
+            }
+            _ => {
+                return Err(ConversationStoreError::InvalidReference(
+                    "auxiliary request terminal disagrees with its start owner".into(),
+                ));
+            }
+        }
+        require_audit_fact(
+            connection,
+            sequence,
+            "request_settled",
+            &request.call_id,
+            Some(request_id),
+            Some(request.ordinal),
+        )?;
+        request_terminal_event = Some(terminal);
+    }
+    let request_evidence = request_evidence_at_tx(
+        connection,
+        conversation_id,
+        &request,
+        cut,
+        request_terminal_event.as_ref(),
+    )?;
+    Ok(Some(AuxiliaryRequestAudit {
+        call_id: request.call_id,
+        ordinal: request.ordinal,
+        request_id: request.request_id,
+        model: request.model,
+        invocation: request.invocation,
+        started_sequence: request.started_sequence,
+        terminal_sequence,
+        local_terminal,
+        normalized_failure_kind,
+        generation,
+        usage,
+        request_evidence,
+    }))
+}
+
+macro_rules! audit_events {
+    () => {
+        "((event_kind IN ('model_request_started','model_request_completed','model_request_failed')
+            AND event_owner_kind='auxiliary')
+          OR event_kind IN ('auxiliary_call_started','auxiliary_call_settled','auxiliary_retry_scheduled'))"
+    };
+}
+
+pub const AUXILIARY_CALL_REQUESTS_SQL: &str =
+    "SELECT wire_sequence,event_request_id,event_json->>'$.event.owner.ordinal' FROM entries
+     INDEXED BY entries_journal_auxiliary_call_id_kind_idx
+     WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3
+       AND event_kind='model_request_started' AND event_owner_kind='auxiliary'
+     ORDER BY wire_sequence LIMIT ?4";
+
+pub fn audit_total_at_connection(
+    connection: &Connection,
+    cut: AuxiliaryAuditCut,
+) -> Result<u64, ConversationStoreError> {
+    if cut.journal > journal_prefix(connection)? {
+        return Err(ConversationStoreError::InvalidReference(
+            "auxiliary audit cut is in the future".into(),
+        ));
+    }
+    connection
+        .query_row(
+            concat!(
+                "SELECT count(*) FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
+                 WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
+                audit_events!()
+            ),
+            [seq_to_i64(cut.journal)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| sqlite_error(&error, format!("auxiliary audit total: {error}")))
+}
+
+pub fn audit_record_bytes(record: &AuxiliaryAuditRecord) -> Result<(), ConversationStoreError> {
+    bounded_encoded_len(
+        record,
+        AUXILIARY_AUDIT_RECORD_ENCODED_MAX,
+        "auxiliary audit record",
+    )?;
+    Ok(())
+}
+
+pub fn audit_fact_bytes(
+    fact: AuxiliaryAuditFact,
+    journal_sequence: u64,
+) -> Result<(), ConversationStoreError> {
+    audit_record_bytes(&AuxiliaryAuditRecord {
+        audit_offset: u64::MAX,
+        journal_sequence,
+        fact,
+    })
+}
 
 impl SqliteConversationStore {
     pub fn auxiliary_audit_cut(&self) -> Result<AuxiliaryAuditCut, ConversationStoreError> {
@@ -52,170 +715,31 @@ impl SqliteConversationStore {
                 "auxiliary audit offset is after its captured cut".into(),
             ));
         }
-        let mut previous_journal = 0;
-        if after > 0 {
-            let anchor_sequence: Option<i64> = transaction
-                .query_row(
-                    "SELECT sequence FROM auxiliary_audit_facts
-                     WHERE audit_offset=?1 AND sequence<=?2",
-                    params![
-                        i64::try_from(after)
-                            .map_err(|_| storage("auxiliary audit cursor overflow"))?,
-                        seq_to_i64(cut.journal)?,
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("auxiliary audit cursor anchor: {error}"),
-                    )
-                })?;
-            let anchor_sequence = anchor_sequence.ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "auxiliary audit cursor does not name a visible dense record".into(),
-                )
-            })?;
-            let anchor = audit_fact_row(&transaction, sequence_from_i64(anchor_sequence)?)?
-                .ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(
-                        "auxiliary audit cursor anchor has no indexed row".into(),
-                    )
-                })?;
-            if anchor.audit_offset != after {
-                return Err(ConversationStoreError::InvalidReference(
-                    "auxiliary audit cursor anchor has a conflicting offset".into(),
-                ));
-            }
-            previous_journal = anchor.sequence;
-            let event = event_at_connection(&transaction, anchor.sequence)?.ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "auxiliary audit cursor anchor has no Journal fact".into(),
-                )
-            })?;
-            validate_audit_fact_event(&event, &anchor)?;
-            match anchor.kind.as_str() {
-                "call_started" | "call_settled" => {
-                    if call_audit_at_tx(&transaction, &self.conversation_id, &anchor.call_id, cut)?
-                        .is_none()
-                    {
-                        return Err(ConversationStoreError::InvalidReference(
-                            "auxiliary audit cursor Call anchor has no audit projection".into(),
-                        ));
-                    }
-                }
-                "request_started" | "request_settled" | "retry_scheduled" => {
-                    let request_id = anchor.request_id.as_ref().ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(
-                            "auxiliary audit cursor request anchor has no RequestId".into(),
-                        )
-                    })?;
-                    if request_audit_at_tx(&transaction, &self.conversation_id, request_id, cut)?
-                        .is_none()
-                    {
-                        return Err(ConversationStoreError::InvalidReference(
-                            "auxiliary audit cursor request anchor has no audit projection".into(),
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "auxiliary audit cursor anchor has an unknown kind".into(),
-                    ));
-                }
-            }
-        }
-        let requested =
-            i64::try_from(limit + 1).map_err(|_| storage("auxiliary audit page limit overflow"))?;
         let mut statement = transaction
-            .prepare(
-                "SELECT sequence,audit_offset,kind,call_id,request_id,ordinal
-                 FROM auxiliary_audit_facts
-                 WHERE audit_offset>?1 AND audit_offset<=?4 AND sequence<=?2
-                 ORDER BY audit_offset LIMIT ?3",
-            )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("auxiliary audit page query: {error}"))
-            })?;
-        let rows = statement
+            .prepare_cached(concat!(
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_auxiliary_audit_idx
+             WHERE conversation_id=rustx_conversation_row() AND wire_sequence<=?1 AND ",
+                audit_events!(),
+                " ORDER BY wire_sequence LIMIT ?2 OFFSET ?3",
+            ))
+            .map_err(|error| storage(format!("auxiliary audit page query: {error}")))?;
+        let sequences = statement
             .query_map(
-                params![
-                    i64::try_from(after).map_err(|_| storage("auxiliary audit cursor overflow"))?,
-                    seq_to_i64(cut.journal)?,
-                    requested,
-                    i64::try_from(total).map_err(|_| storage("auxiliary audit total overflow"))?,
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, Option<i64>>(5)?,
-                    ))
-                },
+                params![seq_to_i64(cut.journal)?, limit + 1, seq_to_i64(after)?],
+                |row| row.get::<_, u64>(0),
             )
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("auxiliary audit page rows: {error}"))
-            })?
+            .map_err(|error| storage(format!("auxiliary audit page rows: {error}")))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| storage(format!("collect auxiliary audit page: {error}")))?;
-        let has_more = rows.len() > limit;
-        let selected = &rows[..rows.len().min(limit)];
-        if total > after && selected.is_empty() {
-            return Err(ConversationStoreError::InvalidReference(
-                "auxiliary audit total has no corresponding indexed facts".into(),
-            ));
-        }
-        let mut records = Vec::with_capacity(selected.len());
-        let mut expected_offset = after.checked_add(1).ok_or_else(|| {
-            ConversationStoreError::InvalidReference("auxiliary audit cursor overflow".into())
-        })?;
-        for (sequence, audit_offset, kind, call_id, request_id, ordinal) in selected {
-            let row = AuditFactRow {
-                sequence: sequence_from_i64(*sequence)?,
-                audit_offset: u64::try_from(*audit_offset).map_err(|_| {
-                    ConversationStoreError::InvalidReference(
-                        "auxiliary audit offset is negative".into(),
-                    )
-                })?,
-                kind: kind.clone(),
-                call_id: AuxiliaryCallId::parse(call_id.clone())
-                    .map_err(ConversationStoreError::InvalidReference)?,
-                request_id: request_id.clone().map(RequestId::new),
-                ordinal: ordinal
-                    .map(|value| {
-                        u32::try_from(value).map_err(|_| {
-                            ConversationStoreError::InvalidReference(
-                                "auxiliary audit ordinal is out of range".into(),
-                            )
-                        })
-                    })
-                    .transpose()?,
-            };
-            if row.audit_offset != expected_offset {
-                return Err(ConversationStoreError::InvalidReference(
-                    "auxiliary audit offsets are not dense and advancing".into(),
-                ));
-            }
-            if row.sequence <= previous_journal {
-                return Err(ConversationStoreError::InvalidReference(
-                    "auxiliary audit records are not in Journal order".into(),
-                ));
-            }
-            expected_offset = expected_offset.checked_add(1).ok_or_else(|| {
-                ConversationStoreError::InvalidReference("auxiliary audit offset overflow".into())
-            })?;
-            previous_journal = row.sequence;
-            let event = event_at_connection(&transaction, row.sequence)?.ok_or_else(|| {
+            .map_err(|error| storage(format!("auxiliary audit page sequence: {error}")))?;
+        let has_more = sequences.len() > limit;
+        let mut records = Vec::with_capacity(sequences.len().min(limit));
+        for (index, sequence) in sequences.into_iter().take(limit).enumerate() {
+            let row = audit_fact_row(&transaction, sequence)?.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
                     "auxiliary audit fact has no Journal event".into(),
                 )
             })?;
-            validate_audit_fact_event(&event, &row)?;
-            let fact = match row.kind.as_str() {
+            let fact = match row.kind {
                 "call_started" => AuxiliaryAuditFact::CallStarted(
                     call_audit_at_tx(&transaction, &self.conversation_id, &row.call_id, cut)?
                         .ok_or_else(|| {
@@ -265,7 +789,7 @@ impl SqliteConversationStore {
                 }
             };
             let record = AuxiliaryAuditRecord {
-                audit_offset: row.audit_offset,
+                audit_offset: after + index as u64 + 1,
                 journal_sequence: row.sequence,
                 fact,
             };
@@ -307,7 +831,7 @@ impl SqliteConversationStore {
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         let call: Option<String> = transaction.query_row(
-            "SELECT event_call_id FROM events INDEXED BY events_auxiliary_submission_idx WHERE event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
+            "SELECT event_call_id FROM entries INDEXED BY entries_journal_auxiliary_submission_idx WHERE conversation_id=rustx_conversation_row() AND event_kind='auxiliary_call_started' AND json_extract(event_json,'$.event.business_source.kind')='submission' AND json_extract(event_json,'$.event.business_source.identity.correlation')=?1",
             [correlation], |row| row.get(0),
         ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(call) = call else {
@@ -499,12 +1023,8 @@ impl SqliteConversationStore {
         {
             let indexed_start: Option<i64> = transaction
                 .query_row(
-                    "SELECT started_sequence FROM auxiliary_requests
-                     WHERE call_id=?1 AND ordinal=?2
-                     UNION ALL
-                     SELECT start_sequence FROM request_owners
-                     INDEXED BY request_owners_source_idx
-                     WHERE owner_kind='auxiliary' AND call_id=?1 AND auxiliary_ordinal=?2
+                    "SELECT wire_sequence FROM conversation_entries WHERE event_call_id=?1 AND event_kind='model_request_started'
+                       AND event_owner_kind='auxiliary' AND event_json->>'$.event.owner.ordinal'=?2
                      ORDER BY 1 LIMIT 1",
                     params![call_id.as_str(), ordinal],
                     |row| row.get(0),
@@ -551,7 +1071,7 @@ impl SqliteConversationStore {
                 if matches!(owner.owner, ModelRequestOwner::Agent { .. }) {
                     return Ok(None);
                 }
-                if request_row_query(&transaction, "request_id=?1", [request_id.as_str()])?
+                if request_row_query(&transaction, request_id)?
                     .is_some_and(|request| request.started_sequence > cut.journal)
                 {
                     return Ok(None);

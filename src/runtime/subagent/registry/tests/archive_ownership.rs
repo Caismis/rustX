@@ -26,7 +26,7 @@ impl ArchivePlane {
         plane.store = Arc::new(
             crate::durable::SqliteConversationStore::open(
                 conversation.clone(),
-                &catalog.database_path(&session, &conversation),
+                &catalog.database_path(&session),
             )
             .unwrap(),
         );
@@ -47,6 +47,14 @@ impl ArchivePlane {
         }
     }
 
+    fn database(&self) -> std::path::PathBuf {
+        self.catalog.database_path(&self.session)
+    }
+
+    fn allocation(&self, conversation: &ConversationId) -> std::path::PathBuf {
+        self.catalog.allocation_path(&self.session, conversation)
+    }
+
     async fn prepare(&self) -> (PreparedSubagent, ScriptedChild) {
         self.prepare_spec(&start_spec("archive ownership ordering"))
             .await
@@ -63,10 +71,9 @@ impl ArchivePlane {
         // The scripted staged process stands in for Ready; materialize the
         // durable child store that real child startup creates before Ready.
         // No ownership event is forged: only registry.commit can publish it.
-        let path = self
-            .catalog
-            .database_path(&self.session, &prepared.child_conversation_id);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let path = self.database();
+        let allocation = self.allocation(&prepared.child_conversation_id);
+        std::fs::create_dir_all(&allocation).unwrap();
         crate::durable::SqliteConversationStore::open(
             prepared.child_conversation_id.clone(),
             &path,
@@ -118,36 +125,20 @@ async fn assert_archive_membership(cut: SessionArchiveCut, child: &ConversationI
         .filter(|c| c["conversation_id"] == child.as_str())
         .count();
     assert_eq!(count, usize::from(included));
+    // Membership is a manifest fact: the archive exports the child Conversation
+    // exactly when its durable ownership commit precedes the cut.
     assert_eq!(
-        files.contains_key(&format!("sessions/{child}/journal.jsonl")),
+        files.contains_key(&format!("sessions/{child}/messages.jsonl")),
         included
     );
-    let mut child_claims = 0;
     for parent in conversations {
         let id = parent["conversation_id"].as_str().unwrap();
-        let frontier = parent["frontiers"]["journal"].as_i64().unwrap();
-        for line in files[&format!("sessions/{id}/journal.jsonl")].lines() {
-            let envelope: serde_json::Value = serde_json::from_str(line).unwrap();
-            assert!(envelope["sequence"].as_i64().unwrap() <= frontier);
-            if envelope["event"]["type"] == "subagent_ownership_committed" {
-                let claimed = &envelope["event"]["child_conversation_id"];
-                // Directly prohibit the reviewed mixed state for EVERY parent.
-                assert_eq!(
-                    conversations
-                        .iter()
-                        .filter(|c| &c["conversation_id"] == claimed)
-                        .count(),
-                    1,
-                    "an included ownership claim requires exactly one included child"
-                );
-                assert!(conversations.iter().any(|c| &c["conversation_id"] == claimed && c["parent_conversation"] == id));
-                if claimed == child.as_str() {
-                    child_claims += 1;
-                }
-            }
-        }
+        let frontier = parent["frontiers"]["messages"].as_i64().unwrap();
+        let lines = files[&format!("sessions/{id}/messages.jsonl")]
+            .lines()
+            .count();
+        assert!(i64::try_from(lines).unwrap() <= frontier);
     }
-    assert_eq!(child_claims, usize::from(included));
 }
 
 async fn assert_waiting<F: std::future::Future>(future: std::pin::Pin<&mut F>) {
@@ -357,6 +348,69 @@ fn production_allocation_peer(
 }
 
 #[tokio::test]
+async fn rolled_back_owned_child_is_retired_from_the_session() {
+    let fixture = ArchivePlane::new();
+    let (_allocation_reached, _child) = production_allocation_peer(&fixture);
+    let registry = &fixture.plane.registry;
+    let prepared = registry
+        .prepare(
+            &start_spec("rollback owned child"),
+            &CancellationSignal::new(),
+        )
+        .await
+        .unwrap();
+    let child_id = prepared.child_conversation_id.clone();
+    let parent_id = &fixture.plane.conversation_id;
+    let mut journal_fact = super::super::super::ownership_event(
+        &registry.config.agent_id,
+        parent_id,
+        &prepared.subagent_id,
+        &prepared.child_agent_id,
+        &child_id,
+        &prepared.origin,
+        &prepared.agent,
+        &prepared.definition_digest,
+        &prepared.profile_digest,
+        crate::events::types::SubagentOwnershipKind::Normal,
+        &prepared.workspace,
+        registry.config.clock.now(),
+    );
+    let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
+        admitted_authority, ..
+    } = &mut journal_fact.event
+    else {
+        unreachable!()
+    };
+    *admitted_authority = Some(prepared.child_agent_id.clone());
+    {
+        let admission = registry
+            .config
+            .spawn
+            .product_root
+            .ownership_mutation()
+            .unwrap();
+        registry
+            .config
+            .mailbox
+            .commit_subagent_ownership(&admission, journal_fact, Some(&prepared.authority))
+            .unwrap();
+    }
+    let before = fixture.plane.store.session_conversations().unwrap();
+    assert!(before.iter().any(|row| row.id == child_id
+        && row.parent.as_ref() == Some(parent_id)
+        && row.agent.as_ref() == Some(&prepared.child_agent_id)));
+
+    prepared.staged.rollback().await.unwrap();
+
+    let after = fixture.plane.store.session_conversations().unwrap();
+    assert!(
+        after.iter().all(|row| row.id != child_id),
+        "rolled-back child is still live"
+    );
+    assert!(after.iter().any(|row| &row.id == parent_id));
+}
+
+#[tokio::test]
 async fn archive_wins_before_production_child_reservation() {
     let fixture = ArchivePlane::new();
     let (allocation_reached, child) = production_allocation_peer(&fixture);
@@ -399,10 +453,13 @@ async fn archive_wins_before_production_child_reservation() {
         .await
         .expect("inspection cannot fail runtime reservation");
     let child_id = prepared.child_conversation_id.clone();
-    let path = fixture.catalog.database_path(&fixture.session, &child_id);
-    assert!(path.parent().unwrap().is_dir());
+    assert!(fixture.allocation(&child_id).is_dir());
     assert!(
-        !path.exists(),
+        crate::durable::SqliteConversationStore::open_existing(
+            child_id.clone(),
+            &fixture.database()
+        )
+        .is_err(),
         "reservation does not fabricate child history"
     );
     assert!(!events(&fixture.plane).iter().any(|event| matches!(
@@ -474,9 +531,7 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
     let (prepared, child) = fixture.prepare().await;
     let id = prepared.subagent_id.clone();
     let conversation = prepared.child_conversation_id.clone();
-    let path = fixture
-        .catalog
-        .database_path(&fixture.session, &conversation);
+    let path = fixture.database();
     let store = crate::durable::SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     for index in 0..5 {
         store
@@ -557,15 +612,17 @@ async fn child_transcript_requires_exact_committed_parent_ownership_and_survives
     );
     drop(terminal);
     drop(store);
-    std::fs::remove_file(&path).unwrap();
+    let allocation = fixture.allocation(&conversation);
+    std::fs::remove_dir_all(&allocation).unwrap();
     assert!(matches!(
         fixture.plane.registry.transcript_store(&id),
         Err(SubagentTranscriptError::Unavailable(_))
     ));
     assert!(
-        !path.exists(),
-        "a failed inspection never creates an empty database"
+        !allocation.exists(),
+        "inspection never recreates an allocation"
     );
+    assert!(path.is_file(), "the Session file is shared");
 }
 
 #[tokio::test]
@@ -579,9 +636,7 @@ async fn failed_and_cancelled_children_keep_exact_transcript_authority() {
         let spec = start_spec("retained history");
         let (prepared, child) = fixture.prepare_spec(&spec).await;
         let id = prepared.subagent_id.clone();
-        let path = fixture
-            .catalog
-            .database_path(&fixture.session, &prepared.child_conversation_id);
+        let path = fixture.database();
         let store = crate::durable::SqliteConversationStore::open(
             prepared.child_conversation_id.clone(),
             &path,

@@ -700,6 +700,7 @@ mod tests {
     }
     fn assistant(id: &str) -> MessageBlock {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {
@@ -935,6 +936,7 @@ mod tests {
             }),
         ] {
             let source = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("reasoning-source"),
                 content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                     origin: None,

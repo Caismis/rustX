@@ -1,6 +1,5 @@
 //! Bounded reading projections over existing native Attempt and transcript owners.
-use rustx_types::model::auxiliary::{AuxiliaryAuditCut, AuxiliaryAuditRecord};
-use rustx_types::runtime::identity::{AttemptId, AuxiliaryCallId, ConversationId};
+use rustx_types::runtime::identity::{AttemptId, ConversationId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -10,54 +9,6 @@ pub const TURN_PROMPT_PREVIEW_MAX: usize = 50;
 /// Three rail-card lines of the turn's final response.
 pub const TURN_RESPONSE_PREVIEW_MAX: usize = 120;
 
-/// Origin of one bounded auxiliary audit snapshot in a destination lineage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AuxiliaryAuditOrigin {
-    /// The audit facts are owned by the local execution domain.
-    Local,
-    /// The audit facts were copied from an explicitly owned source lineage.
-    Inherited {
-        source_conversation_id: ConversationId,
-    },
-}
-
-/// Completeness of an auxiliary audit snapshot at its exact provenance cut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuxiliaryAuditCompleteness {
-    /// The Call settled and every retained request terminal is visible.
-    CompleteAtCut,
-    /// The source Call remained open at this cut.
-    OpenAtCut,
-}
-
-/// Bounded, independently owned source audit for one explicitly referenced Call.
-///
-/// Records retain the source Conversation, Call/Request identities and original
-/// Journal positions. They are evidence only: this is not target-local
-/// execution, quota, correlation, or retry authority.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuxiliaryAuditSnapshot {
-    pub origin: AuxiliaryAuditOrigin,
-    pub source_conversation_id: ConversationId,
-    pub call_id: AuxiliaryCallId,
-    pub through_journal: u64,
-    pub completeness: AuxiliaryAuditCompleteness,
-    pub records: Vec<AuxiliaryAuditRecord>,
-}
-
-impl AuxiliaryAuditSnapshot {
-    /// Stable source cut carried by this independently owned snapshot.
-    #[must_use]
-    pub fn cut(&self) -> AuxiliaryAuditCut {
-        AuxiliaryAuditCut {
-            journal: self.through_journal,
-        }
-    }
-}
-
 /// Origin survives lineage copying; ordinal never participates in identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -66,11 +17,20 @@ pub struct ConversationTurnId {
     pub attempt_id: AttemptId,
 }
 
-/// Inclusive Journal/transcript bounds a read was captured at, plus its semantic mutation epoch.
+/// An immutable read ends at the final entry of the published transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntryReadCut {
+    pub conversation_id: ConversationId,
+    pub through: u64,
+}
+
+/// Native bounds resolved within a read transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationReadCut {
     pub conversation_id: ConversationId,
+    pub through: u64,
     pub journal: u64,
     pub transcript: u64,
     /// Advances on every edit/removal/adoption of a mutable pending transcript body.
@@ -88,10 +48,19 @@ pub struct ConversationReadCut {
 }
 
 impl ConversationReadCut {
+    #[must_use]
+    pub fn entry_cut(&self) -> EntryReadCut {
+        EntryReadCut {
+            conversation_id: self.conversation_id.clone(),
+            through: self.through,
+        }
+    }
+
     /// Append-only growth preserves a cut; foreign, future or mutated cuts fail.
     #[must_use]
     pub fn reconstructible_from(&self, current: &Self) -> bool {
         self.conversation_id == current.conversation_id
+            && self.through <= current.through
             && self.journal <= current.journal
             && self.transcript <= current.transcript
             && self.ledger_through <= current.ledger_through
@@ -268,11 +237,11 @@ impl From<InheritedTurnOutcome> for TurnProcessOutcome {
 /// may retain a newer outcome; later source activity cannot change captured (R, C).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageReadCut {
+    /// Canonical ranges that were placed together by one adoption entry.
+    pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
     /// Source-owned Journal bound captured with the selected structural prefix.
     pub source_journal_through: u64,
     pub raw_tool_arguments: Vec<super::CanonicalRawToolArguments>,
-    /// Only auxiliary Calls explicitly named by retained checkpoints.
-    pub auxiliary_audits: Vec<AuxiliaryAuditSnapshot>,
     pub projections: Vec<crate::projection::ProjectionCheckpoint>,
     pub read_cut: ConversationReadCut,
     pub conversation_id: ConversationId,
@@ -282,4 +251,23 @@ pub struct LineageReadCut {
     pub surface_history: Vec<rustx_conversation::SurfaceOp>,
     pub completed_responses: Vec<super::response::CompletedResponseProvenance>,
     pub turns: Vec<TurnReadingProvenance>,
+}
+
+impl LineageReadCut {
+    /// Round an interior prefix down to the last complete adoption boundary.
+    #[must_use]
+    pub fn whole_prefix(&self, through: usize) -> usize {
+        whole_adoption_prefix(&self.adopted_batches, through)
+    }
+}
+
+pub(crate) fn whole_adoption_prefix(
+    batches: &[std::ops::RangeInclusive<usize>],
+    through: usize,
+) -> usize {
+    let index = batches.partition_point(|batch| *batch.end() <= through);
+    batches
+        .get(index)
+        .filter(|batch| batch.contains(&through))
+        .map_or(through, |batch| batch.start() - 1)
 }

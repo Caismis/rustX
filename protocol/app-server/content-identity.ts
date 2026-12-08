@@ -1,4 +1,4 @@
-import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, ObservationReadCut } from './v85.ts';
+import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v88.ts';
 
 /** Closed native identities are independent of JSON object property order. */
 export function canonicalLocatorKey(locator: CanonicalContentLocator): string {
@@ -22,7 +22,6 @@ function sourceIdentity(source: ContentSource): readonly unknown[] {
       return [source.type, source.journal_sequence];
     case 'canonical_message_block':
       return [source.type, source.component, canonicalLocatorKey(source.locator), source.block_index];
-    case 'durable_transcript_audit':
     case 'live_publication_prefix':
       return [source.type, source.component, source.stream_id, source.message_id,
         source.attempt_id, source.turn_id, source.publication_request_id, source.block_index];
@@ -32,7 +31,7 @@ function sourceIdentity(source: ContentSource): readonly unknown[] {
 /** Logical content identity; each advancement retains its source and representation. */
 export function contentSourceKey(reference: ContentRef): string {
   return JSON.stringify([reference.conversation_id, sourceIdentity(reference.source),
-    reference.representation, reference.version]);
+    reference.representation]);
 }
 
 /** Exact read evidence additionally binds the retained revision and byte frontier. */
@@ -44,21 +43,28 @@ export function sameContentRef(left: ContentRef, right: ContentRef): boolean {
   return contentRefKey(left) === contentRefKey(right);
 }
 
+export function entryReadCut({ read }: ObservationReadCut): EntryReadCut {
+  return { conversation_id: read.conversation_id, through: read.through };
+}
+
+export function sameEntryReadCut(actual: ObservationReadCut | null | undefined, expected: ObservationReadCut): boolean {
+  return actual?.read.conversation_id === expected.read.conversation_id && actual.read.through === expected.read.through;
+}
+
 /** Exact durable frontier, independent of transport object property order. */
 export function observationReadCutKey(cut: ObservationReadCut): string {
   const read = cut.read;
-  return JSON.stringify([read.conversation_id, read.journal, read.transcript, read.mutation_revision,
+  return JSON.stringify([read.conversation_id, read.through, read.journal, read.transcript, read.mutation_revision,
     read.ledger_through, read.surface_revision, read.transcript_total, read.pending_through, read.pending_total,
     cut.ledger_through, cut.transcript_total, cut.surface_revision, cut.inherited_through]);
 }
 
 /** Closed read evidence normalizes optional native selectors and map ordering. */
 export function checkpointReadCutKey(cut: CheckpointReadCut): string {
-  const foreground = cut.canonical_foreground, publication = cut.live_publication;
+  const foreground = cut.canonical_foreground;
   return JSON.stringify([cut.conversation_id, cut.activation_id ?? null, cut.revision, cut.through,
     cut.source_cut ? observationReadCutKey(cut.source_cut) : null,
     foreground ? [canonicalLocatorKey(foreground.locator), foreground.total] : null,
-    publication ? [sourceIdentity(publication.source), publication.revision, publication.block_total, publication.tool_total] : null,
     Object.keys(cut.domain_revisions).sort().map(key => [key, cut.domain_revisions[key]]),
     Object.keys(cut.collection_cuts).sort().map(key => {
       const collection = cut.collection_cuts[key]!;

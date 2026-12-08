@@ -489,7 +489,7 @@ impl ConversationInboundMailbox {
 
     pub(crate) fn schedule_operation(
         &self,
-        store: &dyn crate::durable::ConversationStore,
+        store: &crate::durable::SqliteConversationStore,
         binding: &crate::scheduler::ScheduleBinding,
         operation: &crate::scheduler::ScheduleOperation,
         clock: &dyn crate::runtime::types::RuntimeClock,
@@ -857,6 +857,7 @@ impl ConversationInboundMailbox {
             {
                 observer.on_pending(pending_observation.as_ref(), read_cut);
             }
+            self.wake.notify_one();
             Ok::<_, MailboxError>(outcome)
         })?
     }
@@ -903,6 +904,17 @@ pub(crate) struct PendingPublication<'a> {
     _guard: std::sync::MutexGuard<'a, ()>,
 }
 impl PendingPublication<'_> {
+    pub(crate) fn publish_acceptance(&self, accepted: &AcceptedInbound) {
+        if let Some(observer) = &self
+            .mailbox
+            .state
+            .lock()
+            .expect("inbound mailbox lock")
+            .observer
+        {
+            observer.on_pending(accepted.pending_observation.as_ref(), &accepted.read_cut);
+        }
+    }
     pub(crate) fn publish_adoption(&self, adopted: crate::durable::AdoptedBatch) -> AdoptedInbound {
         let adoption = adopted.adoption;
         let items: Vec<_> = adopted
@@ -1399,6 +1411,7 @@ mod tests {
         let history = vec![
             MessageBlock::User(human("m-u0", "start")),
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("m-agent-1"),
                 content: vec![AssistantContentBlock::Text(
                     crate::message::content::TextBlock {

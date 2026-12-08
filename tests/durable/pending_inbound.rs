@@ -378,9 +378,7 @@ fn tool_block(id: &str) -> MessageBlock {
     })
 }
 
-/// Issue #63 store identity (Finding 4): the durable database binds itself to
-/// one `ConversationId` on first creation and rejects a reopen under a
-/// different identity without mutating the existing data.
+/// Opening an existing Session file only accepts identities it already contains.
 #[test]
 fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     let dir = tempdir().expect("temp dir");
@@ -394,25 +392,21 @@ fn store_identity_binds_on_create_and_rejects_a_mismatched_reopen() {
     store.accept_inbound(human("hi")).expect("accept");
     drop(store);
     // Reopen as conv-A succeeds with the original data intact.
-    let reopened = SqliteConversationStore::open(
+    let reopened = SqliteConversationStore::open_existing(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
     )
     .expect("reopen");
     assert_eq!(reopened.load_pending().expect("load").len(), 1);
     drop(reopened);
-    // Reopen as conv-B is a typed failure.
-    let mismatch = SqliteConversationStore::open(
-        ConversationId::new("conv_530bdfb5-8243-79aa-8d17-20f3da5355fc"),
-        &path,
-    );
+    // Opening an absent Conversation through the existing-only API fails.
+    let missing = ConversationId::new("conv_530bdfb5-8243-79aa-8d17-20f3da5355fc");
     assert!(matches!(
-        mismatch,
-        Err(ConversationStoreError::ConversationIdMismatch { stored, requested })
-            if stored == ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae") && requested == ConversationId::new("conv_530bdfb5-8243-79aa-8d17-20f3da5355fc")
+        SqliteConversationStore::open_existing(missing.clone(), &path),
+        Err(ConversationStoreError::InvalidReference(detail)) if detail.contains(missing.as_str())
     ));
     // No mutation: conv-A still owns its accepted pending item.
-    let again = SqliteConversationStore::open(
+    let again = SqliteConversationStore::open_existing(
         ConversationId::new("conv_9daa9c30-9f88-76a8-833e-4cfe6b80c7ae"),
         &path,
     )
@@ -457,6 +451,7 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
     // inbound adoptions, appended through the canonical durability seam.
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant-1"),
             content: vec![AssistantContentBlock::ToolCall(
                 rustx::tools::types::ToolCall {
@@ -982,6 +977,7 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
         })
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("assistant-1"),
         content: vec![AssistantContentBlock::ToolCall(
             rustx::tools::types::ToolCall {
@@ -1238,7 +1234,7 @@ fn mutation_failed_sql_transaction_changes_neither_payload_nor_revision() {
     let (store, path) = file_store();
     let accepted = store.accept_inbound(human("old")).unwrap();
     let connection = rusqlite::Connection::open(path).unwrap();
-    connection.execute_batch("CREATE TRIGGER reject_pending_update AFTER UPDATE ON pending_inbound BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
+    connection.execute_batch("CREATE TRIGGER reject_pending_update AFTER UPDATE ON submissions WHEN OLD.channel='inbound' BEGIN SELECT RAISE(ABORT, 'test rollback'); END;").unwrap();
     assert!(
         store
             .edit_pending(&pending_ref(&accepted), "never committed")

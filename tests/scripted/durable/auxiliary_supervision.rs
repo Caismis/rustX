@@ -828,6 +828,7 @@ fn earlier_usage() -> ModelUsage {
         details: Some(rustx_types::model::types::UsageDetails {
             reasoning_tokens: Some(1),
             cached_input_tokens: Some(0),
+            cache_write_input_tokens: None,
         }),
     }
 }
@@ -887,7 +888,7 @@ fn arm_optional_layout_failure(
     connection
         .execute_batch(
             "CREATE TEMP TRIGGER auxiliary_optional_layout_failure
-             BEFORE UPDATE OF observation_source ON events
+             BEFORE UPDATE OF observation_witness ON entries
              WHEN auxiliary_optional_layout_probe()=1
              BEGIN
                  SELECT RAISE(FAIL, 'auxiliary optional layout failure');
@@ -909,7 +910,7 @@ fn observation_unavailable(store: &SqliteConversationStore, sequence: u64) -> Re
         .lock()
         .map_err(|error| error.to_string())?
         .query_row(
-            "SELECT observation_unavailable=1 FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable=1 FROM entries WHERE wire_sequence=?1",
             [seq_to_i64(sequence).map_err(|error| error.to_string())?],
             |row| row.get(0),
         )
@@ -1024,7 +1025,7 @@ fn event_count(store: &SqliteConversationStore, event_id: &str) -> i64 {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM events WHERE event_id=?1",
+            "SELECT count(*) FROM entries WHERE event_id=?1",
             [event_id],
             |row| row.get(0),
         )
@@ -1528,7 +1529,7 @@ fn actual_rolled_back_auxiliary_transaction_is_typed_known_not_committed() {
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER auxiliary_request_rollback
-             BEFORE INSERT ON auxiliary_requests
+             BEFORE UPDATE OF status ON tasks WHEN NEW.kind='auxiliary_call' AND NEW.status='running'
              BEGIN
                  SELECT RAISE(FAIL, 'auxiliary request index rollback');
              END;",

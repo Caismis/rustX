@@ -6,7 +6,7 @@ import { act, cleanup, render, fireEvent } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { Server } from './fixture';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
-import type { RuntimeClientEvent } from '../../protocol/app-server/v85';
+import type { RuntimeClientEvent } from '../../protocol/app-server/v88';
 const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const s of servers) s.client.disconnect(); servers.length = 0; });
 const emit = (s: Server, event: RuntimeClientEvent) => {
@@ -18,7 +18,7 @@ it('native message id keeps both row and Assistant element through canonical cor
   const ui = render(<ConversationLive client={s.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/>);
   await act(async () => {
     emit(s, { type: 'attempt_started', attempt_id: 'a' });
-    emit(s, { type: 'assistant_message_started', attempt_id: 'a', message_id: 'm' });
+    emit(s, { type: 'assistant_message_started', attempt_id: 'a', message_id: 'm', request_id: 'request' });
   });
   await act(async () => { emit(s, contentAdvance({attempt_id:'a',message_id:'m',block_index:0,kind:'reasoning',delta:'reasoning stays expanded'}, 0, 1)); });
   const reasoning = ui.container.querySelector('[data-variant="think"]')!;

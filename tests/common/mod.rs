@@ -47,9 +47,7 @@ use rustx::agent::{
 use rustx::durable::ConversationStore;
 use rustx::events::types::RuntimeEvent;
 use rustx::message::types::MessageBlock;
-use rustx::publication::{
-    PublicationAudit, PublicationAuditKind, PublicationFrame, PublicationStreamStart,
-};
+use rustx::publication::{PublicationFrame, PublicationStreamStart};
 use rustx::runtime::identity::{AttemptId, PublicationStreamId};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -581,9 +579,6 @@ pub struct DurableExecutionAudit {
     pub publication_frames: Vec<PublicationFrame>,
     /// Complete messages released through committed canonical receipts.
     pub canonical_notifications: Vec<MessageBlock>,
-    /// The bounded immutable audits of every stream that settled without
-    /// canonical acceptance.
-    pub publication_audits: Vec<PublicationAudit>,
 }
 
 impl std::ops::Deref for DurableExecutionAudit {
@@ -719,7 +714,6 @@ pub fn durable_agent_result_with_publication(
         snapshot_history,
         publication_frames: publication.frames(),
         canonical_notifications: publication.committed(),
-        publication_audits: publication.audits(),
     }
 }
 
@@ -733,7 +727,6 @@ pub struct RecordingPublicationObserver {
     opened: Mutex<Vec<PublicationStreamStart>>,
     frames: Mutex<Vec<PublicationFrame>>,
     committed: Mutex<Vec<MessageBlock>>,
-    audits: Mutex<Vec<PublicationAudit>>,
     trace: Mutex<Vec<PublicationObservation>>,
     frame_count: watch::Sender<usize>,
 }
@@ -744,7 +737,6 @@ impl Default for RecordingPublicationObserver {
             opened: Mutex::new(Vec::new()),
             frames: Mutex::new(Vec::new()),
             committed: Mutex::new(Vec::new()),
-            audits: Mutex::new(Vec::new()),
             trace: Mutex::new(Vec::new()),
             frame_count: watch::Sender::new(0),
         }
@@ -756,8 +748,8 @@ impl Default for RecordingPublicationObserver {
 pub enum PublicationObservation {
     /// A physical provider start opened a stream.
     Opened(PublicationStreamId),
-    /// A non-canonical stream reached its one audit settlement.
-    Settled(PublicationStreamId, PublicationAuditKind),
+    /// The open stream was abandoned.
+    Discarded(PublicationStreamId),
 }
 
 impl RecordingPublicationObserver {
@@ -780,12 +772,6 @@ impl RecordingPublicationObserver {
             .lock()
             .expect("canonical notification lock")
             .clone()
-    }
-
-    /// The audits of every non-canonical settlement.
-    #[must_use]
-    pub fn audits(&self) -> Vec<PublicationAudit> {
-        self.audits.lock().expect("publication audit lock").clone()
     }
 
     /// The stream lifecycle trace, in the order the Agent Loop observed it.
@@ -870,23 +856,11 @@ impl AgentExecutionObserver for RecordingPublicationObserver {
         self.frame_count.send_modify(|count| *count += 1);
     }
 
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        audit: &PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
-    ) {
-        self.audits
-            .lock()
-            .expect("publication audit lock")
-            .push(audit.clone());
+    fn observe_publication_discarded(&self, start: &PublicationStreamStart) {
         self.trace
             .lock()
             .expect("publication trace lock")
-            .push(PublicationObservation::Settled(
-                audit.stream_id.clone(),
-                audit.kind,
-            ));
+            .push(PublicationObservation::Discarded(start.stream_id.clone()));
     }
 }
 
@@ -952,15 +926,25 @@ impl std::ops::Deref for ToolRuntimeFixture {
 #[must_use]
 pub fn tool_runtime_with_store(
     conversation_id: &str,
-    store: Option<Arc<dyn ConversationStore>>,
+    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> ToolRuntimeFixture {
     let temp = tempfile::tempdir().expect("tool runtime temp dir");
     let dir = temp.path();
     std::fs::create_dir_all(dir.join("workspace")).expect("workspace root");
+    let conversation = rustx::runtime::identity::ConversationId::new(conversation_id);
+    let store = store.unwrap_or_else(|| {
+        Arc::new(
+            rustx::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &dir.join("conversation.sqlite"),
+            )
+            .expect("fixture store"),
+        )
+    });
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        rustx::runtime::identity::ConversationId::new(conversation_id),
+        conversation,
         rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: store.map(rustx::durable::ConversationStoreBinding::new),
+            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
             ..rustx::tools::runtime::ConversationRuntimeConfig::new(
                 dir.join("workspace"),
                 dir.join("artifacts"),
@@ -998,9 +982,19 @@ pub fn tool_runtime_with_execution(conversation_id: &str) -> ToolRuntimeFixture 
 #[must_use]
 pub fn tool_runtime_with_store_and_execution(
     conversation_id: &str,
-    store: Option<Arc<dyn ConversationStore>>,
+    store: Option<Arc<rustx::durable::SqliteConversationStore>>,
 ) -> ToolRuntimeFixture {
     let mut fixture = tool_runtime_with_store(conversation_id, store.clone());
+    let conversation = fixture.runtime.conversation_id().clone();
+    let store = store.unwrap_or_else(|| {
+        Arc::new(
+            rustx::durable::SqliteConversationStore::open(
+                conversation.clone(),
+                &fixture.storage_root().join("conversation.sqlite"),
+            )
+            .expect("reopen fixture store"),
+        )
+    });
     let workspace = fixture
         .storage_root()
         .join("workspace")
@@ -1008,9 +1002,9 @@ pub fn tool_runtime_with_store_and_execution(
         .unwrap();
     let execution = session_execution::ExecutionFixture::new(&workspace);
     let runtime = rustx::tools::runtime::ConversationToolRuntime::from_config(
-        fixture.runtime.conversation_id().clone(),
+        conversation,
         rustx::tools::runtime::ConversationRuntimeConfig {
-            durable_binding: store.map(rustx::durable::ConversationStoreBinding::new),
+            durable_binding: Some(rustx::durable::ConversationStoreBinding::new(store)),
             execution_scope: Some(execution.scope.clone()),
             ..rustx::tools::runtime::ConversationRuntimeConfig::new(
                 workspace,

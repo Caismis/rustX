@@ -51,12 +51,7 @@ fn event_variant(event: &RuntimeClientEvent) -> &'static str {
         RuntimeClientEvent::AssistantMessageStarted { .. } => "variant_AssistantMessageStarted",
         RuntimeClientEvent::ToolCallStarted { .. } => "variant_ToolCallStarted",
         RuntimeClientEvent::ToolCallAssembled { .. } => "variant_ToolCallAssembled",
-        RuntimeClientEvent::AssistantPublicationSettled { .. } => {
-            "variant_AssistantPublicationSettled"
-        }
-        RuntimeClientEvent::AssistantPublicationDeferredSettled { .. } => {
-            "variant_AssistantPublicationDeferredSettled"
-        }
+        RuntimeClientEvent::AssistantMessageDiscarded { .. } => "variant_AssistantMessageDiscarded",
         RuntimeClientEvent::ToolOccurrenceRebound { .. } => "variant_ToolOccurrenceRebound",
         RuntimeClientEvent::ToolResultCommitted { .. } => "variant_ToolResultCommitted",
         RuntimeClientEvent::ToolExecutionStarted { .. } => "variant_ToolExecutionStarted",

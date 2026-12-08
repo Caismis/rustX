@@ -183,10 +183,11 @@ impl AgentExecution<'_> {
     /// Replays the currently frozen logical-step semantics for another actual
     /// request. No Context Assembly, status generation, `FreshInbound`
     /// admission, contributor evaluation, or live-state sampling occurs here.
-    /// The only changing input is the shared actual-request ordinal.
+    /// Only the actual-request identity and scheduled delay change.
     pub(super) async fn retry_frozen_model_turn(
         &mut self,
         request_ordinal: u32,
+        retry_delay_ms: u64,
         next_request_ordinal: &mut u32,
     ) -> Result<ModelInvocation, Terminal> {
         let input = *self
@@ -202,6 +203,7 @@ impl AgentExecution<'_> {
             .clone();
         let mut snapshot = input.snapshot;
         snapshot.identity.retry_number = request_ordinal;
+        snapshot.retry_delay_ms = Some(retry_delay_ms);
         snapshot.request_id = snapshot.identity.request_id();
         snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
         snapshot
@@ -220,7 +222,9 @@ impl AgentExecution<'_> {
             request_identity: input.request_identity,
             estimated_input: input.estimated_input,
         };
-        let started = self.start_actual_model_request(prepared, next_request_ordinal)?;
+        let started = self
+            .start_actual_model_request(prepared, next_request_ordinal)?
+            .expect("a retry has no staged inbound admission");
         self.consume_invocation(started).await
     }
 
@@ -233,7 +237,9 @@ impl AgentExecution<'_> {
         let context = self.pending_context()?;
         let staged = self.stage_model_turn(request_ordinal, &context)?;
         let prepared = self.finalize_model_turn(&context, staged)?;
-        let started = self.start_actual_model_request(prepared, next_request_ordinal)?;
+        let started = self
+            .start_actual_model_request(prepared, next_request_ordinal)?
+            .expect("recovery has no staged inbound admission");
         self.consume_invocation(started).await
     }
 
@@ -271,10 +277,8 @@ impl AgentExecution<'_> {
         if self.cancellation.is_cancelled() {
             return Err(self.cancelled_terminal());
         }
-        // The abandoned publication is a durable predecessor of this
-        // regeneration: the discarded generation's deltas settle into the
-        // publication audit, never into canonical history.
-        if let Err(error) = self.settle_publication_audit() {
+        // Retire the abandoned publication before opening another generation.
+        if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
@@ -308,10 +312,9 @@ impl AgentExecution<'_> {
     /// and contributor output; the historical projection and request identity
     /// advance because compaction happened.
     ///
-    /// The retry returns the complete retry invocation — provisional
-    /// identity, assembler, and terminal together — so a successful retry
-    /// replaces the failed invocation wholesale and the failed request's
-    /// provisional content and tool calls are never committed or executed.
+    /// The retry returns its own provisional identity, assembler and terminal.
+    /// The failed reply stays in history as an aborted message and its proposed
+    /// tool calls stay outside model input and execution.
     ///
     /// If the retry also overflows, no second compaction occurs: the attempt
     /// settles with the second overflow error as its final model failure.
@@ -330,7 +333,7 @@ impl AgentExecution<'_> {
         // The abandoned publication is a durable predecessor of this retry.
         // It must settle before compaction, a retry snapshot/start commit, or
         // the second adapter invocation can occur.
-        if let Err(error) = self.settle_publication_audit() {
+        if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
@@ -477,15 +480,14 @@ impl AgentExecution<'_> {
     }
 
     /// Settles the failed request's publication before recording a transient
-    /// retry schedule. Failed deltas remain in the durable publication audit;
-    /// no failed stream can stay open while the next request is admitted.
+    /// retry schedule so the next request can open its own stream.
     pub(super) fn schedule_transient_retry(
         &mut self,
         failed_request_id: RequestId,
         retry_number: u32,
         retry_delay_ms: u64,
     ) -> Result<(), Terminal> {
-        if let Err(error) = self.settle_publication_audit() {
+        if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });

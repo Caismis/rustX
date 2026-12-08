@@ -6,16 +6,52 @@ use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     SqliteConversationStore, content, observation, observation_delivery, observation_event,
     observation_execution, observation_identity, observation_members, observation_occupancy,
-    observation_projection, observation_readiness, observation_request, observation_state,
-    observation_statistics, observation_trace, observation_turn, provenance, reading, seq_to_i64,
-    storage,
+    observation_projection, observation_request, observation_state, observation_statistics,
+    observation_trace, observation_turn, provenance, reading, seq_to_i64, storage,
 };
 use crate::sqlite::{observation_checkpoint, observation_response};
 use crate::{ConversationStoreError, ObservationStore, TranscriptCursor};
 use rusqlite::OptionalExtension;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
-use std::sync::Arc;
+
+impl SqliteConversationStore {
+    /// Resolve an immutable history coordinate without admitting mutable submissions.
+    #[allow(clippy::missing_errors_doc)]
+    pub fn observation_entry_cut(
+        &self,
+        requested: &crate::reading::EntryReadCut,
+    ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| storage(error.to_string()))?;
+        let actual = observation::cut(&transaction, &self.conversation_id)?;
+        let read = reading::at_entry(&transaction, &actual.read, requested)?;
+        Ok(crate::observation::ObservationReadCut {
+            ledger_through: read.ledger_through,
+            transcript_total: read.transcript_total,
+            surface_revision: read.surface_revision,
+            inherited_through: actual.inherited_through,
+            read,
+        })
+    }
+
+    fn request_inspection<T>(
+        &self,
+        connection: &Connection,
+        sequence: u64,
+        through: u64,
+        inspect: impl FnOnce(&observation_request::RequestRead) -> Result<T, ConversationStoreError>,
+    ) -> Result<T, ConversationStoreError> {
+        let mut cache = self
+            .conn
+            .request_read
+            .lock()
+            .map_err(|_| storage("request inspection cache poisoned"))?;
+        inspect(cache.get(connection, sequence, through)?)
+    }
+}
 
 impl ObservationStore for SqliteConversationStore {
     fn observation_compaction_call_ids(
@@ -56,30 +92,11 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::workflow::snapshot::WorkflowRunSnapshotHeader>, ConversationStoreError>
     {
         self.read_at_cut(cut, |connection| {
-            super::super::workflow_snapshot::read_header(
+            super::super::workflow_documents::read_header(
                 connection,
                 &self.conversation_id,
-                cut,
+                cut.read.journal,
                 run_id,
-            )
-        })
-    }
-    fn observation_workflow_run_snapshot_chunk(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        run_id: &rustx_types::runtime::workflow::WorkflowRunId,
-        offset: u64,
-        limit: usize,
-    ) -> Result<Option<crate::workflow::snapshot::WorkflowRunSnapshotChunk>, ConversationStoreError>
-    {
-        self.read_at_cut(cut, |connection| {
-            super::super::workflow_snapshot::read_chunk(
-                connection,
-                &self.conversation_id,
-                cut,
-                run_id,
-                offset,
-                limit,
             )
         })
     }
@@ -95,10 +112,10 @@ impl ObservationStore for SqliteConversationStore {
         ConversationStoreError,
     > {
         self.read_at_cut(cut, |connection| {
-            super::super::workflow_snapshot::read_document(
+            super::super::workflow_documents::read_document(
                 connection,
                 &self.conversation_id,
-                cut,
+                cut.read.journal,
                 run_id,
             )
         })
@@ -122,11 +139,24 @@ impl ObservationStore for SqliteConversationStore {
     > {
         self.read_at_cut(cut, |transaction| {
             observation_request::validate_start(transaction, source_sequence, cut.read.journal)?;
-            let position:Option<u64>=transaction.query_row("SELECT observation_accepted_ledger FROM request_snapshots WHERE started_sequence=?1",[source_sequence],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.flatten();
+            let position: Option<u64> = transaction
+                .query_row(
+                    "SELECT m.message_ordinal FROM request_documents r
+                       JOIN conversation_entries m ON m.conversation_id=r.scope AND m.producing_request_id=r.key
+                       JOIN conversation_entries e ON e.event_kind='assistant_message_committed' AND e.event_message_id=m.message_id
+                     WHERE r.kind='request' AND r.wire_sequence=?1 AND e.wire_sequence>?1 AND e.wire_sequence<=?2",
+                    params![source_sequence, cut.read.journal],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+                .flatten();
             Ok(position
                 .filter(|position| *position <= cut.ledger_through)
                 .map(|position| {
-                    rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+                    rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                        position,
+                    }
                 }))
         })
     }
@@ -218,8 +248,14 @@ impl ObservationStore for SqliteConversationStore {
         source_sequence: u64,
         through: u64,
     ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::header_at(&connection, source_sequence, through)
+        self.read_transaction(|connection| {
+            self.request_inspection(
+                connection,
+                source_sequence,
+                through,
+                observation_request::RequestRead::header,
+            )
+        })
     }
     fn request_field_header_at(
         &self,
@@ -227,8 +263,11 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::field_header_at(&connection, source_sequence, through, path)
+        self.read_transaction(|connection| {
+            self.request_inspection(connection, source_sequence, through, |read| {
+                read.field(path)
+            })
+        })
     }
     fn request_field_page_at(
         &self,
@@ -238,8 +277,11 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::page_at(&connection, source_sequence, through, path, offset, limit)
+        self.read_transaction(|connection| {
+            self.request_inspection(connection, source_sequence, through, |read| {
+                read.page(path, offset, limit)
+            })
+        })
     }
     fn request_value_read_at(
         &self,
@@ -249,15 +291,11 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::read_at(
-            &connection,
-            source_sequence,
-            through,
-            path,
-            offset,
-            max_bytes,
-        )
+        self.read_transaction(|connection| {
+            self.request_inspection(connection, source_sequence, through, |read| {
+                read.read(path, offset, max_bytes)
+            })
+        })
     }
     fn request_outcome_header_at(
         &self,
@@ -291,22 +329,13 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
-        let (previous, alias): (Option<u64>, Option<String>) = connection.query_row(
-            "SELECT s.previous_started_sequence,o.request_id FROM request_snapshots s
-             LEFT JOIN request_owners o ON o.start_sequence=s.previous_started_sequence
-             WHERE s.started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)
-               AND s.started_sequence<=?2",
-            params![request.as_str(),through],
-            |row| Ok((row.get(0)?,row.get(1)?)),
-        ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?
-            .ok_or_else(||ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
-        match (previous, alias) {
-            (None, None) => Ok(None),
-            (Some(_), Some(alias)) => Ok(Some(RequestId::new(alias))),
-            _ => Err(ConversationStoreError::InvalidReference(
-                "previous request owner is unavailable".into(),
-            )),
-        }
+        let predecessor: Option<String> = connection.query_row_cached(
+            "SELECT content->>'$.predecessor' FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
+             AND scope=rustx_conversation_row()",
+            params![request.as_str(), through], |row| row.get(0),
+        ).optional().map_err(|error| storage(error.to_string()))?
+            .ok_or_else(|| ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
+        Ok(predecessor.map(RequestId::new))
     }
     fn request_outcome_header(
         &self,
@@ -333,8 +362,10 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::field_header(&connection, request, through, path)
+        self.read_transaction(|connection| {
+            let sequence = observation_request::started(connection, request, through)?;
+            self.request_inspection(connection, sequence, through, |read| read.field(path))
+        })
     }
     fn request_identity_at(
         &self,
@@ -342,25 +373,26 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<RequestId>, ConversationStoreError> {
         let connection = self.lock()?;
-        let request:Option<Option<String>>=connection.query_row(
-            "SELECT o.request_id FROM request_snapshots s LEFT JOIN request_owners o ON o.start_sequence=s.started_sequence WHERE s.started_sequence=?1 AND s.started_sequence<=?2",
-            params![sequence,through],|row|row.get(0),
-        ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        request
-            .map(|alias| {
-                alias.map(RequestId::new).ok_or_else(|| {
-                    ConversationStoreError::InvalidReference("request owner is unavailable".into())
-                })
-            })
-            .transpose()
+        let request: Option<String> = connection.query_row_cached(
+            "SELECT key FROM request_documents WHERE kind='request' AND wire_sequence=?1 AND ?1<=?2",
+            params![sequence,through], |row| row.get(0),
+        ).optional().map_err(|error| storage(error.to_string()))?;
+        Ok(request.map(RequestId::new))
     }
     fn request_summary_header(
         &self,
         request: &RequestId,
         through: u64,
     ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::header(&connection, request, through)
+        self.read_transaction(|connection| {
+            let sequence = observation_request::started(connection, request, through)?;
+            self.request_inspection(
+                connection,
+                sequence,
+                through,
+                observation_request::RequestRead::header,
+            )
+        })
     }
     fn request_field_page(
         &self,
@@ -370,8 +402,12 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::page(&connection, request, through, path, offset, limit)
+        self.read_transaction(|connection| {
+            let sequence = observation_request::started(connection, request, through)?;
+            self.request_inspection(connection, sequence, through, |read| {
+                read.page(path, offset, limit)
+            })
+        })
     }
     fn request_value_read(
         &self,
@@ -381,8 +417,12 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::read(&connection, request, through, path, offset, max_bytes)
+        self.read_transaction(|connection| {
+            let sequence = observation_request::started(connection, request, through)?;
+            self.request_inspection(connection, sequence, through, |read| {
+                read.read(path, offset, max_bytes)
+            })
+        })
     }
     fn validate_content_source_cut(
         &self,
@@ -410,7 +450,29 @@ impl ObservationStore for SqliteConversationStore {
         messages: &[MessageId],
     ) -> Result<crate::observation::InheritedObservation, ConversationStoreError> {
         let connection = self.lock()?;
-        provenance::observation_native_oracle(&connection, messages)
+        let mut selected = provenance::observation_native_oracle(&connection, messages)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            selected
+                .turns
+                .extend(parent.turns.iter().cloned().filter_map(|mut turn| {
+                    turn.process_message_ids.retain(|id| messages.contains(id));
+                    (!turn.process_message_ids.is_empty()).then_some(turn)
+                }));
+            for (ordinal, response) in parent.completed_responses.iter().enumerate() {
+                if response
+                    .process_message_ids
+                    .iter()
+                    .any(|id| messages.contains(id))
+                {
+                    selected.responses.push(provenance::response_header(
+                        &connection,
+                        super::super::seq_to_i64(ordinal as u64)?,
+                        response,
+                    )?);
+                }
+            }
+        }
+        Ok(selected)
     }
     fn observation_inherited_models(
         &self,
@@ -468,6 +530,7 @@ impl ObservationStore for SqliteConversationStore {
         &self,
         cut: &crate::observation::ObservationReadCut,
         selections: &[crate::observation::ResponsePageSelection],
+        include_statistics: bool,
     ) -> Result<crate::observation::ResponsePage, ConversationStoreError> {
         let connection = self.lock()?;
         let transaction = connection
@@ -479,6 +542,7 @@ impl ObservationStore for SqliteConversationStore {
             &self.conversation_id,
             cut,
             selections,
+            include_statistics,
         )
     }
 
@@ -494,28 +558,30 @@ impl ObservationStore for SqliteConversationStore {
                 "response source beyond native transcript cut".into(),
             ));
         }
-        let missing:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_owner_holes_idx WHERE observation_owner_holes>0 AND observation_owner_holes IN (4,5,6,7) AND sequence<=?1)",[cut.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if missing {
-            return Err(storage("native response owner header unavailable"));
+        if transcript_cursor <= cut.inherited_through.get()
+            && super::super::forks::is_fork(&connection)?
+        {
+            return super::super::forks::response_at(&connection, transcript_cursor);
         }
-        let position:Option<u64>=connection.query_row("SELECT position FROM message_ledger INDEXED BY message_ledger_native_transcript_idx WHERE native_transcript=?1 AND native_transcript IS NOT NULL AND position<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let position:Option<u64>=connection.query_row("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2",params![transcript_cursor,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(mut position) = position else {
-            let sequence:Option<u64>=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_transcript_idx WHERE observation_transcript=?1 AND observation_transcript IS NOT NULL AND sequence<=?2 AND observation_members IS NOT NULL",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let sequence:Option<u64>=connection.query_row("SELECT wire_sequence FROM conversation_entries WHERE position=?1 AND transcript_kind='attempt_terminal' AND wire_sequence<=?2 AND event_kind IN ('attempt_failed','attempt_cancelled','attempt_timed_out','attempt_limit_exceeded')",params![transcript_cursor,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
             return Ok(sequence
                 .map(|sequence| crate::observation::ResponseIdentitySource::Attempt { sequence }));
         };
-        let proposal:Option<u64>=connection.query_row("SELECT observation_ledger FROM canonical_tool_calls INDEXED BY canonical_tool_calls_result_ledger_idx WHERE result_ledger_position=?1 AND result_ledger_position IS NOT NULL",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let proposal =
+            crate::sqlite::canonical::tools::result_assistant_position(&connection, position)?;
         if let Some(proposal) = proposal {
             position = proposal;
         }
-        let anchor: Option<Option<u64>> = connection.query_row("SELECT observation_member_anchor FROM events INDEXED BY events_observation_assistant_ledger_idx WHERE observation_assistant_ledger=?1 AND observation_assistant_ledger IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![position,cut.read.journal],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if let Some(anchor) = anchor.flatten() {
-            let sequence:u64=connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_member_anchor_idx WHERE observation_member_anchor=?1 AND observation_members IS NOT NULL AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![anchor,cut.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native response member header unavailable"))?;
+        if let Some(sequence) =
+            observation_members::latest_for_ledger(&connection, position, cut.read.journal)?
+        {
             return Ok(Some(crate::observation::ResponseIdentitySource::Attempt {
                 sequence,
             }));
         }
-        let ordinal:Option<u64>=connection.query_row("SELECT ordinal FROM inherited_response_provenance WHERE closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let ordinal:Option<u64>=connection.query_row("SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND closing_ledger_position=?1",[position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         Ok(
             ordinal
                 .map(|ordinal| crate::observation::ResponseIdentitySource::Inherited { ordinal }),
@@ -528,7 +594,10 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<Option<crate::observation::InheritedResponseHeader>, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM inherited_response_provenance WHERE ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        if super::super::forks::is_fork(&connection)? {
+            return super::super::forks::response_header(&connection, ordinal, cut.ledger_through);
+        }
+        let bytes:Option<Vec<u8>>=connection.query_row("SELECT display_provenance FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2",params![ordinal,cut.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string())))
             .transpose()
@@ -552,15 +621,9 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let (key, field) = response_identity_key(&connection, cut, source, path)?;
-        content::utf8_field_read(
-            &connection,
-            "response_identity",
-            &key,
-            field,
-            offset,
-            max_bytes,
-        )
+        let text = response_identity_text(&connection, cut, source, path)?
+            .ok_or_else(|| storage("response identity unavailable"))?;
+        content::value_chunk(text.as_bytes(), offset, max_bytes)
     }
     fn observation_execution_at(
         &self,
@@ -758,7 +821,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=?1",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -778,7 +841,7 @@ impl ObservationStore for SqliteConversationStore {
         observation_request::validate_start(&connection, source_sequence, through)?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=?1",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM request_documents d WHERE d.kind='request' AND d.wire_sequence=?1",
                 [source_sequence],
                 |row| row.get(0),
             )
@@ -786,7 +849,7 @@ impl ObservationStore for SqliteConversationStore {
         let Some(position) = position else {
             return Ok(None);
         };
-        let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM transcript_entries INDEXED BY transcript_entries_ledger_idx WHERE ledger_position=?1 AND reference_kind='message'",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
+        let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM conversation_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native retry message header unavailable"))?;
         let header: crate::observation::MessageHeader = serde_json::from_slice(&bytes)
             .map_err(|_| storage("native retry message header corrupt"))?;
         Ok(header.identity)
@@ -801,7 +864,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let position: Option<u64> = connection
             .query_row(
-                "SELECT retry_ledger_position FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT (SELECT message_ordinal FROM conversation_entries WHERE message_id=d.content->>'$.retry_message_id') FROM addressed_revisions d WHERE d.kind='request' AND d.key=?1 AND d.scope=rustx_conversation_row()",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -819,7 +882,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT CASE WHEN length(CAST(retry_message_id AS BLOB))<=256 THEN retry_message_id ELSE NULL END FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT CASE WHEN octet_length(content->>'$.retry_message_id')<=256 THEN content->>'$.retry_message_id' END FROM addressed_revisions WHERE kind='request' AND key=?1 AND scope=rustx_conversation_row()",
                 [request_id.as_str()],
                 |row| row.get(0),
             )
@@ -832,7 +895,11 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<crate::observation::AttemptMemberCounts>, ConversationStoreError> {
         let connection = self.lock()?;
-        observation_members::message_members(&connection, message_id, through)
+        let local = observation_members::message_members(&connection, message_id, through)?;
+        if local.is_some() {
+            return Ok(local);
+        }
+        super::super::forks::message_members(&connection, message_id)
     }
     fn observation_attempt_members(
         &self,
@@ -850,33 +917,6 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
         observation_members::transcript_process(&connection, cut, transcript)
-    }
-    fn audit_block_header_page(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        transcript: u64,
-        offset: u64,
-        limit: usize,
-    ) -> Result<crate::observation::AuditBlockHeaderPage, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation::audit_blocks(
-            &connection,
-            &self.conversation_id,
-            cut,
-            transcript,
-            offset,
-            limit,
-        )
-    }
-    fn publication_settlement_head(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-    ) -> Result<
-        Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-        ConversationStoreError,
-    > {
-        let connection = self.lock()?;
-        observation::publication_settlement_head(&connection, &self.conversation_id, cut)
     }
     fn observation_trace_total(&self, through: u64) -> Result<u64, ConversationStoreError> {
         let connection = self.lock()?;
@@ -985,7 +1025,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         let cursor: Option<u64> = connection
             .query_row(
-                "SELECT observation_transcript FROM events WHERE sequence=?1",
+                "SELECT CASE WHEN transcript_kind IS NOT NULL AND transcript_kind!='message' THEN position END FROM conversation_entries WHERE wire_sequence=?1",
                 [sequence],
                 |row| row.get(0),
             )
@@ -1008,7 +1048,7 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<crate::observation::ObservationEventWitness>, ConversationStoreError> {
         let connection = self.lock()?;
-        observation_event::witness(&connection, sequence, through)
+        observation_event::journal_witness(&connection, sequence, through)
     }
     fn event_value_page(
         &self,
@@ -1061,12 +1101,8 @@ impl ObservationStore for SqliteConversationStore {
         &self,
         through: u64,
     ) -> Result<Option<crate::observation::ObservationEventWitness>, ConversationStoreError> {
-        use crate::sqlite::statements::FixedStatements as _;
-        use rusqlite::OptionalExtension;
         let connection = self.lock()?;
-        let sequence: Option<u64> = connection.query_row_cached("SELECT journal_sequence FROM state_observation_sources INDEXED BY state_observation_journal_idx WHERE domain='foreground_compaction' AND journal_sequence<=?1 ORDER BY journal_sequence DESC LIMIT 1",
-            [crate::sqlite::seq_to_i64(through)?], |row| row.get(0)).optional().map_err(|error| ConversationStoreError::Storage(error.to_string()))?;
-        sequence
+        observation_state::latest_foreground_compaction(&connection, through)?
             .map(|sequence| {
                 observation_event::witness(&connection, sequence, through)?.ok_or_else(|| {
                     ConversationStoreError::InvalidReference(
@@ -1158,7 +1194,7 @@ impl ObservationStore for SqliteConversationStore {
                 position,
             } => connection
                 .query_row(
-                    "SELECT ordinary_user FROM message_ledger WHERE position=?1",
+                    "SELECT ordinary_user FROM ledger_entries WHERE message_ordinal=?1",
                     [position],
                     |row| row.get(0),
                 )
@@ -1206,7 +1242,7 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT position FROM message_ledger WHERE message_id=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
@@ -1276,7 +1312,7 @@ impl ObservationStore for SqliteConversationStore {
         }
         // A call's opening phases share this finite occurrence index. The
         // request is the stable Trace identity even after execution starts.
-        connection.query_row("SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
+        connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND wire_sequence<=?3 ORDER BY CASE observation_kind WHEN 'tool_call_requested' THEN 0 ELSE 1 END,wire_sequence DESC LIMIT 1",params![ledger_position,block_index.get(),seq_to_i64(cut.read.journal)?],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))
     }
     fn observation_workflow_trace_sequence(
         &self,
@@ -1454,43 +1490,8 @@ impl ObservationStore for SqliteConversationStore {
         &self,
     ) -> Result<rustx_types::observation::goal::RuntimeClientGoalView, ConversationStoreError> {
         let connection = self.lock()?;
-        let bytes: Option<Option<Vec<u8>>> = connection
-            .query_row(
-                "SELECT observation_header FROM goal_state WHERE singleton=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        match bytes {
-            None => Ok(rustx_types::observation::goal::RuntimeClientGoalView { current: None }),
-            Some(None) => Err(storage("native Goal display header unavailable")),
-            Some(Some(bytes)) => {
-                serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
-            }
-        }
-    }
-    fn observation_projection_provenance_read(
-        &self,
-        cut: &crate::observation::ObservationReadCut,
-        activation: u64,
-        item: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        self.read_transaction(|transaction| {
-            observation_projection::provenance_read(
-                transaction,
-                &self.conversation_id,
-                cut,
-                activation,
-                item,
-                path,
-                offset,
-                max_bytes,
-            )
-        })
+        let current = super::super::inbox::read_goal(&connection, &self.conversation_id)?;
+        Ok(rustx_types::observation::goal::RuntimeClientGoalView::from_native(current.as_ref()))
     }
     fn observation_projection_head(
         &self,
@@ -1511,224 +1512,6 @@ impl ObservationStore for SqliteConversationStore {
         let connection = self.lock()?;
         observation_projection::read_id(&connection, activation.0)
     }
-    fn mark_observation_ready(&self, first: u64, last: u64) -> Result<(), ConversationStoreError> {
-        if first == 0 || first > last {
-            return Err(ConversationStoreError::InvalidReference(
-                "invalid observation readiness range".into(),
-            ));
-        }
-        {
-            let mut connection = self.lock()?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            observation_readiness::mark(&transaction, first, last)?;
-            transaction
-                .commit()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        // Never wake under the storage or observer-registration lock, and never
-        // before the connection-local TEMP transaction commits.
-        let observer = self
-            .journal_observer
-            .lock()
-            .expect("Journal observer lock")
-            .as_ref()
-            .map(|(observer, _)| Arc::clone(observer));
-        if let Some(observer) = observer {
-            observer.ready(last);
-        }
-        Ok(())
-    }
-    fn mark_native_observation_ready(
-        &self,
-        batch: &crate::observation::NativeObservationBatch,
-    ) -> Result<(), ConversationStoreError> {
-        use crate::observation::NativeObservationTransition;
-        if batch
-            .journal_range
-            .is_some_and(|(first, last)| first == 0 || first > last)
-        {
-            return Err(ConversationStoreError::InvalidReference(
-                "invalid observation readiness range".into(),
-            ));
-        }
-        let cursors = match &batch.transition {
-            NativeObservationTransition::Single(witness)
-            | NativeObservationTransition::Adoption(witness)
-            | NativeObservationTransition::Compaction(witness) => [witness.transcript_cursor, None],
-            NativeObservationTransition::WorkflowTerminal { terminal, output } => {
-                [terminal.transcript_cursor, output.transcript_cursor]
-            }
-            NativeObservationTransition::ModelTurnSettlement { boundary, .. } => {
-                use crate::observation::ModelTurnObservationBoundary;
-                match boundary {
-                    Some(ModelTurnObservationBoundary::PendingHooks { turn }) => {
-                        [turn.transcript_cursor, None]
-                    }
-                    Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
-                        [turn.transcript_cursor, attempt.transcript_cursor]
-                    }
-                    Some(ModelTurnObservationBoundary::Adopted { turn, adoption, .. }) => {
-                        [turn.transcript_cursor, adoption.transcript_cursor]
-                    }
-                    None => [None, None],
-                }
-            }
-            NativeObservationTransition::AttemptFirstTurn { .. }
-            | NativeObservationTransition::RequestStart { .. }
-            | NativeObservationTransition::ToolResults { .. } => [None, None],
-        };
-        if batch.canonical.is_none()
-            && batch.journal_range.is_none()
-            && cursors.iter().all(Option::is_none)
-        {
-            return Ok(());
-        }
-        {
-            let mut connection = self.lock()?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            if let Some(canonical) = &batch.canonical {
-                observation_readiness::mark_canonical(
-                    &transaction,
-                    canonical.first_position,
-                    canonical.last_position,
-                )?;
-            }
-            for cursor in cursors.into_iter().flatten() {
-                observation_readiness::mark_transcript(&transaction, cursor.get())?;
-            }
-            if let Some((first, last)) = batch.journal_range {
-                observation_readiness::mark_direct(&transaction, first, last)?;
-            }
-            transaction
-                .commit()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        // The complete installed batch becomes readable together. Wake once,
-        // outside both locks, after its one TEMP release transaction commits.
-        let observer = self
-            .journal_observer
-            .lock()
-            .expect("Journal observer lock")
-            .as_ref()
-            .map(|(observer, _)| Arc::clone(observer));
-        if let Some(observer) = observer {
-            observer.ready(batch.journal_range.map_or(0, |(_, last)| last));
-        }
-        Ok(())
-    }
-
-    fn mark_observation_direct(&self, first: u64, last: u64) -> Result<(), ConversationStoreError> {
-        if first == 0 || first > last {
-            return Err(ConversationStoreError::InvalidReference(
-                "invalid observation readiness range".into(),
-            ));
-        }
-        {
-            let mut connection = self.lock()?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            observation_readiness::mark_direct(&transaction, first, last)?;
-            transaction
-                .commit()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        // Never wake under the storage or observer-registration lock, and never
-        // before the connection-local TEMP transaction commits.
-        let observer = self
-            .journal_observer
-            .lock()
-            .expect("Journal observer lock")
-            .as_ref()
-            .map(|(observer, _)| Arc::clone(observer));
-        if let Some(observer) = observer {
-            observer.ready(last);
-        }
-        Ok(())
-    }
-    fn observation_ready_frontier(
-        &self,
-        after: u64,
-        through: u64,
-    ) -> Result<u64, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_readiness::frontier(&connection, after, through)
-    }
-    fn mark_observation_transcript_ready(&self, cursor: u64) -> Result<(), ConversationStoreError> {
-        {
-            let mut connection = self.lock()?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            observation_readiness::mark_transcript(&transaction, cursor)?;
-            transaction
-                .commit()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        let observer = self
-            .journal_observer
-            .lock()
-            .expect("Journal observer lock")
-            .as_ref()
-            .map(|(observer, _)| Arc::clone(observer));
-        if let Some(observer) = observer {
-            observer.ready(0);
-        }
-        Ok(())
-    }
-    fn mark_canonical_transcript_ready(
-        &self,
-        first_ledger: u64,
-        last_ledger: u64,
-    ) -> Result<(), ConversationStoreError> {
-        {
-            let mut connection = self.lock()?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            observation_readiness::mark_canonical(&transaction, first_ledger, last_ledger)?;
-            transaction
-                .commit()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        }
-        let observer = self
-            .journal_observer
-            .lock()
-            .expect("Journal observer lock")
-            .as_ref()
-            .map(|(observer, _)| Arc::clone(observer));
-        if let Some(observer) = observer {
-            observer.ready(0);
-        }
-        Ok(())
-    }
-    fn observation_transcript_ready_frontier(
-        &self,
-        after: u64,
-        through: u64,
-    ) -> Result<u64, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_readiness::transcript_frontier(&connection, after, through)
-    }
-    fn transcript_source_ready(
-        &self,
-    ) -> Result<crate::observation::TranscriptSourceReady, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let read_cut = observation::cut(&transaction, &self.conversation_id)?;
-        let prefix =
-            observation_readiness::transcript_frontier(&transaction, 0, read_cut.read.transcript)?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(crate::observation::TranscriptSourceReady { prefix, read_cut })
-    }
     fn live_block_header_page(
         &self,
         source: &rustx_types::observation::content::ContentSource,
@@ -1737,15 +1520,17 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError>
     {
-        let connection = self.lock()?;
-        content::live_block_header_page(
-            &connection,
-            &self.conversation_id,
-            source,
-            through_revision,
-            offset,
-            limit,
-        )
+        self.read_live_content(source, |content, start| {
+            content.headers(
+                &self.conversation_id,
+                start,
+                source,
+                through_revision,
+                offset,
+                limit,
+                false,
+            )
+        })
     }
     fn live_tool_header_page(
         &self,
@@ -1755,15 +1540,17 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<rustx_types::observation::content::LiveBlockHeaderPage, ConversationStoreError>
     {
-        let connection = self.lock()?;
-        content::live_tool_header_page(
-            &connection,
-            &self.conversation_id,
-            source,
-            through_revision,
-            offset,
-            limit,
-        )
+        self.read_live_content(source, |content, start| {
+            content.headers(
+                &self.conversation_id,
+                start,
+                source,
+                through_revision,
+                offset,
+                limit,
+                true,
+            )
+        })
     }
     fn content_descriptor_at(
         &self,
@@ -1771,37 +1558,46 @@ impl ObservationStore for SqliteConversationStore {
         representation: rustx_types::observation::content::ContentRepresentation,
         revision: u64,
     ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = content::descriptor_at(
-            &transaction,
-            &self.conversation_id,
+        if matches!(
             source,
-            representation,
-            revision,
-        )?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(result)
+            rustx_types::observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return self.read_live_content(source, |content, start| {
+                content.descriptor(
+                    &self.conversation_id,
+                    start,
+                    source,
+                    representation,
+                    Some(revision),
+                )
+            });
+        }
+        self.read_transaction(|conn| {
+            content::descriptor_at(
+                conn,
+                &self.conversation_id,
+                source,
+                representation,
+                revision,
+            )
+        })
     }
     fn content_descriptor(
         &self,
         source: &rustx_types::observation::content::ContentSource,
         representation: rustx_types::observation::content::ContentRepresentation,
     ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result =
-            content::descriptor(&transaction, &self.conversation_id, source, representation)?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(result)
+        if matches!(
+            source,
+            rustx_types::observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return self.read_live_content(source, |content, start| {
+                content.descriptor(&self.conversation_id, start, source, representation, None)
+            });
+        }
+        self.read_transaction(|conn| {
+            content::descriptor(conn, &self.conversation_id, source, representation)
+        })
     }
     fn content_read(
         &self,
@@ -1809,30 +1605,26 @@ impl ObservationStore for SqliteConversationStore {
         offset: u64,
         max_bytes: u32,
     ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = content::read(
-            &transaction,
-            &self.conversation_id,
-            reference,
-            offset,
-            max_bytes,
-        )?;
-        transaction
-            .commit()
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(result)
+        if matches!(
+            reference.source,
+            rustx_types::observation::content::ContentSource::LivePublicationPrefix { .. }
+        ) {
+            return self.read_live_content(&reference.source, |content, start| {
+                content.read(&self.conversation_id, start, reference, offset, max_bytes)
+            });
+        }
+        self.read_transaction(|conn| {
+            content::read(conn, &self.conversation_id, reference, offset, max_bytes)
+        })
     }
 }
 
-pub fn response_identity_key(
+fn response_identity_text(
     connection: &Connection,
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
     path: &[String],
-) -> Result<(String, u32), ConversationStoreError> {
+) -> Result<Option<String>, ConversationStoreError> {
     let field = match path {
         [field] if field == "closing_message_id" => 0,
         [field] if field == "retry_message_id" => 1,
@@ -1853,31 +1645,46 @@ pub fn response_identity_key(
             let summary = observation_execution::summary_at_sequence(connection, *sequence)?
                 .ok_or_else(|| storage("native response execution header unavailable"))?;
             if field == 1 {
-                Ok((
-                    format!(
-                        "request-start:{}",
-                        summary
-                            .last_request_sequence
-                            .ok_or_else(|| storage("response request identity unavailable"))?
-                    ),
-                    1,
-                ))
+                let sequence = summary
+                    .last_request_sequence
+                    .ok_or_else(|| storage("response request identity unavailable"))?;
+                connection.query_row_cached(
+                    "SELECT json_extract(content,'$.retry_message_id') FROM request_documents WHERE scope=rustx_conversation_row() AND kind='request' AND wire_sequence=?1", [sequence], |row| row.get(0),
+                ).optional().map(Option::flatten).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
             } else {
-                Ok((
-                    format!(
-                        "journal:{}",
-                        summary
-                            .closing_identity_sequence
-                            .ok_or_else(|| storage("response closing identity unavailable"))?
-                    ),
-                    0,
-                ))
+                let sequence = summary
+                    .closing_identity_sequence
+                    .ok_or_else(|| storage("response closing identity unavailable"))?;
+                let event = super::super::journal::find_event_at_sequence(connection, sequence)?;
+                Ok(event.and_then(|event| match event.event {
+                    rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted {
+                        message_id,
+                        ..
+                    } => Some(message_id.to_string()),
+                    _ => None,
+                }))
             }
         }
         crate::observation::ResponseIdentitySource::Inherited { ordinal } => {
+            if super::super::forks::is_fork(connection)? {
+                let response = super::super::forks::response(connection, *ordinal)?
+                    .ok_or_else(|| storage("inherited response identity unavailable"))?;
+                let locator =
+                    rustx_types::observation::content::CanonicalContentLocator::ByMessageId {
+                        message_id: response.closing_message_id.clone(),
+                    };
+                if content::canonical_position(connection, &locator)? > cut.ledger_through {
+                    return Err(storage("inherited response identity outside cut"));
+                }
+                return Ok(match field {
+                    0 => Some(response.closing_message_id.to_string()),
+                    1 => response.retry_message_id.map(|id| id.to_string()),
+                    _ => Some(response.origin.closing_message_id.to_string()),
+                });
+            }
             let exists: bool = connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM inherited_response_provenance WHERE ordinal=?1 AND closing_ledger_position<=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
                     params![ordinal,cut.ledger_through],
                     |row| row.get(0),
                 )
@@ -1887,7 +1694,14 @@ pub fn response_identity_key(
                     "inherited response identity unavailable".into(),
                 ));
             }
-            Ok((format!("inherited:{ordinal}"), field))
+            let path = match field {
+                0 => "$.closing_message_id",
+                1 => "$.retry_message_id",
+                _ => "$.origin.closing_message_id",
+            };
+            connection.query_row_cached(
+                "SELECT json_extract(provenance_payload,?2) FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1", params![ordinal, path], |row| row.get(0),
+            ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
         }
     }
 }
@@ -1903,11 +1717,11 @@ pub fn response_identity_fields(
         vec!["retry_message_id".into()],
         vec!["origin".into(), "closing_message_id".into()],
     ] {
-        if let Ok((key, field)) = response_identity_key(connection, cut, source, &path)
-            && let Some(readable_end) =
-                content::utf8_field_end(connection, "response_identity", &key, field)?
-        {
-            fields.push(crate::observation::ResponseIdentityField { path, readable_end });
+        if let Ok(Some(text)) = response_identity_text(connection, cut, source, &path) {
+            fields.push(crate::observation::ResponseIdentityField {
+                path,
+                readable_end: text.len() as u64,
+            });
         }
     }
     Ok(fields)

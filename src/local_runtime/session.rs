@@ -48,67 +48,6 @@ use crate::message::types::{MessageBlock, UserContentBlock, UserMessageBlock};
 use crate::model::session::SessionModelConfig;
 use crate::runtime::identity::{ConversationId, MessageId};
 
-/// The persisted native session-catalog schema.
-///
-/// Version 5 reserves node allocations exclusively for Conversation-private
-/// state.
-/// Version 4 allocations cannot prove this boundary and are refused.
-///
-/// The version gates *meaning*, not layout. Version 4 is the first catalog
-/// whose `Clone` and `Fork` origins promise that the destination lineage
-/// retained the source's Surface operation history — the provenance
-/// `lineage_cut` copies and every later `/fork` or `/tree` of the copy
-/// reads back. A version-3 catalog carries the same fields and the same
-/// origin records, and its destinations were seeded by flattening the source
-/// Surface into one append per active message: a history that never happened,
-/// in which a compaction summary appears to predate the user message it
-/// actually postdates.
-///
-/// Nothing distinguishes the two at the record level, so a reader cannot tell
-/// a genuine copied history from a flattened one by inspection. Opening a
-/// version-3 catalog under this code would take a lineage the document itself
-/// now considers wrong and branch from it as though its boundaries were the
-/// source's. The version is therefore the boundary: a catalog written before
-/// the promise is refused rather than silently reinterpreted. Because a
-/// version-3 destination's real provenance was discarded at seed time, no
-/// migration can reconstruct it, and none is attempted.
-/// Version 13 persists the derived display projection (`display_preview`) on
-/// each Session, so listing, pagination, and search read catalog metadata
-/// only and never open a conversation store. The projection is published by
-/// the one-shot display-projection publisher after the first canonical
-/// root-lineage ordinary user commit, derived from the frozen seed at
-/// clone/fork publication, and backfilled by the explicit idempotent repair
-/// seam at reopen/compose/recovery. A version-12 catalog carries no such
-/// field and is refused: there is no migration, because the projection must
-/// be provably derived from canonical history, not reinterpreted.
-///
-/// Issue #387 adds a second, independent format boundary at the local root:
-/// the private `conversation-reservations/` namespace records consumed
-/// `ConversationId`s with exclusive create-new markers. A populated root that
-/// predates that namespace is refused at the storage owner because absence of
-/// a marker cannot prove an identity was never allocated under the older
-/// layout; the old Session-directory scan is not retained as a fallback. The
-/// Session Catalog schema is unchanged (still 13) because the catalog's
-/// record layout did not change.
-///
-/// Manual reset of a development runtime root therefore means deleting the
-/// **whole runtime root** (the `sessions/` tree *and* the
-/// `conversation-reservations/` namespace) and recreating the Sessions. Never
-/// delete only `sessions/catalog.json`, and never delete only the reservation
-/// namespace: either leaves consumed identities and allocations that the
-/// other side can no longer account for. Reset is always an explicit operator
-/// action; rustX never deletes or reinterprets old data.
-/// Version 9 owns workspace upload allocations and frozen private-copy claims.
-/// Version 8 removes global focus and persists only explicit Session inputs, with
-/// per-Session settings revisions. Schema 7 materialized model defaults cannot be
-/// distinguished from user choices; older development schemas are refused.
-/// Version 7 co-locates live Sessions and pending-only frozen cleanup authority,
-/// with generation-checked publication. Older development schemas are rejected.
-/// Version 15 persists execution ownership generations at the active-node visibility commit.
-/// Version 21 combines shared Auxiliary policy and resource permissions with
-/// model-derived compaction and source-identity preservation.
-pub const SESSION_CATALOG_SCHEMA_VERSION: u32 = 23;
-
 /// The largest display name a Session may carry.
 pub const SESSION_NAME_LIMIT: usize = 120;
 
@@ -153,9 +92,8 @@ pub use crate::runtime::identity::{SessionId, SessionNodeId};
 pub enum SessionNodeOrigin {
     /// A new empty conversation lineage.
     New,
-    /// A clone with structure selected at source Surface revision R.
-    /// Temporal provenance was frozen separately at invocation-time native cut C.
-    Clone {
+    /// A fork at an explicit source projection activation.
+    ProjectionFork {
         /// Source Session identity.
         source_session: SessionId,
         /// Source node identity.
@@ -174,7 +112,9 @@ pub enum SessionNodeOrigin {
         source_surface_revision: SurfaceRevision,
         /// Inclusive Journal position in the immediate source Conversation.
         source_journal_through: u64,
-        /// Exact selected source message; `side` determines the retained prefix.
+        /// Last retained canonical position at a whole adoption boundary.
+        source_retained: u64,
+        /// Exact selected source message.
         source_message: MessageId,
         /// Exact immutable canonical location, captured by the Fork owner before publication.
         source_locator: crate::observation::content::CanonicalContentLocator,
@@ -423,7 +363,6 @@ struct CatalogDocument {
     upload_preparations: BTreeMap<SessionId, Vec<PathBuf>>,
     generation: u64,
     deletions: BTreeMap<SessionId, deletion::DeletionRecord>,
-    schema_version: u32,
     next_session_ordinal: u64,
     next_node_ordinal: u64,
     sessions: imbl::OrdMap<SessionId, PersistedSession>,
@@ -555,7 +494,6 @@ impl SessionCatalog {
                 generation: 0,
                 deletions: BTreeMap::new(),
                 upload_preparations: BTreeMap::new(),
-                schema_version: SESSION_CATALOG_SCHEMA_VERSION,
                 next_session_ordinal: 1,
                 next_node_ordinal: 1,
                 sessions: imbl::OrdMap::new(),
@@ -612,7 +550,8 @@ impl SessionCatalog {
             session: id.clone(),
             node: node.id.clone(),
             conversation_id: node.conversation_id.clone(),
-            database_path: self.database_path(id, &node.conversation_id),
+            database_path: self.database_path(id),
+            allocation_path: self.allocation_path(id, &node.conversation_id),
             controller: self.controller()?,
         })
     }
@@ -672,11 +611,12 @@ impl SessionCatalog {
                 session_id: id.clone(),
                 node_id: node_id.clone(),
             })?;
-        let path = self.database_path(id, &node.conversation_id);
+        let path = self.database_path(id);
+        let allocation_path = self.allocation_path(id, &node.conversation_id);
         let allocation =
             crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                 self.controller()?,
-                path.parent().expect("allocation"),
+                &allocation_path,
             )
             .map_err(|error| SessionError::Catalog {
                 detail: error.to_string(),
@@ -716,6 +656,7 @@ impl SessionCatalog {
             source_surface_revision,
             source_locator,
             source_journal_through,
+            source_retained,
             side,
             ..
         } = &node.origin
@@ -736,6 +677,7 @@ impl SessionCatalog {
             source_surface_revision: *source_surface_revision,
             source_locator: source_locator.clone(),
             source_journal_through: *source_journal_through,
+            source_retained: *source_retained,
             side: *side,
         })
     }
@@ -745,7 +687,8 @@ impl SessionCatalog {
         node: Option<&SessionNodeId>,
     ) -> Result<super::session_controller::SessionAccess, SessionError> {
         let (node, settings) = self.lineage(id, node)?;
-        let path = self.database_path(id, &node.conversation_id);
+        let path = self.database_path(id);
+        let allocation_path = self.allocation_path(id, &node.conversation_id);
         let controller = self
             .lifecycle
             .clone()
@@ -755,7 +698,7 @@ impl SessionCatalog {
         let allocation =
             crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                 controller,
-                path.parent().expect("allocation"),
+                &allocation_path,
             )
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
@@ -764,6 +707,7 @@ impl SessionCatalog {
             session: self.snapshot(id)?,
             settings_revision: self.settings_revision(id)?,
             database_path: path,
+            allocation_path,
             node,
             settings,
             allocation: std::sync::Arc::new(allocation),
@@ -778,22 +722,22 @@ impl SessionCatalog {
 
     fn inspect_store(
         &self,
+        session: &SessionId,
         id: ConversationId,
-        path: &Path,
     ) -> Result<SqliteConversationStore, ConversationStoreError> {
         use crate::runtime::local_storage::ConversationAccess;
-        self.product
-            .confined(path)
+        let path = self
+            .product
+            .confined(&self.database_path(session))
             .map_err(|e| ConversationStoreError::Storage(e.to_string()))?;
         let access =
-            ConversationAccess::existing(&self.product, path.parent().expect("allocation"))
+            ConversationAccess::existing(&self.product, &self.allocation_path(session, &id))
                 .map_err(|e| ConversationStoreError::Storage(e.to_string()))?;
-        SqliteConversationStore::open_existing(id, path)
+        SqliteConversationStore::open_existing(id, &path)
             .map(|store| store.with_lifecycle(std::sync::Arc::new(access)))
     }
 
-    /// Recover graph-owned stores before startup performs read-only selection.
-    /// Child references come only from existing typed durable ownership commits.
+    /// Recover the Session file and validate every catalog-owned allocation.
     pub(crate) fn recover_session_storage(
         &self,
         session_id: &SessionId,
@@ -806,54 +750,54 @@ impl SessionCatalog {
                 .ok_or_else(|| SessionError::UnknownSession {
                     session_id: session_id.clone(),
                 })?;
-        let mut pending: Vec<_> = std::iter::once((session_id, record))
-            .flat_map(|(session, record)| {
-                record.nodes.values().map(|node| {
-                    (
-                        node.conversation_id.clone(),
-                        self.database_path(session, &node.conversation_id),
-                    )
-                })
-            })
+        let database = self.database_path(session_id);
+        let mut pending: Vec<_> = record
+            .nodes
+            .values()
+            .map(|node| (node.conversation_id.clone(), None))
             .collect();
-        let mut seen = BTreeSet::new();
-        while let Some((id, path)) = pending.pop() {
+        let root = &pending
+            .first()
+            .ok_or_else(|| SessionError::Catalog {
+                detail: "Session has no Conversation".into(),
+            })?
+            .0;
+        let access = |id: &ConversationId| {
+            crate::runtime::local_storage::ConversationAccess::existing_for_controller(
+                guard.clone(),
+                &self.allocation_path(session_id, id),
+            )
+            .map_err(|error| {
+                SessionError::Store(ConversationStoreError::Storage(error.to_string()))
+            })
+        };
+        let store = SqliteConversationStore::recover_existing(
+            root.clone(),
+            &database,
+            std::sync::Arc::new(access(root)?),
+        )
+        .map_err(SessionError::Store)?;
+        let mut parents = BTreeMap::new();
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for row in store.session_conversations().map_err(SessionError::Store)? {
+            if let Some(parent) = &row.parent {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(row.id.clone());
+            }
+            parents.insert(row.id, row.parent);
+        }
+        while let Some((id, parent)) = pending.pop() {
             validate_id(id.as_str(), "conversation")?;
-            if !seen.insert(id.clone()) {
+            if parents.remove(&id) != Some(parent) {
                 return Err(SessionError::Catalog {
-                    detail: "ambiguous or cyclic durable ownership".into(),
+                    detail: "missing, ambiguous or cyclic durable ownership".into(),
                 });
             }
-            let access =
-                crate::runtime::local_storage::ConversationAccess::existing_for_controller(
-                    guard.clone(),
-                    path.parent().ok_or(SessionError::Catalog {
-                        detail: "missing allocation".into(),
-                    })?,
-                )
-                .map_err(|e| SessionError::Store(ConversationStoreError::Storage(e.to_string())))?;
-            let store =
-                SqliteConversationStore::recover_existing(id, &path, std::sync::Arc::new(access))
-                    .map_err(SessionError::Store)?;
-            // Child references are the ownership facts alone, read through
-            // the Journal kind index.
-            for event in
-                crate::durable::presentation::all_facts(&store, &["subagent_ownership_committed"])
-                    .map_err(SessionError::Store)?
-            {
-                if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted {
-                    child_conversation_id,
-                    ..
-                } = event.event
-                {
-                    validate_id(child_conversation_id.as_str(), "child conversation")?;
-                    let path = crate::runtime::subagent::child_conversation_store_path(
-                        guard.root(),
-                        session_id,
-                        &child_conversation_id,
-                    );
-                    pending.push((child_conversation_id, path));
-                }
+            drop(access(&id)?);
+            if let Some(owned) = children.remove(&id) {
+                pending.extend(owned.into_iter().map(|child| (child, Some(id.clone()))));
             }
         }
         Ok(())

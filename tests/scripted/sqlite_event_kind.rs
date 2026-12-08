@@ -51,9 +51,9 @@ fn compact_native_and_observation_keys_keep_independent_bounded_sequence_seeks()
     let mut connection = Connection::open_in_memory().unwrap();
     connection
         .execute_batch(&format!(
-            "CREATE TABLE events(sequence INTEGER PRIMARY KEY,event_json TEXT,observation_kind,event_kind GENERATED ALWAYS AS (json_extract(event_json,'$.event.type')) STORED);\n\
-         CREATE INDEX native_kind ON events{NATIVE};\n\
-         CREATE INDEX observation_kind ON events{OBSERVATION};"
+            "CREATE TABLE entries(wire_sequence INTEGER PRIMARY KEY,event_json TEXT,observation_kind,event_kind GENERATED ALWAYS AS (json_extract(event_json,'$.event.type')) STORED);\n\
+         CREATE INDEX native_kind ON entries{NATIVE};\n\
+         CREATE INDEX observation_kind ON entries{OBSERVATION};"
         ))
         .unwrap();
     let transaction = connection.transaction().unwrap();
@@ -66,7 +66,7 @@ fn compact_native_and_observation_keys_keep_independent_bounded_sequence_seeks()
         let json = serde_json::json!({"event":{"type":kind}}).to_string();
         transaction
             .execute(
-                "INSERT INTO events VALUES(?1,?2,?3)",
+                "INSERT INTO entries VALUES(?1,?2,?3)",
                 params![sequence, json, kind],
             )
             .unwrap();
@@ -75,7 +75,7 @@ fn compact_native_and_observation_keys_keep_independent_bounded_sequence_seeks()
     for (index, expression) in [("native_kind", NATIVE), ("observation_kind", OBSERVATION)] {
         for direction in ["ASC", "DESC"] {
             let sql = format!(
-                "SELECT sequence FROM events INDEXED BY {index} WHERE {expression}=?1 AND sequence>?2 AND sequence<=?3 ORDER BY sequence {direction} LIMIT 3"
+                "SELECT wire_sequence FROM entries INDEXED BY {index} WHERE {expression}=?1 AND wire_sequence>?2 AND wire_sequence<=?3 ORDER BY wire_sequence {direction} LIMIT 3"
             );
             let mut statement = connection.prepare(&sql).unwrap();
             let rows = statement
@@ -98,9 +98,9 @@ fn compact_native_and_observation_keys_keep_independent_bounded_sequence_seeks()
             assert!(statement.get_status(StatementStatus::VmStep) < 100);
         }
     }
-    connection.execute("UPDATE events SET event_json=json_set(event_json,'$.event.type','turn_started') WHERE sequence=3072",[]).unwrap();
-    let native: bool = connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM events INDEXED BY native_kind WHERE {NATIVE}=?1 AND sequence=3072)"),[parameter("attempt_started")],|row|row.get(0)).unwrap();
-    let observation: bool = connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM events INDEXED BY observation_kind WHERE {OBSERVATION}=?1 AND sequence=3072)"),[parameter("attempt_started")],|row|row.get(0)).unwrap();
+    connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.event.type','turn_started') WHERE wire_sequence=3072",[]).unwrap();
+    let native: bool = connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY native_kind WHERE {NATIVE}=?1 AND wire_sequence=3072)"),[parameter("attempt_started")],|row|row.get(0)).unwrap();
+    let observation: bool = connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY observation_kind WHERE {OBSERVATION}=?1 AND wire_sequence=3072)"),[parameter("attempt_started")],|row|row.get(0)).unwrap();
     assert!(!native);
     assert!(observation);
 }

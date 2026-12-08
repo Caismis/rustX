@@ -179,18 +179,22 @@ pub(super) async fn dispatch_runtime(
         Method::Projections { after, limit, .. } => {
             native_result(authority.projection_page(after, limit))
         }
-        Method::ProjectionDetail {
-            checkpoint_id,
-            offset,
-            limit,
-            ..
-        } => native_result(authority.projection_detail(checkpoint_id, offset, limit)),
         Method::Trace {
             target: _,
             records,
             before,
             limit,
         } => native_result(authority.trace_page(before, limit, records)),
+        Method::TraceLive {
+            request_id,
+            tool,
+            after,
+            ..
+        } => Ok(MethodResult::TraceLive {
+            observation: authority
+                .trace_live(request_id.as_ref(), tool.as_ref(), after)
+                .await,
+        }),
         Method::TraceDetail {
             target: _,
             record_id,
@@ -731,9 +735,6 @@ pub(super) fn native_result(
         }
         RuntimeClientResult::ContextCompactionSkipped => MethodResult::ContextCompactionSkipped,
         RuntimeClientResult::ProjectionPage { page } => MethodResult::Projections { page },
-        RuntimeClientResult::ProjectionDetail { detail } => {
-            MethodResult::ProjectionDetail { detail }
-        }
         RuntimeClientResult::TracePage { page, refreshed } => {
             MethodResult::Trace { page, refreshed }
         }
@@ -890,7 +891,6 @@ mod tests {
             cursor: crate::runtime_client::types::RuntimeClientCursor::new(0),
             read_cut: crate::observation::cut::CheckpointReadCut {
                 canonical_foreground: None,
-                live_publication: None,
                 collection_cuts: crate::observation::metadata::MetadataFragment::default(),
                 conversation_id: crate::runtime::identity::ConversationId::new(
                     "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",

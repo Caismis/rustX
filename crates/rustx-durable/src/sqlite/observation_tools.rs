@@ -8,10 +8,9 @@ use crate::observation::{
 use crate::sqlite::statements::FixedStatements as _;
 use rustx_types::observation::content::CanonicalContentLocator;
 
-pub const TOOL_NAME_SQL: &str = "SELECT observation_name FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 AND block_index=?2";
-pub const TOOL_WITNESS_SQL: &str = "SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=?3 AND (?3!=1 OR observation_kind='tool_execution_started') AND sequence<=?4 ORDER BY sequence DESC LIMIT 1";
+pub const TOOL_WITNESS_SQL: &str = "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_phase IS NOT NULL AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=?3 AND (?3!=1 OR observation_kind='tool_execution_started') AND wire_sequence<=?4 ORDER BY wire_sequence DESC LIMIT 1";
 pub const TOOL_RESULT_SQL: &str =
-    "SELECT tool_result_json FROM transcript_entries WHERE ledger_position=?1";
+    "SELECT tool_result_json FROM ledger_entries WHERE message_ordinal=?1";
 
 /// Exact inputs already encoded by the native page's mandatory admission pass.
 /// The cut is deliberately separate: the transcript reader records the actual
@@ -110,11 +109,18 @@ fn page_at(
     let mut remaining = 786_432usize - 1024;
     let mut next_offset = page.next_offset;
     let mut headers = Vec::new();
+    let owner = if page.headers.is_empty() {
+        None
+    } else {
+        Some(super::canonical::tools::assistant(connection, ledger)?)
+    };
     for mut association in page.headers {
         let block = association.block_index.get();
-        let name = connection
-            .query_row_cached(TOOL_NAME_SQL, params![ledger, block], |row| row.get(0))
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+        let name = super::canonical::tools::call_at(
+            owner.as_ref().expect("nonempty Tool page"),
+            association.block_index,
+        )
+        .map(|(_, call)| name_preview(&call.name).to_owned())?;
         let argument_ref = argument_reference(connection, conversation, ledger, block)?;
         if let Some(reference) = &argument_ref
             && !association

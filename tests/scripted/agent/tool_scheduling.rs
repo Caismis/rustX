@@ -831,9 +831,8 @@ async fn business_schema_violation_is_a_normal_failed_result_slot() {
     );
 }
 
-/// An identity mismatch in the model stream is a structural contract
-/// failure: the attempt fails and the Assistant tool-call message is never
-/// committed.
+/// An identity mismatch fails the attempt and leaves only a stopped
+/// Assistant entry for the rejected call.
 #[tokio::test]
 async fn identity_mismatch_is_a_structural_contract_failure() {
     let call = scripted("call-1", "tool-alpha", "wrong-name", serde_json::json!({}));
@@ -853,9 +852,8 @@ async fn identity_mismatch_is_a_structural_contract_failure() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let (result, _capability) = run(&model, tools, &cancellation).await;
     assert!(matches!(result.outcome, AttemptOutcome::Failed { .. }));
-    assert_eq!(
-        result.messages().len(),
-        1,
-        "the Assistant tool-call message is never committed for a structurally unresolvable call"
-    );
+    assert!(matches!(
+        result.messages(),
+        [MessageBlock::User(_), MessageBlock::Assistant(assistant)] if assistant.aborted
+    ));
 }

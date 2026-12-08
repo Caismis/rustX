@@ -3,25 +3,22 @@ use crate::durable::context_resources::ResourceLimits;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::durable::projection::ProjectionCommitInput;
 use crate::durable::projection::ProjectionCommitReceipt;
-use crate::durable::reading::AuxiliaryAuditSnapshot;
-use crate::durable::{AuxiliaryStore, CanonicalStore, JournalStore, ProjectionStore};
+use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
 use crate::durable::{ConversationStore, SqliteConversationStore};
 use rusqlite::params;
 use rustx_identity::{AttemptId, CheckpointId, CompactionOperationId, ConversationId, EventId};
 use rustx_types::context::checkpoint::CheckpointCandidate;
 use rustx_types::context::checkpoint::{CheckpointItem, CheckpointMessage, ProjectionActivationId};
 use rustx_types::context::resources::{JournalFrontier, LedgerFrontier};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
 use rustx_types::model::auxiliary::{
-    AuxiliaryAttribution, AuxiliaryAuditFact, AuxiliaryBusinessSource, AuxiliaryCallOutcome,
-    AuxiliaryCallStart, AuxiliaryFingerprint, AuxiliaryInputEvidence,
-    AuxiliaryObservedProviderTerminal, AuxiliaryRequestAudit, AuxiliaryRequestEvidence,
-    AuxiliaryRequestStart, AuxiliaryUsageCompleteness,
+    AuxiliaryAttribution, AuxiliaryBusinessSource, AuxiliaryCallOutcome, AuxiliaryCallStart,
+    AuxiliaryFingerprint, AuxiliaryInputEvidence, AuxiliaryObservedProviderTerminal,
+    AuxiliaryRequestEvidence, AuxiliaryRequestStart, AuxiliaryUsageCompleteness,
 };
 use rustx_types::model::error::ModelErrorKind;
 use rustx_types::model::projected::{
@@ -53,7 +50,6 @@ fn start_auxiliary_call(
             .append_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(""),
                 sequence: 0,
                 conversation_id: store.conversation_id().clone(),
@@ -126,7 +122,6 @@ fn begin_compaction(store: &SqliteConversationStore, operation_id: &CompactionOp
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -310,68 +305,6 @@ fn summary_reference(
     }
 }
 
-fn complete_summary_snapshot() -> AuxiliaryAuditSnapshot {
-    let store = store();
-    store.initialize(&[message(1)]).unwrap();
-    let operation = "operation:summary-audit-bounds";
-    let source = AuxiliaryBusinessSource::Compaction {
-        operation_id: CompactionOperationId::new(operation),
-        preceding_call: None,
-    };
-    let (call_id, request_id) = start_summary_call(&store, source, true);
-    settle_summary_call(&store, call_id.clone(), request_id.unwrap());
-    let mut checkpoint = candidate(
-        &store,
-        "summary-audit-bounds",
-        vec![summary("bounded audit")],
-    );
-    checkpoint.summary_generation = Some(summary_reference(
-        &store,
-        call_id,
-        store.auxiliary_audit_cut().unwrap().journal,
-    ));
-    store
-        .commit_projection(commit_input(
-            &store,
-            operation,
-            checkpoint,
-            &CancellationSignal::new(),
-        ))
-        .unwrap();
-    let mut audits = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap()
-        .auxiliary_audits;
-    assert_eq!(audits.len(), 1);
-    audits.pop().unwrap()
-}
-
-fn update_summary_requests(
-    snapshot: &mut AuxiliaryAuditSnapshot,
-    mut update: impl FnMut(&mut AuxiliaryRequestAudit),
-) {
-    for record in &mut snapshot.records {
-        if let AuxiliaryAuditFact::RequestStarted(request)
-        | AuxiliaryAuditFact::RequestSettled(request) = &mut record.fact
-        {
-            update(request);
-        }
-    }
-}
-
-fn update_summary_calls(
-    snapshot: &mut AuxiliaryAuditSnapshot,
-    mut update: impl FnMut(&mut rustx_types::model::auxiliary::AuxiliaryCallAudit),
-) {
-    for record in &mut snapshot.records {
-        if let AuxiliaryAuditFact::CallStarted(call) | AuxiliaryAuditFact::CallSettled(call) =
-            &mut record.fact
-        {
-            update(call);
-        }
-    }
-}
-
 fn assert_fresh_receipt_replays_original(
     original: &ProjectionCommitReceipt,
     mut replayed: ProjectionCommitReceipt,
@@ -402,8 +335,6 @@ fn assert_original_publication_replays(
         .native_batch()
         .expect("replayed original publication evidence");
     assert_eq!(original.read_cut, replayed.read_cut);
-    assert_eq!(original.ready_before, replayed.ready_before);
-    assert_eq!(original.ready_t_through, replayed.ready_t_through);
     assert_eq!(original.trace_total, replayed.trace_total);
     assert_eq!(original.source_unavailable, replayed.source_unavailable);
     assert_eq!(original.journal_range, replayed.journal_range);
@@ -473,7 +404,7 @@ fn candidate(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT message_json FROM message_ledger ORDER BY position LIMIT 1",
+            "SELECT resolved_message_json FROM canonical_messages ORDER BY message_ordinal LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -627,6 +558,66 @@ fn operation_receipts_are_idempotent_conflicting_and_never_rewind_a_newer_head()
 }
 
 #[test]
+fn checkpoint_reactivation_appends_a_head_and_replays_the_same_operation() {
+    let store = store();
+    store.initialize(&[message(1)]).unwrap();
+    let signal = CancellationSignal::new();
+    let first = store
+        .commit_projection(commit_input(
+            &store,
+            "O1",
+            candidate(&store, "P1", vec![summary("first")]),
+            &signal,
+        ))
+        .unwrap();
+    store.append_canonical(&message(2)).unwrap();
+    let second = store
+        .commit_projection(commit_input(
+            &store,
+            "O2",
+            candidate(&store, "P2", vec![summary("second")]),
+            &signal,
+        ))
+        .unwrap();
+    let mut reactivation = first.checkpoint.candidate.clone();
+    reactivation.expected_head = Some(second.checkpoint.candidate.checkpoint_id.clone());
+    let input = commit_input(&store, "O3", reactivation, &signal);
+    let third = store.commit_projection(input.clone()).unwrap();
+    assert_fresh_receipt_replays_original(&third, store.commit_projection(input).unwrap());
+    assert_eq!(third.checkpoint.candidate, first.checkpoint.candidate);
+    assert_eq!(third.checkpoint.fingerprint, first.checkpoint.fingerprint);
+    assert_eq!(
+        third.checkpoint.activation.activation,
+        ProjectionActivationId(3)
+    );
+    assert_eq!(
+        store
+            .projection_at_journal_cut(second.completed.sequence)
+            .unwrap(),
+        Some(second.checkpoint.clone()),
+    );
+    assert_eq!(
+        store
+            .projection_timeline(ProjectionActivationId(0), 64)
+            .unwrap(),
+        [first.checkpoint, second.checkpoint, third.checkpoint],
+    );
+    let history = store.projected_history().unwrap();
+    assert_eq!(history.messages.len(), 2);
+    assert_eq!(history.messages[1].canonical_id(), Some(message(2).id()));
+    let documents: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM documents WHERE kind='checkpoint'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(documents, 2);
+}
+
+#[test]
 fn unrelated_journal_appends_and_post_base_canonical_growth_do_not_stale_a_candidate() {
     let store = store();
     store.initialize(&[message(1)]).unwrap();
@@ -640,7 +631,6 @@ fn unrelated_journal_appends_and_post_base_canonical_growth_do_not_stale_a_candi
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -778,17 +768,20 @@ fn missing_head_content_or_original_dependencies_never_fall_back_to_identity() {
         match missing {
             "head" => {
                 connection
-                    .execute("DELETE FROM projection_head", [])
+                    .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=1", [])
                     .unwrap();
             }
             "content" => {
                 connection
-                    .execute("UPDATE projection_checkpoints SET candidate_json='{}'", [])
+                    .execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',json('{}')) WHERE kind='checkpoint'", [])
                     .unwrap();
             }
             _ => {
                 connection
-                    .execute("UPDATE message_ledger SET message_json='{}'", [])
+                    .execute(
+                        "UPDATE entries SET record=json_set(record,'$.message',json('{}'))",
+                        [],
+                    )
                     .unwrap();
             }
         }
@@ -848,7 +841,6 @@ fn execution_owner_transition_fences_a_prepared_checkpoint_grant() {
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -962,7 +954,7 @@ fn ordinary_projection_preparation_does_not_hydrate_retired_summary_provenance()
         2,
         "only the visible Original and post-base Tail are hydrated; 1000 retired provenance facts are scalar integrity reads"
     );
-    store.lock().unwrap().execute("UPDATE message_ledger SET message_json=replace(message_json,'content 1','corrupt 1') WHERE message_id='M1'",[]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(replace(message_json,'content 1','corrupt 1'))) WHERE message_id='M1'",[]).unwrap();
     assert!(
         store.projected_history().is_err(),
         "provenance-only corruption still fails closed"
@@ -1012,17 +1004,8 @@ fn dependency_free_checkpoint_rejects_every_future_resource_cut_atomically() {
         );
         assert_eq!(store.compaction_resource_cut().unwrap(), before);
         assert!(store.projection_head().unwrap().is_none());
-        let connection = store.lock().unwrap();
-        for table in [
-            "projection_checkpoints",
-            "projection_activations",
-            "compaction_operations",
-        ] {
-            let count: u64 = connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(count, 0, "partial {table}");
-        }
+        let counts = projection_authority_counts(&store);
+        assert_eq!(&counts[..3], &[0, 0, 0]);
     }
 }
 
@@ -1276,7 +1259,7 @@ fn corrupted_eligibility_header_cannot_hide_a_required_historical_projection() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET ledger_frontier=100 WHERE activation=1",
+            "UPDATE entries SET record=json_set(record,'$.activation.ledger',100) WHERE context=3 AND record->>'$.activation.activation'=1",
             [],
         )
         .unwrap();
@@ -1380,7 +1363,7 @@ fn historical_selection_rejects_missing_eligible_checkpoint_closure() {
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM projection_activations WHERE activation=1", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=1", [])
         .unwrap();
     assert!(
         store
@@ -1428,22 +1411,7 @@ fn checkpoint_predecessor_must_match_the_head_visible_at_its_read_cut() {
         }
         let before = store.compaction_resource_cut().unwrap();
         let head = store.projection_head().unwrap();
-        let counts = || {
-            let connection = store.lock().unwrap();
-            [
-                "projection_checkpoints",
-                "projection_activations",
-                "compaction_operations",
-                "events",
-            ]
-            .map(|table| {
-                connection
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                        r.get::<_, u64>(0)
-                    })
-                    .unwrap()
-            })
-        };
+        let counts = || projection_authority_counts(&store);
         let before_counts = counts();
         assert!(
             store
@@ -1493,7 +1461,6 @@ fn historical_head_validation_preserves_growth_same_ledger_and_old_receipts() {
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -1556,22 +1523,7 @@ fn source_free_historical_derived_is_rejected_without_any_durable_mutation() {
                 },
             };
         }
-        let counts = || {
-            let connection = store.lock().unwrap();
-            [
-                "projection_checkpoints",
-                "projection_activations",
-                "compaction_operations",
-                "events",
-            ]
-            .map(|table| {
-                connection
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                        r.get::<_, u64>(0)
-                    })
-                    .unwrap()
-            })
-        };
+        let counts = || projection_authority_counts(&store);
         let before_counts = counts();
         let before = store.compaction_resource_cut().unwrap();
         let mut value = candidate(&store, "invalid", vec![item]);
@@ -1729,20 +1681,18 @@ fn invalid_immutable_derived_provenance_rolls_back_every_durable_authority() {
 }
 
 fn projection_authority_counts(store: &SqliteConversationStore) -> [u64; 4] {
-    let connection = store.lock().unwrap();
-    [
-        "projection_checkpoints",
-        "projection_activations",
-        "compaction_operations",
-        "events",
-    ]
-    .map(|table| {
-        connection
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get::<_, u64>(0)
-            })
-            .unwrap()
-    })
+    store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT count(*) FROM document_revisions WHERE kind='checkpoint'),
+                    (SELECT count(*) FROM entries WHERE context=3),
+                    (SELECT count(*) FROM entries WHERE event_kind='compaction_completed'),
+                    (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL)",
+            [],
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+        )
+        .unwrap()
 }
 
 #[test]
@@ -1755,7 +1705,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     )
     .unwrap();
     store.initialize(&[message(1)]).unwrap();
-    let mut retained_cut = None;
     for n in 1..=6 {
         let value = candidate(&store, &format!("P{n}"), vec![summary("history")]);
         store
@@ -1766,12 +1715,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
                 &CancellationSignal::new(),
             ))
             .unwrap();
-        if n == 2 {
-            retained_cut =
-                Some(crate::runtime_client::trace_observation::history_store_cut(&store).unwrap());
-        }
     }
-    let retained_cut = retained_cut.unwrap();
     let inherited = ["P1", "P2"]
         .into_iter()
         .map(|id| {
@@ -1813,16 +1757,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .len(),
         2
     );
-    assert!(
-        crate::runtime_client::projection_history::detail(
-            &destination,
-            &crate::runtime_client::trace_observation::history_store_cut(&destination).unwrap(),
-            &CheckpointId::new("P2"),
-            0,
-            1
-        )
-        .is_ok()
-    );
     let second = store
         .projection_checkpoint(&CheckpointId::new("P2"))
         .unwrap();
@@ -1831,11 +1765,11 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_checkpoints SET candidate_json='not-json' WHERE checkpoint_id='P3'",
+            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND key='P3'",
             [],
         )
         .unwrap();
-    store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_json=zeroblob(9000000) WHERE checkpoint_id='P4'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND key='P4'", []).unwrap();
     take_candidate_decodes();
     let page =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
@@ -1846,21 +1780,6 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         take_candidate_decodes(),
         2,
         "only eligible bodies are decoded once"
-    );
-    assert!(
-        crate::runtime_client::projection_history::detail(
-            &store,
-            &retained_cut,
-            &CheckpointId::new("P1"),
-            0,
-            1
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        take_candidate_decodes(),
-        1,
-        "detail only hydrates its eligible checkpoint"
     );
     let first =
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 1)
@@ -1877,21 +1796,18 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
     assert!(next.next_activation.is_none());
     take_candidate_decodes();
     assert!(
-        crate::runtime_client::projection_history::detail(
-            &store,
-            &retained_cut,
-            &CheckpointId::new("P3"),
-            0,
-            1
-        )
-        .is_err()
+        crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(2), 64)
+            .unwrap()
+            .records
+            .is_empty(),
+        "a page starting past the published cut reads no ineligible record"
     );
     assert_eq!(
         take_candidate_decodes(),
         0,
-        "ineligible detail is rejected before decoding"
+        "ineligible records are never decoded"
     );
-    store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_json=zeroblob(9000000) WHERE checkpoint_id='P3'", []).unwrap();
+    store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.candidate',hex(zeroblob(4500000))) WHERE kind='checkpoint' AND key='P3'", []).unwrap();
     assert_eq!(
         crate::runtime_client::projection_history::page(&store, cut, ProjectionActivationId(0), 64)
             .unwrap()
@@ -1909,7 +1825,7 @@ fn published_history_cut_excludes_future_bodies_before_hydration() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_checkpoints SET candidate_json='not-json' WHERE checkpoint_id='P1'",
+            "UPDATE document_revisions SET content=json_set(content,'$.candidate','not-json') WHERE kind='checkpoint' AND key='P1'",
             [],
         )
         .unwrap();
@@ -1960,14 +1876,14 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation=3",
+            "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'=3",
             [],
         )
         .unwrap();
     store.lock().unwrap().execute(
-        "UPDATE projection_activations SET activation_json=zeroblob(2097152) WHERE activation=4", [],
+        "UPDATE entries SET record=json_set(record,'$.activation.oversized',hex(zeroblob(1048576))) WHERE context=3 AND record->>'$.activation.activation'=4", [],
     ).unwrap();
-    store.lock().unwrap().execute("UPDATE projection_activations SET activation_digest='corrupt-payload-digest' WHERE activation=3",[]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.activation_digest','corrupt-payload-digest') WHERE context=3 AND record->>'$.activation.activation'=3",[]).unwrap();
     take_header_work();
     take_candidate_decodes();
     let first = store
@@ -1994,10 +1910,12 @@ fn n1_future_activation_payloads_cannot_poison_a_published_history_cut() {
     );
     take_header_work();
     take_candidate_decodes();
+    let past_cut = store
+        .projection_timeline_at_journal_cut(cut, ProjectionActivationId(2), 1)
+        .unwrap();
     assert!(
-        store
-            .projection_checkpoint_at_journal_cut(cut, &CheckpointId::new("P3"))
-            .is_err()
+        past_cut.records.is_empty(),
+        "an activation past the published cut is never read"
     );
     assert!(store.projection_head().is_err());
     assert_eq!(take_candidate_decodes(), 0);
@@ -2087,7 +2005,7 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation>2",
+            "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'>2",
             [],
         )
         .unwrap();
@@ -2101,9 +2019,9 @@ fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
         "one page has only constant frontier/header work"
     );
     let plan:String = store.lock().unwrap().query_row(
-        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM events INDEXED BY events_kind_idx WHERE ",rustx_durable::sql!("event_kind"),"='compaction_completed'"," AND sequence<=2 ORDER BY sequence DESC LIMIT 1"),[],|r|r.get(3),
+        concat!("EXPLAIN QUERY PLAN SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ","event_kind_key","='compaction_completed'"," AND wire_sequence<=2 ORDER BY wire_sequence DESC LIMIT 1"),[],|r|r.get(3),
     ).unwrap();
-    assert!(plan.contains("SEARCH") && plan.contains("events_kind_idx"));
+    assert!(plan.contains("SEARCH") && plan.contains("entries_journal_kind_idx"));
 }
 
 #[test]
@@ -2122,37 +2040,33 @@ fn n1_eligible_payload_and_selector_corruption_fail_without_hiding_predecessors(
         let (_root, store, cut) = n1_file_history(4);
         let sql = match defect {
             "payload" => {
-                "UPDATE projection_activations SET activation_json='not-json' WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'=1"
             }
             "payload_digest" => {
-                "UPDATE projection_activations SET activation_digest=printf('%064d',0) WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation_digest',printf('%064d',0)) WHERE context=3 AND record->>'$.activation.activation'=1"
             }
             "ledger_exclusion" => {
-                "UPDATE projection_activations SET ledger_frontier=100 WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation.ledger',100) WHERE context=3 AND record->>'$.activation.activation'=1"
             }
             "journal_exclusion" => {
-                "UPDATE projection_activations SET visible_journal=100 WHERE activation=2"
+                "UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',100) WHERE context=3 AND record->>'$.activation.activation'=2"
             }
             "journal_inclusion" => {
-                "UPDATE projection_activations SET visible_journal=1 WHERE activation=3"
+                "UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',1) WHERE context=3 AND record->>'$.activation.activation'=3"
             }
             "checkpoint" => {
-                "UPDATE projection_activations SET checkpoint_id='P4' WHERE activation=1"
+                "UPDATE entries SET record=json_set(record,'$.activation.checkpoint_id','P4') WHERE context=3 AND record->>'$.activation.activation'=1"
             }
-            "missing_predecessor" => "DELETE FROM projection_activations WHERE activation=1",
-            "missing_completion" => "DELETE FROM events WHERE sequence=2",
+            "missing_predecessor" => {
+                "UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=1"
+            }
+            "missing_completion" => "DELETE FROM entries WHERE wire_sequence=2",
             "completion_scope" => {
-                "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','foreign') WHERE sequence=2"
+                "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','foreign') WHERE wire_sequence=2"
             }
             _ => unreachable!(),
         };
-        // Duplicate checkpoint identities are rejected at the normalized schema boundary.
-        let changed = store.lock().unwrap().execute(sql, []);
-        if defect == "checkpoint" {
-            assert!(changed.is_err());
-            continue;
-        }
-        changed.unwrap();
+        store.lock().unwrap().execute(sql, []).unwrap();
         assert!(
             store
                 .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 2)
@@ -2179,7 +2093,7 @@ fn n1_eligible_payload_and_selector_corruption_fail_without_hiding_predecessors(
     let connection = store.lock().unwrap();
     let mut header = eligibility_header(&connection, 2).unwrap();
     header.journal = 100;
-    connection.execute("UPDATE projection_activations SET visible_journal=100,header_digest=?1 WHERE activation=2",[header_digest(&header).unwrap()]).unwrap();
+    connection.execute("UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',100,'$.header_digest',?1) WHERE context=3 AND record->>'$.activation.activation'=2",[header_digest(&header).unwrap()]).unwrap();
     drop(connection);
     assert!(
         store
@@ -2302,7 +2216,7 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
     let mut header = eligibility_header(&connection, 2).unwrap();
     header.journal = 100;
     header.installation = None;
-    connection.execute("UPDATE projection_activations SET visible_journal=100,installation_id=NULL,header_digest=?1 WHERE activation=2",[header_digest(&header).unwrap()]).unwrap();
+    connection.execute("UPDATE entries SET record=json_set(record,'$.activation.origin.completed_journal',100,'$.activation.destination_installation',NULL,'$.header_digest',?1) WHERE context=3 AND record->>'$.activation.activation'=2",[header_digest(&header).unwrap()]).unwrap();
     drop(connection);
     assert!(
         destination
@@ -2313,76 +2227,10 @@ fn n1_inherited_j0_boundary_cannot_be_hidden_by_rewritten_selector_metadata() {
 }
 
 #[test]
-fn n1_original_detail_does_not_validate_an_unrelated_future_activation_payload() {
-    let root = tempfile::tempdir().unwrap();
-    let store = SqliteConversationStore::open(
-        ConversationId::generate(),
-        &root.path().join("original-detail.sqlite"),
-    )
-    .unwrap();
-    store.initialize(&[message(1)]).unwrap();
-    let mut cut = None;
-    for n in 1..=4 {
-        let items = if n == 1 {
-            vec![CheckpointItem {
-                message: CheckpointMessage::Original(CanonicalMessageRef::of(
-                    store.conversation_id(),
-                    &message(1),
-                )),
-                call_sources: Vec::new(),
-                result_call: None,
-            }]
-        } else {
-            vec![summary("history")]
-        };
-        store
-            .commit_projection(commit_input(
-                &store,
-                &format!("O{n}"),
-                candidate(&store, &format!("P{n}"), items),
-                &CancellationSignal::new(),
-            ))
-            .unwrap();
-        if n == 2 {
-            cut =
-                Some(crate::runtime_client::trace_observation::history_store_cut(&store).unwrap());
-        }
-    }
-    let cut = cut.unwrap();
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation=4",
-            [],
-        )
-        .unwrap();
-    take_header_work();
-    take_candidate_decodes();
-    let detail = crate::runtime_client::projection_history::detail(
-        &store,
-        &cut,
-        &CheckpointId::new("P1"),
-        0,
-        1,
-    )
-    .unwrap();
-    assert_eq!(detail.items.len(), 1);
-    assert_eq!(detail.next_item, None);
-    assert_eq!(
-        take_header_work().1,
-        1,
-        "only P1 activation content is decoded"
-    );
-    assert_eq!(take_candidate_decodes(), 1);
-}
-
-#[test]
 fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_history() {
     for mutation in [
-        "UPDATE projection_head SET activation=1",
-        "UPDATE projection_head SET activation=99",
-        "DELETE FROM projection_head",
+        "UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=2",
+        "UPDATE entries SET record=json_set(record,'$.activation.activation',99) WHERE context=3 AND record->>'$.activation.activation'=2",
     ] {
         let (_root, store, cut) = n1_file_history(2);
         assert_eq!(
@@ -2402,10 +2250,12 @@ fn current_head_rejects_stale_missing_and_nonexistent_pointers_without_changing_
                 "PRAGMA foreign_keys=OFF; {mutation}; PRAGMA foreign_keys=ON;"
             ))
             .unwrap();
-        let historical = store
-            .projection_checkpoint_at_journal_cut(cut, &CheckpointId::new("P1"))
-            .unwrap();
-        assert_eq!(historical.activation.activation.0, 1);
+        assert!(
+            store
+                .projection_timeline_at_journal_cut(cut, ProjectionActivationId(0), 2)
+                .is_err(),
+            "{mutation}"
+        );
         assert!(store.projection_head().is_err(), "{mutation}");
         assert!(store.projected_history().is_err(), "{mutation}");
     }
@@ -2424,7 +2274,7 @@ fn timeline_complete_record_budget_returns_a_partial_page_before_decoding_the_ne
     let second_bytes = serde_json::to_vec(&second).unwrap().len();
     let connection = store.lock().unwrap();
     let raw_second: usize = connection.query_row(
-        "SELECT octet_length(candidate_json)+octet_length(activation_json)+octet_length(occupancy_json) FROM projection_checkpoints p JOIN projection_activations a USING(checkpoint_id) WHERE a.activation=2", [], |r| r.get(0)).unwrap();
+        "SELECT octet_length(candidate_json)+octet_length(activation_json)+octet_length(occupancy_json) FROM checkpoint_documents p JOIN checkpoint_heads a ON p.checkpoint_id=a.checkpoint_id AND p.scope=a.conversation_id WHERE a.activation=2", [], |r| r.get(0)).unwrap();
     assert!(raw_second < second_bytes);
     take_candidate_decodes();
     let page = timeline_page(
@@ -2495,7 +2345,7 @@ fn checkpoint_fingerprints_are_admitted_before_owned_materialization_and_body_de
         "0".repeat(64),
     ] {
         let (_root, store, _) = n1_file_history(2);
-        store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_fingerprint=?1 WHERE checkpoint_id='P2'", [&corrupt]).unwrap();
+        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P2'", [&corrupt]).unwrap();
         FINGERPRINT_MATERIALIZATIONS.with(|n| n.set(0));
         take_candidate_decodes();
         assert!(store.projection_head().is_err());
@@ -2593,7 +2443,7 @@ fn inherited_publication_then_local_commit_has_one_authoritative_current_head() 
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=2", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=3", [])
         .unwrap();
     assert!(store.projection_head().is_err());
     assert_eq!(
@@ -2719,12 +2569,12 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         });
     validate_current_dependencies(&store.lock().unwrap(), store.conversation_id(), &child).unwrap();
     for value in ["f".repeat(2 * 1024 * 1024), "a".repeat(63), "z".repeat(64)] {
-        store.lock().unwrap().execute("UPDATE projection_checkpoints SET candidate_fingerprint=?1 WHERE checkpoint_id='P1'", [&value]).unwrap();
+        store.lock().unwrap().execute("UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P1'", [&value]).unwrap();
         store
             .lock()
             .unwrap()
             .execute(
-                "UPDATE compaction_operations SET candidate_fingerprint=?1 WHERE operation_id='O2'",
+                "UPDATE document_revisions SET content=json_set(content,'$.fingerprint',?1) WHERE kind='checkpoint' AND key='P2'",
                 [&value],
             )
             .unwrap();
@@ -2740,7 +2590,7 @@ fn receipt_and_parent_provenance_fingerprints_share_preallocation_admission() {
         );
         assert_eq!(FINGERPRINT_MATERIALIZATIONS.with(|n| n.replace(0)), 0);
     }
-    store.lock().unwrap().execute("UPDATE compaction_operations SET candidate_fingerprint=?1,receipt_digest=zeroblob(2097152) WHERE operation_id='O2'", [&second.fingerprint]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.activation_digest',hex(zeroblob(1048576))) WHERE context=3 AND event_operation_id='O2'", []).unwrap();
     assert!(
         store
             .projection_receipt(&CompactionOperationId::new("O2"), &second.fingerprint)
@@ -2755,7 +2605,7 @@ fn current_head_validation_is_bounded_by_publication_not_timeline_length() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET activation_json='not-json' WHERE activation=1",
+            "UPDATE entries SET record=json_set(record,'$.activation.origin.conversation_id','foreign') WHERE context=3 AND record->>'$.activation.activation'=1",
             [],
         )
         .unwrap();
@@ -2778,7 +2628,7 @@ fn current_head_validation_is_bounded_by_publication_not_timeline_length() {
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=1", [])
+        .execute("UPDATE entries SET context=0,head=NULL WHERE context=3 AND record->>'$.activation.activation'=66", [])
         .unwrap();
     assert!(store.projection_head().is_err());
     assert_eq!(take_candidate_decodes(), 0);
@@ -2871,15 +2721,6 @@ fn summary_generation_dependency_accepts_success_after_resource_capture_and_pres
             .unwrap()
             .terminal_sequence,
         None
-    );
-    let lineage = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap();
-    assert_eq!(lineage.auxiliary_audits.len(), 1);
-    assert_eq!(lineage.auxiliary_audits[0].records.len(), 4);
-    assert_eq!(
-        lineage.auxiliary_audits[0].completeness,
-        crate::durable::reading::AuxiliaryAuditCompleteness::CompleteAtCut
     );
 }
 
@@ -3172,7 +3013,6 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     let lineage = source
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(lineage.auxiliary_audits.len(), 2);
     let destination_id = ConversationId::generate();
     let mut projections = lineage.projections;
     for projection in &mut projections {
@@ -3193,8 +3033,6 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     }
     let seed = crate::durable::LineageSeed::history(canonical)
         .with_projections(projections)
-        .unwrap()
-        .with_auxiliary_audits(lineage.auxiliary_audits)
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fork.sqlite")).unwrap();
@@ -3204,7 +3042,7 @@ fn rolling_compaction_lineage_survives_fork_and_rejects_invalid_prior_authority(
     let inherited = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(inherited.auxiliary_audits.len(), 2);
+    assert_eq!(inherited.projections.as_slice(), seed.projections());
 }
 
 #[test]
@@ -3313,7 +3151,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let event = |accepted_fragments, source_ranges, generation| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: source.conversation_id().clone(),
@@ -3420,8 +3257,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let lineage = source
         .read_lineage_cut(source.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(lineage.auxiliary_audits.len(), 6);
-    assert!(lineage.auxiliary_audits.iter().any(|audit| audit.records.iter().any(|record| matches!(&record.fact, AuxiliaryAuditFact::CallSettled(call) if call.outcome == Some(AuxiliaryCallOutcome::Failed)))));
     let destination_id = ConversationId::generate();
     let mut projections = lineage.projections;
     for projection in &mut projections {
@@ -3442,8 +3277,6 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     }
     let seed = crate::durable::LineageSeed::history(canonical)
         .with_projections(projections)
-        .unwrap()
-        .with_auxiliary_audits(lineage.auxiliary_audits)
         .unwrap();
     let destination =
         SqliteConversationStore::open(destination_id, &root.path().join("fallback-fork.sqlite"))
@@ -3454,8 +3287,7 @@ fn failed_native_summary_and_successful_prompt_summary_survive_fork() {
     let retained = destination
         .read_lineage_cut(destination.load_head().unwrap().revision)
         .unwrap();
-    assert_eq!(retained.auxiliary_audits.len(), 6);
-    assert!(retained.auxiliary_audits.iter().any(|audit| audit.records.iter().any(|record| matches!(&record.fact, AuxiliaryAuditFact::CallSettled(call) if call.outcome == Some(AuxiliaryCallOutcome::Failed)))));
+    assert_eq!(retained.projections.as_slice(), seed.projections());
 }
 
 #[test]
@@ -3548,218 +3380,6 @@ fn local_checkpoint_rejects_unconfirmed_or_unsuccessful_summary_without_partial_
             "{status}: rejected Summary dependency changed durable authority"
         );
     }
-}
-
-#[test]
-fn inherited_summary_audit_enforces_native_record_and_metadata_bounds() {
-    for model_bytes in [513, 20_000] {
-        let mut snapshot = complete_summary_snapshot();
-        update_summary_requests(&mut snapshot, |request| {
-            request.model = "x".repeat(model_bytes);
-        });
-        assert!(
-            crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&snapshot).is_err()
-        );
-    }
-    let mut snapshot = complete_summary_snapshot();
-    update_summary_calls(&mut snapshot, |call| {
-        call.selected_message_ids = vec![MessageId::new("x".repeat(9_000))];
-    });
-    assert!(matches!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&snapshot),
-        Err(ConversationStoreError::ResourceBoundExceeded(_))
-    ));
-}
-
-#[test]
-#[allow(clippy::too_many_lines)] // One retained lineage cut proves both physical requests and their distinct evidence.
-fn inherited_summary_after_retry_retains_each_physical_request_evidence() {
-    let store = store();
-    store.initialize(&[message(1)]).unwrap();
-    let operation = "operation:summary-retry-lineage";
-    let (call_id, first) = start_summary_call(
-        &store,
-        AuxiliaryBusinessSource::Compaction {
-            operation_id: CompactionOperationId::new(operation),
-            preceding_call: None,
-        },
-        true,
-    );
-    let first = first.unwrap();
-    let envelope = |event| {
-        crate::durable::auxiliary::auxiliary_settlement_envelope(
-            store.conversation_id().clone(),
-            chrono::Utc::now(),
-            event,
-        )
-        .unwrap()
-    };
-    let error = rustx_types::model::error::ModelError::timeout(
-        rustx_types::model::deadline::ModelTimeoutPhase::ResponseStart,
-    );
-    let terminal = envelope(RuntimeEvent::ModelRequestFailed {
-        owner: ModelRequestOwner::Auxiliary {
-            call_id: call_id.clone(),
-            ordinal: 0,
-        },
-        request_id: first.clone(),
-        error: error.clone(),
-        usage: None,
-        generation: None,
-    });
-    let retry = envelope(RuntimeEvent::AuxiliaryRetryScheduled {
-        call_id: call_id.clone(),
-        request_id: first.clone(),
-        next_ordinal: 1,
-        delay_ms: 2000,
-        request_evidence: AuxiliaryRequestEvidence {
-            request_id: first.clone(),
-            observed_provider_terminal: Some(AuxiliaryObservedProviderTerminal::Failed {
-                kind: error.kind,
-            }),
-            usage: None,
-            usage_completeness: AuxiliaryUsageCompleteness::Unreported,
-            remote_execution_uncertainty: true,
-        },
-    });
-    store
-        .commit_auxiliary_retry_settlement(terminal, retry)
-        .unwrap();
-    let second = RequestId::new("auxiliary:summary-retry-final");
-    store
-        .commit_auxiliary_request_start(
-            &AuxiliaryRequestStart {
-                invocation: crate::model::auxiliary::fixture_invocation_identity(),
-                call_id: call_id.clone(),
-                ordinal: 1,
-                request_id: second.clone(),
-                model: "fixture/summary".into(),
-            },
-            chrono::Utc::now(),
-        )
-        .unwrap();
-    settle_summary_call(&store, call_id.clone(), second.clone());
-    let mut checkpoint = candidate(
-        &store,
-        "summary-retry-lineage",
-        vec![summary("retried summary")],
-    );
-    checkpoint.summary_generation = Some(summary_reference(
-        &store,
-        call_id,
-        store.auxiliary_audit_cut().unwrap().journal,
-    ));
-    store
-        .commit_projection(commit_input(
-            &store,
-            operation,
-            checkpoint,
-            &CancellationSignal::new(),
-        ))
-        .unwrap();
-    let lineage = store
-        .read_lineage_cut(store.load_head().unwrap().revision)
-        .unwrap();
-    let audits = &lineage.auxiliary_audits;
-    assert_eq!(audits.len(), 1);
-    assert!(crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&audits[0]).is_ok());
-    assert_eq!(
-        audits[0]
-            .records
-            .iter()
-            .filter(|record| matches!(record.fact, AuxiliaryAuditFact::RetryScheduled(_)))
-            .count(),
-        1
-    );
-    let terminals = audits[0]
-        .records
-        .iter()
-        .filter_map(|record| match &record.fact {
-            AuxiliaryAuditFact::RequestSettled(request) => Some(request),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(terminals.len(), 2);
-    assert_eq!(terminals[0].request_id, first);
-    assert!(
-        terminals[0]
-            .request_evidence
-            .as_ref()
-            .unwrap()
-            .remote_execution_uncertainty
-    );
-    assert_eq!(terminals[1].request_id, second);
-    assert!(
-        !terminals[1]
-            .request_evidence
-            .as_ref()
-            .unwrap()
-            .remote_execution_uncertainty
-    );
-}
-
-#[test]
-fn inherited_summary_audit_requires_final_evidence_and_compatible_outcome() {
-    let snapshot = complete_summary_snapshot();
-    assert!(crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&snapshot).is_ok());
-
-    let mut missing = snapshot.clone();
-    update_summary_requests(&mut missing, |request| {
-        request.request_evidence = None;
-    });
-    assert!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&missing)
-            .unwrap_err()
-            .to_string()
-            .contains("request evidence")
-    );
-
-    for observed in [
-        None,
-        Some(AuxiliaryObservedProviderTerminal::Failed {
-            kind: ModelErrorKind::Authentication,
-        }),
-    ] {
-        let mut invalid = snapshot.clone();
-        update_summary_requests(&mut invalid, |request| {
-            request
-                .request_evidence
-                .as_mut()
-                .expect("completed fixture evidence")
-                .observed_provider_terminal = observed.clone();
-        });
-        assert!(
-            crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&invalid)
-                .unwrap_err()
-                .to_string()
-                .contains("observed completion")
-        );
-    }
-
-    let mut failed_call = snapshot.clone();
-    let AuxiliaryAuditFact::CallSettled(call) = &mut failed_call.records.last_mut().unwrap().fact
-    else {
-        panic!("completed fixture Call settlement")
-    };
-    call.outcome = Some(AuxiliaryCallOutcome::Failed);
-    assert!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&failed_call)
-            .unwrap_err()
-            .to_string()
-            .contains("outcome disagrees")
-    );
-
-    let mut changed_model = snapshot;
-    let AuxiliaryAuditFact::RequestSettled(request) = &mut changed_model.records[2].fact else {
-        panic!("completed fixture request terminal")
-    };
-    request.model.push_str("-changed");
-    assert!(
-        crate::durable::sqlite::auxiliary_lineage::validate_snapshot_facts(&changed_model)
-            .unwrap_err()
-            .to_string()
-            .contains("start and terminal disagree")
-    );
 }
 
 #[test]
@@ -3975,7 +3595,7 @@ fn append_retains_checkpoint_original_dependency_validation() {
         );
         // Deliberate external corruption of the Original dependency. The
         // candidate and activation remain unchanged and must not be reblessed.
-        connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM message_ledger WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
+        connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
         assert!(
             matches!(crate::durable::sqlite::canonical::ledger::append_head(&connection), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
         );
@@ -4014,6 +3634,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
             store.projected_history().unwrap();
         }
         let call = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("pending-assistant"),
             content: ["completed-call", "pending-call"]
                 .into_iter()
@@ -4156,7 +3777,7 @@ fn selected_history_at_capacity_rejects_the_next_canonical_message() {
             .contains("historical Tail materialization exceeds bound"),
         "unexpected failure: {error}"
     );
-    *store.conn.manifest.history.lock().unwrap() = None;
+    *store.conn.history_cache.history.lock().unwrap() = None;
     let error = store.projected_history().unwrap_err();
     assert!(
         error
@@ -4249,11 +3870,15 @@ fn ordinary_recovery_reads_no_completed_canonical_bodies_at_8_64_512_4096() {
 
 #[test]
 fn recovery_rejects_corrupt_canonical_identity_without_pending_tools() {
-    for expression in ["zeroblob(4097)", "x'ff'", "CAST(x'ff' AS TEXT)"] {
+    for expression in [
+        "replace(hex(zeroblob(4097)),'00','x')",
+        "NULL",
+        "CAST(x'ff' AS TEXT)",
+    ] {
         let store = store();
         store.initialize(&[message(1)]).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "PRAGMA foreign_keys=OFF; UPDATE message_ledger SET message_id={expression}; PRAGMA foreign_keys=ON"
+            "PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id',{expression}); PRAGMA foreign_keys=ON"
         )).unwrap();
         assert!(store.load_head().is_err(), "{expression}");
         assert!(
@@ -4270,7 +3895,10 @@ fn recovery_rejects_an_inconsistent_canonical_head_without_pending_tools() {
     store
         .lock()
         .unwrap()
-        .execute("UPDATE rustx_store SET surface_revision=0 WHERE id=1", [])
+        .execute(
+            "UPDATE conversations SET record=json_set(record,'$.surface_revision',0) WHERE rowid=1",
+            [],
+        )
         .unwrap();
     assert!(store.load_head().is_err());
     assert!(crate::durable::recovery::RecoveryEvidence::reconstruct(&store).is_err());
@@ -4291,6 +3919,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         arguments: serde_json::json!({}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("owner-assistant"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -4320,7 +3949,6 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     let envelope = |event| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(""),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -4338,6 +3966,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .append_canonical_with_event(
             &assistant,
             envelope(RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: assistant.id().clone(),
             }),
         )
@@ -4376,7 +4005,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
             [commit.sequence],
         )
         .unwrap();
@@ -4393,8 +4022,8 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     assert_eq!(evidence.tool_repair_messages(), []);
     assert_eq!(
         crate::durable::sqlite::canonical::ledger::take_body_loads(),
-        1,
-        "the exact recovery result is authenticated by the native decoder"
+        2,
+        "the native decoder authenticates the result and its proposal"
     );
     assert_eq!(
         crate::durable::sqlite::compaction_resources::take_body_decodes(),
@@ -4404,7 +4033,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET block_index=1 WHERE result_message_id=?1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.occurrence.block_index',1))) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4418,7 +4047,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET block_index=0 WHERE result_message_id=?1",
+            "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.occurrence.block_index',0))) WHERE message_id=?1",
             [result.id().as_str()],
         )
         .unwrap();
@@ -4426,7 +4055,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT message_json FROM message_ledger WHERE message_id=?1",
+            "SELECT message_json FROM entries WHERE message_id=?1",
             [result.id().as_str()],
             |row| row.get(0),
         )
@@ -4438,23 +4067,33 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
     );
     let mut unknown: serde_json::Value = serde_json::from_str(&original).unwrap();
     unknown["occurrence"]["unknown"] = serde_json::json!(true);
-    for (damaged, reason) in [
-        (duplicate, "duplicate field"),
-        (serde_json::to_string(&unknown).unwrap(), "unknown field"),
+    for (damaged, reason, structured) in [
+        (duplicate, "duplicate field", true),
+        (
+            serde_json::to_string(&unknown).unwrap(),
+            "unknown field",
+            true,
+        ),
         (
             original.replacen("\"block_index\":0", "\"block_index\":-0", 1),
             "floating point",
+            true,
         ),
         (
             original.replacen("\"role\":", "role:", 1),
             "key must be a string",
+            false,
         ),
     ] {
         store
             .lock()
             .unwrap()
             .execute(
-                "UPDATE message_ledger SET message_json=?1 WHERE message_id=?2",
+                if structured {
+                    "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_id=?2"
+                } else {
+                    "UPDATE entries SET record=json_set(record,'$.message',?1) WHERE message_id=?2"
+                },
                 params![damaged, result.id().as_str()],
             )
             .unwrap();
@@ -4473,7 +4112,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET message_json=?1 WHERE message_id=?2",
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_id=?2",
             params![original, result.id().as_str()],
         )
         .unwrap();
@@ -4481,8 +4120,8 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE canonical_tool_calls SET attempt_id='changed-owner' WHERE result_message_id=?1",
-            [result.id().as_str()],
+            "UPDATE entries SET attempt_id='changed-owner' WHERE wire_sequence=?1",
+            [commit.sequence],
         )
         .unwrap();
     assert!(
@@ -4499,6 +4138,7 @@ fn recovery_leases_an_oversized_unsettled_assistant_without_compaction_policy() 
     use rustx_types::runtime::identity::{ToolCallId, ToolId};
     let store = store();
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("oversized-unsettled"),
         content: vec![
             AssistantContentBlock::Text(rustx_types::message::content::TextBlock {

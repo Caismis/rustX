@@ -53,7 +53,6 @@ async fn scheduled_target_pending(
     let path = access.database_path.clone();
     let allocation = access.allocation.clone();
     tokio::task::spawn_blocking(move || {
-        use crate::durable::ScheduleStore;
         let store = crate::durable::SqliteConversationStore::open_existing(id, &path)
             .map_err(error)?
             .with_lifecycle(allocation);
@@ -745,11 +744,8 @@ impl SessionRuntimeManager {
             paths.config().clone(),
             super::super::session::SessionPersistentState::from_input(&paths.input),
             access.node.conversation_id.clone(),
-            access
-                .database_path
-                .parent()
-                .expect("allocation path")
-                .to_path_buf(),
+            access.allocation_path,
+            &access.database_path,
             access.allocation,
             startup,
             &initialization.cancellation,

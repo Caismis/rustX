@@ -5,7 +5,7 @@ import { translator } from '../src/locale/translation';
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v85';
+import type { RuntimeClientAgent, RuntimeClientJob } from '../../protocol/app-server/v88';
 import { RpcFailure } from '../src/client/errors';
 import { RuntimeFacts as OtherActivity } from './runtime-facts';
 import { AgentCard } from '../src/app/components/ActivityCards';
@@ -363,7 +363,7 @@ it('older child transcript retains its original observation proof through native
   await act(async () => { await server.waitFor('agent/transcript', 1); });
   const older = await server.waitFor('agent/transcript', 1); let release!: Promise<void>;
   await act(async () => { release = server.client.release('A'); void release.catch(() => {}); await server.waitFor('session/detach', 1); });
-  await act(async () => { server.socket.success(older, { type: 'transcript_window', window: { cut: { conversation_id: 'conversation-worker', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: page('obsolete older page', '1') } }); });
+  await act(async () => { server.socket.success(older, { type: 'transcript_window', window: { cut: { conversation_id: 'conversation-worker', through: '10', journal: '10', transcript: '10', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: page('obsolete older page', '1') } }); });
   expect(ui.queryByText('obsolete older page')).toBeNull(); expect(ui.getByText('current child page')).toBeTruthy();
   expect(server.requests.filter(row => row.request.method === 'agent/transcript' && row.request.params.target.attachment_id === originalTarget.attachment_id)).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);

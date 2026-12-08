@@ -100,7 +100,7 @@ was not reached, so this run does not establish its remote outcome.
 The no-op diagnostic now retains its work future until the failure snapshot is
 captured, so timeout cleanup cannot first release the held execution gate. Fixed-size
 `#[cfg(test)]` owner snapshots retain only the latest worker, physical read,
-preparation/publication and Journal readiness stages. Failure reporting uses
+preparation/publication and Journal drain stages. Failure reporting uses
 nonblocking lock attempts. The production notification path, source work, the
 30-second guard and correctness assertions are unchanged; this diagnostic change
 does not itself repair the Linux failure; the separate gate handoff below addresses the demonstrated scheduling boundary.
@@ -127,7 +127,7 @@ passing strict-Clippy run; the failed log is retained.
 
 The subsequent owner audit found a concrete harness scheduling defect. The installed
 `attempt_execution_gate` synchronously parks the Tokio admission worker immediately
-after native readiness can wake Projection. Tokio 1.53.1's worker-local LIFO slot
+after native publication can wake Projection. Tokio 1.53.1's worker-local LIFO slot
 is not stealable, so this test gate can strand that ready task until timeout cleanup
 releases the gate. No Store, coordinator, mailbox, dispatcher or probe lock remains
 held across this gate. The test-only correction uses `block_in_place` for this
@@ -1842,6 +1842,9 @@ the actual Tool occurrence despite derived Assistant/Tool-coordinate failures.
 Both verify a subsequent unfaulted native event has available Source evidence;
 no canonical Tool result or execution settlement is invented. At that historical stage, these focused passes did not establish the then-pending
 full-suite or browser results. Current integrated results are recorded above.
+
+The following regressions describe the readiness implementation at epochs 102 and
+104. The current store reads committed Journal and transcript rows directly.
 
 Recoverable readiness has a separate existing owner flag.
 `observation_readiness_missing` fences a row until `observe_journal` has installed

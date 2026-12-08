@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ContextSeat } from '../src/app/agent/ContextSeat';
 import { Server, snapshot, projectionHead } from './fixture';
-import type { CompactionOperationPhase, RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../protocol/app-server/v85';
+import type { CompactionOperationPhase, RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../protocol/app-server/v88';
 let server: Server;
 beforeEach(async () => { server = new Server(); await server.attached('A'); });
 afterEach(() => { cleanup(); server.client.disconnect(); });
@@ -75,6 +75,18 @@ it('shows distinct foreground and background failures even when their diagnostic
   fireEvent.click(screen.getByRole('button', { name: 'Context summary · Context summary failed' }));
   fireEvent.click(screen.getByRole('button', { name: 'compact · Compaction failed' }));
   expect(screen.getAllByText(diagnostic)).toHaveLength(2);
+});
+
+it('shows one running notice when native manual progress precedes the matching command receipt', async () => {
+  server.held.add('context/compact');
+  const { container } = render(<ContextSeat client={server.client} sessionId="A"/>);
+  compact();
+  await server.waitFor('context/compact', 1);
+  await observe({ ...base, compaction_in_progress: true,
+    compaction_progress: { operation_id: 'manual-operation', mode: 'manual', accepted_fragments: 0, source_ranges: [], generation: null },
+    manual_compaction: { request_id: 'previous-command', released: true, skipped: true, cancelled: false, error: null } });
+  expect(container.querySelectorAll('[data-state="running"]')).toHaveLength(1);
+  expect(server.client.getSnapshot().views.A.compactionRequest?.status).toBe('submitting');
 });
 
 it.each([null, 'Exact pre-commit failure'])('exact native release frees only A while its RPC remains held: %s', async error => {

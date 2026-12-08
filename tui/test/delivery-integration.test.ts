@@ -102,7 +102,7 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v85.ts').CheckpointReadCut | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v88.ts').CheckpointReadCut | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,
@@ -112,7 +112,7 @@ function cutDiagnostic(cut: import('../../protocol/app-server/v85.ts').Checkpoin
       pending: source.read.pending_through } : null };
 }
 
-function eventDiagnostic(event: import('../../protocol/app-server/v85.ts').RuntimeClientEvent) {
+function eventDiagnostic(event: import('../../protocol/app-server/v88.ts').RuntimeClientEvent) {
   if (event.type === 'checkpoint_advanced') return { type: event.type, cursor: event.checkpoint.cursor,
     conversation_id: event.checkpoint.snapshot.conversation_id, cut: cutDiagnostic(event.checkpoint.read_cut),
     attempt: event.checkpoint.snapshot.attempt?.phase.type };
@@ -150,7 +150,7 @@ async function deliver(host: AppServerHost, cwd: string, fixture: Fixture, provi
       if (bytes <= budget) { budget -= bytes; console.error(text); }
     };
     print('Delivery settlement owner', { target: session.target, fixture: fixture.temp.root,
-      database: join(fixture.runtimeRoot, 'sessions', session.target.session_id, 'conversations', session.target.conversation_id, 'conversation.sqlite'),
+      database: join(fixture.runtimeRoot, 'sessions', session.target.session_id, 'store.sqlite'),
       applied: session.state.cursor, observation: session.observationPhase, error: session.observationError,
       attempt: { id: session.state.attempt?.attemptId, phase: session.state.attempt?.phase.type },
       cut: cutDiagnostic(session.checkpoint?.read_cut), childExit: host.childExit ? { code: host.childExit.code, signal: host.childExit.signal } : null });

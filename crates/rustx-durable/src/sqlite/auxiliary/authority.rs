@@ -7,7 +7,7 @@ use super::{
     CompactionOperationId, Connection, ConversationId, ConversationStoreError, MessageId,
     ModelRequestOwner, ResourceLimits, RuntimeEvent, RuntimeEventEnvelope, Transaction,
     call_audit_at_tx, call_row_tx, call_started_event_id, journal_prefix, next_request_ordinal_tx,
-    open_request_tx, owner_row_tx, params, request_row_tx, request_snapshot_exists,
+    open_request_query, owner_row_tx, params, request_row_tx, request_snapshot_exists,
     request_started_event_id, seq_to_i64, validate_call_start_input,
     validate_request_start_coordinates, validate_terminal_envelope_shape,
 };
@@ -15,7 +15,7 @@ use super::{
 pub fn ledger_frontier(connection: &Connection) -> Result<u64, ConversationStoreError> {
     let value: i64 = connection
         .query_row(
-            "SELECT coalesce(max(position),0) FROM message_ledger",
+            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -31,8 +31,8 @@ pub fn require_message_in_ledger(
 ) -> Result<(), ConversationStoreError> {
     let exists: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM message_ledger
-             WHERE message_id=?1 AND position<=?2)",
+            "SELECT EXISTS(SELECT 1 FROM conversation_entries
+             WHERE message_id=?1 AND message_ordinal<=?2)",
             params![message_id.as_str(), seq_to_i64(through)?],
             |row| row.get(0),
         )
@@ -53,8 +53,8 @@ pub fn require_human_message_in_ledger(
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM message_ledger
-               WHERE message_id=?1 AND position<=?2
+               SELECT 1 FROM conversation_entries
+               WHERE message_id=?1 AND message_ordinal<=?2
                  AND json_extract(message_json,'$.role')='user'
                  AND json_extract(message_json,'$.source')='human'
              )",
@@ -78,11 +78,11 @@ pub fn require_compaction_operation_through(
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(
-               SELECT 1 FROM events INDEXED BY events_compaction_operation_kind_idx
-               WHERE event_operation_id=?1
+               SELECT 1 FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx
+               WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1
                  AND event_kind IN
                      ('compaction_started','compaction_completed','compaction_failed')
-                 AND sequence<=?2
+                 AND wire_sequence<=?2
              )",
             params![operation_id.as_str(), seq_to_i64(through_journal)?],
             |row| row.get(0),
@@ -110,7 +110,7 @@ fn validate_preceding_call(
 ) -> Result<(), ConversationStoreError> {
     use rusqlite::OptionalExtension;
     let latest: Option<String> = connection.query_row(
-        "SELECT json_extract(event_json,'$.event.call_id') FROM events INDEXED BY events_auxiliary_compaction_kind_idx WHERE json_extract(event_json,'$.event.business_source.operation_id')=?1 AND event_kind='auxiliary_call_started' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",
+        "SELECT json_extract(event_json,'$.event.call_id') FROM entries INDEXED BY entries_journal_auxiliary_compaction_kind_idx WHERE conversation_id=rustx_conversation_row() AND json_extract(event_json,'$.event.business_source.operation_id')=?1 AND event_kind='auxiliary_call_started' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1",
         params![operation.as_str(), seq_to_i64(through_journal)?], |row| row.get(0),
     ).optional().map_err(|error| sqlite_error(&error, error.to_string()))?;
     match (latest, preceding) {
@@ -121,10 +121,9 @@ fn validate_preceding_call(
                 && reference.through_journal > 0
                 && reference.through_journal <= through_journal =>
         {
-            let settled: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM auxiliary_calls WHERE call_id=?1 AND settled_sequence IS NOT NULL AND settled_sequence<=?2)",
-                params![reference.call_id.as_str(), seq_to_i64(reference.through_journal)?], |row| row.get(0),
-            ).map_err(|error| sqlite_error(&error, error.to_string()))?;
+            let settled = super::call_row_query(connection, &reference.call_id)?
+                .and_then(|call| call.settled_sequence)
+                .is_some_and(|sequence| sequence <= reference.through_journal);
             if settled {
                 Ok(())
             } else {
@@ -293,7 +292,13 @@ pub fn validate_call_event_tx(
             request_evidence,
         } => {
             if request_evidence.is_none() {
-                super::retry::validate_call_only(transaction, call_id, *outcome, None)?;
+                super::retry::validate_call_only(
+                    transaction,
+                    &envelope.conversation_id,
+                    call_id,
+                    *outcome,
+                    None,
+                )?;
             }
             validate_terminal_envelope_shape(envelope, &envelope.conversation_id, true)?;
             let call = call_row_tx(transaction, call_id)?.ok_or_else(|| {
@@ -306,7 +311,7 @@ pub fn validate_call_event_tx(
                     "auxiliary Call {call_id} is already terminal"
                 )));
             }
-            if open_request_tx(transaction, call_id)?.is_some() {
+            if open_request_query(transaction, &envelope.conversation_id, call_id)?.is_some() {
                 return Err(ConversationStoreError::InvalidReference(format!(
                     "auxiliary Call {call_id} cannot settle while a request is open"
                 )));
@@ -369,12 +374,12 @@ pub fn validate_request_start_event_tx(
             "auxiliary Call {call_id} is terminal"
         )));
     }
-    if let Some(open) = open_request_tx(transaction, call_id)? {
+    if let Some(open) = open_request_query(transaction, &envelope.conversation_id, call_id)? {
         return Err(ConversationStoreError::InvalidReference(format!(
             "auxiliary Call {call_id} already has open request {open}"
         )));
     }
-    let expected = next_request_ordinal_tx(transaction, call_id)?;
+    let expected = next_request_ordinal_tx(transaction, &envelope.conversation_id, call_id)?;
     if *ordinal != expected {
         return Err(ConversationStoreError::InvalidReference(format!(
             "auxiliary request ordinal {ordinal} is not the required next ordinal {expected}"
@@ -387,7 +392,7 @@ pub fn validate_request_start_event_tx(
     }
     if *ordinal > 0 {
         let scheduled: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM auxiliary_retries WHERE call_id=?1 AND next_ordinal=?2)",
+            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_call_id=?1 AND event_kind='auxiliary_retry_scheduled' AND json_extract(event_json,'$.event.next_ordinal')=?2)",
             params![call_id.as_str(), ordinal], |row| row.get(0),
         ).map_err(|error| sqlite_error(&error, error.to_string()))?;
         if !scheduled {
@@ -396,7 +401,6 @@ pub fn validate_request_start_event_tx(
             ));
         }
     }
-    super::title::validate_start(transaction, call_id)?;
     if request_snapshot_exists(transaction, request_id)? {
         return Err(ConversationStoreError::InvalidReference(format!(
             "auxiliary request {request_id} conflicts with a primary Request Snapshot"

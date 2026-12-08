@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, RuntimeClientSnapshot } from '../../../protocol/app-server/v85';
+import type { ForegroundToolExecution, RuntimeClientSnapshot } from '../../../protocol/app-server/v88';
 import { interaction, type Server } from '../fixture';
 import { workflowReviewHistoryFixture } from './workflow-review-history';
 
@@ -37,7 +37,7 @@ export function questionHistoryFixture(server: Server, current: RuntimeClientSna
   current.messages.push(prompt, message);
   current.transcript.entries!.push({ cursor: '8', item: { type: 'message', message: prompt } }, { cursor: '9', item: { type: 'message', message }, tool_calls: [live] });
   server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
-    cut: { conversation_id: current.conversation_id, journal: '9', transcript: '9', mutation_revision: '0', ledger_through: '9', surface_revision: '1', transcript_total: '9', pending_through: '0', pending_total: '0' },
+    cut: { conversation_id: current.conversation_id, through: '9', journal: '9', transcript: '9', mutation_revision: '0', ledger_through: '9', surface_revision: '1', transcript_total: '9', pending_through: '0', pending_total: '0' },
     offset: 0, total: '2', turns: [
       { id: { conversation_id: current.conversation_id, attempt_id: 'workflow-attempt', attempt_id_source: null }, ordinal: 1, cursor: '2', prompt: '运行两次工作流', response: '两次调用的结果' },
       { id: { conversation_id: current.conversation_id, attempt_id: 'attempt-A', attempt_id_source: null }, ordinal: 2, cursor: '9', prompt: 'Ask another question.', response: '' },

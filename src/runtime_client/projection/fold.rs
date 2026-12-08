@@ -145,9 +145,6 @@ impl RuntimeClientProjection {
             }
             ConversationObservation::JournalFact(witness) => self.fold_journal_fact(witness),
             ConversationObservation::JournalSourceReady => Vec::new(),
-            ConversationObservation::TranscriptSourceReady(_) => {
-                unreachable!("T readiness is applied before revision changes")
-            }
             #[cfg(test)]
             ConversationObservation::Event { attempt_id, event } => {
                 self.fold_event(&attempt_id, &event)
@@ -176,10 +173,25 @@ impl RuntimeClientProjection {
                 attempt_id,
                 receipt,
             } => self.fold_canonical_receipt(attempt_id.as_ref(), receipt),
-            ConversationObservation::AuditSettled {
-                attempt_id,
-                receipt,
-            } => self.fold_audit_receipt(attempt_id, receipt),
+            ConversationObservation::PublicationDiscarded { start } => {
+                if self.publication_start.as_ref() == Some(&start) {
+                    self.publication_start = None;
+                    self.live_frontiers.clear();
+                    if let Some(attempt) = self.snapshot.attempt.as_mut() {
+                        attempt.in_flight = super::shared_snapshot::CowDomain::default();
+                        attempt
+                            .foreground
+                            .retain(|slot| slot.message_id.as_ref() != Some(&start.message_id));
+                    }
+                    vec![RuntimeClientEvent::AssistantMessageDiscarded {
+                        attempt_id: start.attempt_id,
+                        message_id: start.message_id,
+                        request_id: start.request_id,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
             #[cfg(test)]
             ConversationObservation::Committed {
                 attempt_id,
@@ -402,6 +414,7 @@ impl RuntimeClientProjection {
                 self.publication_start = Some(start.clone());
                 self.canonical_foreground = None;
                 self.native_tool_occurrences.clear();
+                self.live_page_revisions.clear();
                 self.live_revision = 0;
                 self.live_block_total = 0;
                 self.live_tool_total = 0;
@@ -420,11 +433,13 @@ impl RuntimeClientProjection {
                     .as_mut()
                     .expect("attempt view exists")
                     .in_flight = Some(InFlightAssistantMessage {
+                    request_id: Some(start.request_id.clone()),
                     message_id: start.message_id.clone(),
                     blocks: Vec::new(),
                 })
                 .into();
                 vec![RuntimeClientEvent::AssistantMessageStarted {
+                    request_id: start.request_id,
                     attempt_id,
                     message_id: start.message_id,
                 }]

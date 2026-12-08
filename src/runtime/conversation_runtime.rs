@@ -319,7 +319,7 @@ use crate::model::session::{
     AttemptModelSnapshot, SessionModelConfig, SessionModelState, SessionModelView,
 };
 use crate::model::{ModelRequest, RequestIdentity, invocation::ModelInvocationError};
-use crate::publication::{PublicationAudit, PublicationFrame, PublicationStreamStart};
+use crate::publication::{PublicationFrame, PublicationStreamStart};
 use crate::runtime::configuration_commit::{
     AdmittedConfiguration, ConfigurationCut, PreparedConfiguration, StagedConfiguration,
 };
@@ -861,6 +861,8 @@ pub(crate) struct ForegroundState {
     /// Latest settlement handoff; child turn permits prevent admission past
     /// an unconsumed receipt.
     latest_settlement: Option<NativeAttemptSettlement>,
+    /// Inbox frontier and revision that already failed request preparation.
+    retained_inbox: Option<(u64, u64)>,
     /// The committed one-shot cancellation intent (Issue #60 child side):
     /// armed before any attempt exists, consumed by the next admission so
     /// the admitted attempt starts already-cancelled and its first
@@ -987,6 +989,7 @@ impl CoordinatorState {
 /// The shared state of one conversation runtime.
 pub(crate) struct RuntimeInner {
     recovered_submissions: Mutex<Vec<(String, crate::durable::hooks::HookSubmission)>>,
+    execution_lease: Mutex<Option<super::local_storage::ExecutionLease>>,
     activity: activity::TaskActivity,
     configuration_owner: Arc<()>,
     /// The first configuration commit this allocation published but could
@@ -1099,7 +1102,7 @@ pub(crate) struct RuntimeInner {
     /// any bounded local observation consumers; set exactly once when a
     /// projection consumer installs itself through
     /// [`RuntimeInner::install_observation_bridge`].
-    pending: std::sync::OnceLock<Arc<ObservationFanout>>,
+    pub(crate) pending: std::sync::OnceLock<Arc<ObservationFanout>>,
     /// Settlement signal: fired once per attempt settlement handoff, so
     /// headless drivers await the authoritative state transfer
     /// deterministically instead of by polling.
@@ -1224,11 +1227,16 @@ impl ConversationRuntime {
                 ..
             } = &command.mutation
             {
-                if let Some(receipt) = self.inner.store.schedule_command_receipt(
-                    binding,
-                    command,
-                    &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
-                )? {
+                if let Some(receipt) = self
+                    .inner
+                    .tool_runtime
+                    .sqlite_store()
+                    .schedule_command_receipt(
+                        binding,
+                        command,
+                        &crate::scheduler::ScheduleCommandAuthority::RuntimeControl,
+                    )?
+                {
                     return Ok(crate::scheduler::ScheduleOperationResult::Command(receipt));
                 }
                 // Contract preparation runs off the coordinator lock, on a
@@ -1262,7 +1270,7 @@ impl ConversationRuntime {
             operation
         };
         let result = self.inner.mailbox.schedule_operation(
-            self.inner.store.as_ref(),
+            self.inner.tool_runtime.sqlite_store().as_ref(),
             binding,
             operation,
             self.inner.clock.as_ref(),

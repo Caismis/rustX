@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{AttemptId, MessageId, PublicationStreamId, RequestId};
+use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
 use crate::{ConversationStoreError, TranscriptCommitReceipt, TranscriptCursor};
 
@@ -87,8 +87,7 @@ pub struct StatusObservationSource {
     pub target_metadata_ref: Option<rustx_types::observation::content::ContentRef>,
 }
 
-/// One durable semantic contribution emission fact and its materialized latest
-/// lookup position.
+/// A semantic contribution emission and its journal position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContributionEmissionRecord {
     /// Registration-bound producer namespace.
@@ -160,6 +159,24 @@ impl<T: RequestStore + ?Sized> ContributionEmissionLookup for T {
     }
 }
 
+/// A queued admission prepared against the current canonical projection.
+pub struct StagedModelAdmission<'a> {
+    pub batch: &'a crate::inbound::InboundBatch,
+    pub attempt: RuntimeEventEnvelope,
+    pub turn: RuntimeEventEnvelope,
+}
+
+/// Placement and lifecycle facts committed before the request or terminal.
+pub struct ModelAdmissionCommit {
+    pub adopted: crate::AdoptedBatch,
+    pub events: Vec<RuntimeEventEnvelope>,
+}
+
+pub struct ModelStartCommit {
+    pub request: ModelTurnStartCommit,
+    pub admission: Option<ModelAdmissionCommit>,
+}
+
 /// The immutable Request Snapshot domain of the conversation Store: the atomic
 /// model-turn start, its frozen request evidence, contribution emissions, and
 /// the attempt terminal that replaces pending carryover.
@@ -214,31 +231,37 @@ pub trait RequestStore: Send + Sync + 'static {
         context: &[MessageBlock],
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
-    ) -> Result<ModelTurnStartCommit, ConversationStoreError>;
-    /// Reads the one pending unresolved-output source, when one exists. The
-    /// pointer is durable recovery state only; its body authority remains the
-    /// keyed Publication Audit.
-    fn load_pending_unresolved_output_stream_id(
+    ) -> Result<ModelTurnStartCommit, ConversationStoreError> {
+        Ok(self
+            .commit_model_start_with_admission(context, snapshot, timestamp, None)?
+            .expect("an ordinary request has no staged admission to invalidate")
+            .request)
+    }
+
+    /// Returns `None` if the staged admission must be prepared again.
+    fn commit_model_start_with_admission(
         &self,
-    ) -> Result<Option<PublicationStreamId>, ConversationStoreError>;
-    /// Commits an attempt terminal together with the replacement pending
-    /// unresolved-output source selected for its terminally unresolved model
-    /// step. `None` explicitly clears a previously pending source. Live
-    /// settlement and startup recovery call the same identity-keyed selector
-    /// before entering this transition. The event and pointer are one semantic
-    /// transaction so a recovery prefix can never expose one without the
-    /// other; a newly unresolved step replaces any older pointer rather than
-    /// extending a chain.
-    fn commit_attempt_terminal_with_carryover(
+        context: &[MessageBlock],
+        snapshot: &RequestSnapshot,
+        timestamp: DateTime<Utc>,
+        admission: Option<StagedModelAdmission<'_>>,
+    ) -> Result<Option<ModelStartCommit>, ConversationStoreError>;
+
+    /// Records the reached lifecycle facts and captures the unchanged inbox on a pre-dispatch exit.
+    fn settle_model_admission(
         &self,
-        event: RuntimeEventEnvelope,
-        pending_source: Option<PublicationStreamId>,
-    ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
-    /// Reads the materialized latest contribution emission for one bounded
-    /// semantic module/key pair. Normal status preparation never scans the
-    /// Event Journal; this projection is advanced only by the combined
-    /// model-turn-start transition that commits the referenced status message
-    /// and emission fact together.
+        attempt: RuntimeEventEnvelope,
+        turn: Option<RuntimeEventEnvelope>,
+        terminal: RuntimeEventEnvelope,
+    ) -> Result<
+        (
+            Vec<RuntimeEventEnvelope>,
+            crate::reading::ConversationReadCut,
+        ),
+        ConversationStoreError,
+    >;
+
+    /// Reads the most recent journal emission for the producer and semantic key.
     fn latest_contribution_emission(
         &self,
         producer: &rustx_types::runtime::identity::ContextContributorIdentity,

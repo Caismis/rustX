@@ -4,7 +4,6 @@ use crate::durable::sqlite::schema::presentation_statements;
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::canonical::transcript::*;
 use crate::durable::sqlite::canonical::*;
-use crate::durable::sqlite::schema::shape::*;
 use crate::durable::sqlite::test_support::deny_selected_original_columns;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -62,7 +61,7 @@ pub(super) fn execution_cost(connection: &Connection, query: &FactQuery) -> (usi
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
             .join("\n");
-        assert!(plan.contains("SEARCH events USING INDEX"), "{plan}");
+        assert!(plan.contains("SEARCH entries USING INDEX"), "{plan}");
         assert!(
             !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
             "{plan}"
@@ -182,7 +181,10 @@ pub(super) fn unrelated_assistants(store: &SqliteConversationStore, count: u32, 
                 store.conversation_id(),
                 &format!("assistant-{index}"),
                 None,
-                RuntimeEvent::AssistantMessageCommitted { message_id },
+                RuntimeEvent::AssistantMessageCommitted {
+                    message_id,
+                    aborted: false,
+                },
             );
             (assistant, committed)
         })
@@ -207,6 +209,7 @@ mod scale {
                     "assistant",
                     None,
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("target"),
                     },
                 ),
@@ -261,15 +264,15 @@ mod scale {
         assert_eq!(execution_cost(&connection, &message(cut)).0, 1);
         for predicate in [
             concat!(
-                rustx_durable::sql!("event_kind"),
+                "event_kind_key",
                 " = x'0005' AND json_type(event_json, '$.event.usage') = 'object'"
             ),
             concat!(
-                rustx_durable::sql!("event_kind"),
+                "event_kind_key",
                 " = x'0006' AND event_message_id = 'target'"
             ),
         ] {
-            let mut statement = connection.prepare(&format!("SELECT event_json FROM events INDEXED BY events_kind_idx WHERE {predicate} ORDER BY sequence DESC LIMIT 1")).unwrap();
+            let mut statement = connection.prepare(&format!("SELECT event_json FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence IS NOT NULL AND {predicate} ORDER BY wire_sequence DESC LIMIT 1")).unwrap();
             let rows = statement
                 .query_map([], |row| row.get::<_, String>(0))
                 .unwrap()
@@ -293,7 +296,7 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json='{}'",
+            "UPDATE document_revisions SET content=json_set(content,'$.snapshot',json('{}')) WHERE kind='request'",
             [],
         )
         .unwrap();
@@ -302,18 +305,18 @@ fn indexed_occupancy_propagates_missing_and_corrupt_evidence() {
         .lock()
         .unwrap()
         .execute_batch(
-            "PRAGMA foreign_keys=OFF; DELETE FROM request_snapshots; PRAGMA foreign_keys=ON",
+            "PRAGMA foreign_keys=OFF; DELETE FROM document_revisions WHERE kind='request'; PRAGMA foreign_keys=ON",
         )
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
     // Keep this a selected input reading; malformed measurement data must
     // still fail rather than being mistaken for a valid output-only report.
-    store.lock().unwrap().execute("UPDATE events SET event_json=json_set(event_json, '$.event.usage.input_tokens', 'corrupt') WHERE sequence=?1", [event.sequence]).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET event_json=json_set(event_json, '$.event.usage.input_tokens', 'corrupt') WHERE wire_sequence=?1", [event.sequence]).unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
     store
         .lock()
         .unwrap()
-        .execute_batch("DROP INDEX events_context_reading_idx")
+        .execute_batch("DROP INDEX entries_journal_context_reading_idx")
         .unwrap();
     assert!(crate::context::occupancy::read(&store, event.sequence).is_err());
 }
@@ -326,7 +329,7 @@ pub(super) fn attempt_lookup_cost(connection: &Connection, id: &str, through: u6
             |row| row.get(3),
         )
         .unwrap();
-    assert!(plan.contains("SEARCH events USING INDEX events_message_id_kind_idx (event_message_id=? AND event_kind=? AND rowid<?)"), "{plan}");
+    assert!(plan.contains("SEARCH entries USING INDEX entries_journal_message_id_kind_idx (conversation_id=? AND event_message_id=? AND event_kind=? AND wire_sequence<?)"), "{plan}");
     println!("{plan}");
     let mut statement = connection.prepare(TRANSCRIPT_ATTEMPTS_SQL).unwrap();
     let results = statement
@@ -357,6 +360,7 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
                     message,
                     Some(AttemptId::new(attempt)),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new(message),
                     },
                 ),
@@ -418,7 +422,10 @@ fn transcript_attempts_seek_only_selected_identities_at_the_finite_cut() {
     drop(store);
     let connection = Connection::open(&path).unwrap();
     connection
-        .execute("UPDATE events SET attempt_id=NULL WHERE sequence=1", [])
+        .execute(
+            "UPDATE entries SET attempt_id=NULL WHERE wire_sequence=1",
+            [],
+        )
         .unwrap();
     drop(connection);
     let store = SqliteConversationStore::open_existing(id, &path).unwrap();
@@ -436,20 +443,14 @@ pub(super) fn inherited_lookup_cost(store: &SqliteConversationStore) -> (i32, us
         .unwrap()
         .join("\n");
     assert!(
-        plan.contains("SEARCH s USING INTEGER PRIMARY KEY")
-            && plan.contains("SEARCH b USING INTEGER PRIMARY KEY"),
+        plan.contains("SEARCH conversations USING INTEGER PRIMARY KEY"),
         "{plan}"
     );
     assert!(!plan.contains("SCAN "), "{plan}");
     println!("{plan}");
     let mut statement = connection.prepare(INHERITED_OCCUPANCY_SQL).unwrap();
     let bytes: usize = statement
-        .query_row([], |row| {
-            Ok(std::mem::size_of_val(&row.get::<_, i64>(1)?)
-                + row.get::<_, String>(2)?.len()
-                + row.get::<_, String>(3)?.len()
-                + row.get::<_, String>(4)?.len())
-        })
+        .query_row([], |row| Ok(row.get::<_, String>(1)?.len()))
         .unwrap();
     (statement.get_status(StatementStatus::VmStep), bytes)
 }
@@ -473,7 +474,9 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
     );
     assert_eq!(destination.load_inherited_occupancy().unwrap(), expected);
     let large_cost = inherited_lookup_cost(&destination);
-    assert_eq!(large_cost, small_cost);
+    assert_eq!(large_cost.0, small_cost.0);
+    // Only decimal counters grow with the inherited prefix in the record.
+    assert!(large_cost.1 <= small_cost.1 + 32);
     println!(
         "inherited lookup, 8 versus 2048 turns (2048 canonical append operations): VM steps / serialized bytes {small_cost:?} -> {large_cost:?}"
     );
@@ -498,7 +501,9 @@ fn inherited_occupancy_is_constant_cost_after_large_atomic_bootstrap_and_cold_re
         crate::context::occupancy::read(&second, 0).unwrap(),
         expected
     );
-    assert_eq!(inherited_lookup_cost(&second), small_cost);
+    let second_cost = inherited_lookup_cost(&second);
+    assert_eq!(second_cost.0, small_cost.0);
+    assert!(second_cost.1 <= small_cost.1 + 32);
 }
 
 #[test]
@@ -575,7 +580,7 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     let seed = inherited_seed(4, true);
     // SQLite aborts after earlier canonical and Surface writes have staged.
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_bootstrap BEFORE INSERT ON bootstrap_identity BEGIN SELECT RAISE(ABORT,'scripted bootstrap failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_bootstrap BEFORE UPDATE OF record ON conversations WHEN json_type(OLD.record,'$.seed') IS NULL AND json_type(NEW.record,'$.seed') IS NOT NULL BEGIN SELECT RAISE(ABORT,'scripted bootstrap failure'); END;").unwrap();
     assert!(store.initialize_lineage(&seed).is_err());
     assert_eq!(
         store.load_canonical().unwrap(),
@@ -586,8 +591,11 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM surface_ops", [], |row| row
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT count(*) FROM entries WHERE kind='message'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
             .unwrap(),
         0
     );
@@ -602,7 +610,7 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
         .lock()
         .unwrap()
         .execute(
-            "UPDATE bootstrap_identity SET message_count=message_count+1",
+            "UPDATE conversations SET record=json_set(record,'$.seed.messages',(record->>'$.seed.messages')+1) WHERE rowid=1",
             [],
         )
         .unwrap();
@@ -611,14 +619,14 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
         .lock()
         .unwrap()
         .execute(
-            "UPDATE bootstrap_identity SET message_count=?1",
+            "UPDATE conversations SET record=json_set(record,'$.seed.messages',?1) WHERE rowid=1",
             [i64::try_from(seed.canonical().len()).unwrap()],
         )
         .unwrap();
     store
         .lock()
         .unwrap()
-        .execute("UPDATE bootstrap_identity SET occupancy_json='null'", [])
+        .execute("UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','null') WHERE rowid=1", [])
         .unwrap();
     assert!(
         store.load_inherited_occupancy().is_err(),
@@ -628,7 +636,10 @@ fn inherited_occupancy_corruption_missing_metadata_and_bootstrap_rollback_fail_c
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM bootstrap_identity", [])
+        .execute(
+            "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
+            [],
+        )
         .unwrap();
     assert!(
         store.load_inherited_occupancy().is_err(),
@@ -656,7 +667,7 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
             .is_err()
     );
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_marker BEFORE UPDATE OF bootstrap_initialized ON rustx_store BEGIN SELECT RAISE(ABORT,'scripted marker failure'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_marker BEFORE UPDATE OF record ON conversations WHEN (NEW.record->>'$.initialized')=1 AND (OLD.record->>'$.initialized')=0 BEGIN SELECT RAISE(ABORT,'scripted marker failure'); END;").unwrap();
     assert!(store.initialize_lineage(&seed).is_err());
     assert_eq!(store.load_inherited_occupancy().unwrap(), None);
     assert_eq!(
@@ -667,8 +678,11 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM bootstrap_identity", [], |row| row
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT count(json_type(record,'$.seed')) FROM conversations",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
             .unwrap(),
         0
     );
@@ -681,10 +695,9 @@ fn inherited_occupancy_rejects_invalid_seed_and_missing_durable_shape() {
     store
         .lock()
         .unwrap()
-        .execute_batch("ALTER TABLE bootstrap_identity DROP COLUMN occupancy_json")
+        .execute_batch("UPDATE conversations SET record=json_remove(record,'$.seed.occupancy_json') WHERE rowid=1")
         .unwrap();
     assert!(store.load_inherited_occupancy().is_err());
-    assert!(verify_schema_shape(&store.lock().unwrap()).is_err());
 }
 
 #[test]
@@ -746,7 +759,10 @@ fn assistant_history_fixture_matches_native_appends_and_rolls_back_invalid_pairs
                 ordinary.conversation_id(),
                 &format!("fixture-event-{index}"),
                 Some(AttemptId::new("owner")),
-                RuntimeEvent::AssistantMessageCommitted { message_id },
+                RuntimeEvent::AssistantMessageCommitted {
+                    message_id,
+                    aborted: false,
+                },
             );
             (message, event)
         })
@@ -789,10 +805,12 @@ fn assistant_history_fixture_matches_native_appends_and_rolls_back_invalid_pairs
         assistant.id = MessageId::new(format!("future-{index}"));
         event.event_id = EventId::new(format!("future-event-{index}"));
         event.event = RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant.id.clone(),
         };
     }
     failed[1].1.event = RuntimeEvent::AssistantMessageCommitted {
+        aborted: false,
         message_id: MessageId::new("wrong"),
     };
     assert!(append_assistant_history_fixture(&bulk, &failed).is_err());
@@ -1004,13 +1022,11 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
                 .join("\n");
             println!("{plan}");
             assert!(
-                plan.contains(
-                    "SEARCH m USING INDEX sqlite_autoindex_inherited_message_membership_2"
-                ),
+                plan.contains("SEARCH entries USING INDEX entries_message_id"),
                 "{plan}"
             );
             assert!(
-                plan.contains("SEARCH p USING INTEGER PRIMARY KEY"),
+                plan.contains("SEARCH d USING") && plan.contains("SEARCH p USING PRIMARY KEY"),
                 "{plan}"
             );
             assert!(
@@ -1072,43 +1088,45 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
 #[test]
 fn inherited_provenance_bootstrap_failures_roll_back_every_native_authority() {
     let seed = response_seed(8);
-    for stage in [
-        "inherited_turn_provenance",
-        "inherited_response_provenance",
-        "inherited_message_membership",
-        "rustx_store",
+    for (table, mutation, predicate) in [
+        (
+            "document_revisions",
+            "INSERT",
+            " WHEN NEW.kind='turn_provenance'",
+        ),
+        (
+            "document_revisions",
+            "INSERT",
+            " WHEN NEW.kind='response_provenance'",
+        ),
+        (
+            "entries",
+            "UPDATE OF record",
+            " WHEN NEW.membership_digest IS NOT NULL",
+        ),
+        (
+            "conversations",
+            "UPDATE OF record",
+            " WHEN (NEW.record->>'$.initialized')=1 AND (OLD.record->>'$.initialized')=0",
+        ),
     ] {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        let predicate = if stage == "rustx_store" {
-            String::new()
-        } else {
-            format!(" WHEN (SELECT count(*) FROM {stage})>0")
-        };
-        let timing = if stage == "rustx_store" {
-            "UPDATE OF bootstrap_initialized"
-        } else {
-            "INSERT"
-        };
-        store.lock().unwrap().execute_batch(&format!("CREATE TRIGGER reject_stage BEFORE {timing} ON {stage}{predicate} BEGIN SELECT RAISE(ABORT,'scripted failure'); END;")).unwrap();
+        store.lock().unwrap().execute_batch(&format!("CREATE TRIGGER reject_stage BEFORE {mutation} ON {table}{predicate} BEGIN SELECT RAISE(ABORT,'scripted failure'); END;")).unwrap();
         assert!(store.initialize_lineage(&seed).is_err());
-        for table in [
-            "message_ledger",
-            "surface_ops",
-            "transcript_entries",
-            "bootstrap_identity",
-            "inherited_turn_provenance",
-            "inherited_response_provenance",
-            "inherited_message_membership",
+        for authority in [
+            "SELECT count(*) FROM entries",
+            "SELECT count(*) FROM visible_transcript",
+            "SELECT count(*) FROM conversations WHERE json_type(record,'$.seed') IS NOT NULL",
+            "SELECT count(*) FROM document_revisions",
         ] {
             assert_eq!(
                 store
                     .lock()
                     .unwrap()
-                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
-                        .get::<_, i64>(0))
+                    .query_row(authority, [], |row| row.get::<_, i64>(0))
                     .unwrap(),
                 0,
-                "{stage}: {table}"
+                "{table} {mutation}: {authority}"
             );
         }
         assert_eq!(store.load_inherited_occupancy().unwrap(), None);
@@ -1127,16 +1145,16 @@ fn inherited_provenance_corruption_and_mismatched_reinitialization_fail_closed()
     let seed = response_seed(8);
     let wanted = [MessageId::new("inherited-0")];
     for damage in [
-        "DELETE FROM inherited_message_membership WHERE assistant_message_id='inherited-0'",
-        "UPDATE inherited_message_membership SET turn_ordinal=NULL WHERE assistant_message_id='inherited-0'",
-        "UPDATE inherited_message_membership SET response_ordinal=999 WHERE assistant_message_id='inherited-0'",
-        "DELETE FROM inherited_turn_provenance WHERE ordinal=0",
-        "DELETE FROM inherited_response_provenance WHERE ordinal=0",
-        "UPDATE inherited_turn_provenance SET payload='{}' WHERE ordinal=0",
-        "UPDATE inherited_response_provenance SET payload='{}' WHERE ordinal=0",
-        "DELETE FROM bootstrap_identity",
-        "UPDATE bootstrap_identity SET turn_count=turn_count+1",
-        "UPDATE bootstrap_identity SET response_count=response_count+1",
+        "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='inherited-0'",
+        "UPDATE entries SET record=json_set(record,'$.inherited.turn',NULL) WHERE message_id='inherited-0'",
+        "UPDATE entries SET record=json_set(record,'$.inherited.response',999) WHERE message_id='inherited-0'",
+        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "DELETE FROM document_revisions WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='response_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+        "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1",
+        "UPDATE conversations SET record=json_set(record,'$.seed.turns',(record->>'$.seed.turns')+1) WHERE rowid=1",
+        "UPDATE conversations SET record=json_set(record,'$.seed.responses',(record->>'$.seed.responses')+1) WHERE rowid=1",
     ] {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
@@ -1154,8 +1172,7 @@ fn inherited_provenance_corruption_and_mismatched_reinitialization_fail_closed()
     }
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
-    assert!(store.lock().unwrap().execute("INSERT INTO inherited_message_membership SELECT * FROM inherited_message_membership WHERE assistant_message_id='inherited-0'",[]).is_err());
-    assert!(store.lock().unwrap().execute("UPDATE inherited_message_membership SET turn_ordinal=999 WHERE assistant_message_id='inherited-0'",[]).is_err());
+    assert!(store.lock().unwrap().execute("INSERT INTO entries(conversation_id,id,context,kind,at,record) SELECT conversation_id,position+100,context,kind,at,record FROM entries WHERE message_id='inherited-0'",[]).is_err());
     let mut turns = seed.turns().to_vec();
     turns[0].started_at = chrono::DateTime::from_timestamp(1_700_000_002, 0);
     let different =
@@ -1205,7 +1222,7 @@ fn bootstrap_marker_and_provenance_are_atomic_before_inherited_index_reads() {
     let connection = Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE rustx_store SET bootstrap_initialized=0 WHERE id=1",
+            "UPDATE conversations SET record=json_set(record,'$.initialized',0) WHERE rowid=1",
             [],
         )
         .unwrap();
@@ -1386,6 +1403,7 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
                 "local-commit",
                 Some(AttemptId::new("local")),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("local-answer"),
                 },
             ),
@@ -1454,33 +1472,21 @@ fn inherited_window_membership_is_independent_of_local_finite_execution_cuts() {
     );
 }
 
-#[test]
-fn inherited_provenance_schema_requires_native_indexes() {
-    for index in [
-        "inherited_turn_identity_idx",
-        "inherited_response_closing_idx",
-        "inherited_membership_turn_idx",
-    ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute_batch(&format!("DROP INDEX {index}"))
-            .unwrap();
-        assert!(verify_schema_shape(&store.lock().unwrap()).is_err());
-    }
-}
-
 // A descriptor validates only its own finite provenance evidence. Exact native
 // membership is validated when this actual bounded transcript member is read.
 pub(super) fn materialized_member_process(
     store: &SqliteConversationStore,
     id: &str,
 ) -> Result<Option<crate::durable::observation::turn::TurnProcessView>, ConversationStoreError> {
-    let transcript: u64 = store.lock().unwrap().query_row(
-        "SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",
-        [id], |row| row.get(0),
-    ).unwrap();
+    let transcript: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT position FROM entries WHERE message_id=?1 AND transcript_kind='message'",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
     let cut = store.observation_read_cut()?;
     store.observation_transcript_process(&cut, transcript)
 }
@@ -1491,16 +1497,12 @@ pub(super) fn deny_unloaded_turn_members(
     use rusqlite::hooks::{AuthAction, Authorization};
     match context.action {
         AuthAction::Read {
-            table_name: "inherited_message_membership",
-            ..
+            table_name: "entries",
+            column_name: "turn_ordinal" | "response_ordinal" | "membership_digest" | "message_json",
         }
         | AuthAction::Read {
-            table_name: "inherited_turn_provenance",
-            column_name: "payload",
-        }
-        | AuthAction::Read {
-            table_name: "message_ledger",
-            column_name: "message_json",
+            table_name: "document_revisions",
+            column_name: "provenance_payload",
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }
@@ -1552,11 +1554,6 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
                 None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
             )
             .unwrap();
-        store
-            .lock()
-            .unwrap()
-            .authorizer(Some(deny_selected_original_columns))
-            .unwrap();
         for id in [
             &seed.turns()[0].process_message_ids[0],
             seed.turns()[0].process_message_ids.last().unwrap(),
@@ -1570,13 +1567,6 @@ fn inherited_turn_descriptors_validate_finite_evidence_without_enumerating_owner
                 Some(&seed.turns()[0].id.attempt_id)
             );
         }
-        store
-            .lock()
-            .unwrap()
-            .authorizer(
-                None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-            )
-            .unwrap();
         assert_eq!(store.load_inherited_turns().unwrap(), seed.turns());
         costs.push(work);
     }
@@ -1588,7 +1578,7 @@ pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage
     for column in ["observation_json", "observation_turn_display"] {
         let bytes: Vec<u8> = connection
             .query_row(
-                &format!("SELECT {column} FROM inherited_turn_provenance WHERE ordinal=0"),
+                &format!("SELECT {column} FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
                 [],
                 |row| row.get(0),
             )
@@ -1607,7 +1597,7 @@ pub(super) fn tamper_finite_turn_headers(store: &SqliteConversationStore, damage
         }
         connection
             .execute(
-                &format!("UPDATE inherited_turn_provenance SET {column}=?1 WHERE ordinal=0"),
+                &format!("UPDATE document_revisions SET {column}=?1 WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
                 [changed],
             )
             .unwrap();
@@ -1623,7 +1613,7 @@ fn inherited_turn_row_witness_rejects_changed_owner_preview_cursor_and_encoded_b
         let cut = store.observation_read_cut().unwrap();
         let evidence = || {
             store.lock().unwrap().query_row(
-            "SELECT ordinal,payload_digest,observation_json_witness,observation_turn_display_witness FROM inherited_turn_provenance WHERE ordinal=0",
+            "SELECT provenance_ordinal,provenance_digest,observation_json_witness,observation_turn_display_witness FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
             [], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)),
         ).unwrap()
         };
@@ -1682,7 +1672,7 @@ fn inherited_turn_evidence_sql_bounds_precede_rust_metadata_allocation() {
             rusqlite::types::Value::Blob(vec![b'x'; 16_385]),
         ),
         (
-            "payload_digest",
+            "provenance_digest",
             rusqlite::types::Value::Text("a".repeat(1_048_576)),
         ),
         (
@@ -1705,7 +1695,14 @@ fn inherited_turn_evidence_sql_bounds_precede_rust_metadata_allocation() {
             .lock()
             .unwrap()
             .execute(
-                &format!("UPDATE inherited_turn_provenance SET {column}=?1 WHERE ordinal=0"),
+                &format!(
+                    "UPDATE document_revisions SET {} WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
+                    if column == "provenance_digest" {
+                        "content=json_set(content,'$.digest',?1)".to_owned()
+                    } else {
+                        format!("{column}=?1")
+                    }
+                ),
                 [value],
             )
             .unwrap();
@@ -1748,7 +1745,7 @@ fn inherited_turn_header_row_witness_failure_preserves_original_bootstrap() {
     ] {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER optional_turn_witness BEFORE UPDATE OF {column} ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'optional turn witness'); END;"
+            "CREATE TRIGGER optional_turn_witness BEFORE UPDATE OF {column} ON document_revisions WHEN NEW.kind='turn_provenance' BEGIN SELECT RAISE(FAIL,'optional turn witness'); END;"
         )).unwrap();
         store.initialize_lineage(&seed).unwrap();
         assert_eq!(store.load_canonical().unwrap(), seed.canonical());
@@ -1764,27 +1761,6 @@ fn inherited_turn_header_row_witness_failure_preserves_original_bootstrap() {
                 result.unwrap_err()
             ),
             crate::runtime_client::types::RuntimeClientError::ObservationUnavailable { .. },
-        ));
-    }
-}
-
-#[test]
-fn inherited_turn_header_row_witness_columns_are_required_by_schema() {
-    for column in [
-        "observation_json_witness",
-        "observation_turn_display_witness",
-    ] {
-        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .execute_batch(&format!(
-                "ALTER TABLE inherited_turn_provenance DROP COLUMN {column}"
-            ))
-            .unwrap();
-        assert!(matches!(
-            verify_schema_shape(&store.lock().unwrap()),
-            Err(ConversationStoreError::IncompatibleSchema(_))
         ));
     }
 }
@@ -1833,9 +1809,9 @@ fn turn_directory_validates_only_selected_payloads_across_large_cold_lineages() 
                 counts.0, counts.1
             );
         }
-        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,payload_digest FROM inherited_turn_provenance WHERE ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
+        let plan=store.lock().unwrap().prepare("EXPLAIN QUERY PLAN SELECT observation_json,provenance_digest FROM document_revisions WHERE kind IN ('turn_provenance','response_provenance') AND kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1").unwrap().query_map([0],|row|row.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>,_>>().unwrap().join("\n");
         assert!(
-            plan.contains("SEARCH inherited_turn_provenance USING INTEGER PRIMARY KEY"),
+            plan.contains("SEARCH document_revisions USING INDEX documents_provenance_by_ordinal (scope=? AND kind=? AND provenance_ordinal=?)"),
             "{plan}"
         );
         assert!(!plan.contains("SCAN"), "{plan}");
@@ -1864,21 +1840,21 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
     let hash = digest(format!("rustx-inherited-turn\n0\n{invalid}").as_bytes());
     let wrong_owner_hash = digest(b"rustx-inherited-member\ninherited-0\nSome(1)\nNone");
     for damage in [
-        "UPDATE inherited_turn_provenance SET payload_digest='bad' WHERE ordinal=0".to_string(),
-        format!("UPDATE inherited_turn_provenance SET payload='{{}}',payload_digest='{hash}' WHERE ordinal=0"),
-        "DELETE FROM inherited_message_membership WHERE assistant_message_id='inherited-0'".into(),
-        format!("UPDATE inherited_message_membership SET turn_ordinal=1,membership_digest='{wrong_owner_hash}' WHERE assistant_message_id='inherited-0'"),
-        "UPDATE inherited_message_membership SET turn_ordinal=999 WHERE assistant_message_id='inherited-0'".into(),
-        "UPDATE inherited_turn_provenance SET ordinal=999 WHERE ordinal=0".into(),
-        "DELETE FROM bootstrap_identity".into(),
-        "UPDATE bootstrap_identity SET turn_count=9".into(),
-        "DELETE FROM inherited_turn_provenance WHERE ordinal=7".into(),
+        "UPDATE document_revisions SET content=json_set(content,'$.digest','bad') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".to_string(),
+        format!("UPDATE document_revisions SET content=json_set(content,'$.payload',json('{{}}'),'$.digest','{hash}') WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0"),
+        "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='inherited-0'".into(),
+        format!("UPDATE entries SET record=json_set(record,'$.inherited.turn',1,'$.inherited.digest','{wrong_owner_hash}') WHERE message_id='inherited-0'"),
+        "UPDATE entries SET record=json_set(record,'$.inherited.turn',999) WHERE message_id='inherited-0'".into(),
+        "UPDATE document_revisions SET content=json_set(content,'$.provenance_ordinal',999) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0".into(),
+        "UPDATE conversations SET record=json_remove(record,'$.seed') WHERE rowid=1".into(),
+        "UPDATE conversations SET record=json_set(record,'$.seed.turns',9) WHERE rowid=1".into(),
+        "DELETE FROM document_revisions WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7".into(),
     ] {
         let store=SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         store.initialize_lineage(&seed).unwrap();
         store.lock().unwrap().execute_batch(&format!("PRAGMA foreign_keys=OFF; {damage};")).unwrap();
         provenance::take_turn_validation_counts();
-        if damage.contains("inherited_message_membership") {
+        if damage.contains("UPDATE entries SET record") {
             assert!(store.conversation_turns(0,1).is_ok(), "unloaded membership: {damage}");
             assert!(materialized_member_process(&store, "inherited-0").is_err(), "{damage}");
         } else {
@@ -1888,7 +1864,6 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         assert!(counts.0<=1 && counts.1<=1,"{damage}: {counts:?}");
         assert!(store.load_inherited_turns().is_err(),"{damage}");
         assert!(store.initialize_lineage(&seed).is_err(),"{damage}");
-        assert!(store.archive_frontiers().and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut)).is_err(),"{damage}");
     }
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
@@ -1897,7 +1872,7 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         .lock()
         .unwrap()
         .execute(
-            "UPDATE inherited_turn_provenance SET payload='{}' WHERE ordinal=7",
+            "UPDATE document_revisions SET content=json_set(content,'$.payload',json('{}')) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             [],
         )
         .unwrap();
@@ -1908,12 +1883,6 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
     assert!(store.load_inherited_turns().is_err());
     assert!(store.initialize_lineage(&seed).is_err());
     assert!(store.read_lineage_cut(SurfaceRevision::new(1)).is_err());
-    assert!(
-        store
-            .archive_frontiers()
-            .and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut))
-            .is_err()
-    );
     // Raw payload corruption is the full native reader's responsibility. The
     // finite descriptor does not claim to rehash an unloaded payload.
     assert!(store.conversation_turns(7, 1).is_ok());
@@ -1921,7 +1890,7 @@ fn turn_directory_selected_corruption_fails_without_hydrating_unrelated_turns() 
         .lock()
         .unwrap()
         .execute(
-            "UPDATE inherited_turn_provenance SET observation_json=NULL WHERE ordinal=7",
+            "UPDATE document_revisions SET observation_json=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             [],
         )
         .unwrap();
@@ -1949,16 +1918,11 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store.initialize_lineage(&seed).unwrap();
     let transcript: u64 = store.lock().unwrap().query_row(
-        "SELECT position FROM transcript_entries WHERE native_reference_kind='inherited_turn' AND native_reference_id='8'",
+        "SELECT position FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)='8'",
         [], |row| row.get(0),
     ).unwrap();
     let cut = store.observation_read_cut().unwrap();
     assert_eq!(cut.read.journal, 0);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_selected_original_columns))
-        .unwrap();
     provenance::take_turn_header_read_work();
     let process = store
         .observation_transcript_process(&cut, transcript)
@@ -1974,11 +1938,6 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
     let (rows, bytes) = provenance::take_turn_header_read_work();
     assert_eq!(rows, 1);
     assert!(bytes <= 16_384 + 64 + 32);
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
     store
         .append_canonical(&assistant_message(
             "later-original-c",
@@ -1998,7 +1957,7 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET native_reference_id='0' WHERE position=?1",
+            "UPDATE entries SET record=json_set(record,'$.provenance_id','0') WHERE position=?1",
             [transcript],
         )
         .unwrap();
@@ -2012,12 +1971,12 @@ fn inherited_terminal_only_transcript_seats_resolve_finite_native_owners_without
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET native_reference_id='8' WHERE position=?1",
+            "UPDATE entries SET record=json_set(record,'$.provenance_id','8') WHERE position=?1",
             [transcript],
         )
         .unwrap();
     store.lock().unwrap().execute(
-        "UPDATE inherited_turn_provenance SET observation_turn_display_witness=NULL WHERE ordinal=8", [],
+        "UPDATE document_revisions SET observation_turn_display_witness=NULL WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=8", [],
     ).unwrap();
     assert!(
         store
@@ -2119,7 +2078,7 @@ fn turn_directory_mixed_terminal_and_local_turns_reuse_exact_validated_navigatio
     let frontier = store.presentation_frontier().unwrap();
     store.conversation_turns(0, 64).unwrap();
     assert_eq!(store.presentation_frontier().unwrap(), frontier);
-    store.lock().unwrap().execute("DELETE FROM transcript_entries WHERE native_reference_kind='inherited_turn' AND native_reference_id='8'",[]).unwrap();
+    store.lock().unwrap().execute("DELETE FROM entries WHERE transcript_kind='inherited_turn' AND CAST(record->>'$.provenance_id' AS TEXT)='8'",[]).unwrap();
     assert!(store.conversation_turns(8, 1).is_err());
     assert!(store.load_inherited_turns().is_err());
 }
@@ -2170,17 +2129,17 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
             }
             "wrong-owner" => {
                 let digest = hash("rustx-inherited-member\nearly-closing\nSome(1)\nSome(0)");
-                connection.execute("UPDATE inherited_message_membership SET turn_ordinal=1,membership_digest=?1 WHERE assistant_message_id='early-closing'", [digest]).unwrap();
+                connection.execute("UPDATE entries SET record=json_set(record,'$.inherited.turn',1,'$.inherited.digest',?1) WHERE message_id='early-closing'", [digest]).unwrap();
             }
             "digest" => {
-                connection.execute("UPDATE inherited_message_membership SET membership_digest='bad' WHERE assistant_message_id='early-closing'", []).unwrap();
+                connection.execute("UPDATE entries SET record=json_set(record,'$.inherited.digest','bad') WHERE message_id='early-closing'", []).unwrap();
             }
             "missing" => {
-                connection.execute("DELETE FROM inherited_message_membership WHERE assistant_message_id='early-closing'", []).unwrap();
+                connection.execute("UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_id='early-closing'", []).unwrap();
             }
             "reverse-extra" => {
                 let digest = hash("rustx-inherited-member\ninherited-1\nSome(0)\nSome(1)");
-                connection.execute("UPDATE inherited_message_membership SET turn_ordinal=0,membership_digest=?1 WHERE assistant_message_id='inherited-1'", [digest]).unwrap();
+                connection.execute("UPDATE entries SET record=json_set(record,'$.inherited.turn',0,'$.inherited.digest',?1) WHERE message_id='inherited-1'", [digest]).unwrap();
             }
             _ => unreachable!(),
         }
@@ -2191,7 +2150,7 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
         let digest = hash(&format!("rustx-inherited-turn\n0\n{payload}"));
         connection
             .execute(
-                "UPDATE inherited_turn_provenance SET payload=?1,payload_digest=?2 WHERE ordinal=0",
+                "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=0",
                 params![payload, digest],
             )
             .unwrap();
@@ -2227,13 +2186,6 @@ fn inherited_turn_membership_is_exact_in_both_directions_with_valid_payload_dige
         );
         assert!(store.load_inherited_turns().is_err(), "{damage}");
         assert!(store.initialize_lineage(&seed).is_err(), "{damage}");
-        assert!(
-            store
-                .archive_frontiers()
-                .and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut))
-                .is_err(),
-            "{damage}"
-        );
     }
 }
 
@@ -2259,7 +2211,7 @@ fn inherited_turn_reverse_corruption_is_scoped_to_materialized_records() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE inherited_turn_provenance SET payload=?1,payload_digest=?2 WHERE ordinal=7",
+            "UPDATE document_revisions SET content=json_set(content,'$.payload',json(?1),'$.digest',?2) WHERE kind='turn_provenance' AND scope=(SELECT id FROM conversations WHERE rowid=1) AND provenance_ordinal=7",
             params![payload, digest],
         )
         .unwrap();
@@ -2277,12 +2229,6 @@ fn inherited_turn_reverse_corruption_is_scoped_to_materialized_records() {
     assert!(store.conversation_turns(7, 1).is_err());
     assert!(store.load_inherited_turns().is_err());
     assert!(store.initialize_lineage(&seed).is_err());
-    assert!(
-        store
-            .archive_frontiers()
-            .and_then(|(frontiers, cut)| store.archive_validate(&frontiers, &cut))
-            .is_err()
-    );
 }
 
 #[test]
@@ -2302,7 +2248,10 @@ fn inherited_turn_reverse_membership_seeks_only_the_selected_ordinal() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
             .join("\n");
-        assert!(plan.contains("SEARCH inherited_message_membership USING COVERING INDEX inherited_membership_turn_idx (turn_ordinal=?)"), "{plan}");
+        assert!(
+            plan.contains("SEARCH entries USING INDEX entries_by_inherited_turn (conversation_id=? AND turn_ordinal=?)"),
+            "{plan}"
+        );
         assert!(!plan.contains("SCAN"), "{plan}");
         let (members, instructions) = measured_vm(&store, || {
             store
@@ -2365,7 +2314,7 @@ fn historical_fact_cuts_reuse_plans_without_changing_rows_or_scan_work() {
             .remove(0);
             let rows = statement
                 .query_map(rusqlite::params_from_iter(values), |row| {
-                    row.get::<_, String>(6)
+                    row.get::<_, String>(5)
                 })
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
@@ -2389,8 +2338,7 @@ fn historical_fact_cuts_reuse_plans_without_changing_rows_or_scan_work() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // The linear fixture checks reuse, old cuts, and independent readiness failures.
-fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors() {
+fn native_metadata_cached_statements_keep_historical_cuts_and_read_errors() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::sync::atomic::AtomicUsize;
 
@@ -2422,13 +2370,8 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                 if matches!(
                     context.action,
                     AuthAction::Read {
-                        table_name: "events",
-                        column_name: "observation_trace_total"
-                            | "observation_trace_required"
-                            | "observation_readiness_missing"
-                    } | AuthAction::Read {
-                        table_name: "event_observation_readiness",
-                        column_name: "ready"
+                        table_name: "entries",
+                        column_name: "trace_anchor_total"
                     }
                 ) {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -2441,20 +2384,12 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                 .unwrap(),
             1
         );
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, first).unwrap(),
-            0
-        );
         assert!(prepares.swap(0, Ordering::SeqCst) > 0);
         // Rebinding the retained statements reads the requested native cut,
         // rather than retaining the first result or first parameter values.
         assert_eq!(
             crate::durable::sqlite::observation_statistics::trace_total(&connection, last).unwrap(),
             2
-        );
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, last).unwrap(),
-            0
         );
         let repeated = prepares.swap(0, Ordering::SeqCst);
         if capacity == 0 {
@@ -2465,20 +2400,10 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                 "fixed native metadata SQL must reuse preparation"
             );
         }
-        crate::durable::sqlite::observation_readiness::mark(&connection, first, first).unwrap();
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, last).unwrap(),
-            first
-        );
         assert_eq!(
             crate::durable::sqlite::observation_statistics::trace_total(&connection, first)
                 .unwrap(),
             1
-        );
-        crate::durable::sqlite::observation_readiness::mark(&connection, last, last).unwrap();
-        assert_eq!(
-            crate::durable::sqlite::observation_readiness::frontier(&connection, 0, last).unwrap(),
-            last
         );
         // SQLite invalidates a prepared statement when its authorizer changes.
         // Warming a statement must never bypass a later injected read error.
@@ -2487,8 +2412,8 @@ fn native_metadata_cached_statements_keep_historical_cuts_and_readiness_errors()
                 if matches!(
                     context.action,
                     AuthAction::Read {
-                        table_name: "events",
-                        column_name: "observation_trace_total",
+                        table_name: "entries",
+                        column_name: "trace_anchor_total",
                     }
                 ) {
                     Authorization::Deny

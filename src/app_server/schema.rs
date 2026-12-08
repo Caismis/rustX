@@ -40,6 +40,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
     };
     let reading_cut = crate::durable::reading::ConversationReadCut {
         conversation_id: target.conversation_id.clone(),
+        through: EXACT,
         journal: EXACT,
         transcript: EXACT,
         mutation_revision: EXACT,
@@ -499,7 +500,9 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             session_id: target.session_id.clone(),
             node_id: None,
             surface_revision: crate::conversation::surface::SurfaceRevision::new(EXACT),
-            boundary: None,
+            boundary: crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                position: 128,
+            },
             side: crate::local_runtime::session::LineageSide::Before,
         },
         Method::SessionMessageBoundary {
@@ -652,7 +655,6 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 cursor: crate::runtime_client::types::RuntimeClientCursor::new(EXACT),
                 read_cut: crate::observation::cut::CheckpointReadCut {
                     canonical_foreground: None,
-                    live_publication: None,
                     collection_cuts: crate::observation::metadata::MetadataFragment::default(),
                     conversation_id: target.conversation_id.clone(),
                     activation_id: None,
@@ -695,6 +697,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             window: crate::runtime_client::snapshot::ConversationWindow {
                 cut: crate::durable::reading::ConversationReadCut {
                     conversation_id: target.conversation_id.clone(),
+                    through: 0,
                     journal: 0,
                     transcript: 0,
                     mutation_revision: 0,
@@ -1363,7 +1366,6 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
     ));
     let snapshot_cut = crate::observation::cut::CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         domain_revisions: crate::observation::metadata::MetadataFragment::default(),
         conversation_id: attachment_target.conversation_id.clone(),
@@ -1482,6 +1484,13 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                 },
                 input: None,
                 output: None,
+                definition: Some(crate::observation::trace::TraceFieldSource::Value {
+                    field: crate::observation::trace::TraceFieldKind::Definition,
+                    domain: "trace.records.1.detail.request.tools".into(),
+                    item_offset: 0,
+                    path: Vec::new(),
+                    encoded_bytes: 128,
+                }),
                 input_preview: None,
                 output_preview: None,
                 input_omitted: false,
@@ -2089,9 +2098,9 @@ mod tests {
             })
             .collect();
         generations.sort();
-        assert_eq!(generations, ["v85.schema.json", "v85.ts"]);
+        assert_eq!(generations, ["v88.schema.json", "v88.ts"]);
         assert_eq!(
-            std::fs::read_to_string(root.join("v85.schema.json")).unwrap(),
+            std::fs::read_to_string(root.join("v88.schema.json")).unwrap(),
             format!(
                 "{}\n",
                 serde_json::to_string_pretty(&protocol_schema()).unwrap()

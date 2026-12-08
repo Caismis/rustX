@@ -45,12 +45,40 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
             .await
             .unwrap();
         let runtime = identity.inspect_runtime().unwrap();
-        let text = "é\\\"\n".repeat(8_000);
+        let text = format!("{} NeedleAfterPreview", "é\\\"\n".repeat(8_000));
         runtime.submit_inbound(input(&text)).await.unwrap();
         fixture.gates[0].wait_entered().await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
         let session_id = fixture.sessions[0].id.clone();
+        let MethodResult::SessionTraceHistory { page: found, .. } = call(
+            &connection,
+            46_700,
+            Method::SessionTraceSearch {
+                session_id: session_id.clone(),
+                node_id: None,
+                query: "NEEDLEafterpreview".into(),
+                before: None,
+                limit: 8,
+            },
+        )
+        .await
+        else {
+            panic!("Trace search page");
+        };
+        assert_eq!(found.records.len(), 1);
+        assert_eq!(
+            found.records[0].kind,
+            crate::observation::trace::TraceKind::User
+        );
+        assert!(
+            !found.records[0]
+                .preview
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("NeedleAfterPreview")
+        );
         let MethodResult::SessionTraceHistory { page, .. } = call(
             &connection,
             46_701,
@@ -181,7 +209,7 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
         assert_eq!(String::from_utf8(content).unwrap(), text);
         // The same historical native cut discovers deferred canonical fields
         // without attaching this reader or loading a complete conversation.
-        let source_cut = page.read_cut.source_cut.clone().unwrap();
+        let source_cut = page.read_cut.source_cut.as_ref().unwrap().read.entry_cut();
         let MethodResult::CheckpointPage { page: messages } = call(
             &connection,
             46_706,
@@ -198,7 +226,10 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
         else {
             panic!("cold canonical descriptors")
         };
-        assert_eq!(messages.read_cut.source_cut.as_ref(), Some(&source_cut));
+        assert_eq!(
+            messages.read_cut.source_cut.unwrap().read.entry_cut(),
+            source_cut
+        );
         assert!(messages.items.len() <= 32);
         let item = messages.items.first().expect("adopted user message header");
         let MethodResult::CheckpointPage { page: blocks } = call(
@@ -226,7 +257,7 @@ async fn t08_t11_t15_cold_trace_pages_read_exact_deferred_request_and_fence_fore
                 .any(|binding| binding.content_ref.as_ref() == &reference)
         );
         let mut foreign_source = source_cut;
-        foreign_source.read.conversation_id = fixture.sessions[1].active_conversation_id.clone();
+        foreign_source.conversation_id = fixture.sessions[1].active_conversation_id.clone();
         assert!(matches!(
             connection
                 .handle_request(Request {
@@ -674,7 +705,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
- schema_version: 1, event_id: EventId::new(format!("lineage-event-{}", store.presentation_frontier().unwrap() + 1)), sequence: 0,
+            event_id: EventId::new(format!("lineage-event-{}", store.presentation_frontier().unwrap() + 1)), sequence: 0,
             conversation_id: source.active_conversation_id.clone(), attempt_id: Some(AttemptId::new(attempt)), turn_id: None,
             timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(), event: kind,
         };
@@ -687,9 +718,9 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             store.append_event(event(attempt, RuntimeEvent::AttemptStarted { attempt_id: AttemptId::new(attempt) })).unwrap();
             store.adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt))).unwrap();
             crate::runtime_client::response::tests::request(&store, attempt, 0, Some(crate::model::ModelUsage { input_tokens: Some(100), output_tokens: Some(20), total_tokens: Some(120), details: None }));
-            store.append_canonical_with_event(&MessageBlock::Assistant(AssistantMessageBlock { id: MessageId::new(output),
+            store.append_canonical_with_event(&MessageBlock::Assistant(AssistantMessageBlock { aborted: false, id: MessageId::new(output),
                 content: vec![AssistantContentBlock::Text(TextBlock { text: output.into() })] }),
-                event(attempt, RuntimeEvent::AssistantMessageCommitted { message_id: MessageId::new(output) })).unwrap();
+                event(attempt, RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: MessageId::new(output) })).unwrap();
             store.append_event(event(attempt, RuntimeEvent::AttemptCompleted { attempt_id: AttemptId::new(attempt), finish_reason: ModelFinishReason::Stop })).unwrap();
         }
         let revision = store.message_append_revision(&MessageId::new("assistant-b")).unwrap().unwrap();
@@ -697,7 +728,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
         drop(access);
         let connection = AppServerConnection::new(f.host.clone()); initialize(&connection).await;
         for (index, fork) in [false, true].into_iter().enumerate() {
-            let method = if fork { Method::SessionFork { session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision: revision, boundary: Some(CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}), side: LineageSide::After } }
+            let method = if fork { Method::SessionFork { session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } }
                 else { Method::SessionBranch { session_id: source.id.clone(), node_id: source.active_node.clone(), surface_revision: revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("assistant-b")}, side: LineageSide::After } };
             let MethodResult::SessionTransition { session, editor, .. } = call(&connection, 4000 + i64::try_from(index).unwrap(), method).await else { panic!("lineage transition") };
             assert_eq!(session.id == source.id, !fork);
@@ -731,7 +762,7 @@ async fn completed_response_cut_is_shared_by_branch_and_fork_and_distinct_from_r
             call(&connection, 4199, Method::SessionDetach { target: child_target }).await;
             // Both independent and in-Session children remain native anchors on another copy.
             for again_fork in [false, true] {
-                let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: Some(tail.closing_locator.clone()), side: LineageSide::After } }
+                let method = if again_fork { Method::SessionFork { session_id: child_id.clone(), node_id: Some(child_node.clone()), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } }
                     else { Method::SessionBranch { session_id: child_id.clone(), node_id: child_node.clone(), surface_revision: tail.surface_revision, boundary: tail.closing_locator.clone(), side: LineageSide::After } };
                 let MethodResult::SessionTransition { session: grandchild, editor, .. } = call(&connection, 4200, method).await else { panic!("inherited continuation") };
                 assert!(editor.is_none());
@@ -840,7 +871,6 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
         let event = |attempt: &str, kind| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: 1,
             event_id: EventId::new(format!(
                 "ancestor-cut-event-{}",
                 store.presentation_frontier().unwrap() + 1
@@ -878,6 +908,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
             store
                 .append_canonical_with_event(
                     &MessageBlock::Assistant(AssistantMessageBlock {
+                        aborted: false,
                         id: MessageId::new(output),
                         content: vec![AssistantContentBlock::Text(TextBlock {
                             text: output.into(),
@@ -886,6 +917,7 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
                     event(
                         attempt,
                         RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
                             message_id: MessageId::new(output),
                         },
                     ),
@@ -1189,7 +1221,7 @@ async fn t08_t13_t15_editor_and_origin_history_use_finite_native_ledger_identity
         initialize(&connection).await;
         let receipt = call(&connection, 46_700, Method::SessionFork {
             session_id:source.id.clone(), node_id:None, surface_revision:revision,
-            boundary:Some(locator.clone()), side:LineageSide::Before,
+            boundary:locator.clone(), side:LineageSide::Before,
         }).await;
         assert!(serde_json::to_vec(&receipt).unwrap().len() < 8192);
         let MethodResult::SessionTransition { session, editor:Some(editor), .. } = receipt else { panic!("bounded fork receipt"); };
@@ -1287,23 +1319,13 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
             (0, "first projected summary"),
             (1, "second projected summary"),
         ] {
-            let MethodResult::ProjectionDetail { detail } = call(
-                &connection,
-                40,
-                Method::ProjectionDetail {
-                    target: target.clone(),
-                    checkpoint_id: page.records[index].checkpoint_id.clone(),
-                    offset: 0,
-                    limit: 16,
-                },
-            )
-            .await
-            else {
-                panic!("typed detail")
-            };
-            assert_eq!(detail.items.len(), 1);
-            assert_eq!(detail.items[0].occurrence.item_index, 0);
-            assert!(serde_json::to_string(&detail).unwrap().contains(expected));
+            assert!(
+                page.records[index]
+                    .summary_preview
+                    .as_ref()
+                    .is_some_and(|summary| summary.text.contains(expected)),
+                "the compaction record serves the summary expansion"
+            );
             let MethodResult::SessionTransition { session, .. } = call(
                 &connection,
                 50,
@@ -1351,6 +1373,246 @@ async fn projection_history_and_activation_fork_cross_native_app_server_boundary
             f.provider.request_bodies().is_empty(),
             "historical reads and forks start no model request"
         );
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tree_nodes_advertised_history_cut_survives_its_next_turn() {
+    bounded(async {
+        use crate::durable::SqliteConversationStore;
+        use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
+        use crate::local_runtime::session::LineageSide;
+        use crate::message::TextBlock;
+        use crate::message::types::{
+            AssistantContentBlock, AssistantMessageBlock, InboundKind, MessageBlock,
+            UserContentBlock, UserSource,
+        };
+        use crate::model::finish::ModelFinishReason;
+        use crate::runtime::identity::{AttemptId, EventId, MessageId};
+        let f = Fixture::with_session_count(None, 1).await;
+        let source = &f.sessions[0];
+        let controller = f.manager.session_controller();
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        let event = |attempt: &str, kind| RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            event_id: EventId::new(format!(
+                "tree-cut-event-{}",
+                store.presentation_frontier().unwrap() + 1
+            )),
+            sequence: 0,
+            conversation_id: source.active_conversation_id.clone(),
+            attempt_id: Some(AttemptId::new(attempt)),
+            turn_id: None,
+            timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            event: kind,
+        };
+        let turn = |input: &str, output: &str, attempt: &str| {
+            let accepted = store
+                .accept_inbound(crate::durable::InboundDraft {
+                    message_id: Some(MessageId::new(input)),
+                    source: UserSource::Human,
+                    kind: InboundKind::Message,
+                    content: vec![UserContentBlock::Text(TextBlock { text: input.into() })],
+                    timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                    correlation: None,
+                })
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptStarted {
+                        attempt_id: AttemptId::new(attempt),
+                    },
+                ))
+                .unwrap();
+            store
+                .adopt_pending_batch(accepted.sequence, Some(AttemptId::new(attempt)))
+                .unwrap();
+            crate::runtime_client::response::tests::request(&store, attempt, 0, None);
+            store
+                .append_canonical_with_event(
+                    &MessageBlock::Assistant(AssistantMessageBlock {
+                        aborted: false,
+                        id: MessageId::new(output),
+                        content: vec![AssistantContentBlock::Text(TextBlock {
+                            text: output.into(),
+                        })],
+                    }),
+                    event(
+                        attempt,
+                        RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
+                            message_id: MessageId::new(output),
+                        },
+                    ),
+                )
+                .unwrap();
+            store
+                .append_event(event(
+                    attempt,
+                    RuntimeEvent::AttemptCompleted {
+                        attempt_id: AttemptId::new(attempt),
+                        finish_reason: ModelFinishReason::Stop,
+                    },
+                ))
+                .unwrap();
+        };
+        turn("tree-user-a", "tree-assistant-a", "tree-a");
+        let revision = store
+            .message_append_revision(&MessageId::new("tree-assistant-a"))
+            .unwrap()
+            .unwrap();
+        drop(access);
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let MethodResult::SessionTransition { session, .. } = call(
+            &connection,
+            4100,
+            Method::SessionBranch {
+                session_id: source.id.clone(),
+                node_id: source.active_node.clone(),
+                surface_revision: revision,
+                boundary: CanonicalContentLocator::ByMessageId {
+                    message_id: MessageId::new("tree-assistant-a"),
+                },
+                side: LineageSide::After,
+            },
+        )
+        .await
+        else {
+            panic!("tree branch")
+        };
+        let MethodResult::SessionHistory { window, .. } = call(
+            &connection,
+            4101,
+            Method::SessionHistory {
+                session_id: session.id.clone(),
+                node_id: Some(session.active_node.clone()),
+                at: crate::durable::reading::ConversationWindowAt::Latest,
+                limit: 32,
+            },
+        )
+        .await
+        else {
+            panic!("tree history")
+        };
+        let advertised = window
+            .page
+            .source_cut
+            .expect("advertised entry cut")
+            .read
+            .entry_cut();
+        assert_eq!(advertised.conversation_id, session.active_conversation_id);
+        let read_page = |id: i64, cut: crate::durable::reading::EntryReadCut| {
+            let connection = &connection;
+            let session = &session;
+            async move {
+                connection
+                    .handle_request(Request {
+                        jsonrpc: JsonRpcVersion::V2,
+                        id: RequestId::Integer(id),
+                        call: Method::SessionHistoryPage {
+                            session_id: session.id.clone(),
+                            node_id: Some(session.active_node.clone()),
+                            cut,
+                            domain: "messages".into(),
+                            offset: 0,
+                            limit: 32,
+                        },
+                    })
+                    .await
+            }
+        };
+        assert!(
+            matches!(
+                read_page(4102, advertised.clone()).await,
+                Response::Success(_)
+            ),
+            "the advertised cut is served while the node still has no own entries"
+        );
+        // The node's first prompt after the branch advances its head.
+        let child = SqliteConversationStore::open_bound_existing(
+            session.active_conversation_id.clone(),
+            &f.manager
+                .session_controller()
+                .acquire_session(&session.id, Some(&session.active_node))
+                .await
+                .unwrap()
+                .database_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+        let child_event = |kind| RuntimeEventEnvelope {
+            tool_occurrence: None,
+            observation: None,
+            event_id: EventId::new(format!(
+                "tree-cut-event-b-{}",
+                child.presentation_frontier().unwrap() + 1
+            )),
+            sequence: 0,
+            conversation_id: session.active_conversation_id.clone(),
+            attempt_id: Some(AttemptId::new("tree-b")),
+            turn_id: None,
+            timestamp: chrono::DateTime::from_timestamp(1_700_000_001, 0).unwrap(),
+            event: kind,
+        };
+        let accepted = child
+            .accept_inbound(crate::durable::InboundDraft {
+                message_id: Some(MessageId::new("tree-user-b")),
+                source: UserSource::Human,
+                kind: InboundKind::Message,
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: "next".into(),
+                })],
+                timestamp: chrono::DateTime::from_timestamp(1_700_000_001, 0).unwrap(),
+                correlation: None,
+            })
+            .unwrap();
+        child
+            .append_event(child_event(RuntimeEvent::AttemptStarted {
+                attempt_id: AttemptId::new("tree-b"),
+            }))
+            .unwrap();
+        child
+            .adopt_pending_batch(accepted.sequence, Some(AttemptId::new("tree-b")))
+            .unwrap();
+        crate::runtime_client::response::tests::request(&child, "tree-b", 0, None);
+        child
+            .append_canonical_with_event(
+                &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
+                    id: MessageId::new("tree-assistant-b"),
+                    content: vec![AssistantContentBlock::Text(TextBlock {
+                        text: "next".into(),
+                    })],
+                }),
+                child_event(RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: MessageId::new("tree-assistant-b"),
+                }),
+            )
+            .unwrap();
+        child
+            .append_event(child_event(RuntimeEvent::AttemptCompleted {
+                attempt_id: AttemptId::new("tree-b"),
+                finish_reason: ModelFinishReason::Stop,
+            }))
+            .unwrap();
+        let page = read_page(4103, advertised.clone()).await;
+        assert!(
+            matches!(page, Response::Success(_)),
+            "the advertised history cut must survive the node's next turn: {page:?}"
+        );
+        drop(child);
+        drop(store);
         f.close().await;
     })
     .await;

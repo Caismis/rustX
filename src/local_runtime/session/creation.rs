@@ -5,7 +5,6 @@
 use super::CatalogDocument;
 use super::PersistedSession;
 use super::RetiredIdentities;
-use super::SESSION_CATALOG_SCHEMA_VERSION;
 use super::SessionCatalog;
 use super::SessionError;
 use super::SessionNode;
@@ -163,10 +162,12 @@ impl SessionCatalog {
         fs::create_dir(root.join(session_id.as_str())).map_err(|error| SessionError::Catalog {
             detail: format!("cannot reserve Session identity: {error}"),
         })?;
-        let database_path = conversation_database_path(&root, &session_id, &conversation_id);
+        let database_path = session_database_path(&root, &session_id);
+        let allocation = conversation_allocation_path(&root, &session_id, &conversation_id);
         initialize_database(
             &product,
             &database_path,
+            &allocation,
             &conversation_id,
             &LineageSeed::history(Vec::new()),
             None,
@@ -209,7 +210,6 @@ impl SessionCatalog {
             retired: RetiredIdentities::default(),
             upload_preparations: BTreeMap::new(),
             deletions: BTreeMap::new(),
-            schema_version: SESSION_CATALOG_SCHEMA_VERSION,
             generation: 0,
             next_session_ordinal: 2,
             next_node_ordinal: 2,
@@ -409,7 +409,11 @@ pub(super) fn next_ordinal(current: u64) -> Result<u64, SessionError> {
     })
 }
 
-pub(super) fn conversation_database_path(
+pub(super) fn session_database_path(root: &Path, session_id: &SessionId) -> PathBuf {
+    root.join(session_id.as_str()).join("store.sqlite")
+}
+
+pub(super) fn conversation_allocation_path(
     root: &Path,
     session_id: &SessionId,
     conversation_id: &ConversationId,
@@ -417,7 +421,6 @@ pub(super) fn conversation_database_path(
     root.join(session_id.as_str())
         .join("conversations")
         .join(conversation_id.as_str())
-        .join("conversation.sqlite")
 }
 
 // One narrow test-only seam: fail the next `count` Conversation
@@ -449,32 +452,27 @@ fn take_database_initialization_fault() -> bool {
     })
 }
 
-pub(super) fn initialize_database(
+pub(super) fn create_fork_allocation(
     product: &crate::runtime::local_storage::ProductRoot,
     path: &Path,
+    allocation: &Path,
     conversation_id: &ConversationId,
-    seed: &LineageSeed,
-    source_artifacts: Option<&crate::tools::artifacts::ArtifactStore>,
+    parent: &crate::durable::reading::LineageReadCut,
+    retained: usize,
 ) -> Result<(), SessionError> {
     product.confined(path).map_err(|error| SessionError::Io {
         path: path.to_path_buf(),
         detail: error.to_string(),
     })?;
-    let parent = path.parent().ok_or_else(|| SessionError::Io {
-        path: path.to_path_buf(),
-        detail: "conversation database has no parent".to_owned(),
-    })?;
     let _ownership = product
         .ownership_mutation()
         .map_err(|error| SessionError::Io {
-            path: parent.to_path_buf(),
+            path: allocation.to_path_buf(),
             detail: error.to_string(),
         })?;
-    // The identity was already reserved by the allocation owner; this only
-    // materializes its private allocation directory.
-    SessionCatalog::create_conversation_allocation(product, parent).map_err(|error| {
+    SessionCatalog::create_conversation_allocation(product, allocation).map_err(|error| {
         SessionError::Io {
-            path: parent.to_path_buf(),
+            path: allocation.to_path_buf(),
             detail: error.to_string(),
         }
     })?;
@@ -485,14 +483,62 @@ pub(super) fn initialize_database(
             detail: "deterministic Conversation initialization fault".to_owned(),
         });
     }
-    let access = crate::runtime::local_storage::ConversationAccess::existing(product, parent)
+    SqliteConversationStore::create_fork(path, conversation_id, parent, retained as u64)
+        .map_err(SessionError::Store)
+}
+
+pub(super) fn initialize_database(
+    product: &crate::runtime::local_storage::ProductRoot,
+    path: &Path,
+    allocation: &Path,
+    conversation_id: &ConversationId,
+    seed: &LineageSeed,
+    source_artifacts: Option<&crate::tools::artifacts::ArtifactStore>,
+) -> Result<(), SessionError> {
+    product.confined(path).map_err(|error| SessionError::Io {
+        path: path.to_path_buf(),
+        detail: error.to_string(),
+    })?;
+
+    let _ownership = product
+        .ownership_mutation()
         .map_err(|error| SessionError::Io {
-            path: parent.to_path_buf(),
+            path: allocation.to_path_buf(),
             detail: error.to_string(),
         })?;
+    // The identity was already reserved by the allocation owner; this only
+    // materializes its private allocation directory.
+    SessionCatalog::create_conversation_allocation(product, allocation).map_err(|error| {
+        SessionError::Io {
+            path: allocation.to_path_buf(),
+            detail: error.to_string(),
+        }
+    })?;
+    #[cfg(test)]
+    if take_database_initialization_fault() {
+        return Err(SessionError::Io {
+            path: path.to_path_buf(),
+            detail: "deterministic Conversation initialization fault".to_owned(),
+        });
+    }
+    let access = crate::runtime::local_storage::ConversationAccess::existing(product, allocation)
+        .map_err(|error| SessionError::Io {
+        path: allocation.to_path_buf(),
+        detail: error.to_string(),
+    })?;
     let access = Arc::new(access);
+    let artifacts = crate::tools::artifacts::ArtifactStore::session_root(path);
+    product
+        .confined(&artifacts)
+        .and_then(|_| fs::create_dir(&artifacts))
+        .map_err(|error| SessionError::Io {
+            path: artifacts.clone(),
+            detail: error.to_string(),
+        })?;
     let materialized = source_artifacts
-        .map(|source| artifacts::materialize(source, conversation_id, parent, access.clone(), seed))
+        .map(|source| {
+            artifacts::materialize(source, conversation_id, &artifacts, access.clone(), seed)
+        })
         .transpose()?;
     let seed = materialized.as_ref().unwrap_or(seed);
     crate::runtime::local_storage::logical_operations::record_sqlite_store_open_request();

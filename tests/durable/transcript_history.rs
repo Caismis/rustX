@@ -9,9 +9,7 @@
 #![allow(clippy::too_many_lines)]
 
 use crate::launch_fixture::LaunchFixture;
-use rustx::durable::{
-    CanonicalStore, InboxStore, JournalStore, ProjectionStore, PublicationStore, RequestStore,
-};
+use rustx::durable::{CanonicalStore, InboxStore, JournalStore, ProjectionStore, RequestStore};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -28,7 +26,7 @@ use rustx::events::interaction::{
     QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification,
     QuestionnaireSubmission, SingleChoiceSpecification,
 };
-use rustx::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx::local_runtime::composition::{
     HeadlessConversationRuntime, LocalConversationRuntime, LocalRuntimeDependencies,
 };
@@ -40,16 +38,11 @@ use rustx::message::types::{
 };
 use rustx::model::catalog::{MapCredentialEnvironment, ModelCapabilities, ModelCompat};
 use rustx::model::{
-    ModelFinishReason, ModelInvocationConfig, ModelProtocol, RequestIdentity, RequestParams,
-    RequestSnapshot,
-};
-use rustx::publication::{
-    PublicationAuditBlock, PublicationAuditKind, PublicationFrame, PublicationPayload,
-    PublicationStreamStart,
+    ModelInvocationConfig, ModelProtocol, RequestIdentity, RequestParams, RequestSnapshot,
 };
 use rustx::runtime::identity::{
-    AttemptId, CapabilityRevision, ConversationId, EventId, InteractionId, MessageId,
-    PublicationStreamId, RequestId, ToolCallId, ToolId, TurnId,
+    AttemptId, CapabilityRevision, ConversationId, EventId, InteractionId, MessageId, ToolCallId,
+    ToolId, TurnId,
 };
 use rustx::runtime::{InteractionRef, InteractionResponse, RuntimeResourceRevision};
 use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientResult};
@@ -83,15 +76,6 @@ fn user_message(id: &str, text: &str) -> MessageBlock {
     })
 }
 
-fn assistant_message(id: &str, text: &str) -> MessageBlock {
-    MessageBlock::Assistant(AssistantMessageBlock {
-        id: MessageId::new(id),
-        content: vec![AssistantContentBlock::Text(TextBlock {
-            text: text.to_owned(),
-        })],
-    })
-}
-
 fn tool_call(call_id: &str) -> ToolCall {
     ToolCall {
         id: ToolCallId::new(call_id),
@@ -103,6 +87,7 @@ fn tool_call(call_id: &str) -> ToolCall {
 
 fn assistant_with_call(message_id: &str, call: ToolCall) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(message_id),
         content: vec![AssistantContentBlock::ToolCall(call)],
     })
@@ -164,8 +149,7 @@ fn page_message_ids(page: &rustx::durable::TranscriptPage) -> Vec<String> {
         .iter()
         .filter_map(|entry| match &entry.item {
             TranscriptItem::Message { message } => Some(message_id(message).as_str().to_owned()),
-            TranscriptItem::PublicationAudit { .. }
-            | TranscriptItem::InteractionRequested { .. }
+            TranscriptItem::InteractionRequested { .. }
             | TranscriptItem::InteractionSettled { .. }
             | TranscriptItem::ConfigurationApplied { .. }
             | TranscriptItem::AttemptTerminal { .. }
@@ -183,10 +167,7 @@ fn client_page_message_ids(
             rustx::observation::transcript::RuntimeClientTranscriptItem::Message { message } => {
                 Some(message_id(message).as_str().to_owned())
             }
-            rustx::observation::transcript::RuntimeClientTranscriptItem::PublicationAudit {
-                ..
-            }
-            | rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionRequested {
+            rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionRequested {
                 ..
             }
             | rustx::observation::transcript::RuntimeClientTranscriptItem::InteractionSettled {
@@ -202,74 +183,10 @@ fn client_page_message_ids(
         .collect()
 }
 
-fn all_entries(
-    store: &SqliteConversationStore,
-    page_limit: usize,
-) -> Vec<rustx::durable::TranscriptEntry> {
-    let mut before = None;
-    let mut entries = Vec::new();
-    loop {
-        let page = store
-            .load_transcript_page(before, page_limit)
-            .expect("transcript page");
-        if page.entries.is_empty() {
-            break;
-        }
-        before = page.next_cursor;
-        entries.extend(page.entries);
-        if before.is_none() {
-            break;
-        }
-    }
-    entries
-}
-
-fn start_request(store: &SqliteConversationStore, turn: &str) -> RequestId {
-    let head = store.load_head().expect("head");
-    let mut snapshot = RequestSnapshot::new(
-        rustx::runtime::types::ApprovalMode::FullAccess,
-        RequestIdentity {
-            attempt_id: attempt(),
-            turn: TurnId::new(turn),
-            retry_number: 0,
-        },
-        rustx::context::resources::LedgerFrontier((head.revision).get()),
-        format!("system prompt for {turn}"),
-        Vec::new(),
-        RuntimeResourceRevision::new(1),
-        ModelInvocationConfig {
-            replay_binding: Some("test-binding".into()),
-            model: "model-x".to_owned(),
-            protocol: ModelProtocol::OpenAiChatCompletions,
-            max_output_tokens: 128,
-            request_params: RequestParams::new(),
-            capabilities: ModelCapabilities::text_only(),
-            compat: ModelCompat::default(),
-        },
-        64_000,
-        None,
-        Vec::new(),
-        CapabilityRevision::new(1),
-        ContextGeneration {
-            id: 1,
-            contributors: Vec::new(),
-        },
-        None,
-        Vec::new(),
-    );
-    let request_id = snapshot.request_id.clone();
-    crate::freeze_request(store, &mut snapshot);
-    store
-        .commit_model_turn_start(&[], &snapshot, fixed_time())
-        .expect("request start");
-    request_id
-}
-
 fn envelope(event_id: &str, turn: &str, event: RuntimeEvent) -> RuntimeEventEnvelope {
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id(),
@@ -278,72 +195,6 @@ fn envelope(event_id: &str, turn: &str, event: RuntimeEvent) -> RuntimeEventEnve
         timestamp: fixed_time(),
         event,
     }
-}
-
-fn open_publication(
-    store: &SqliteConversationStore,
-    turn: &str,
-) -> (RequestId, PublicationStreamStart) {
-    let request_id = start_request(store, turn);
-    let message_id = MessageId::new(format!("{}-agent-{turn}", attempt()));
-    let start = PublicationStreamStart {
-        stream_id: PublicationStreamId::for_request(&attempt(), &message_id),
-        attempt_id: attempt(),
-        turn_id: TurnId::new(turn),
-        request_id: request_id.clone(),
-        message_id,
-    };
-    (request_id, start)
-}
-
-fn frame(
-    start: &PublicationStreamStart,
-    sequence: u64,
-    payload: PublicationPayload,
-) -> PublicationFrame {
-    PublicationFrame {
-        stream_id: start.stream_id.clone(),
-        message_id: start.message_id.clone(),
-        sequence,
-        payload,
-    }
-}
-
-fn text_frame(start: &PublicationStreamStart, sequence: u64, text: &str) -> PublicationFrame {
-    frame(
-        start,
-        sequence,
-        PublicationPayload::TextSuffix {
-            block_index: rustx::message::types::ContentBlockIndex::new(0),
-            suffix: text.to_owned(),
-        },
-    )
-}
-
-fn proposal_frames(start: &PublicationStreamStart) -> [PublicationFrame; 2] {
-    let call = tool_call("call-proposed");
-    [
-        frame(
-            start,
-            0,
-            PublicationPayload::ProposedToolCallStarted {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
-                call: rustx::tools::types::ToolCallStart {
-                    id: call.id.clone(),
-                    tool_id: call.tool_id.clone(),
-                    name: call.name.clone(),
-                },
-            },
-        ),
-        frame(
-            start,
-            1,
-            PublicationPayload::ProposedToolCallCompleted {
-                block_index: rustx::message::types::ContentBlockIndex::new(0),
-                call,
-            },
-        ),
-    ]
 }
 
 fn requested_interaction(interaction_id: &InteractionId) -> RuntimeEventEnvelope {
@@ -582,27 +433,36 @@ fn dependencies() -> LocalRuntimeDependencies {
     }
 }
 
+fn session_database(
+    paths: &LaunchFixture,
+    session: &rustx::runtime::identity::SessionId,
+) -> std::path::PathBuf {
+    paths
+        .runtime_root
+        .join("sessions")
+        .join(session.as_str())
+        .join("store.sqlite")
+}
+
 async fn seed_composed_store(paths: &mut LaunchFixture, messages: &[MessageBlock]) {
     let runtime = LocalConversationRuntime::compose(&paths.resolve(), &dependencies())
         .await
         .unwrap();
     runtime.shutdown().await.unwrap();
-    let database = runtime
-        .tool_runtime()
-        .artifacts()
-        .root()
-        .join("conversation.sqlite");
-    let store =
-        SqliteConversationStore::open(runtime.runtime().conversation_id().clone(), &database)
-            .unwrap();
-    for message in messages {
-        store.append_canonical(message).unwrap();
-    }
     let catalog = rustx::local_runtime::session::SessionCatalog::open_existing(&paths.runtime_root)
         .unwrap()
         .unwrap();
+    let session = catalog.persisted_session_ids()[0].clone();
+    let store = SqliteConversationStore::open(
+        runtime.runtime().conversation_id().clone(),
+        &session_database(paths, &session),
+    )
+    .unwrap();
+    for message in messages {
+        store.append_canonical(message).unwrap();
+    }
     paths.startup_session = rustx::local_runtime::StartupSession::Select {
-        session: catalog.persisted_session_ids()[0].clone(),
+        session,
         node: None,
     };
 }
@@ -612,17 +472,7 @@ fn composed_store(paths: &LaunchFixture) -> SqliteConversationStore {
         .unwrap();
     let session = catalog.persisted_session_ids()[0].clone();
     let id = catalog.lineage(&session, None).unwrap().0.conversation_id;
-    SqliteConversationStore::open(
-        id.clone(),
-        &paths
-            .runtime_root
-            .join("sessions")
-            .join(session.as_str())
-            .join("conversations")
-            .join(id.as_str())
-            .join("conversation.sqlite"),
-    )
-    .unwrap()
+    SqliteConversationStore::open(id, &session_database(paths, &session)).unwrap()
 }
 fn selected_dependencies(paths: &LaunchFixture) -> LocalRuntimeDependencies {
     LocalRuntimeDependencies {
@@ -786,152 +636,6 @@ fn requirement_07_agent_status_is_excluded_from_normal_transcript() {
     assert_eq!(
         page_message_ids(&store.load_transcript_page(None, 10).expect("page")),
         vec!["visible-1".to_owned()]
-    );
-}
-
-/// Requirement 8: an incomplete publication is a typed noncanonical item,
-/// not a canonical Assistant message.
-#[test]
-fn requirement_08_incomplete_publication_is_distinct_from_canonical_assistant() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (_request_id, start) = open_publication(&store, "incomplete");
-    store
-        .stage_publication_frames(&start, &[text_frame(&start, 0, "partial")])
-        .expect("stage");
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("incomplete audit");
-    assert_eq!(audit.0.kind, PublicationAuditKind::Incomplete);
-    store
-        .append_canonical(&assistant_message("canonical-assistant", "canonical"))
-        .expect("canonical Assistant");
-
-    let entries = all_entries(&store, 10);
-    assert!(entries.iter().any(|entry| {
-        matches!(
-            &entry.item,
-            TranscriptItem::PublicationAudit { audit } if audit.kind == PublicationAuditKind::Incomplete
-        )
-    }));
-    assert!(entries.iter().any(|entry| {
-        matches!(
-            &entry.item,
-            TranscriptItem::Message { message: MessageBlock::Assistant(assistant) }
-                if assistant.id.as_str() == "canonical-assistant"
-        )
-    }));
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| matches!(entry.item, TranscriptItem::Message { .. }))
-            .count(),
-        1
-    );
-}
-
-/// Requirement 9: complete-but-unaccepted and incomplete publications remain
-/// distinct audit settlements and neither becomes a canonical Assistant.
-#[test]
-fn requirement_09_unaccepted_and_incomplete_publications_stay_distinct() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-
-    let (_request_id, incomplete) = open_publication(&store, "incomplete-2");
-    store
-        .stage_publication_frames(&incomplete, &[text_frame(&incomplete, 0, "partial")])
-        .expect("stage incomplete");
-    store
-        .terminalize_publication_audit(&incomplete, fixed_time())
-        .expect("incomplete audit");
-
-    let (request_id, unaccepted) = open_publication(&store, "unaccepted");
-    store
-        .stage_publication_frames(&unaccepted, &[text_frame(&unaccepted, 0, "complete")])
-        .expect("stage unaccepted");
-    store
-        .append_event(envelope(
-            "provider-complete-unaccepted",
-            "unaccepted",
-            RuntimeEvent::ModelRequestCompleted {
-                owner: rustx::model::ModelRequestOwner::Agent {
-                    identity: RequestIdentity {
-                        attempt_id: attempt(),
-                        turn: TurnId::new("unaccepted"),
-                        retry_number: 0,
-                    },
-                },
-                request_id,
-                finish_reason: ModelFinishReason::Stop,
-                usage: None,
-                generation: None,
-            },
-        ))
-        .expect("provider outcome");
-    store
-        .commit_publication_terminal(
-            &unaccepted,
-            &[frame(&unaccepted, 1, PublicationPayload::TerminalOnly)],
-        )
-        .expect("publication terminal");
-    store
-        .terminalize_publication_audit(&unaccepted, fixed_time())
-        .expect("unaccepted audit");
-
-    let audits = all_entries(&store, 10)
-        .into_iter()
-        .filter_map(|entry| match entry.item {
-            TranscriptItem::PublicationAudit { audit } => Some(audit),
-            TranscriptItem::Message { .. }
-            | TranscriptItem::InteractionRequested { .. }
-            | TranscriptItem::InteractionSettled { .. }
-            | TranscriptItem::ConfigurationApplied { .. }
-            | TranscriptItem::AttemptTerminal { .. }
-            | TranscriptItem::InheritedTurn { .. } => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        audits.iter().map(|audit| audit.kind).collect::<Vec<_>>(),
-        vec![
-            PublicationAuditKind::Incomplete,
-            PublicationAuditKind::Unaccepted,
-        ]
-    );
-    assert_eq!(
-        store.load_canonical().expect("canonical"),
-        [] as [rustx::message::MessageBlock; 0]
-    );
-}
-
-/// Requirement 10: a publication-audit tool proposal is typed audit content
-/// and has no Tool Plane execution fact or canonical `ToolResult`.
-#[test]
-fn requirement_10_audited_tool_proposal_is_unaccepted_and_unexecuted() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-    let (_request_id, start) = open_publication(&store, "proposal-audit");
-    store
-        .stage_publication_frames(&start, &proposal_frames(&start))
-        .expect("proposal frames");
-    let audit = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("incomplete proposal audit");
-    assert_eq!(audit.0.kind, PublicationAuditKind::Incomplete);
-    assert!(matches!(
-        audit.0.content.as_slice(),
-        [PublicationAuditBlock::ProposedToolCall { complete: true, .. }]
-    ));
-    assert!(
-        store
-            .read_events(None, 128)
-            .expect("events")
-            .events
-            .iter()
-            .all(|event| !matches!(event.event, RuntimeEvent::ToolExecutionStarted { .. }))
-    );
-    assert_eq!(
-        store.load_canonical().expect("canonical"),
-        [] as [rustx::message::MessageBlock; 0]
     );
 }
 
@@ -1170,94 +874,6 @@ async fn requirement_12_transcript_paging_preserves_runtime_client_cursor_invari
     runtime.shutdown().await.expect("drain paging composition");
 }
 
-/// The ordering spine uses an explicit `(kind, id)` identity. The same
-/// opaque string is therefore legal in the independent `MessageId`, `EventId`,
-/// and `PublicationStreamId` domains, while Pending -> Ledger adoption keeps
-/// one message reference and one cursor.
-#[test]
-fn transcript_reference_identity_is_typed_and_collision_free() {
-    let store = SqliteConversationStore::in_memory(conversation_id()).expect("store");
-    store.initialize(&[]).expect("initialize");
-
-    let shared_id = "interaction-requested-event:collision";
-    let accepted = store
-        .accept_inbound(inbound_draft(shared_id, "same opaque id"))
-        .expect("accepted message");
-    assert!(accepted.transcript_cursor.is_none());
-    assert_eq!(
-        all_entries(&store, 10),
-        [] as [rustx::durable::TranscriptEntry; 0]
-    );
-    let batch = store
-        .select_pending_batch()
-        .expect("select pending")
-        .expect("pending batch");
-    store
-        .adopt_pending_batch(batch.watermark, None)
-        .expect("adopt message");
-
-    let interaction = requested_interaction(&InteractionId::new("collision"));
-    store
-        .append_interaction_audit(interaction)
-        .expect("EventId collision is scoped");
-
-    let publication_turn = "typed-collision";
-    let publication_message_id = MessageId::new(format!("{}-agent-{publication_turn}", attempt()));
-    let publication_stream_id =
-        PublicationStreamId::for_request(&attempt(), &publication_message_id);
-    let publication_message = store
-        .accept_inbound(inbound_draft(
-            publication_stream_id.as_str(),
-            "PublicationStreamId shares this opaque string",
-        ))
-        .expect("MessageId and PublicationStreamId collision is scoped");
-
-    assert!(publication_message.transcript_cursor.is_none());
-    store
-        .adopt_pending_batch(publication_message.sequence, None)
-        .expect("adopt publication collision message");
-
-    let request_id = start_request(&store, publication_turn);
-    let start = PublicationStreamStart {
-        stream_id: publication_stream_id.clone(),
-        attempt_id: attempt(),
-        turn_id: TurnId::new(publication_turn),
-        request_id,
-        message_id: publication_message_id,
-    };
-    let (_, publication_cursor) = store
-        .terminalize_publication_audit(&start, fixed_time())
-        .expect("publication audit");
-
-    let entries = all_entries(&store, 10);
-    let cursors = entries
-        .iter()
-        .map(|entry| entry.cursor.get())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        cursors,
-        vec![1, 2, 3, publication_cursor.transcript_cursor.get()]
-    );
-    assert!(
-        matches!(&entries[0].item, TranscriptItem::Message { message } if message_id(message) == &accepted.message_id)
-    );
-    assert!(matches!(
-        &entries[1].item,
-        TranscriptItem::InteractionRequested { .. }
-    ));
-    assert!(
-        matches!(&entries[2].item, TranscriptItem::Message { message } if message_id(message) == &publication_message.message_id)
-    );
-    assert!(matches!(
-        &entries[3].item,
-        TranscriptItem::PublicationAudit { .. }
-    ));
-    assert!(matches!(
-        store.append_canonical(&user_message(shared_id, "duplicate")),
-        Err(ConversationStoreError::DuplicateMessageId(_))
-    ));
-}
-
 /// Requirement 14: a cold reopen retains transcript pages while startup
 /// resource discovery observes the new workspace generation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1412,7 +1028,6 @@ fn requirement_16_read_tool_result_is_pageable_after_source_disappears() {
             message: MessageBlock::Tool(tool),
         } => Some(tool),
         TranscriptItem::Message { .. }
-        | TranscriptItem::PublicationAudit { .. }
         | TranscriptItem::InteractionRequested { .. }
         | TranscriptItem::InteractionSettled { .. }
         | TranscriptItem::ConfigurationApplied { .. }

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { TurnProcessView, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v85';
+import type { TurnProcessView, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isFinalTurnMessage, turnProcesses } from '../src/bindings/turn-process';
 import { snapshot } from './fixture';
@@ -168,7 +168,7 @@ it('incomplete inherited process is historical, has no running timer and is not 
 
 it('native successful completion identifies its exact inline member while a numeric locator alone never invents row identity',()=>{
  const locator={type:'by_ledger_position' as const,position:17};
- const reference={conversation_id:'c',source:{type:'canonical_message_block' as const,component:'message_metadata' as const,locator,block_index:0},representation:'canonical_json_v1' as const,version:1,content_revision:1,readable_end:900};
+ const reference={conversation_id:'c',source:{type:'canonical_message_block' as const,component:'message_metadata' as const,locator,block_index:0},representation:'canonical_json_v1' as const,content_revision:1,readable_end:900};
  const owner={...process(),final_message_id:null,final_message_locator:locator,final_message_id_deferred:true,final_message_id_source:reference};
  const final=row('final',owner);
  expect(isFinalTurnMessage(final)).toBe(false);
@@ -187,7 +187,7 @@ it('a settled Turn first shown from its canonical head folds behind its disclosu
   const owner = { ...process('image', 'final'), tool_call_count: 1 };
   const call = { role: 'assistant' as const, id: 'call', content: [{ type: 'reasoning' as const, text: 'Thought call' }, { type: 'text' as const, text: 'Answer call' }] };
   const final = { role: 'assistant' as const, id: 'final', content: [{ type: 'text' as const, text: 'Answer final' }] };
-  const descriptor = (message: typeof call): import('../../protocol/app-server/v85').RuntimeClientMessageDescriptor => ({
+  const descriptor = (message: typeof call): import('../../protocol/app-server/v88').RuntimeClientMessageDescriptor => ({
     identity: message.id, locator: { type: 'by_message_id', message_id: message.id }, role: 'assistant', kind: 'message', block_count: String(message.content.length),
     tool_call_count: '0', tool_calls: [], turn_process: owner, completed_response: null, content: [], collections: [] });
   const state = { ...snapshot(), conversation_id: 'c', messages: [call, final] };

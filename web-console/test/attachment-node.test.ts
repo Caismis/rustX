@@ -1,6 +1,6 @@
 import{traceReceipt}from'./fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult } from '../../protocol/app-server/v85';
+import type { MethodResult } from '../../protocol/app-server/v88';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import { checkpoint, Server, snapshot } from './fixture';
 import { traceRecord, requestDetail } from './trace-fixture';
@@ -147,7 +147,7 @@ it.each(['session/statistics', 'session/history', 'session/traceHistory'] as con
   expect(request.params).toMatchObject({session_id:'A',node_id:'left'});
   const result: MethodResult = method === 'session/statistics' ? { type: 'session_statistics', conversation_id: 'wrong', read_cut: checkpoint({...snapshot(),conversation_id:'wrong'}).read_cut, statistics: { turns: '99', steps: '0', completed_responses: '0', model_requests: '0', requests_with_usage: '0' } }
     : method === 'session/traceHistory' ? { type: 'session_trace_history', conversation_id: 'wrong', page: { records: [traceRecord(99)] } }
-    : { type: 'session_history', conversation_id: 'wrong', window: { cut: { conversation_id: 'wrong', journal: '1', transcript: '1', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [] } } };
+    : { type: 'session_history', conversation_id: 'wrong', window: { cut: { conversation_id: 'wrong', through: '1', journal: '1', transcript: '1', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [] } } };
   s.socket.success(request, result); await finished;
   const view = s.client.getSnapshot().views.A;
   if (method === 'session/statistics') expect(view.statisticsPreview).toBeUndefined();
@@ -198,7 +198,7 @@ it.each(['wrong-conversation', 'released'] as const)('cold History pagination ca
   expect(page.params).toMatchObject({ session_id: 'A', node_id: 'left', at: { type: 'older', before: '5' } });
   const release = invalidation === 'released' ? s.client.release('A') : undefined;
   s.socket.success(page, { type: 'session_history', conversation_id: invalidation === 'released' ? 'conversation-left' : 'wrong', window: {
-    cut: { conversation_id: 'conversation-left', journal: '5', transcript: '5', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [{ cursor: '1', item: { type: 'message', message: { id: 'obsolete', role: 'user', source: 'human', content: [] } } }], next_cursor: null },
+    cut: { conversation_id: 'conversation-left', through: '5', journal: '5', transcript: '5', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: [{ cursor: '1', item: { type: 'message', message: { id: 'obsolete', role: 'user', source: 'human', content: [] } } }], next_cursor: null },
   } }); await Promise.resolve(); await Promise.resolve();
   expect(s.client.getSnapshot().views.A.preview?.history.page.entries).toEqual([]);
   if (invalidation === 'wrong-conversation') expect(s.client.getSnapshot().views.A.preview?.history.error).toContain('Invalid history');

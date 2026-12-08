@@ -1020,6 +1020,7 @@ impl ConversationRuntime {
                 },
                 admitted_attempts: 0,
                 latest_settlement: None,
+                retained_inbox: None,
                 one_shot_cancel: None,
             },
             config: super::ConfigurationState {
@@ -1053,7 +1054,7 @@ impl ConversationRuntime {
             crate::runtime::workflow::scheduled::executor::ScheduledExecutor::new(
                 crate::runtime::workflow::scheduled::executor::ScheduledExecutorParts {
                     lifecycle: lifecycle.clone(),
-                    store: store.clone(),
+                    store: config.tool_runtime.sqlite_store(),
                     mailbox: mailbox.clone(),
                     interaction: interaction.clone(),
                     subagents: config.subagents.clone(),
@@ -1083,6 +1084,7 @@ impl ConversationRuntime {
             .map_err(|e| ConversationRuntimeError::Storage(e.to_string()))?;
         let inner = Arc::new(RuntimeInner {
             recovered_submissions: Mutex::new(recovered_submissions),
+            execution_lease: Mutex::new(None),
             configuration_owner: Arc::new(()),
             unrecorded_configuration: Arc::default(),
             initialization_cancellation: std::sync::OnceLock::new(),
@@ -1335,6 +1337,15 @@ impl ConversationRuntime {
     pub(crate) fn release_client_binding(&self) {
         self.inner.tool_runtime.release_runtime_client_claim();
         self.inner.capability.release_runtime_client_claim();
+    }
+
+    pub(crate) fn retain_execution_lease(
+        &self,
+        lease: crate::runtime::local_storage::ExecutionLease,
+    ) {
+        let mut retained = self.inner.execution_lease.lock().expect("execution lease");
+        assert!(retained.is_none());
+        *retained = Some(lease);
     }
 
     /// Bind the loading owner's cancellation before the native activation cut.

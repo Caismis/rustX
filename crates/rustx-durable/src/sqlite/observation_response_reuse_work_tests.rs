@@ -16,11 +16,11 @@ fn new_hidden_context_carriers_preserve_completed_response_reuse() {
     let selections = crate::response_completed::response_page_selections(&page);
     super::super::observation_response::read_work();
     super::super::observation_response::cache_work();
-    let reused = store.observation_response_page(&after, &selections).unwrap();
+    let reused = store.observation_response_page(&after, &selections, true).unwrap();
     assert_eq!(super::super::observation_response::read_work(), (0, 0));
-    assert_eq!(super::super::observation_response::cache_work(), (8, 0, 1));
+    assert_eq!(super::super::observation_response::cache_work(), (8, 0));
     store.conn.response.invalidate();
-    let fresh = store.observation_response_page(&after, &selections).unwrap();
+    let fresh = store.observation_response_page(&after, &selections, true).unwrap();
     assert_eq!(format!("{fresh:?}"), format!("{reused:?}"));
     let current = assert_response_page_oracle(&store, &after);
     assert_eq!(current.source_cut.as_ref(), Some(&after));
@@ -53,8 +53,8 @@ fn completed_response_reuse_skips_native_owner_queries_and_decodes_across_new_jo
     assert_eq!(super::super::observation_response::read_work(), (0, 0));
     assert_eq!(
         super::super::observation_response::cache_work(),
-        (8, 0, 1),
-        "all eight real native owner lookups and JSON decodes are skipped; current J execution holes are still queried"
+        (8, 0),
+        "all eight native owner lookups and JSON decodes are skipped"
     );
     assert_eq!(page.entries, original.entries);
     assert_response_page_oracle(&store, &cut);
@@ -76,13 +76,13 @@ fn completed_response_reuse_skips_native_owner_queries_and_decodes_across_new_jo
     super::super::observation_response::read_work();
     super::super::observation_response::cache_work();
     store
-        .observation_response_page(&after_adoption, &selections)
+        .observation_response_page(&after_adoption, &selections, true)
         .unwrap();
     assert_eq!(super::super::observation_response::read_work(), (0, 0));
-    assert_eq!(super::super::observation_response::cache_work(), (8, 0, 1));
+    assert_eq!(super::super::observation_response::cache_work(), (8, 0));
     assert!(
         store
-            .observation_response_page(&before, &selections)
+            .observation_response_page(&before, &selections, true)
             .is_err()
     );
     assert_response_page_oracle(&store, &after_adoption);
@@ -105,7 +105,7 @@ fn response_reuse_authenticates_user_seats_and_keeps_a_fixed_capacity() {
         })
         .collect();
     let first = store
-        .observation_response_page(&cut, &selections[..32])
+        .observation_response_page(&cut, &selections[..32], true)
         .unwrap();
     assert!(
         first
@@ -116,11 +116,11 @@ fn response_reuse_authenticates_user_seats_and_keeps_a_fixed_capacity() {
     assert_eq!(store.conn.response.len(), 32);
     super::super::observation_response::cache_work();
     store
-        .observation_response_page(&cut, &selections[..32])
+        .observation_response_page(&cut, &selections[..32], true)
         .unwrap();
-    assert_eq!(super::super::observation_response::cache_work(), (32, 0, 0));
+    assert_eq!(super::super::observation_response::cache_work(), (32, 0));
     store
-        .observation_response_page(&cut, &selections[32..])
+        .observation_response_page(&cut, &selections[32..], true)
         .unwrap();
     assert_eq!(store.conn.response.len(), 32);
     // A retained display header cannot stand in for missing native authority.
@@ -128,15 +128,15 @@ fn response_reuse_authenticates_user_seats_and_keeps_a_fixed_capacity() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE message_ledger SET native_transcript=NULL WHERE position=40",
+            "UPDATE entries SET transcript_kind=NULL WHERE message_ordinal=40",
             [],
         )
         .unwrap();
     super::super::observation_response::cache_work();
-    let actual = store.observation_response_page(&cut, &selections[39..]);
+    let actual = store.observation_response_page(&cut, &selections[39..], true);
     assert_eq!(super::super::observation_response::cache_work().0, 0);
     store.conn.response.invalidate();
-    let fresh = store.observation_response_page(&cut, &selections[39..]);
+    let fresh = store.observation_response_page(&cut, &selections[39..], true);
     assert_eq!(format!("{actual:?}"), format!("{fresh:?}"));
 }
 
@@ -155,7 +155,7 @@ fn response_reuse_never_admits_provisional_write_transaction_results() {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
         transaction
-            .execute("UPDATE message_ledger SET first_append_revision=0", [])
+            .execute("UPDATE entries SET at=at+1 WHERE kind='message'", [])
             .unwrap();
         super::super::observation_response::ownership_work();
         let provisional = super::super::observation_response::read(
@@ -164,6 +164,7 @@ fn response_reuse_never_admits_provisional_write_transaction_results() {
             store.conversation_id(),
             &cut,
             &selections,
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -215,7 +216,7 @@ fn response_reuse_keeps_terminal_only_delegated_proofs_uncached() {
     assert_eq!(store.conn.response.len(), 0);
     let selections = crate::response_completed::response_page_selections(&original);
     super::super::observation_response::ownership_work();
-    store.observation_response_page(&cut, &selections).unwrap();
+    store.observation_response_page(&cut, &selections, true).unwrap();
     assert_eq!(
         super::super::observation_response::ownership_work(),
         (0, 0, selections.len()),
@@ -241,6 +242,7 @@ fn response_read_with_owners(
         &validated,
         &store.conn.response,
         &selections,
+        true,
     )
     .unwrap()
 }
@@ -297,7 +299,7 @@ fn response_owner_admission_bounds_do_not_allocate_or_clone_rejected_native_fact
         kind: ResponsePageSelectionKind::Message(MessageId::new(message_id)),
     };
     super::super::observation_response::ownership_work();
-    let page = store.observation_response_page(&cut, &[selection]).unwrap();
+    let page = store.observation_response_page(&cut, &[selection], true).unwrap();
     assert_eq!(page.items.len(), 1);
     assert!(page.items[0].process.is_none());
     assert!(page.items[0].response.is_none());

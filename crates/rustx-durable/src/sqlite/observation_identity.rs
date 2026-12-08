@@ -1,47 +1,40 @@
-//! Original owner fields, indexed at their native provenance commit.
+//! Original owner fields read from inherited provenance.
 use super::{Connection, ConversationStoreError, OptionalExtension, params, storage};
 use crate::observation::turn::{AttemptIdentitySource, InheritedAttemptIdentityKind as Kind};
 
-fn label(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Turn => "turn",
-        Kind::Response => "response",
-    }
-}
 fn domain(kind: Kind, ordinal: u64) -> String {
     match kind {
         Kind::Turn => format!("transcript.turns.{ordinal}.identity"),
         Kind::Response => format!("transcript.responses.{ordinal}.identity"),
     }
 }
-fn key(kind: Kind, ordinal: u64) -> String {
-    format!("{}:{ordinal}", label(kind))
-}
-
-pub fn capture(
+fn inherited_attempt(
     connection: &Connection,
     kind: Kind,
     ordinal: u64,
-    attempt: &rustx_types::runtime::identity::AttemptId,
-) -> Result<(), ConversationStoreError> {
-    crate::sqlite::content::index_structural_value(
-        connection,
-        "inherited_attempt_identity",
-        &key(kind, ordinal),
-        0,
-        &attempt.as_str(),
-    )?;
-    Ok(())
+) -> Result<String, ConversationStoreError> {
+    let sql = match kind {
+        Kind::Turn => {
+            "SELECT json_extract(provenance_payload,'$.id.attempt_id') FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
+        }
+        Kind::Response => {
+            "SELECT json_extract(provenance_payload,'$.origin.attempt_id') FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1"
+        }
+    };
+    connection
+        .query_row(sql, [ordinal], |row| row.get(0))
+        .map_err(|error| {
+            crate::sqlite::sqlite_error(&error, "original inherited owner field unavailable")
+        })
 }
+
 pub fn inherited(
     connection: &Connection,
     kind: Kind,
     ordinal: u64,
 ) -> Result<AttemptIdentitySource, ConversationStoreError> {
-    let encoded_bytes: u64 = connection.query_row(
-        "SELECT readable_end FROM content_frontiers WHERE source_kind='inherited_attempt_identity' AND source_id=?1 AND block_index=0 AND representation='j' AND revision=1",
-        [super::content::keys::read(connection,"inherited_attempt_identity",&key(kind,ordinal))?], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,"original inherited owner field unavailable"))?;
+    let attempt = inherited_attempt(connection, kind, ordinal)?;
+    let encoded_bytes = super::observation_request_summary::serialized_bytes(&attempt)?;
     Ok(AttemptIdentitySource::Inherited {
         kind,
         ordinal,
@@ -70,14 +63,14 @@ pub fn response_owner(
     attempt: &rustx_types::runtime::identity::AttemptId,
 ) -> Result<AttemptIdentitySource, ConversationStoreError> {
     let turn: Option<u64> = connection.query_row(
-        "SELECT ordinal FROM inherited_turn_provenance INDEXED BY inherited_turn_identity_idx WHERE json_extract(payload,'$.id.conversation_id')=?1 AND json_extract(payload,'$.id.attempt_id')=?2",
+        "SELECT provenance_ordinal FROM document_revisions WHERE kind='turn_provenance' AND scope=rustx_conversation_row() AND json_extract(provenance_payload,'$.id.conversation_id')=?1 AND json_extract(provenance_payload,'$.id.attempt_id')=?2",
         params![conversation.as_str(),attempt.as_str()], |row| row.get(0),
     ).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if let Some(ordinal) = turn {
         return inherited(connection, Kind::Turn, ordinal);
     }
     let ordinal: u64 = connection.query_row(
-        "SELECT ordinal FROM inherited_response_provenance INDEXED BY inherited_response_owner_idx WHERE json_extract(payload,'$.origin.conversation_id')=?1 AND json_extract(payload,'$.origin.attempt_id')=?2 ORDER BY ordinal LIMIT 1",
+        "SELECT provenance_ordinal FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND json_extract(provenance_payload,'$.origin.conversation_id')=?1 AND json_extract(provenance_payload,'$.origin.attempt_id')=?2 ORDER BY provenance_ordinal LIMIT 1",
         params![conversation.as_str(),attempt.as_str()], |row| row.get(0),
     ).map_err(|error|crate::sqlite::sqlite_error(&error,"original response owner unavailable"))?;
     inherited(connection, Kind::Response, ordinal)
@@ -92,11 +85,11 @@ pub fn read(
 ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
     let visible: bool = match kind {
         Kind::Turn => connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM inherited_turn_provenance p JOIN bootstrap_identity b ON b.id=1 WHERE p.ordinal=?1 AND p.ordinal<b.turn_count AND b.message_count<=?2 AND b.inherited_transcript_through<=?3)",
+            "SELECT EXISTS(SELECT 1 FROM document_revisions p JOIN conversations b ON b.rowid=rustx_conversation_row() AND json_type(b.record,'$.seed') IS NOT NULL WHERE p.kind='turn_provenance' AND p.scope=rustx_conversation_row() AND p.provenance_ordinal=?1 AND p.provenance_ordinal<(b.record->>'$.seed.turns') AND (b.record->>'$.seed.messages')<=?2 AND (b.record->>'$.seed.transcript')<=?3)",
             params![ordinal,cut.ledger_through,cut.read.transcript], |row| row.get(0),
         ),
         Kind::Response => connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM inherited_response_provenance WHERE ordinal=?1 AND closing_ledger_position<=?2)",
+            "SELECT EXISTS(SELECT 1 FROM document_revisions WHERE kind='response_provenance' AND scope=rustx_conversation_row() AND provenance_ordinal=?1 AND closing_ledger_position<=?2)",
             params![ordinal,cut.ledger_through], |row| row.get(0),
         ),
     }.map_err(|error|storage(error.to_string()))?;
@@ -105,11 +98,9 @@ pub fn read(
             "original inherited owner outside cut".into(),
         ));
     }
-    crate::sqlite::content::structural_field_read(
-        connection,
-        "inherited_attempt_identity",
-        &key(kind, ordinal),
-        0,
+    let attempt = inherited_attempt(connection, kind, ordinal)?;
+    super::content::value_chunk(
+        &super::content::structural_json(&attempt)?,
         offset,
         max_bytes,
     )

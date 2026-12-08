@@ -3513,13 +3513,11 @@ async fn finite_workflow_recovery_tracks_physical_obligation_until_exact_owner_p
         );
         drop(runtime);
         drop(registry);
-        let incarnation = crate::runtime::subagent::child_conversation_store_path(
+        let incarnation = crate::runtime::subagent::child_conversation_allocation_path(
             &dir.path().join("subagents"),
             &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
             &accepted.child_conversation_id,
         )
-        .parent()
-        .unwrap()
         .join("physical-settlement")
         .join(accepted.subagent_id.as_str());
         std::fs::create_dir_all(&incarnation).unwrap();
@@ -3686,12 +3684,16 @@ async fn abandoned_workflow_publication_keeps_inspection_on_retained_history() {
         SubagentPhysicalSettlement::Proven
     );
     assert!(!child.is_settled());
-    let path = crate::runtime::subagent::child_conversation_store_path(
+    let path = crate::runtime::subagent::session_store_path(
+        &dir.path().join("subagents"),
+        &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
+    );
+    let allocation = crate::runtime::subagent::child_conversation_allocation_path(
         &dir.path().join("subagents"),
         &crate::runtime::identity::SessionId::new("ses_01900000-0000-7000-8000-000000000001"),
         &accepted.child_conversation_id,
     );
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(allocation).unwrap();
     let history = crate::durable::SqliteConversationStore::open(
         accepted.child_conversation_id.clone(),
         &path,

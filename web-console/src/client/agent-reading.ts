@@ -1,6 +1,6 @@
-import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, RuntimeClientSnapshot, RuntimeClientTranscriptPage } from '../../../protocol/app-server/v85';
+import type { AttachmentTarget, ObservedTurn, ObservedTurnPage, ConversationWindowAt, RuntimeClientSnapshot } from '../../../protocol/app-server/v88';
 import type { AppServerClient } from './app-server';
-import { acceptOlderTranscriptPage, extendTranscriptWindow, HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptCoverageTarget, transcriptRepairs, repairTranscript, sameReadCut, turnKey, turnPageCount, type TranscriptCache, type TurnSelection } from './transcript';
+import { acceptOlderTranscriptPage, extendTranscriptWindow, HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptCoverageTarget, transcriptRepairs, repairTranscript, sameReadCut, turnKey, turnPageCount, validateTranscriptPage, type OlderTranscriptPage, type TranscriptCache, type TurnSelection } from './transcript';
 import { transcriptWindowReady } from './history-policy';
 
 export interface AgentReadingState {
@@ -134,7 +134,7 @@ export class AgentReading {
     if (!history || history.window || history.error || !history.page.next_cursor) return Promise.resolve();
     // Coverage, not count: meeting the message/turn bound says nothing about
     // holes a head slide left between the held rows and the live head.
-    if (transcriptWindowReady(history.page.entries ?? []) && transcriptCoverageComplete(history.page)) return Promise.resolve();
+    if (transcriptWindowReady(history.page.entries ?? []) && transcriptCoverageComplete(history)) return Promise.resolve();
     // The refill need survives the in-flight read: its settle re-judges.
     if (history.loading) { this.hydrationPending = true; return Promise.resolve(); }
     return this.readWindow({ type: 'older', before: history.page.next_cursor, cut: null }, true);
@@ -181,7 +181,7 @@ export class AgentReading {
     try {
       let pageAt = at, next = history;
       const added: NonNullable<typeof history.page.entries> = [];
-      const fetchedPages: RuntimeClientTranscriptPage[] = [];
+      const fetchedPages: OlderTranscriptPage[] = [];
       do {
         const result = await this.client.request({ method: 'agent/transcript', params: { target: this.target, agent_id: this.agentId, at: pageAt, limit: HISTORY_PAGE_SIZE } }, 'transcript_window', undefined, current);
         if (!current()) return;
@@ -189,29 +189,23 @@ export class AgentReading {
         if (window.cut.conversation_id !== this.conversationId || 'cut' in pageAt && pageAt.cut && !sameReadCut(window.cut, pageAt.cut)) throw new Error('Invalid native child history cut.');
         if (pageAt.type === 'older' && window.page.next_cursor != null && BigInt(window.page.next_cursor) >= BigInt(pageAt.before)) throw new Error('Invalid native child history page.');
         added.push(...window.page.entries ?? []);
-        fetchedPages.push(window.page);
-        const sizeBefore = (next.page.entries?.length ?? 0) + (next.page.deferred_entries?.length ?? 0);
-        next = extendTranscriptWindow(window, next, at.type === 'older');
-        if (at.type !== 'older') break;
-        // No progress — the page merged no new position (a deferred row is a
-        // cached position too): stop even if gaps the server has no rows for
-        // remain.
-        if (initial && (next.page.entries?.length ?? 0) + (next.page.deferred_entries?.length ?? 0) === sizeBefore) break;
-        if (transcriptWindowReady(initial ? next.page.entries! : added) && (!initial || transcriptCoverageComplete(next.page))) break;
-        // The walk target: a slide gap takes priority over the deeper
-        // boundary so the hole near the new head is filled first.
-        const target = initial ? transcriptCoverageTarget(next.page) : next.page.next_cursor;
-        if (target == null) break;
+        if (pageAt.type === 'older' && !history.window) {
+          validateTranscriptPage(window.page);
+          const fetched = { before: pageAt.before, page: window.page };
+          fetchedPages.push(fetched);
+          next = acceptOlderTranscriptPage(next, [fetched]);
+        } else {
+          next = extendTranscriptWindow(window, next, at.type === 'older');
+        }
+        if (pageAt.type !== 'older') break;
+        if (transcriptWindowReady(initial ? next.page.entries ?? [] : added) && (!initial || transcriptCoverageComplete(next))) break;
+        const target = initial ? transcriptCoverageTarget(next) : next.page.next_cursor;
+        if (target == null || target === pageAt.before) break;
         pageAt = { type: 'older', before: target, cut: window.cut };
       } while (current());
       if (!current()) return;
-      if (!history.window && at.type === 'older' && next.window?.newer_cursor == null) {
-        // A replace raced this read: its new epoch owns the cache, drop ours.
-        if (this.state.history?.epoch !== history.epoch) return;
-        // Commit into the cache live now: rows admitted while this read was in
-        // flight are retained, and the continuation still covers their gaps.
-        next = acceptOlderTranscriptPage(this.state.history!, fetchedPages);
-      }
+      // Merge into the live cache to retain any head updates during the read.
+      if (fetchedPages.length) next = acceptOlderTranscriptPage(this.state.history!, fetchedPages);
       this.publish({ history: { ...next, loading: false, initialLoading: false } });
       void this.refreshEntries();
       // A hydration pass deferred while this read held the cache is owed a

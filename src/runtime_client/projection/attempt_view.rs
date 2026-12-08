@@ -32,6 +32,7 @@ pub(super) struct AttemptView<'a> {
 }
 #[derive(Serialize)]
 pub(super) struct InFlightView<'a> {
+    pub request_id: &'a Option<crate::runtime::identity::RequestId>,
     #[serde(skip)]
     pub fit: Option<usize>,
     pub message_id: &'a MessageId,
@@ -49,6 +50,7 @@ impl AttemptView<'_> {
             turn: self.turn,
             last_usage: self.last_usage.clone(),
             in_flight: self.in_flight.map(|flight| InFlightAssistantMessage {
+                request_id: flight.request_id.clone(),
                 message_id: flight.message_id.clone(),
                 blocks: flight.blocks.into_iter().map(Cow::into_owned).collect(),
             }),
@@ -76,6 +78,7 @@ impl AttemptView<'_> {
         }
         if let Some(flight) = &self.in_flight {
             let mut nested = FitBudget::new();
+            nested.value("request_id", &flight.request_id);
             nested.value("message_id", &flight.message_id);
             nested.field("blocks", flight.fit);
             budget.field(

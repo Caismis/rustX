@@ -4,9 +4,7 @@
 //! transition commits — pure vocabulary assembly, no store access.
 use crate::inbox::InboundDraft;
 use rustx_types::{
-    events::types::{
-        BackgroundTerminalState, EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope,
-    },
+    events::types::{BackgroundTerminalState, RuntimeEvent, RuntimeEventEnvelope},
     message::types::UserMessageBlock,
     runtime::identity::{ConversationId, EventId, MessageId, ToolExecutionId},
     tools::background::BackgroundLifecycle,
@@ -63,7 +61,6 @@ pub fn background_publication_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: event_id.clone(),
         sequence: 0,
         conversation_id: conversation_id.clone(),

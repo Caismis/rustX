@@ -17,7 +17,6 @@
 //! # Protocol version
 //!
 //! [`RUNTIME_CLIENT_PROTOCOL_VERSION`] is independent from
-//! [`EVENT_SCHEMA_VERSION`](crate::events::types::EVENT_SCHEMA_VERSION),
 //! [`MANIFEST_SCHEMA_VERSION`](crate::protocol::manifest::MANIFEST_SCHEMA_VERSION),
 //! the crate version, and any future Event Journal schema. Attachment
 //! initialization performs explicit version negotiation; versions other than
@@ -62,13 +61,14 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 
 /// The current Runtime Client Protocol version.
 ///
-/// Deliberately independent from the internal event schema version, the
-/// manifest schema version, and the crate version: representing or changing
-/// this version never implies anything about internal schemas.
+/// Deliberately independent from the manifest schema version and the crate
+/// version: representing or changing this version never implies anything about
+/// internal types.
 ///
 /// Version 89 combines cursor-relative projection edits with native asynchronous Compaction inspection.
 /// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 91;
+/// Version 92 removes the itemized historical projection detail read.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 92;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -704,9 +704,6 @@ pub enum RuntimeClientResult {
     ProjectionPage {
         page: super::projection_history::ProjectionPage,
     },
-    ProjectionDetail {
-        detail: Box<super::projection_history::ProjectionDetail>,
-    },
     /// Bounded read-only Trace page of summary records.
     TracePage {
         page: crate::observation::trace::TracePage,
@@ -1001,7 +998,8 @@ impl RuntimeClientError {
         error: rustx_durable::read_layout::ObservationReadError,
     ) -> Self {
         match error {
-            rustx_durable::read_layout::ObservationReadError::InvalidRequest(message) => {
+            rustx_durable::read_layout::ObservationReadError::InvalidRequest(message)
+            | rustx_durable::read_layout::ObservationReadError::InvalidRange(message) => {
                 Self::InvalidRequest {
                     message: message.into(),
                 }
@@ -1067,7 +1065,6 @@ mod tests {
     };
     use chrono::{DateTime, Utc};
 
-    use crate::events::types::EVENT_SCHEMA_VERSION;
     use crate::message::content::TextBlock;
     use crate::message::types::UserContentBlock;
     use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolExecutionId};
@@ -1191,13 +1188,12 @@ mod tests {
         }
     }
 
-    /// The Runtime Client protocol version is a distinct constant from the
-    /// internal event schema version: representing or changing one never
-    /// implies anything about the other.
+    /// The Runtime Client protocol version is independent from internal
+    /// event representation: representing or changing a protocol version
+    /// never implies anything about internal event types.
     #[test]
-    fn protocol_version_is_independent_from_event_schema_version() {
-        let _ = EVENT_SCHEMA_VERSION;
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 91);
+    fn protocol_version_is_independent_from_internal_event_types() {
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 92);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

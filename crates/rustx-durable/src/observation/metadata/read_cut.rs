@@ -58,7 +58,6 @@ impl Size {
 #[derive(Serialize, schemars::JsonSchema)]
 struct Header<'a> {
     canonical_foreground: &'a Option<crate::observation::cut::CanonicalForegroundReadCut>,
-    live_publication: &'a Option<crate::observation::cut::LivePublicationReadCut>,
     conversation_id: &'a rustx_types::runtime::identity::ConversationId,
     activation_id: &'a Option<rustx_types::runtime::identity::SubagentId>,
     revision: u64,
@@ -72,7 +71,6 @@ impl CheckpointReadCut {
         // how its exact encoding and safe-integer charge are composed.
         let Self {
             canonical_foreground,
-            live_publication,
             conversation_id,
             activation_id,
             revision,
@@ -83,7 +81,6 @@ impl CheckpointReadCut {
         } = self;
         let mut size = Size::measure(&Header {
             canonical_foreground,
-            live_publication,
             conversation_id,
             activation_id,
             revision: *revision,

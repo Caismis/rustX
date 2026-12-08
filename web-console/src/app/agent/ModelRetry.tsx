@@ -3,7 +3,7 @@ import {attemptOwnerKey} from '../../../../protocol/app-server/attempt-identity'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { traceFieldKey } from '../../../../protocol/app-server/trace-identity';
 import { readTraceFieldWindow } from '../../../../protocol/app-server/trace-field';
-import type { RuntimeClientSnapshot, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v85';
+import type { RuntimeClientSnapshot, RuntimeClientTranscriptEntry } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { useClientSelector } from '../../client/selectors';
@@ -43,7 +43,7 @@ export function useModelRetryFeedback(client: AppServerClient, sessionId: string
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const messageIds = useMemo(() => {
     const ids = new Set(entries.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id]
-      : entry.item.type === 'publication_audit' ? [entry.item.audit.message_id] : []));
+      : []));
     if (streamingId) ids.add(streamingId);
     return ids;
   }, [entries, streamingId]);

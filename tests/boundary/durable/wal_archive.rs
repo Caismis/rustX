@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 fn message(id: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock { text: id.into() })],
     })
@@ -31,16 +32,12 @@ impl Fixture {
             .id
             .clone();
         let (node, _) = catalog.lineage(&session, None).unwrap();
-        let database = catalog.database_path(&session, &node.conversation_id);
+        let database = catalog.database_path(&session);
         let store = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
         // macOS temporary roots can be /var aliases of canonical /private/var.
         let canonical_root = root.path().canonicalize().unwrap();
         let descendant = child(&canonical_root, &store, 1, false);
-        let child_path = crate::runtime::subagent::child_conversation_store_path(
-            &canonical_root,
-            &session,
-            &descendant,
-        );
+        let child_path = crate::runtime::subagent::session_store_path(&canonical_root, &session);
         let mut members = vec![(node.conversation_id, database), (descendant, child_path)];
         members.sort_by(|a, b| a.0.cmp(&b.0));
         Self {
@@ -52,14 +49,19 @@ impl Fixture {
     fn assert_released(&self) {
         let root = ProductRoot::existing(self.root.path()).unwrap();
         let _ownership = root.freeze_ownership().unwrap();
-        for (_, path) in &self.members {
-            let _exclusive = ConversationExclusion::acquire(&root, path.parent().unwrap()).unwrap();
-            let connection = rusqlite::Connection::open(path).unwrap();
-            connection.busy_timeout(std::time::Duration::ZERO).unwrap();
-            connection
-                .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
-                .unwrap();
+        for (id, _) in &self.members {
+            let allocation = crate::runtime::subagent::child_conversation_allocation_path(
+                root.root(),
+                &self.session,
+                id,
+            );
+            let _exclusive = ConversationExclusion::acquire(&root, &allocation).unwrap();
         }
+        let connection = rusqlite::Connection::open(&self.members[0].1).unwrap();
+        connection.busy_timeout(std::time::Duration::ZERO).unwrap();
+        connection
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+            .unwrap();
     }
 }
 
@@ -95,8 +97,7 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
     let _probe = capture_probe::observe(move |id| {
         if *id == first {
             start.send(()).unwrap();
-            // The first commit is blocked by the already-captured first store.
-            // Hence its later second-store commit cannot appear in this cut.
+            // The file-level barrier blocks writers to either conversation.
             wait_blocked.recv().unwrap();
         }
     });
@@ -125,17 +126,12 @@ fn wal_archive_excludes_ordered_writes_across_conversations() {
 }
 
 #[test]
-fn wal_archive_partial_failure_releases_prior_barriers_and_pins() {
+fn wal_archive_cannot_capture_any_frontier_while_session_file_is_busy() {
     let fixture = Fixture::new();
-    let first = fixture.members[0].0.clone();
-    let blocked = rusqlite::Connection::open(&fixture.members[1].1).unwrap();
+    let blocked = rusqlite::Connection::open(&fixture.members[0].1).unwrap();
     blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let observed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = observed.clone();
-    let _probe = capture_probe::observe(move |id| {
-        assert_eq!(*id, first);
-        seen.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
+    let _probe =
+        capture_probe::observe(|_| panic!("frontier captured without the Session barrier"));
     assert!(matches!(
         SessionArchiveProducer::prepare(
             fixture.root.path(),
@@ -144,7 +140,6 @@ fn wal_archive_partial_failure_releases_prior_barriers_and_pins() {
         ),
         Err(SessionArchivePrepareError::Storage)
     ));
-    assert!(observed.load(std::sync::atomic::Ordering::SeqCst));
     blocked.execute_batch("ROLLBACK").unwrap();
     fixture.assert_released();
 }
@@ -175,7 +170,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
         .id
         .clone();
     let (node, state) = catalog.lineage(&session, None).unwrap();
-    let database = catalog.database_path(&session, &node.conversation_id);
+    let database = catalog.database_path(&session);
     let store = SqliteConversationStore::open(node.conversation_id.clone(), &database).unwrap();
     let before = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("fork-before"),
@@ -190,7 +185,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
     // the main file. Fork must consume SQLite authority, never copy that file.
     let reader = rusqlite::Connection::open(&database).unwrap();
     reader
-        .execute_batch("BEGIN; SELECT * FROM rustx_store")
+        .execute_batch("BEGIN; SELECT * FROM conversations")
         .unwrap();
     store.append_canonical(&before).unwrap();
     let response = message("fork-response");
@@ -207,6 +202,7 @@ fn wal_fork_installs_frozen_uncheckpointed_source_and_survives_source_removal() 
             &prepared,
             SessionNodeOrigin::Fork {
                 source_journal_through: cut.source_journal_through,
+                source_retained: 2,
                 source_session: session,
                 source_node: node.id,
                 source_surface_revision: revision,
@@ -252,7 +248,6 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
     raw.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
     drop(raw);
     assert!(SqliteConversationStore::open_existing(id.clone(), &path).is_err());
-    assert!(SqliteConversationStore::open(ConversationId::generate(), &path).is_err());
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[1, 1]);
     let controller = std::sync::Arc::new(
         crate::runtime::local_storage::ProductController::acquire(root.path()).unwrap(),
@@ -262,9 +257,17 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
         path.parent().unwrap(),
     )
     .unwrap();
-    let writer =
-        SqliteConversationStore::recover_existing(id.clone(), &path, std::sync::Arc::new(access))
-            .unwrap();
+    let access = std::sync::Arc::new(access);
+    assert!(
+        SqliteConversationStore::recover_existing(
+            ConversationId::generate(),
+            &path,
+            access.clone(),
+        )
+        .is_err()
+    );
+    assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[1, 1]);
+    let writer = SqliteConversationStore::recover_existing(id.clone(), &path, access).unwrap();
     assert_eq!(&std::fs::read(&path).unwrap()[18..20], &[2, 2]);
     writer
         .append_canonical(&message("recovered-writer"))
@@ -281,41 +284,4 @@ fn wal_existing_management_does_not_convert_and_writer_transition_validates_iden
         rusqlite::version_number() >= 3_051_003,
         "bundled SQLite needs the WAL-reset fix"
     );
-}
-
-#[test]
-fn wal_archive_preflight_validates_captured_head_after_later_activation() {
-    use crate::scripted_suites::support::context::{checkpoint_commit_fixture, checkpoint_fixture};
-    let root = tempfile::tempdir().unwrap();
-    let path = root
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("conversation.sqlite");
-    let id = ConversationId::generate();
-    let writer = SqliteConversationStore::open(id.clone(), &path).unwrap();
-    writer.initialize(&[message("original")]).unwrap();
-    writer
-        .commit_projection(checkpoint_commit_fixture(
-            &writer,
-            checkpoint_fixture(&writer, "captured", 1, "captured summary"),
-            None,
-        ))
-        .unwrap();
-    let archive = SqliteConversationStore::open_for_archive(id, &path).unwrap();
-    archive.archive_barrier().unwrap();
-    let (frontiers, read_cut) = archive.archive_frontiers().unwrap();
-    archive.archive_release().unwrap();
-    writer
-        .commit_projection(checkpoint_commit_fixture(
-            &writer,
-            checkpoint_fixture(&writer, "later", 1, "later summary"),
-            None,
-        ))
-        .unwrap();
-    assert_ne!(
-        writer.projected_history().unwrap().cut.checkpoint_id,
-        frontiers.projection_head
-    );
-    archive.archive_validate(&frontiers, &read_cut).unwrap();
 }

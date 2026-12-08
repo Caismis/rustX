@@ -16,7 +16,6 @@ fn content_reference() -> ContentRef {
             block_index: ContentBlockIndex::new(0),
         },
         representation: ContentRepresentation::CanonicalJsonV1,
-        version: 1,
         content_revision: 1,
         readable_end: 81,
     }
@@ -278,7 +277,6 @@ fn live_attempt_keeps_32_descriptors_and_reuses_binding_owners_across_unchanged_
                         block_index,
                     },
                     representation: ContentRepresentation::Utf8Text,
-                    version: 1,
                     content_revision: 8,
                     readable_end: 25_000,
                 },
@@ -290,6 +288,7 @@ fn live_attempt_keeps_32_descriptors_and_reuses_binding_owners_across_unchanged_
         })
         .collect();
     projection.snapshot.attempt.as_mut().unwrap().in_flight = Some(InFlightAssistantMessage {
+        request_id: None,
         message_id: start.message_id.clone(),
         blocks,
     }).into();

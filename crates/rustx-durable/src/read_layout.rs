@@ -65,6 +65,7 @@ pub struct FieldMetadata<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservationReadError {
     InvalidRequest(&'static str),
+    InvalidRange(&'static str),
     Unavailable(&'static str),
 }
 impl From<&'static str> for ObservationReadError {
@@ -74,7 +75,9 @@ impl From<&'static str> for ObservationReadError {
 }
 impl std::fmt::Display for ObservationReadError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::InvalidRequest(message) | Self::Unavailable(message)) = self;
+        let (Self::InvalidRequest(message)
+        | Self::InvalidRange(message)
+        | Self::Unavailable(message)) = self;
         formatter.write_str(message)
     }
 }
@@ -260,15 +263,19 @@ impl Layout {
         drop(guard);
         #[cfg(any(test, feature = "test-hooks"))]
         INDEX_OPENS.with(|count| count.set(count.get() + 1));
+        let path = self
+            .directory
+            .as_ref()
+            .ok_or("native source directory unavailable")?
+            .path()
+            .join("index.sqlite");
         let connection = rusqlite::Connection::open_with_flags(
-            self.directory
-                .as_ref()
-                .ok_or("native source directory unavailable")?
-                .path()
-                .join("index.sqlite"),
+            &path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|_| "native source index unavailable")?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::sqlite::commit_counter::install(&connection, &path);
         connection
             .execute_batch("PRAGMA cache_size=-1024")
             .map_err(|_| "native source cache unavailable")?;
@@ -303,8 +310,11 @@ impl Layout {
         }
         let directory = byte_carrier::directory(&mut self.directory)
             .map_err(|_| "pending source directory unavailable")?;
-        let connection = rusqlite::Connection::open(directory.path().join("index.sqlite"))
-            .map_err(|_| "pending source index unavailable")?;
+        let path = directory.path().join("index.sqlite");
+        let connection =
+            rusqlite::Connection::open(&path).map_err(|_| "pending source index unavailable")?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::sqlite::commit_counter::install(&connection, &path);
         // Derived observation only: this is not the durable execution journal.
         connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-1024; CREATE TABLE nodes(id INTEGER PRIMARY KEY,parent INTEGER,ordinal INTEGER NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,children INTEGER NOT NULL,recursive_nodes INTEGER NOT NULL,container INTEGER NOT NULL,object INTEGER NOT NULL,key TEXT,key_start INTEGER,key_end INTEGER,key_complete INTEGER NOT NULL); BEGIN;").map_err(|_|"pending source index unavailable")?;
         *self
@@ -481,21 +491,17 @@ impl SeekableObservationSource {
         }
         Self::from_layout(layout)
     }
-    /// Re-index one bounded committed structural JSON value without re-encoding it.
-    /// The caller retains its native identity and read-cut authority.
-    pub fn from_bounded_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, &'static str> {
         use std::io::Write as _;
-        if bytes.is_empty() || bytes.len() > MEMORY_INDEX_BYTES {
-            return Err("inline native source exceeds bound");
-        }
-        // The ordinary constructor consumes serializer output. Persisted bytes
-        // must also pass JSON syntax validation before geometry is trusted.
-        serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
-            .map_err(|_| "inline native source JSON invalid")?;
         let mut layout = Layout::unindexed();
-        layout
-            .write_all(bytes)
-            .map_err(|_| "inline native source write unavailable")?;
+        {
+            let mut writer = std::io::BufWriter::with_capacity(65_536, &mut layout);
+            serde_json::to_writer(&mut writer, value)
+                .map_err(|_| "native observation source encoding unavailable")?;
+            writer
+                .flush()
+                .map_err(|_| "native observation source flush unavailable")?;
+        }
         Self::from_layout(layout)
     }
     fn from_layout(mut layout: Layout) -> Result<Self, &'static str> {
@@ -876,6 +882,60 @@ impl SeekableObservationSource {
         }
         Ok(index)
     }
+    pub(crate) fn inspection_field(
+        &self,
+        path: &[String],
+    ) -> Result<(u64, u64, Value, Option<u64>), ObservationReadError> {
+        let key = path.last().is_some_and(|part| part == "$key");
+        let selected = if key { &path[..path.len() - 1] } else { path };
+        let id = self.node(selected)?;
+        let reader = self.field_reader()?;
+        let node = reader.connection.node(id)?;
+        if key {
+            let (start, end) = node.key_span.ok_or(ObservationReadError::InvalidRequest(
+                "selected source has no object key",
+            ))?;
+            return Ok((end - start, 0, Value::String(String::new()), None));
+        }
+        let preview = Self::preview_node(&reader.connection, &reader.bytes, id, &node, &mut 32)?;
+        let key_bytes = node
+            .key_span
+            .filter(|_| selected.last().is_some_and(|part| part.starts_with('@')))
+            .map(|(start, end)| end - start);
+        Ok((node.end - node.start, node.children, preview, key_bytes))
+    }
+
+    pub(crate) fn inspection_children(
+        &self,
+        path: &[String],
+        offset: u64,
+        limit: usize,
+    ) -> Result<(u64, Vec<String>), ObservationReadError> {
+        let id = self.node(path)?;
+        let index = self.layout.index_reader()?;
+        let parent = index.node(id)?;
+        if offset > parent.children {
+            return Err(ObservationReadError::InvalidRange(
+                "field offset exceeds frontier",
+            ));
+        }
+        let children = index.children(id, offset, limit)?;
+        let paths = children
+            .into_iter()
+            .map(|(child, ordinal)| {
+                if !parent.object {
+                    return Ok(ordinal.to_string());
+                }
+                let node = index.node(child)?;
+                Ok(node
+                    .key
+                    .filter(|key| node.key_complete && !key.starts_with('@') && key != "$key")
+                    .unwrap_or_else(|| format!("@{ordinal}")))
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        Ok((parent.children, paths))
+    }
+
     /// Return a complete value only when both its bytes and member count fit.
     pub fn value(&self, path: &[String]) -> Result<Option<Value>, ObservationReadError> {
         let node = self.layout.node(self.node(path)?)?;
@@ -967,7 +1027,7 @@ impl SeekableObservationSource {
         #[cfg(any(test, feature = "test-hooks"))]
         READ_WORK.with(|work| work.set((0, 0)));
         if max_bytes == 0 || max_bytes > 65_536 || offset > SAFE {
-            return Err(ObservationReadError::InvalidRequest(
+            return Err(ObservationReadError::InvalidRange(
                 "invalid pending byte range",
             ));
         }
@@ -984,7 +1044,7 @@ impl SeekableObservationSource {
         };
         let readable_end = end - start;
         if offset > readable_end {
-            return Err(ObservationReadError::InvalidRequest(
+            return Err(ObservationReadError::InvalidRange(
                 "pending byte range exceeds frontier",
             ));
         }
@@ -1899,7 +1959,6 @@ mod tests {
             let mut source = SeekableObservationSource::new(&native).unwrap();
             for error in [
                 source.page(&["absent".into()], 0, 32).unwrap_err(),
-                source.read(&["title".into()], 100, 1).unwrap_err(),
                 source.read(&["@bad".into()], 0, 1).unwrap_err(),
                 source.page(&[], 0, 33).unwrap_err(),
             ] {
@@ -1908,6 +1967,10 @@ mod tests {
                     "{error:?}"
                 );
             }
+            assert!(matches!(
+                source.read(&["title".into()], 100, 1),
+                Err(ObservationReadError::InvalidRange(_))
+            ));
             assert!(
                 source
                     .value(&["opaque".into(), "wide".into()])

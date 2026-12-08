@@ -17,7 +17,7 @@ import { CommandSession } from '../src/app/commands/native';
 import { CommandPanel } from '../src/app/commands/CommandPanel';
 import { App } from '../src/app/App';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
-import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v85';
+import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v88';
 import { Server, snapshot } from './fixture';
 
 let server: Server;
@@ -854,21 +854,21 @@ function expectTailSwitching(disabled: boolean) {
 it('lineage origin labels stay deferred and bilingual without changing node IDs or reads', async () => {
   const fixture = nativeFixture();
   fixture.nodes.push(
-    { id: 'clone-A', conversation_id: 'native-clone-conversation', ordinal: '2', origin: { type: 'clone', source_session: 'A', source_node: 'node-A', source_surface_revision: '1' } },
+    { id: 'projection-A', conversation_id: 'native-projection-conversation', ordinal: '2', origin: { type: 'projection_fork', source_session: 'A', source_node: 'node-A', source_surface_revision: '1' } },
     { id: 'fork-A', conversation_id: 'native-fork-conversation', ordinal: '3', origin: { type: 'fork', source_session: 'A', source_node: 'node-A', source_surface_revision: '1', source_message: 'native-message', side: 'before' } },
   );
   await server.attached('A');
   render(<CommandPanel request={{ id: 'tree' }} client={server.client} sessionId="A" current={() => true} close={() => {}} succeeded={() => {}} navigate={() => {}} />);
   await screen.findAllByRole('option');
   const before = [...server.requests];
-  for (const [origin, id] of [['new', 'node-A'], ['clone', 'clone-A'], ['fork', 'fork-A']] as const) {
+  for (const [origin, id] of [['new', 'node-A'], ['projection_fork', 'projection-A'], ['fork', 'fork-A']] as const) {
     for (const language of ['en', 'zh'] as const) {
       fireEvent.change(screen.getByRole('textbox'), { target: { value: translator(language)(`commands:tree.origin.${origin}`) } });
       for (const active of ['en', 'zh'] as const) {
         act(() => localeController.setLocale(active));
-        const row = screen.getByRole('option');
-        expect(row.getAttribute('data-choice-id')).toBe(id);
-        expect(row.textContent).toContain(translator(active)(`commands:tree.origin.${origin}`));
+        const row = screen.getAllByRole('option').find(option => option.getAttribute('data-choice-id') === id);
+        expect(row).toBeDefined();
+        expect(row?.textContent).toContain(translator(active)(`commands:tree.origin.${origin}`));
         expect(server.requests).toEqual(before);
       }
     }

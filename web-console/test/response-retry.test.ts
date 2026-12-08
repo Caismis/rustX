@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { CompletedResponseView, ContentBinding, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v85';
+import type { CompletedResponseView, ContentBinding, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v88';
 import { responseRetry, responseRetryReady } from '../src/app/agent/response-retry';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 import { snapshot } from './fixture';
@@ -108,7 +108,7 @@ it('drops removed rows reading bindings while remapping retained native entry bi
   const binding = (index: number): ContentBinding => ({ path: ['entries', String(index), 'item', 'message', 'content', '0', 'text'],
     deferred: true, content_ref: { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload',
       locator: { type: 'by_message_id', message_id: index === 2 ? 'question' : 'reply' }, block_index: 0 },
-      representation: 'utf8_text', version: 1, content_revision: 1, readable_end: 20 } });
+      representation: 'utf8_text', content_revision: 1, readable_end: 20 } });
   page.content = [binding(2), binding(4)];
   const retry = responseRetry(source, response)!.view;
   for (const truncated of [retry.snapshot!.transcript, retry.history!.page]) expect(truncated.content).toEqual([page.content[0]]);

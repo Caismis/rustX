@@ -69,7 +69,6 @@ fn attempt_first_turn_family_preserves_ordered_facts_old_cut_and_single_publicat
     assert!(started < turned);
     assert_eq!(old.checkpoint_candidate().unwrap(), old_checkpoint);
     actual.validate_source_prefix().unwrap();
-    store.mark_native_observation_ready(family).unwrap();
     let published = actual.cursor;
     let witnesses = [start.sequence, turn.sequence]
         .into_iter()
@@ -78,7 +77,6 @@ fn attempt_first_turn_family_preserves_ordered_facts_old_cut_and_single_publicat
                 .observation_event_witness(sequence, turn.sequence)
                 .unwrap()
                 .unwrap();
-            assert!(witness.native_direct);
             ConversationObservation::JournalFact(witness)
         })
         .collect();

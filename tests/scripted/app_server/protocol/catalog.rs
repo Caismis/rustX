@@ -16,7 +16,7 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
         let root = crate::runtime::local_storage::ProductRoot::existing(&f.archive_root).unwrap();
         let catalog = crate::local_runtime::session::SessionCatalog::read_under_guard(&root).unwrap().unwrap();
         let session = &f.sessions[0];
-        let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id, &session.active_conversation_id)).unwrap();
+        let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
         let child = ConversationId::generate();
         let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(crate::runtime::subagent::ownership_event(
             &AgentId::new("archive-parent"),
@@ -30,7 +30,7 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
         ));
         store.append_agent_admission(event, &authority).unwrap(); // Required child deliberately has no allocation.
         let session = &f.sessions[1];
-        let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id, &session.active_conversation_id)).unwrap();
+        let store = SqliteConversationStore::open(session.active_conversation_id.clone(), &catalog.database_path(&session.id)).unwrap();
         let mut message = crate::message::types::UserMessageBlock {
             id: crate::runtime::identity::MessageId::new("archive-artifact"), content: input("authored"),
             source: crate::message::types::UserSource::Human, kind: crate::message::types::InboundKind::default(), timestamp: None,
@@ -57,9 +57,9 @@ async fn archive_preflight_failures_reach_the_protocol_without_private_diagnosti
             if index == 0 {
                 // Global ownership is required even when exporting another Session.
                 // Repair the missing child before independently exercising artifacts.
-                let path = catalog.database_path(&f.sessions[0].id, &child);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                SqliteConversationStore::open(child.clone(), &path).unwrap().initialize(&[]).unwrap();
+                let session = &f.sessions[0].id;
+                std::fs::create_dir_all(catalog.allocation_path(session, &child)).unwrap();
+                SqliteConversationStore::open(child.clone(), &catalog.database_path(session)).unwrap().initialize(&[]).unwrap();
             }
         }
         assert_eq!(connection.attachment_counts(), (0, 0));
@@ -748,7 +748,7 @@ async fn exact_node_read_retains_origin_and_never_selects_or_composes() {
         assert_eq!(window.page.entries.len(), 1);
         let MethodResult::Boundaries { surface_revision, .. } = call(&connection, 8206, Method::SessionBoundaries { target: target.clone(), offset: 0, limit: 32 }).await else { panic!("cut") };
         let MethodResult::SessionTransition { session: inherited, .. } = call(&connection, 8207, Method::SessionFork {
-            session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision, boundary: Some(CanonicalContentLocator::ByMessageId {message_id:MessageId::new("ownership-seed")}), side: LineageSide::Before,
+            session_id: source.id.clone(), node_id: Some(source.active_node.clone()), surface_revision, boundary: CanonicalContentLocator::ByMessageId {message_id:MessageId::new("ownership-seed")}, side: LineageSide::Before,
         }).await else { panic!("inherited lineage") };
         let MethodResult::SessionHistory { window, .. } = call(&connection, 8208, Method::SessionHistory {
             session_id: inherited.id, node_id: Some(inherited.active_node), at: crate::durable::reading::ConversationWindowAt::Latest, limit: 1,

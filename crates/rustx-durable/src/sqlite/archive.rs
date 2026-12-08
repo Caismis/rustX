@@ -1,8 +1,15 @@
 //! Read barriers and immutable prefixes of the existing `SQLite` authorities.
 use super::SqliteConversationStore;
 use rusqlite::params;
+use rustx_types::runtime::identity::{AgentId, ConversationId};
 use serde::Serialize;
 use std::io;
+
+pub struct SessionConversation {
+    pub id: ConversationId,
+    pub parent: Option<ConversationId>,
+    pub agent: Option<AgentId>,
+}
 
 /// Native immutable append frontiers. Request/audit rowids are insertion order,
 /// not a new persisted identity; only their immutable bodies are exported.
@@ -15,10 +22,6 @@ pub struct ConversationArchiveFrontiers {
     /// Historical projection activation prefix, independent of canonical commits.
     pub projections: i64,
     pub projection_head: Option<rustx_types::runtime::identity::CheckpointId>,
-    pub publication_audits: i64,
-    /// Presence frontier of the immutable lineage bootstrap row, shared by
-    /// completed-response and turn-reading provenance.
-    pub bootstrap: i64,
 }
 
 pub fn error(e: impl std::fmt::Display) -> io::Error {
@@ -26,6 +29,45 @@ pub fn error(e: impl std::fmt::Display) -> io::Error {
 }
 
 impl SqliteConversationStore {
+    /// Read the Session directory with one SQLite snapshot.
+    pub fn session_conversations(
+        &self,
+    ) -> Result<Vec<SessionConversation>, super::ConversationStoreError> {
+        let connection = self.lock()?;
+        let sql =
+            "SELECT child.key,parent.key,child.record->>'$.owner_agent' FROM conversations child
+            LEFT JOIN conversations parent ON parent.id=child.owner_conversation_id
+            WHERE child.retired_at IS NULL AND json_type(child.record,'$.event_seq')='integer'";
+        let mut statement = connection
+            .prepare(sql)
+            .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        let sql_error = |error: rusqlite::Error| super::sqlite_error(&error, error.to_string());
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(sql_error)?
+            .map(|row| {
+                let (id, parent, agent) = row.map_err(sql_error)?;
+                let invalid = |detail| {
+                    super::storage(format!("invalid Session directory identity: {detail}"))
+                };
+                Ok(SessionConversation {
+                    id: ConversationId::parse(id).map_err(invalid)?,
+                    parent: parent
+                        .map(ConversationId::parse)
+                        .transpose()
+                        .map_err(invalid)?,
+                    agent: agent.map(AgentId::new),
+                })
+            })
+            .collect()
+    }
+
     /// Existing, bound WAL access solely for short archive writer exclusion.
     /// No creation, journal conversion or application recovery is permitted.
     pub fn open_for_archive(
@@ -49,10 +91,8 @@ impl SqliteConversationStore {
         Ok(store)
     }
 
-    /// Exclude every SQLite writer, including other processes. Acquire in
-    /// `ConversationId` order and retain all barriers through the final frontier.
-    /// Contention fails immediately, allowing cancellation/partial cleanup
-    /// without an unbounded wait while earlier databases remain excluded.
+    /// Exclude every writer to the Session file, including other processes.
+    /// Contention fails immediately.
     pub fn archive_barrier(&self) -> io::Result<()> {
         let conn = self.lock().map_err(error)?;
         conn.busy_timeout(std::time::Duration::ZERO)
@@ -78,7 +118,7 @@ impl SqliteConversationStore {
         let conn = self.lock().map_err(error)?;
         let max = |table: &str, key: &str| {
             conn.query_row(
-                &format!("SELECT COALESCE(MAX({key}),0) FROM {table}"),
+                &format!("SELECT COALESCE(MAX({key}),0) FROM {table} WHERE {key} IS NOT NULL"),
                 [],
                 |r| r.get(0),
             )
@@ -90,46 +130,19 @@ impl SqliteConversationStore {
             super::compaction_resources::cut(&conn, &self.conversation_id).map_err(error)?;
         Ok((
             ConversationArchiveFrontiers {
-                journal: max("events", "sequence")?,
-                messages: max("message_ledger", "position")?,
-                surface: max("surface_ops", "revision")?,
-                requests: max("request_snapshots", "rowid")?,
-                projections: max("projection_activations", "activation")?,
+                journal: max("conversation_entries", "wire_sequence")?,
+                messages: max("ledger_entries", "message_ordinal")?,
+                surface: max("ledger_entries", "surface_revision")?,
+                requests: conn.query_row(
+                    "SELECT coalesce((SELECT wire_sequence FROM request_documents
+                     WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND wire_sequence IS NOT NULL ORDER BY wire_sequence DESC LIMIT 1),0)",
+                    [self.conversation_id.as_str()], |row| row.get(0),
+                ).map_err(error)?,
+                projections: max("checkpoint_heads", "activation")?,
                 projection_head,
-                publication_audits: max("publication_audits", "rowid")?,
-                bootstrap: max("bootstrap_identity", "id")?,
             },
             read_cut,
         ))
-    }
-
-    /// Expensive integrity/dependency work belongs after capture, in a scoped
-    /// reader which ends before ZIP delivery. It selects the captured head/Tail.
-    pub fn archive_validate(
-        &self,
-        frontiers: &ConversationArchiveFrontiers,
-        read_cut: &rustx_types::context::resources::ResourceReadCut,
-    ) -> io::Result<()> {
-        let conn = self.lock().map_err(error)?;
-        let transaction = conn.unchecked_transaction().map_err(error)?;
-        super::provenance::turns(&transaction).map_err(error)?;
-        super::provenance::responses(&transaction).map_err(error)?;
-        crate::sqlite::projection::validate_auxiliary_lineage_store(&transaction, read_cut)
-            .map_err(error)?;
-        crate::sqlite::projection::archive_history(
-            &transaction,
-            &self.conversation_id,
-            read_cut,
-            frontiers.projection_head.as_ref(),
-        )
-        .map_err(error)
-    }
-
-    /// Inspection-only inherited Summary generation records at their captured
-    /// source cuts. These are destination-owned facts, never local Call rows.
-    pub fn archive_inherited_auxiliary_audit_rows(&self) -> io::Result<Vec<serde_json::Value>> {
-        let connection = self.lock().map_err(error)?;
-        crate::sqlite::projection::inherited_auxiliary_archive_rows(&connection).map_err(error)
     }
 
     /// Fetch one immutable logical record; the database cursor/read snapshot is
@@ -143,10 +156,24 @@ impl SqliteConversationStore {
         use rusqlite::OptionalExtension;
         if matches!(authority, Authority::Surface) {
             let connection = self.lock().map_err(error)?;
-            let selected: Option<(i64, String, Option<String>)> = connection.query_row(
-                "SELECT s.revision,s.message_id,m.message_id FROM surface_ops s LEFT JOIN message_ledger m ON m.position=s.ledger_position AND m.message_id=s.message_id WHERE s.revision>?1 AND s.revision<=?2 ORDER BY s.revision LIMIT 1",
-                params![after, through], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).optional().map_err(error)?;
+            let selected: Option<(i64, String, Option<String>)> = connection
+                .query_row(
+                    "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END
+                 FROM ledger_entries WHERE surface_revision>?1 AND surface_revision<=?2
+                 ORDER BY surface_revision LIMIT 1",
+                    params![after, through],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(error)?;
+            let after_revision = after.max(0);
+            if after_revision < through
+                && selected
+                    .as_ref()
+                    .is_none_or(|row| row.0 != after_revision + 1)
+            {
+                return Err(error("Surface archive has a missing revision"));
+            }
             return selected
                 .map(|(revision, message_id, ledger_message_id)| {
                     let operation = super::canonical::ledger::surface_append_operation(
@@ -158,28 +185,11 @@ impl SqliteConversationStore {
                 })
                 .transpose();
         }
-        if matches!(authority, Authority::Journal) {
-            // Bounds apply before copying a corrupted auxiliary payload into Rust.
-            return self
-                .lock()
-                .map_err(error)?
-                .query_row(
-                    "SELECT sequence,CASE WHEN
-                    (event_kind IN ('auxiliary_call_started','auxiliary_call_settled')
-                     OR event_owner_kind='auxiliary')
-                    AND octet_length(event_json)>16384 THEN NULL ELSE event_json END
-                 FROM events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT 1",
-                    params![after, through],
-                    |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map_err(error);
-        }
         if matches!(authority, Authority::Requests) {
             let connection = self.lock().map_err(error)?;
             let selected: Option<(i64, Option<String>)> = connection.query_row(
-                "SELECT s.started_sequence,CASE WHEN octet_length(o.request_id)<=67108864 THEN o.request_id END FROM request_snapshots s LEFT JOIN request_owners o ON o.start_sequence=s.started_sequence
-                 WHERE s.started_sequence>?1 AND s.started_sequence<=?2 ORDER BY s.started_sequence LIMIT 1",
+                "SELECT wire_sequence,CASE WHEN octet_length(key)<=67108864 THEN key END FROM request_documents
+                 WHERE kind='request' AND wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1",
                 params![after, through], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(error)?;
             return selected
@@ -223,16 +233,6 @@ impl SqliteConversationStore {
                 })
                 .transpose();
         }
-        if let Some(table) = match authority {
-            Authority::InheritedResponses => Some("inherited_response_provenance"),
-            Authority::InheritedTurns => Some("inherited_turn_provenance"),
-            _ => None,
-        } {
-            return self.lock().map_err(error)?.query_row(
-                &format!("SELECT ordinal,payload FROM {table} WHERE ordinal>?1 AND EXISTS(SELECT 1 FROM bootstrap_identity WHERE id<=?2) ORDER BY ordinal LIMIT 1"),
-                params![after, through], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional().map_err(error);
-        }
         let (table, key, body) = authority.columns();
         self.lock().map_err(error)?.query_row(
             &format!("SELECT {key},{body} FROM {table} WHERE {key}>?1 AND {key}<=?2 ORDER BY {key} LIMIT 1"),
@@ -243,26 +243,20 @@ impl SqliteConversationStore {
 
 #[derive(Clone, Copy)]
 pub enum Authority {
-    Journal,
     Messages,
     Surface,
     Requests,
     Projections,
-    PublicationAudits,
-    InheritedResponses,
-    InheritedTurns,
 }
 impl Authority {
     fn columns(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Journal => ("events", "sequence", "event_json"),
-            Self::Messages => ("message_ledger", "position", "message_json"),
-            Self::PublicationAudits => ("publication_audits", "rowid", "audit_json"),
-            Self::Surface
-            | Self::Requests
-            | Self::InheritedResponses
-            | Self::InheritedTurns
-            | Self::Projections => {
+            Self::Messages => (
+                "canonical_messages",
+                "message_ordinal",
+                "resolved_message_json",
+            ),
+            Self::Surface | Self::Requests | Self::Projections => {
                 unreachable!("this authority requires its native logical record reader")
             }
         }

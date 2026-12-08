@@ -736,7 +736,10 @@ async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
             bash: ToolInvocationPolicy::new(ToolExecutionPolicy::BackgroundOnly),
             ..NativeToolPolicies::default()
         });
-        let mut bash = serde_json::json!({"command":"printf background"});
+        // Keep the background command pending until the foreground Attempt
+        // has made its two requests. A completed job can supply another turn.
+        let (command, _) = blocked_bash(&fixture);
+        let mut bash = serde_json::json!({"command":command});
         if let Some(flag) = flag {
             bash["run_in_background"] = serde_json::json!(flag);
         }
@@ -750,12 +753,9 @@ async fn bash_preserves_background_only_policy_for_an_omitted_or_false_flag() {
         let receipt = assert_background_launch_receipt(&result, &request);
         assert!(receipt.get("promoted_after_seconds").is_none());
         let id = serde_json::from_value(receipt["job_id"].clone()).unwrap();
-        fixture
-            .runtime
-            .background()
-            .wait_until_terminal(&id)
-            .await
-            .unwrap();
+        let background = fixture.runtime.background();
+        background.cancel(&id).unwrap();
+        background.wait_until_terminal(&id).await.unwrap();
     }
 }
 

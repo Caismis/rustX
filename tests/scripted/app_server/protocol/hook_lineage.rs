@@ -81,7 +81,7 @@ async fn after_tail(
             &session.id,
             Some(&session.active_node),
             revision,
-            Some(&tail),
+            &tail,
             tree,
             LineageSide::After,
         )

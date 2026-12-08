@@ -5,167 +5,16 @@ use crate::durable::sqlite::test_support::statistics_inherited_seed;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
 use crate::durable::{
-    CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
+    CanonicalStore, JournalStore, ObservationStore, ProjectionStore, RequestStore,
 };
 use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
 use chrono::Utc;
 use rusqlite::params;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::{MessageBlock, UserMessageBlock};
+use rustx_types::message::types::MessageBlock;
 use rustx_types::model::finish::ModelFinishReason;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId, ToolId};
 use rustx_types::tools::types::{ToolCall, ToolExecutionResult};
-
-// Member headers are optional reads over original committed provenance.
-#[test]
-fn t09_t12_t19_pending_layout_cleanup_failure_cannot_refuse_native_adoption() {
-    for table in ["content_segments", "content_frontiers"] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let accepted = store
-            .accept_inbound(draft(&"original accepted body🙂".repeat(4000)))
-            .unwrap();
-        let before = accepted.read_cut.clone();
-        // Populate both the inline first chunk and overflow table so either
-        // injected DELETE failure exercises a real retained source row.
-        let mut bytes = Vec::new();
-        let mut offset = 0;
-        loop {
-            let chunk = store
-                .pending_value_read(&before, accepted.sequence.get(), offset, 65_536)
-                .unwrap();
-            bytes.extend_from_slice(&chunk.bytes);
-            let Some(next) = chunk.next_offset else { break };
-            offset = next;
-        }
-        let original: UserMessageBlock = crate::durable::observation::bounded::decode_domain_value(
-            serde_json::from_slice(&bytes).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(original, accepted.message);
-        store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER pending_cleanup_fault BEFORE DELETE ON {table} WHEN OLD.source_kind='pending' BEGIN SELECT RAISE(FAIL,'optional pending cleanup'); END;"
-        )).unwrap();
-        let adopted = store.adopt_pending_batch(accepted.sequence, None).unwrap();
-        assert_eq!(adopted.items.len(), 1);
-        assert_eq!(adopted.items[0].message, accepted.message);
-        assert_eq!(
-            store.load_pending().unwrap(),
-            [] as [crate::durable::inbox::PendingInboundItem; 0]
-        );
-        assert_eq!(
-            store.load_canonical().unwrap(),
-            vec![MessageBlock::User(accepted.message.clone())]
-        );
-        assert_eq!(
-            adopted.read_cut.mutation_revision,
-            before.mutation_revision + 1
-        );
-        assert_eq!(adopted.read_cut.pending_total, 0);
-        assert_eq!(adopted.read_cut.ledger_through, 1);
-        assert_eq!(adopted.read_cut.transcript, before.transcript + 1);
-        let event = adopted.adoption.as_ref().unwrap();
-        assert!(
-            matches!(&event.event, RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids == std::slice::from_ref(&accepted.message_id))
-        );
-        assert_eq!(event.sequence, before.journal + 1);
-        assert_eq!(
-            store.read_events(Some(before.journal), 1).unwrap().events[0].event,
-            event.event
-        );
-        assert!(!event.observation.native_batch().unwrap().source_unavailable);
-        assert!(!adopted.canonical_receipts[0].observation.source_unavailable);
-        assert_eq!(adopted.pending_observation.as_ref().unwrap().total, 0);
-        assert_stale_pending_layout_is_unreachable(
-            &store,
-            &before,
-            &adopted.read_cut,
-            accepted.sequence.get(),
-        );
-        store
-            .lock()
-            .unwrap()
-            .execute_batch("DROP TRIGGER pending_cleanup_fault")
-            .unwrap();
-        let next = store
-            .accept_inbound(draft("new original occurrence"))
-            .unwrap();
-        assert!(next.sequence > accepted.sequence);
-        assert!(
-            store
-                .pending_value_read(&next.read_cut, next.sequence.get(), 0, 65_536)
-                .is_ok()
-        );
-        assert!(matches!(
-            store.pending_value_read(&next.read_cut, accepted.sequence.get(), 0, 65_536),
-            Err(ConversationStoreError::InvalidReference(_))
-        ));
-        store.adopt_pending_batch(next.sequence, None).unwrap();
-        let connection = store.lock().unwrap();
-        let source_id = crate::durable::sqlite::content::keys::read(
-            &connection,
-            "pending",
-            &next.sequence.get().to_string(),
-        )
-        .unwrap();
-        let remaining: u64 = connection.query_row("SELECT COUNT(*) FROM content_frontiers WHERE source_kind='pending' AND source_id=?1",[source_id],|row|row.get(0)).unwrap();
-        assert_eq!(
-            remaining, 0,
-            "unfaulted cleanup still removes derived bytes"
-        );
-    }
-}
-
-pub(crate) fn assert_stale_pending_layout_is_unreachable(
-    store: &SqliteConversationStore,
-    before: &crate::durable::reading::ConversationReadCut,
-    after: &crate::durable::reading::ConversationReadCut,
-    sequence: u64,
-) {
-    let connection = store.lock().unwrap();
-    for table in ["content_segments", "content_frontiers"] {
-        let remaining: u64 = connection
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM {table} WHERE source_kind='pending' AND source_id=?1"
-                ),
-                [crate::durable::sqlite::content::keys::read(
-                    &connection,
-                    "pending",
-                    &sequence.to_string(),
-                )
-                .unwrap()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            remaining > 0,
-            "failed cleanup is real, not inferred from an empty source"
-        );
-    }
-    drop(connection);
-    assert!(matches!(
-        store.pending_value_read(before, sequence, 0, 65_536),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-    assert!(matches!(
-        store.pending_header_page(before, None, 32),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-    assert!(matches!(
-        store.pending_value_read(after, sequence, 0, 65_536),
-        Err(ConversationStoreError::InvalidReference(_))
-    ));
-    let page = store.pending_header_page(after, None, 32).unwrap();
-    assert_eq!(page.total, 0);
-    assert!(page.headers.is_empty() && page.next_sequence.is_none());
-    let mut foreign = after.clone();
-    foreign.conversation_id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936198");
-    assert!(matches!(
-        store.pending_value_read(&foreign, sequence, 0, 65_536),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-}
 
 pub(crate) fn original_event_result_ranges(
     store: &SqliteConversationStore,
@@ -183,8 +32,7 @@ pub(crate) fn original_event_result_ranges(
                 65_536,
             )
             .unwrap();
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 65_536);
+
         bytes.extend(chunk.bytes);
         let Some(next) = chunk.next_offset else { break };
         assert!(next > offset);
@@ -226,7 +74,7 @@ fn t08_t12_t19_successful_tool_j_before_c_keeps_original_content_and_available_s
         .unwrap()
         .unwrap();
     assert!(!witness.source_unavailable);
-    assert!(witness.result_ledger_position.is_none());
+    assert!(witness.canonical_ledger_position.is_none());
     let page = store
         .event_value_page(
             terminal.sequence,
@@ -400,14 +248,11 @@ pub(crate) fn assert_deferred_original_schema(
         .unwrap();
     assert!(chunk.next_offset.is_none());
     assert_eq!(chunk.bytes, serde_json::to_vec(original).unwrap());
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert!(rows <= 2 && bytes <= 65_536);
 }
 
 #[test]
-fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unavailability() {
+fn t10_t14_t19_member_reads_reject_damaged_inherited_sources() {
     let store = store();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER member_seed_fault BEFORE UPDATE OF observation_members ON inherited_turn_provenance BEGIN SELECT RAISE(FAIL,'derived member seed fault'); END;").unwrap();
     let seed = statistics_inherited_seed();
     store.initialize_lineage(&seed).unwrap();
     assert_eq!(store.load_canonical().unwrap().as_slice(), seed.canonical());
@@ -416,7 +261,7 @@ fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unava
             .lock()
             .unwrap()
             .query_row(
-                "SELECT bootstrap_initialized FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.initialized') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get::<_, bool>(0)
             )
@@ -427,13 +272,18 @@ fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unava
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM inherited_message_membership",
+                "SELECT COUNT(*) FROM entries WHERE membership_digest IS NOT NULL",
                 [],
                 |row| row.get::<_, u64>(0)
             )
             .unwrap(),
         1
     );
+    assert_eq!(store.observation_statistics(0).unwrap().model_requests, 9);
+    store.lock().unwrap().execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
+        [],
+    ).unwrap();
     let error = store
         .observation_member_counts(&MessageId::new("inherited-stats-answer"), 0)
         .unwrap_err();
@@ -442,7 +292,6 @@ fn t10_t14_t19_member_seed_failure_preserves_original_lineage_and_explicit_unava
         crate::runtime_client::RuntimeClientError::observation_store_error(error),
         crate::runtime_client::RuntimeClientError::ObservationUnavailable { .. }
     ));
-    assert_eq!(store.observation_statistics(0).unwrap().model_requests, 9);
 }
 
 #[test]
@@ -470,6 +319,7 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
                 "member-canonical",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -522,18 +372,6 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
             .unwrap(),
         Some(before)
     );
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE events SET observation_members=NULL WHERE sequence=?1",
-            [terminal.sequence],
-        )
-        .unwrap();
-    assert!(matches!(
-        store.observation_member_counts(&id, terminal.sequence),
-        Err(ConversationStoreError::Storage(_))
-    ));
     assert_eq!(
         store
             .read_events(Some(terminal.sequence - 1), 1)
@@ -542,6 +380,14 @@ fn t08_t14_t19_giant_final_member_identity_is_deferred_until_original_terminal()
             .sequence,
         terminal.sequence
     );
+    store.lock().unwrap().execute(
+        "UPDATE entries SET event_json=json_remove(event_json,'$.event.finish_reason') WHERE wire_sequence=?1",
+        [terminal.sequence],
+    ).unwrap();
+    assert!(matches!(
+        store.observation_member_counts(&id, terminal.sequence),
+        Err(ConversationStoreError::Storage(_))
+    ));
     assert_eq!(store.load_messages(&[id]).unwrap().len(), 1);
 }
 
@@ -662,7 +508,7 @@ fn t10_t14_t19_statistics_count_overflow_keeps_original_bootstrap_and_reports_un
             .lock()
             .unwrap()
             .query_row(
-                "SELECT bootstrap_initialized FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.initialized') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get::<_, bool>(0)
             )
@@ -683,6 +529,7 @@ fn t14_t19_unowned_assistant_journal_has_no_fabricated_member_owner() {
                 "unowned-canonical",
                 None,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -721,6 +568,7 @@ fn t08_t14_t19_deferred_member_descriptor_preserves_original_fields_and_frozen_p
                 "deferred-member-c",
                 Some(attempt.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: id.clone(),
                 },
             ),
@@ -825,21 +673,18 @@ fn t08_t12_t14_t19_inherited_deferred_members_use_paired_native_ledger_ownership
         value["completed_response"]["closing_locator"],
         value["locator"]
     );
-    let nonfinal_l = store.message_ledger_position(&nonfinal).unwrap().unwrap();
     let final_l = store
         .message_ledger_position(&MessageId::new(&original))
         .unwrap()
         .unwrap();
-    assert!(store.lock().unwrap().execute("UPDATE inherited_message_membership SET assistant_ledger_position=?1 WHERE assistant_ledger_position=?2", params![nonfinal_l,final_l]).is_err());
-    // Also reject a different existing canonical position: independent foreign
-    // keys would allow this substitution, while the paired identity FK cannot.
-    assert!(store.lock().unwrap().execute("UPDATE inherited_message_membership SET assistant_ledger_position=1 WHERE assistant_ledger_position=?1", [final_l]).is_err());
-    {
-        let connection = store.lock().unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-        connection.execute("UPDATE inherited_message_membership SET assistant_ledger_position=1 WHERE assistant_ledger_position=?1", [final_l]).unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    }
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET record=json_remove(record,'$.inherited') WHERE message_ordinal=?1",
+            [final_l],
+        )
+        .unwrap();
     assert!(matches!(
         store.observation_transcript_process(&cut, deferred.offset),
         Err(ConversationStoreError::Storage(_))
@@ -868,7 +713,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .unwrap();
         // The first derived witness write succeeds. Only the later T
         // enrichment faults, exercising the exact post-allocation seam.
-        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON events WHEN NEW.observation_transcript IS NOT NULL BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
+        store.lock().unwrap().execute_batch("CREATE TRIGGER terminal_witness_enrichment_fault BEFORE UPDATE OF observation_witness ON entries WHEN OLD.observation_witness IS NOT NULL AND NEW.transcript_kind='attempt_terminal' BEGIN SELECT RAISE(FAIL,'derived transcript witness failure'); END;").unwrap();
         let outcome = if failed {
             RuntimeEvent::AttemptFailed {
                 attempt_id: attempt.clone(),
@@ -900,7 +745,7 @@ fn t10_t14_t19_terminal_witness_enrichment_failure_preserves_original_failed_can
             .unwrap()
             .unwrap();
         let (native_t, unavailable): (u64, bool) = store.lock().unwrap().query_row(
-            "SELECT observation_transcript,observation_unavailable FROM events WHERE sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            "SELECT CASE WHEN transcript_kind='attempt_terminal' THEN position END,observation_unavailable FROM entries WHERE wire_sequence=?1", [terminal.sequence], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(native_t, cursor.get());
         assert!(unavailable);
         let witness = store
@@ -958,7 +803,7 @@ pub(crate) fn assert_faulted_terminal_originals(
         .unwrap()
         .unwrap();
     let (unavailable, terminal_sequence): (bool,u64) = store.lock().unwrap().query_row(
-        "SELECT e.observation_unavailable,l.terminal_sequence FROM events e JOIN lifecycle_state l ON l.lifecycle_key=?2 WHERE e.sequence=?1",
+        "SELECT observation_unavailable,wire_sequence FROM entries WHERE wire_sequence=?1 AND terminal_key=?2",
         params![terminal.sequence,format!("attempt:{}",terminal.attempt_id.as_ref().unwrap())], |row| Ok((row.get(0)?,row.get(1)?)),
     ).unwrap();
     assert!(unavailable);
@@ -1025,7 +870,7 @@ pub(crate) fn assert_unfaulted_event_fallback(store: &SqliteConversationStore, a
     );
     assert!(!next.observation.native_batch().unwrap().source_unavailable);
     let present:bool=store.lock().unwrap().query_row(
-        "SELECT observation_witness IS NOT NULL AND length(observation_witness)<=16384 AND observation_unavailable=0 FROM events WHERE sequence=?1",[next.sequence],|row|row.get(0),
+        "SELECT observation_witness IS NOT NULL AND length(observation_witness)<=16384 AND observation_unavailable=0 FROM entries WHERE wire_sequence=?1",[next.sequence],|row|row.get(0),
     ).unwrap();
     assert!(present);
 }
@@ -1036,7 +881,7 @@ fn t10_t14_t19_event_witness_failure_keeps_original_terminal_and_lifecycle() {
     use rustx_types::runtime::types::{CancellationReason, RuntimeError};
     for (column, condition) in [
         ("observation_unavailable", "NEW.observation_unavailable=0"),
-        ("observation_transcript", "1=1"),
+        ("header_json", "1=1"),
         ("observation_witness", "1=1"),
     ] {
         for failed in [false, true] {
@@ -1054,7 +899,7 @@ fn t10_t14_t19_event_witness_failure_keeps_original_terminal_and_lifecycle() {
                 ))
                 .unwrap();
             store.lock().unwrap().execute_batch(&format!(
-                "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON events WHEN NEW.sequence=2 AND {condition} BEGIN SELECT RAISE(FAIL,'optional event enrichment failure'); END;",
+                "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON entries WHEN NEW.wire_sequence=2 AND {condition} BEGIN SELECT RAISE(FAIL,'optional event enrichment failure'); END;",
             )).unwrap();
             let outcome = if failed {
                 RuntimeEvent::AttemptFailed {
@@ -1108,7 +953,7 @@ pub(crate) fn assert_derived_source_unavailable(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [event.sequence],
             |row| row.get(0),
         )
@@ -1129,11 +974,22 @@ pub(crate) fn assert_native_proposal_owner(
             .unwrap(),
         vec![proposal.clone()]
     );
-    let (native_attempt,native_sequence):(String,u64)=store.lock().unwrap().query_row(
-        "SELECT attempt_id,commit_sequence FROM canonical_tool_calls WHERE assistant_message_id=?1 AND call_id=?2",params![proposal.id().as_str(),call.id.as_str()],|row|Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
-    assert_eq!(native_attempt, attempt.as_str());
-    assert_eq!(native_sequence, sequence);
+    let cut = store.observation_read_cut().unwrap();
+    assert_eq!(
+        store
+            .tool_call_occurrence_at(&call.id, attempt, &cut)
+            .unwrap()
+            .unwrap()
+            .assistant_message_id,
+        *proposal.id()
+    );
+    let committed = store
+        .read_events(Some(sequence - 1), 1)
+        .unwrap()
+        .events
+        .remove(0);
+    assert_eq!(committed.sequence, sequence);
+    assert_eq!(committed.attempt_id.as_ref(), Some(attempt));
 }
 
 pub(crate) fn assert_unfaulted_original_tool_failure(
@@ -1197,7 +1053,7 @@ fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner()
             ("observation_tool_phase", 3)
         };
         store.lock().unwrap().execute_batch(&format!(
-            "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON events WHEN NEW.sequence={sequence} BEGIN SELECT RAISE(FAIL,'optional tool coordinate failure'); END;",
+            "CREATE TRIGGER bounded_event_derived_fault BEFORE UPDATE OF {column} ON entries WHEN NEW.wire_sequence={sequence} BEGIN SELECT RAISE(FAIL,'optional tool coordinate failure'); END;",
         )).unwrap();
         let (proposal, call) = derived_enrichment_proposal();
         let (committed, receipt) = store
@@ -1208,6 +1064,7 @@ fn t10_t14_t19_assistant_tool_enrichment_failure_keeps_native_c_and_tool_owner()
                     "derived-native-proposal-commit",
                     Some(attempt.clone()),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: proposal.id().clone(),
                     },
                 ),

@@ -69,7 +69,6 @@ fn event(store: &dyn ConversationStore, kind: E, seconds: i64) -> RuntimeEventEn
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -305,6 +304,7 @@ fn request_with_private_continuation(store: &dyn ConversationStore) -> RequestSn
         },
     );
     let output = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: prior.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::Reasoning(
             crate::message::types::ReasoningBlock {
@@ -320,6 +320,7 @@ fn request_with_private_continuation(store: &dyn ConversationStore) -> RequestSn
             event(
                 store,
                 E::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: output.id().clone(),
                 },
                 3,
@@ -444,12 +445,14 @@ fn propose_tool_call(
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(message_id),
                 content: vec![AssistantContentBlock::ToolCall(call.clone())],
             }),
             event(
                 store,
                 E::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(message_id),
                 },
                 seconds,
@@ -771,6 +774,88 @@ fn tool_detail_joins_arguments_schema_and_result_from_exact_authorities() {
     assert_eq!(
         managed.locator.as_deref(),
         Some(std::path::Path::new(MANAGED_OUTPUT_LOCATOR))
+    );
+}
+
+/// Frozen request input and the committed output have independent sources.
+#[test]
+fn damaged_request_inspection_preserves_assistant_tool_and_original_argument_bytes() {
+    use base64::Engine as _;
+    use rustx_types::observation::content::ContentRepresentation;
+
+    let store = store("conv_5c27f0d1-93af-7a24-8e01-39d4cb3f1a22");
+    start(&store);
+    let frozen = request(&store, 0);
+    let raw = b" { \"arguments\": { \"timeout\": 30.00, \"command\": \"ls\" } } \n";
+    let mut call = bash_call("call-inspect-damaged-request");
+    call.arguments = serde_json::from_slice(raw).unwrap();
+    propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
+    completion(&store, &frozen, None, None, 4);
+    append(
+        &store,
+        E::ToolExecutionStarted {
+            tool_call_id: call.id.clone(),
+            tool_id: call.tool_id,
+        },
+        5,
+    );
+    let through = store.presentation_frontier().unwrap();
+    assert!(
+        store
+            .request_summary_header(&frozen.request_id, through)
+            .is_ok()
+    );
+    {
+        let connection = store.conn.lock().unwrap();
+        crate::durable::sqlite::content::store_raw_arguments(
+            &connection,
+            &crate::durable::CanonicalRawToolArguments {
+                message_id: frozen.provisional_message_id.clone(),
+                block_index: ContentBlockIndex::new(0),
+                bytes: raw.to_vec(),
+            },
+        )
+        .unwrap();
+        connection
+            .execute(
+                "UPDATE document_revisions SET content=json_set(content,'$.input',0) WHERE kind='request' AND key=?1",
+                [frozen.request_id.as_str()],
+            )
+            .unwrap();
+    }
+    assert!(
+        store
+            .request_summary_header(&frozen.request_id, through)
+            .is_err()
+    );
+    let projected = page(&store);
+    let assistant = record_of(&projected, TraceKind::Assistant);
+    assert_eq!(
+        assistant.message_id.as_ref(),
+        Some(&frozen.provisional_message_id)
+    );
+    assert_eq!(assistant.calls[0].call_id.as_ref(), Some(&call.id));
+    let tool = record_of(&projected, TraceKind::Tool);
+    let tool = tool.tool.as_ref().unwrap();
+    assert_eq!(tool.call_id.as_ref(), Some(&call.id));
+    let reference = tool
+        .fields
+        .iter()
+        .find_map(|field| match field {
+            TraceFieldSource::Content {
+                field: TraceFieldKind::Arguments,
+                binding,
+            } => Some(&binding.content_ref),
+            _ => None,
+        })
+        .expect("Tool row exposes the original arguments");
+    assert_eq!(reference.representation, ContentRepresentation::RawJsonUtf8);
+    let chunk = store.content_read(reference, 0, 65_536).unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(chunk.data_base64)
+            .unwrap(),
+        raw
     );
 }
 
@@ -1348,6 +1433,7 @@ fn compaction_uses_the_next_boundary_even_far_back_in_history() {
 
 fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
     let owner = AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("canonical-tool-owner"),
         content: ["call-a", "call-b", "call-c"]
             .into_iter()
@@ -1367,6 +1453,7 @@ fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
             event(
                 store,
                 E::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new("canonical-tool-owner"),
                 },
                 1,
@@ -2783,6 +2870,7 @@ fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: assistant_id.clone(),
                     content: vec![
                         AssistantContentBlock::ToolCall(bounded_call),
@@ -2792,6 +2880,7 @@ fn identity_bounds_make_canonical_trace_details_explicitly_partial() {
                 event(
                     &store,
                     E::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: assistant_id.clone(),
                     },
                     6,
@@ -4713,26 +4802,13 @@ fn predecessor_prompt_bounds_are_independent_and_empty_is_available() {
 }
 
 fn remove_retained_request_authority(connection: &rusqlite::Connection, request: &RequestId) {
-    assert!(
-        connection
-            .execute(
-                "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-                [request.as_str()],
-            )
-            .is_err(),
-        "native foreign keys protect retained indexed request authority"
-    );
-    // This deliberate diagnostic corruption models unavailable authority.
-    // Normal retention cannot leave an orphan byte index behind.
-    connection
-        .pragma_update(None, "foreign_keys", false)
-        .unwrap();
-    connection
+    let deleted = connection
         .execute(
-            "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
             [request.as_str()],
         )
         .unwrap();
+    assert_eq!(deleted, 1);
 }
 
 /// T1-01/02/14: exercise real `SQLite` corruption, not an error synthesized by the
@@ -4755,22 +4831,17 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     let projection = TraceProjection::new(&store).unwrap();
     let current = projection.page(None, 1).unwrap().records.remove(0);
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let (original, summary): (String, Vec<u8>) = connection
+    let original: String = connection
         .query_row(
-            "SELECT snapshot_json,observation_summary FROM request_snapshots JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT content FROM document_revisions WHERE kind='request' AND key=?1",
             [first.request_id.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |row| row.get(0),
         )
         .unwrap();
-    std::str::from_utf8(&summary).unwrap();
-    serde_json::from_slice::<serde_json::Value>(&summary).unwrap();
-    connection
-        .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json='{' WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-            [first.request_id.as_str()],
-        )
-        .unwrap();
-    connection.execute("UPDATE request_snapshots SET observation_summary=CAST('{' AS BLOB) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",[first.request_id.as_str()]).unwrap();
+    connection.execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot','{','$.summary','{') WHERE kind='request' AND key=?1",
+        [first.request_id.as_str()],
+    ).unwrap();
     assert!(
         projection.page(None, 1).is_err(),
         "corrupt consumed finite source evidence is an error"
@@ -4792,14 +4863,8 @@ fn unavailable_predecessor_and_durable_read_failure_are_distinct() {
     assert_eq!(super::summary::probe::tool_count(), 0);
     connection
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
+            "UPDATE document_revisions SET content=?1 WHERE kind='request' AND key=?2",
             rusqlite::params![original, first.request_id.as_str()],
-        )
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE request_snapshots SET observation_summary=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
-            rusqlite::params![summary, first.request_id.as_str()],
         )
         .unwrap();
     remove_retained_request_authority(&connection, &first.request_id);
@@ -4854,6 +4919,7 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
         let mut proposal = event(
             &store,
             E::AssistantMessageCommitted {
+                aborted: false,
                 message_id: id.clone(),
             },
             6,
@@ -4862,6 +4928,7 @@ fn tool_summary_one_exact_proposal_and_no_lifecycle_resolution() {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id,
                     content: vec![AssistantContentBlock::ToolCall(call.clone())],
                 }),
@@ -5098,6 +5165,7 @@ fn reused_tool_history() -> (
         let mut committed = event(
             &store,
             E::AssistantMessageCommitted {
+                aborted: false,
                 message_id: message_id.clone(),
             },
             index + 4,
@@ -5106,6 +5174,7 @@ fn reused_tool_history() -> (
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: message_id,
                     content: vec![
                         AssistantContentBlock::Text(TextBlock {
@@ -5519,42 +5588,5 @@ fn workflow_node_frontiers_refresh_at_the_original_tool_step_without_reading_bod
             .collections[0]
             .total,
         0
-    );
-}
-
-#[test]
-fn lineage_trace_inspection_keeps_only_the_retained_adoption_members() {
-    use crate::durable::sqlite::test_support::{draft, store};
-    use crate::observation::content::CanonicalContentLocator;
-
-    let store = store();
-    store.initialize(&[]).unwrap();
-    store.accept_inbound(draft("retained input")).unwrap();
-    let next = store.accept_inbound(draft("edited input")).unwrap();
-    let adopted = store.adopt_pending_batch(next.sequence, None).unwrap();
-    let sequence = adopted.adoption.unwrap().sequence;
-    let cut = store.observation_prefix_cut(1).unwrap();
-    assert_eq!(cut.read.journal, sequence);
-
-    let trace = TraceProjection::at_cut(&store, &cut).unwrap();
-    let page = trace.page(None, 32).unwrap();
-    let record = page
-        .records
-        .iter()
-        .find(|record| record.kind == TraceKind::User)
-        .unwrap();
-    assert_eq!(record.collections.len(), 1);
-    assert_eq!(record.collections[0].domain, "messages.ledger:1.blocks");
-
-    let anchor = trace.inspection_anchor(sequence).unwrap();
-    let head = trace.inspection_head(&anchor).unwrap();
-    let TraceInspectionContent::Messages { page } = head.content else {
-        panic!("expected message inspection");
-    };
-    assert_eq!(page.total, 1);
-    assert_eq!(page.next_offset, None);
-    assert_eq!(
-        page.items[0].locator,
-        CanonicalContentLocator::ByLedgerPosition { position: 1 },
     );
 }

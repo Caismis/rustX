@@ -86,10 +86,10 @@ impl ChildDelivery {
         // intentionally read-only and must retain that contract.
         let store = crate::durable::SqliteConversationStore::open(
             agent.conversation_id.clone(),
-            &registry
-                .agent_artifact_root(&agent.agent_id)
-                .unwrap()
-                .join("conversation.sqlite"),
+            &crate::runtime::subagent::session_store_path(
+                &fixture.archive_root,
+                &fixture.sessions[0].id,
+            ),
         )
         .unwrap();
         eprintln!("ChildDelivery setup: native Child Store opened");
@@ -198,7 +198,6 @@ fn commit_delivery(
     let event = |suffix: &str, event| crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: crate::runtime::identity::EventId::new(format!("{id}-{suffix}")),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -210,12 +209,14 @@ fn commit_delivery(
     store
         .append_canonical_with_event(
             &MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: assistant.clone(),
                 content: vec![AssistantContentBlock::ToolCall(call.clone())],
             }),
             event(
                 "proposal",
                 crate::events::types::RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.clone(),
                 },
             ),

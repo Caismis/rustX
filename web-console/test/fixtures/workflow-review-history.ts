@@ -1,4 +1,4 @@
-import type { ReviewSpecification, RuntimeClientSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v85';
+import type { ReviewSpecification, RuntimeClientSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v88';
 import type { Server } from '../fixture';
 import { workflowRunsFixture } from './workflow-runs';
 
@@ -20,7 +20,7 @@ export function workflowReviewHistoryFixture(server: Server, current: RuntimeCli
   });
   current.transcript.entries = [user, calls, ...reviews, { ...answer, cursor: '7' }];
   server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
-    cut: { conversation_id: current.conversation_id, journal: '7', transcript: '7', mutation_revision: '0', ledger_through: '7', surface_revision: '1', transcript_total: '7', pending_through: '0', pending_total: '0' },
+    cut: { conversation_id: current.conversation_id, through: '7', journal: '7', transcript: '7', mutation_revision: '0', ledger_through: '7', surface_revision: '1', transcript_total: '7', pending_through: '0', pending_total: '0' },
     offset: 0, total: '1', turns: [{ id: { conversation_id: current.conversation_id, attempt_id: 'workflow-attempt', attempt_id_source: null }, ordinal: 1, cursor: '2', prompt: '运行两次工作流', response: '两次调用的结果' }],
   } }));
 }

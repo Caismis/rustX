@@ -358,7 +358,7 @@ async fn a_failed_projection_commit_preserves_history_and_repairs_exactly_once()
             .catalog
             .lock()
             .await
-            .database_path(&target.session_id, &target.conversation_id);
+            .database_path(&target.session_id);
         let store =
             crate::durable::SqliteConversationStore::open(target.conversation_id.clone(), &path)
                 .unwrap();

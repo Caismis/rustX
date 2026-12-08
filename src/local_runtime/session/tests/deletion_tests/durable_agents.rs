@@ -232,7 +232,10 @@ fn cold_shared_agent_deletion_retains_unproven_terminal_evidence() {
         SessionDeleteResult::Blocked { .. }
     ));
     assert!(parent.load_agent_authority(&agent_id).is_ok());
-    assert!(catalog.database_path(&session, &child_id).exists());
+    assert!(catalog.allocation_path(&session, &child_id).is_dir());
+    assert!(
+        SqliteConversationStore::open_existing(child_id, &catalog.database_path(&session)).is_ok()
+    );
 }
 
 #[test]

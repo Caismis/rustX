@@ -3,12 +3,11 @@
 use crate::AdoptedBatch;
 use crate::inbound::InboundSequence;
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
-use rustx_publication::PublicationAudit;
 use rustx_publication::PublicationFrame;
 use rustx_publication::PublicationStreamStart;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::{MessageBlock, UserMessageBlock};
-use rustx_types::runtime::identity::{ConversationId, EventId, MessageId, PublicationStreamId};
+use rustx_types::runtime::identity::{ConversationId, EventId, MessageId};
 use serde::{Deserialize, Serialize};
 
 use crate::ConversationStoreError;
@@ -36,6 +35,8 @@ pub struct TranscriptCommitReceipt {
 /// One accepted model output and its optional no-tool inbox boundary.
 /// The native store commits these facts together before any receipt is released.
 pub struct ModelTurnSettlement<'a> {
+    /// Calls authorized to start with canonical acceptance.
+    pub start_tools: &'a [rustx_types::runtime::identity::ToolCallId],
     pub pre_tool_hooks: Option<&'a crate::hooks::HookOccurrence>,
     pub stop_hooks: Option<&'a crate::hooks::HookOccurrence>,
     /// Exact request generation, admitted with its first durable output.
@@ -62,8 +63,22 @@ pub struct ModelTurnBoundary {
     pub attempt_completed: RuntimeEventEnvelope,
 }
 
+/// Bounded progress and control facts of one executor followed by its terminal result.
+pub struct ToolCompletion {
+    pub facts: Vec<RuntimeEventEnvelope>,
+    pub completed: RuntimeEventEnvelope,
+}
+
+/// Last executor outcome and the turn boundary carried by its canonical result batch.
+pub struct ToolRoundHandover {
+    pub completion: Option<ToolCompletion>,
+    pub turn_completed: RuntimeEventEnvelope,
+    pub next_turn: Option<RuntimeEventEnvelope>,
+}
+
 /// Receipts from one successful native model-output COMMIT.
 pub struct CommittedModelTurn {
+    pub tool_intent: Vec<RuntimeEventEnvelope>,
     /// Ordered provider completion fact.
     pub provider: RuntimeEventEnvelope,
     /// Ordered canonical acceptance fact.
@@ -89,9 +104,6 @@ pub struct CanonicalObservationBatch {
     /// A shared native family publishes these canonical headers at this final
     /// Journal member. Independent canonical callbacks must not release a part.
     pub native_release_sequence: Option<u64>,
-    pub ready_through: Option<u64>,
-    /// Existing owner-published T prefix captured in this native transaction.
-    pub ready_t_through: Option<u64>,
     pub source_unavailable: bool,
     pub todos: Option<NativeTodoObservation>,
     pub read_cut: crate::observation::ObservationReadCut,
@@ -99,10 +111,7 @@ pub struct CanonicalObservationBatch {
     pub first_position: u64,
     pub last_position: u64,
     pub count: u64,
-    pub first_transcript: Option<TranscriptCursor>,
     pub last_transcript: Option<TranscriptCursor>,
-    /// Exact visible canonical positions owned by this native atomic batch.
-    pub transcript_count: u64,
     /// Complete newest eight descriptors at `read_cut`, in chronological ledger order.
     /// The original first/last/count fields still identify only this write's C/T ownership.
     pub head: Vec<crate::observation::MessageHeader>,
@@ -150,7 +159,6 @@ pub struct CanonicalRawToolArguments {
 /// raw Tool argument bytes; compaction never manufactures canonical messages.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineageSeed {
-    auxiliary_audits: Vec<crate::reading::AuxiliaryAuditSnapshot>,
     raw_tool_arguments: Vec<CanonicalRawToolArguments>,
     projections: Vec<crate::projection::ProjectionCheckpoint>,
     canonical: Vec<MessageBlock>,
@@ -158,6 +166,7 @@ pub struct LineageSeed {
     surface: Vec<MessageId>,
     completed_responses: Vec<crate::response::CompletedResponseProvenance>,
     turns: Vec<crate::reading::TurnReadingProvenance>,
+    adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
 }
 
 impl LineageSeed {
@@ -221,7 +230,6 @@ impl LineageSeed {
             })
             .collect();
         Self {
-            auxiliary_audits: Vec::new(),
             projections: Vec::new(),
             canonical,
             surface_history,
@@ -229,6 +237,7 @@ impl LineageSeed {
             completed_responses: Vec::new(),
             turns: Vec::new(),
             raw_tool_arguments: Vec::new(),
+            adopted_batches: Vec::new(),
         }
     }
 
@@ -315,7 +324,6 @@ impl LineageSeed {
             )));
         }
         Ok(Self {
-            auxiliary_audits: Vec::new(),
             projections: Vec::new(),
             canonical,
             surface_history,
@@ -323,7 +331,37 @@ impl LineageSeed {
             completed_responses: Vec::new(),
             turns: Vec::new(),
             raw_tool_arguments: Vec::new(),
+            adopted_batches: Vec::new(),
         })
+    }
+
+    /// Keep the shared placement boundaries of the retained canonical messages.
+    ///
+    /// # Errors
+    /// Rejects unordered, overlapping, or out-of-range batches.
+    pub fn with_adopted_batches(
+        mut self,
+        batches: Vec<std::ops::RangeInclusive<usize>>,
+    ) -> Result<Self, ConversationStoreError> {
+        let mut prior = 0;
+        for batch in &batches {
+            if *batch.start() <= prior
+                || batch.start() >= batch.end()
+                || *batch.end() > self.canonical.len()
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "invalid inherited adoption boundary".into(),
+                ));
+            }
+            prior = *batch.end();
+        }
+        self.adopted_batches = batches;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn adopted_batches(&self) -> &[std::ops::RangeInclusive<usize>] {
+        &self.adopted_batches
     }
 
     /// Immutable destination-owned checkpoint timeline for future forks of this seed.
@@ -352,168 +390,6 @@ impl LineageSeed {
     #[must_use]
     pub fn projections(&self) -> &[crate::projection::ProjectionCheckpoint] {
         &self.projections
-    }
-
-    /// Attach exactly the bounded source audits named by retained checkpoints.
-    /// Audits are stored in canonical `(source_conversation_id, call_id,
-    /// through_journal)` order, matching durable reload order.
-    ///
-    /// # Errors
-    /// Rejects missing, extra, duplicate or oversized source evidence.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "Validate the inherited audit closure together"
-    )]
-    pub fn with_auxiliary_audits(
-        mut self,
-        mut audits: Vec<crate::reading::AuxiliaryAuditSnapshot>,
-    ) -> Result<Self, ConversationStoreError> {
-        let limits = crate::context_resources::ResourceLimits::default();
-        if audits.len() > limits.total_items {
-            return Err(ConversationStoreError::ResourceBoundExceeded(
-                "inherited auxiliary audit count exceeds lineage budget".into(),
-            ));
-        }
-        crate::context_resources::bounded_encoded_len(&audits, limits.total_bytes)?;
-        let mut by_key = std::collections::BTreeMap::new();
-        for audit in &audits {
-            let key = (
-                audit.source_conversation_id.clone(),
-                audit.call_id.clone(),
-                audit.through_journal,
-            );
-            if audit.through_journal == 0
-                || audit.records.is_empty()
-                || audit
-                    .records
-                    .iter()
-                    .any(|record| record.journal_sequence > audit.through_journal)
-                || by_key.insert(key, audit).is_some()
-            {
-                return Err(ConversationStoreError::InvalidReference(
-                    "invalid or duplicate inherited Summary generation audit".into(),
-                ));
-            }
-            let Some(rustx_types::model::auxiliary::AuxiliaryAuditFact::CallStarted(call)) =
-                audit.records.first().map(|record| &record.fact)
-            else {
-                return Err(ConversationStoreError::InvalidReference(
-                    "inherited Summary generation audit lacks CallStarted".into(),
-                ));
-            };
-            if call.call_id != audit.call_id || call.purpose.as_str() != "summary" {
-                return Err(ConversationStoreError::InvalidReference(
-                    "inherited generation audit is not the named Summary Call".into(),
-                ));
-            }
-        }
-        let mut pending: Vec<_> = self
-            .projections
-            .iter()
-            .filter_map(|checkpoint| checkpoint.candidate.summary_generation.clone())
-            .collect();
-        let mut expected = std::collections::BTreeSet::new();
-        while let Some(reference) = pending.pop() {
-            let key = (
-                reference.conversation_id,
-                reference.call_id,
-                reference.through_journal,
-            );
-            if !expected.insert(key.clone()) {
-                continue;
-            }
-            let audit = by_key.get(&key).ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
-                    "missing Summary generation dependency".into(),
-                )
-            })?;
-            let rustx_types::model::auxiliary::AuxiliaryAuditFact::CallStarted(call) =
-                &audit.records[0].fact
-            else {
-                unreachable!()
-            };
-            let preceding = match &call.business_source {
-                rustx_types::model::auxiliary::AuxiliaryBusinessSource::Compaction {
-                    preceding_call: Some(reference),
-                    ..
-                } => Some(rustx_types::context::checkpoint::SummaryGenerationRef {
-                    conversation_id: reference.conversation_id.clone(),
-                    call_id: reference.call_id.clone(),
-                    through_journal: reference.through_journal,
-                }),
-                _ => None,
-            };
-            let previous = match &call.input {
-                rustx_types::model::auxiliary::AuxiliaryInputEvidence::Compaction {
-                    previous_summary,
-                    ..
-                } => previous_summary.clone(),
-                _ => None,
-            };
-            for (reference, requires_success) in preceding
-                .into_iter()
-                .map(|value| (value, false))
-                .chain(previous.into_iter().map(|value| (value, true)))
-            {
-                let parent_key = (
-                    reference.conversation_id.clone(),
-                    reference.call_id.clone(),
-                    reference.through_journal,
-                );
-                let parent = by_key.get(&parent_key).ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(
-                        "missing preceding Summary audit".into(),
-                    )
-                })?;
-                let rustx_types::model::auxiliary::AuxiliaryAuditFact::CallStarted(parent_call) =
-                    &parent.records[0].fact
-                else {
-                    unreachable!()
-                };
-                if reference.conversation_id != audit.source_conversation_id
-                    || reference.call_id == call.call_id
-                    || reference.through_journal >= call.started_sequence
-                    || parent.completeness
-                        != crate::reading::AuxiliaryAuditCompleteness::CompleteAtCut
-                    || parent_call.outcome.is_none()
-                    || (requires_success
-                        && parent_call.outcome
-                            != Some(rustx_types::model::auxiliary::AuxiliaryCallOutcome::Completed))
-                    || !matches!((&call.business_source, &parent_call.business_source),
-                        (rustx_types::model::auxiliary::AuxiliaryBusinessSource::Compaction { operation_id: a, .. }, rustx_types::model::auxiliary::AuxiliaryBusinessSource::Compaction { operation_id: b, .. }) if a == b)
-                {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "invalid preceding Summary authority".into(),
-                    ));
-                }
-                pending.push(reference);
-            }
-        }
-        if expected.len() != by_key.len() {
-            return Err(ConversationStoreError::InvalidReference(
-                "retained checkpoints and inherited Summary generation audits differ".into(),
-            ));
-        }
-        audits.sort_by(|left, right| {
-            let left_key = (
-                left.source_conversation_id.as_str(),
-                left.call_id.as_str(),
-                left.through_journal,
-            );
-            let right_key = (
-                right.source_conversation_id.as_str(),
-                right.call_id.as_str(),
-                right.through_journal,
-            );
-            left_key.cmp(&right_key)
-        });
-        self.auxiliary_audits = audits;
-        Ok(self)
-    }
-
-    #[must_use]
-    pub fn auxiliary_audits(&self) -> &[crate::reading::AuxiliaryAuditSnapshot] {
-        &self.auxiliary_audits
     }
 
     /// Attach immutable response provenance to this seed's exact canonical identities.
@@ -714,11 +590,6 @@ pub enum TranscriptItem {
         /// The canonical or durably accepted message body.
         message: MessageBlock,
     },
-    /// A noncanonical Assistant publication audit.
-    PublicationAudit {
-        /// The bounded audit body owned by the publication plane.
-        audit: PublicationAudit,
-    },
     /// A historical requested interaction audit fact.
     InteractionRequested {
         /// The Event Journal envelope that owns the audit body.
@@ -786,7 +657,6 @@ pub struct TranscriptSnapshotCut {
     pub bootstrap_through: u64,
     pub journal_through: u64,
     pub messages: Vec<MessageId>,
-    pub publications: Vec<PublicationStreamId>,
     pub pending: Vec<(TranscriptCursor, UserMessageBlock)>,
 }
 
@@ -1073,14 +943,21 @@ pub trait CanonicalStore: Send + Sync + 'static {
         events: &[RuntimeEventEnvelope],
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
     {
-        self.commit_tool_result_batch(messages, events, crate::hooks::ToolBatchHooks::None)
+        self.commit_tool_result_batch(messages, events, crate::hooks::ToolBatchHooks::None, None)
     }
+
+    /// Commits a completed executor while sibling calls are still outstanding.
+    fn commit_tool_completion(
+        &self,
+        completion: ToolCompletion,
+    ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError>;
 
     fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
-        hooks: crate::hooks::ToolBatchHooks<'_>,
+        hooks: crate::hooks::ToolBatchHooks,
+        handover: Option<crate::ToolRoundHandover>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>;
     /// Canonical physical Tool occurrences still lacking a committed result.
     /// Projection selection cannot settle or reopen these execution obligations.

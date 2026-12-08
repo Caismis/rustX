@@ -27,6 +27,7 @@ fn source() -> Arc<Option<SharedAttempt>> {
         turn: 1,
         last_usage: None,
         in_flight: Some(InFlightAssistantMessage {
+            request_id: None,
             message_id: MessageId::new("message"),
             blocks: (0..35)
                 .map(|i| InFlightBlock::Text {

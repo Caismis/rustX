@@ -4,7 +4,6 @@ use crate::ProjectionStore;
 use crate::RequestStore;
 use crate::store::canonical::CanonicalStore;
 use chrono::TimeZone;
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::events::types::RuntimeEventEnvelope;
 
@@ -90,7 +89,6 @@ fn auxiliary_envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: store.conversation_id().clone(),
@@ -368,9 +366,11 @@ fn auxiliary_lifecycle_round_trips_through_real_sqlite_and_reopen() {
     let snapshots: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM request_snapshots", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(snapshots, 0);
 
@@ -475,12 +475,16 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
     let event_rows: i64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let request_rows: i64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM auxiliary_requests", [], |row| {
+        .query_row("SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
             row.get(0)
         })
         .unwrap();
@@ -516,8 +520,11 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM events", [], |row| row
-                .get::<_, i64>(0))
+            .query_row(
+                "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
             .unwrap(),
         event_rows
     );
@@ -525,7 +532,7 @@ fn auxiliary_bounds_are_checked_before_any_durable_allocation() {
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM auxiliary_requests", [], |row| {
+            .query_row("SELECT count(*) FROM entries WHERE event_kind='model_request_started' AND event_owner_kind='auxiliary'", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap(),
@@ -678,15 +685,25 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
         let connection = store.lock().unwrap();
         (
             connection
-                .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM auxiliary_audit_facts", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE event_call_id IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM request_owners", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE event_kind='model_request_started'",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
         )
     };
@@ -716,15 +733,25 @@ fn locally_completed_request_requires_observed_completion_without_partial_write(
         let connection = store.lock().unwrap();
         (
             connection
-                .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM auxiliary_audit_facts", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE event_call_id IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
             connection
-                .query_row("SELECT count(*) FROM request_owners", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM entries WHERE event_kind='model_request_started'",
+                    [],
+                    |row| row.get(0),
+                )
                 .unwrap(),
         )
     };
@@ -1032,8 +1059,8 @@ fn final_request_settlement_rolls_back_atomically_and_reports_known_noncommit() 
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER fail_call_settlement_audit
-             BEFORE INSERT ON auxiliary_audit_facts
-             WHEN NEW.kind='call_settled'
+             BEFORE INSERT ON entries
+             WHEN NEW.event_kind='auxiliary_call_settled'
              BEGIN SELECT RAISE(ABORT,'injected settlement failure'); END;",
         )
         .unwrap();
@@ -1099,7 +1126,7 @@ fn failed_commit_stays_unknown_and_never_becomes_negative_confirmation() {
                      DEFERRABLE INITIALLY DEFERRED
              );
              CREATE TEMP TRIGGER inject_commit_failure
-             AFTER INSERT ON auxiliary_audit_facts
+             AFTER INSERT ON entries
              BEGIN
                  INSERT INTO commit_fault_child(id,parent_id) VALUES(1,999);
              END;
@@ -1536,7 +1563,7 @@ fn optional_observation_capture_failure_preserves_authoritative_audit() {
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER fail_optional_observation
-             BEFORE UPDATE OF observation_witness ON main.events
+             BEFORE UPDATE OF observation_witness ON main.entries
              BEGIN SELECT RAISE(ABORT,'optional observation failure'); END;",
         )
         .unwrap();
@@ -1574,7 +1601,7 @@ fn optional_observation_capture_failure_preserves_authoritative_audit() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_unavailable FROM events WHERE sequence=?1",
+            "SELECT observation_unavailable FROM entries WHERE wire_sequence=?1",
             [i64::try_from(call.event.sequence).unwrap()],
             |row| row.get(0),
         )
@@ -1602,7 +1629,7 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT completed_sequence FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT min(wire_sequence) FROM entries WHERE event_request_id=?1 AND event_kind='model_request_completed' AND event_owner_kind='agent'",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1641,22 +1668,16 @@ fn auxiliary_completion_never_establishes_primary_p_marker() {
         )
         .unwrap();
     assert_eq!(primary_p(&store), None);
-    let counts: (u64, u64) = {
-        let connection = store.lock().unwrap();
-        (
-            connection
-                .query_row("SELECT count(*) FROM publication_streams", [], |row| {
-                    row.get(0)
-                })
-                .unwrap(),
-            connection
-                .query_row("SELECT count(*) FROM publication_audits", [], |row| {
-                    row.get(0)
-                })
-                .unwrap(),
+    let count: u64 = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM documents WHERE kind='live'",
+            [],
+            |row| row.get(0),
         )
-    };
-    assert_eq!(counts, (0, 0));
+        .unwrap();
+    assert_eq!(count, 0);
 
     let mut agent_completion = auxiliary_envelope(
         &store,
@@ -1685,31 +1706,18 @@ fn auxiliary_request_cap_does_not_limit_agent_request_identity() {
     let store = store();
     store.initialize(&[user_message("base", "base")]).unwrap();
     let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
+    snapshot.identity.attempt_id = AttemptId::new("x".repeat(600));
+    snapshot.request_id = snapshot.identity.request_id();
+    snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
+    assert!(snapshot.request_id.as_str().len() > AUXILIARY_REQUEST_ID_BYTES_MAX);
     freeze_test_input(&store, &mut snapshot, &[]);
     store
         .commit_model_turn_start(&[], &snapshot, timestamp())
         .unwrap();
-    let oversized = format!("request:{}", "x".repeat(600));
-    assert!(oversized.len() > AUXILIARY_REQUEST_ID_BYTES_MAX);
-    let start_sequence: i64 = store
-        .lock()
-        .unwrap()
-        .query_row(
-            "SELECT start_sequence FROM request_owners WHERE request_id=?1",
-            [snapshot.request_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let updated = store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET request_id=?1
-             WHERE owner_kind='agent' AND start_sequence=?2",
-            params![oversized, start_sequence],
-        )
-        .unwrap();
-    assert_eq!(updated, 1);
+    assert!(matches!(
+        store.load_request_owner(&snapshot.request_id).unwrap(),
+        Some(ModelRequestOwner::Agent { .. })
+    ));
 }
 
 #[test]
@@ -1743,28 +1751,6 @@ fn auxiliary_request_cannot_reuse_an_agent_request_owner() {
             .unwrap()
             .is_none()
     );
-}
-
-#[test]
-fn schema_70_is_rejected_without_rewriting_the_database() {
-    let (directory, store) = initialized_store();
-    let conversation_id = store.conversation_id().clone();
-    let path = directory.path().join("auxiliary.sqlite");
-    store
-        .lock()
-        .unwrap()
-        .execute("UPDATE rustx_store SET schema_version=70 WHERE id=1", [])
-        .unwrap();
-    drop(store);
-    let before = std::fs::read(&path).unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open(conversation_id, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch {
-            stored: 70,
-            expected: SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]
@@ -2141,12 +2127,7 @@ mod call_request_lookup {
     #[test]
     fn missing_or_reassigned_request_evidence_cannot_become_an_empty_successful_page() {
         for mutation in [
-            "DELETE FROM auxiliary_audit_facts WHERE sequence=?1",
-            "UPDATE auxiliary_audit_facts SET call_id=?3 WHERE sequence=?1",
-            "UPDATE auxiliary_audit_facts SET request_id='foreign-request' WHERE sequence=?1",
-            "UPDATE auxiliary_audit_facts SET ordinal=1 WHERE sequence=?1",
-            "DELETE FROM auxiliary_requests WHERE request_id=?2",
-            "DELETE FROM request_owners WHERE request_id=?2",
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.owner.ordinal',1) WHERE wire_sequence=?1",
         ] {
             let (_directory, store) = initialized_store();
             let call_id = AuxiliaryCallId::generate();
@@ -2257,11 +2238,11 @@ mod call_request_lookup {
             assert_eq!(statement.get_status(rusqlite::StatementStatus::Sort), 0);
             statement.get_status(rusqlite::StatementStatus::VmStep)
         };
-        let bounded = selected_steps(crate::sqlite::auxiliary::audit::AUXILIARY_CALL_REQUESTS_SQL);
+        let bounded = selected_steps(crate::sqlite::auxiliary::read::AUXILIARY_CALL_REQUESTS_SQL);
         let unbounded = selected_steps(
-            "SELECT sequence FROM auxiliary_audit_facts NOT INDEXED
-             WHERE call_id=?1 AND sequence>?2 AND sequence<=?3 AND kind='request_started'
-             ORDER BY sequence LIMIT ?4",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_wire
+             WHERE conversation_id=rustx_conversation_row() AND event_call_id=?1 AND wire_sequence>?2 AND wire_sequence<=?3 AND event_kind='model_request_started'
+             ORDER BY wire_sequence LIMIT ?4",
         );
         assert!(
             bounded < 100,

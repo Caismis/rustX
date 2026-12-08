@@ -698,9 +698,13 @@ impl RuntimeInner {
                 failures.insert(detail);
             }
             if !failures.is_empty() {
+                if physical_failures.is_empty() {
+                    drop(self.execution_lease.lock().expect("execution lease").take());
+                }
                 return NativeDrainOutcome::failed(&failures, physical_failures);
             }
             if self.lifecycle.mark_quiescent() {
+                drop(self.execution_lease.lock().expect("execution lease").take());
                 return NativeDrainOutcome {
                     logical: Ok(()),
                     physical: Ok(()),

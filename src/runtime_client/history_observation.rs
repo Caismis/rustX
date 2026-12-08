@@ -63,9 +63,6 @@ pub(crate) fn page(
     if let Some(cursor) = super::response::identity_selection(domain) {
         return super::response::identity_page(store, cut, domain, cursor, offset, limit);
     }
-    if super::audit_observation::selection(domain).is_some() {
-        return super::audit_observation::page(store, cut, domain, offset, limit);
-    }
     let (total, items, next_offset, collections) = if domain == "messages" {
         message_page(store, native, offset, limit)?
     } else if domain == "transcript.entries" {
@@ -261,9 +258,6 @@ pub(crate) fn value_read(
     path: &[String],
     range: (u64, u32),
 ) -> Result<CheckpointValueChunk, RuntimeClientError> {
-    if super::projection_history::selection(domain).is_some() {
-        return super::projection_history::value_read(store, cut, domain, item_offset, path, range);
-    }
     if crate::runtime_client::delivery::selection(domain).is_some() {
         return crate::runtime_client::delivery::value_read(
             store,

@@ -202,6 +202,7 @@ async fn plain_text_stream_normalizes() {
                 details: Some(UsageDetails {
                     reasoning_tokens: Some(1),
                     cached_input_tokens: Some(5),
+                    cache_write_input_tokens: None,
                 }),
             },
         },
@@ -214,6 +215,7 @@ async fn plain_text_stream_normalizes() {
                 details: Some(UsageDetails {
                     reasoning_tokens: Some(1),
                     cached_input_tokens: Some(5),
+                    cache_write_input_tokens: None,
                 }),
             }),
         },
@@ -1383,6 +1385,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
     request.messages = vec![
         rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("msg-a1"),
                 content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
                     rustx::tools::types::ToolCall {

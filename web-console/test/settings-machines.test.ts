@@ -3,7 +3,7 @@ import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
 import { expect, it, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings } from '../../protocol/app-server/v85';
+import type { ConfigurationApplication, SourceMutation, SourceSettings } from '../../protocol/app-server/v88';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -89,6 +89,25 @@ const submit = (actor: ReturnType<typeof settingsActor>, revision: string, mutat
   actor.send({ type: 'UNIT.SUBMIT', identity: toolsIdentity, selector: revisionSelector(mutation), revision, mutation });
 
 // ── 1. Read linearization ───────────────────────────────────────────────────
+
+it('requires a fresh authoritative read after an explicit rescan', async () => {
+  const scripted = scriptedPort();
+  const reconcile = deferred<void>();
+  scripted.port.reconcile = () => reconcile.promise;
+  const actor = settingsActor(scripted.port);
+  scripted.reads[0].resolve(projection('before'));
+  await flush();
+  actor.send({ type: 'RECONCILE' });
+  reconcile.resolve();
+  await flush();
+  expect(actor.getSnapshot().context.observation).toBeUndefined();
+  expect(actor.getSnapshot().context.staleObservation?.user.revision).toBe('before');
+  expect(admitsSourceMutation(actor.getSnapshot().context)).toBe(false);
+  scripted.reads[1].resolve(projection('after'));
+  await flush();
+  expect(actor.getSnapshot().context.observation?.user.revision).toBe('after');
+  expect(actor.getSnapshot().context.staleObservation).toBeUndefined();
+});
 
 it.each(['A resolves first', 'A resolves last'] as const)('R01 only the newest initiated read may publish, when %s', async order => {
   const scripted = scriptedPort();

@@ -189,7 +189,7 @@ fn t14_t19_request_tool_fingerprints_preserve_native_partial_eq() {
 }
 
 #[test]
-fn t10_t14_occupancy_derived_header_failure_preserves_original_provider_terminal() {
+fn occupancy_reads_original_provider_terminal_within_the_cut() {
     let store = store();
     store
         .initialize(&[user_message("occupancy-fault-input", "original")])
@@ -205,7 +205,7 @@ fn t10_t14_occupancy_derived_header_failure_preserves_original_provider_terminal
     store
         .commit_model_turn_start(&[], &snapshot, Utc::now())
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER occupancy_layout_fault BEFORE UPDATE OF observation_occupancy ON events BEGIN SELECT RAISE(FAIL,'derived occupancy fault'); END;").unwrap();
+    let before = store.observation_read_cut().unwrap().read.journal;
     let mut terminal = envelope(
         store.conversation_id(),
         "occupancy-fault-terminal",
@@ -225,7 +225,8 @@ fn t10_t14_occupancy_derived_header_failure_preserves_original_provider_terminal
     );
     terminal.turn_id = Some(snapshot.identity.turn.clone());
     let committed = store.append_event(terminal).unwrap();
-    assert!(store.observation_occupancy(committed.sequence).is_err());
+    assert!(store.observation_occupancy(before).unwrap().is_none());
+    assert!(store.observation_occupancy(committed.sequence).unwrap().is_some());
     let original = store.read_events(Some(committed.sequence - 1), 1).unwrap();
     assert!(matches!(
         original.events[0].event,

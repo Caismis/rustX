@@ -35,8 +35,8 @@ use std::sync::atomic::AtomicUsize;
 use sha2::{Digest, Sha256};
 
 use rustx_conversation::SurfaceRevision;
-use rustx_publication::{PublicationAudit, PublicationFrame, PublicationPayload};
-use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
+use rustx_publication::{PublicationFrame, PublicationPayload};
+use rustx_types::message::types::MessageBlock;
 use rustx_types::runtime::identity::{AttemptId, ConversationId, MessageId, PublicationStreamId};
 
 use super::{ConversationStore, ConversationStoreError, LineageSeed, TranscriptCursor};
@@ -88,30 +88,6 @@ fn count_conversation_store_open() {
     CONVERSATION_STORE_OPENS_ON_THREAD.with(|opens| opens.set(opens.get() + 1));
 }
 
-/// The only schema accepted by this pre-production store. Incompatible
-/// databases fail explicitly; there is no migration or legacy reader.
-///
-/// Version 3 froze the Issue #106 durable format change: canonical System
-/// messages were removed and `RequestSnapshot` gained exact ordered System
-/// Sections plus the process-local resource revision.
-///
-/// Version 4 froze the Issue #108 durable publication plane: the
-/// `publication_streams`, `publication_frames`, `publication_proposals`, and
-/// `publication_audits` tables, the `request_snapshots.completed_sequence`
-/// P-marker column, and the `ModelRequestCompleted` / `ModelRequestFailed`
-/// payload change that names the exact request.
-///
-/// Version 5 froze the store-enforced generation and proposal ownership
-/// rules: a Request Snapshot carries its provisional Assistant identity, and
-/// publication proposals are owned by `(stream_id, call_id)` because provider
-/// `ToolCallIds` are request/publication-scoped rather than conversation-global.
-///
-/// Version 6 completes that ownership contract. Every proposal row now stores
-/// its frozen block/tool/name identity and its explicit `started` or
-/// `completed` staging state.
-///
-/// Version 7 froze the Issue #109 durable interaction audit: the
-/// `InteractionRequested` / `InteractionSettled` Journal vocabulary and the
 /// The mutation-lock seam a `SqliteConversationStore` needs from its owning
 /// session allocation. The journal serializes ownership-affecting durable
 /// transitions under the allocation's mutation guard; the holder's concrete
@@ -124,258 +100,6 @@ pub trait OwnershipLock: std::fmt::Debug + Send + Sync {
     /// Failure to acquire the guard fails the journal transition.
     fn ownership_mutation(&self) -> std::io::Result<Box<dyn std::any::Any + Send>>;
 }
-
-/// `interaction:{id}` lifecycle domain that makes a settlement exactly-once
-/// and forbids a settled fact without its requested fact. The pair is pinned
-/// to one conversation + attempt + turn envelope; an Approval subject must
-/// describe the canonical Assistant `ToolCall` of the exact generation its
-/// envelope names, resolved through the v5/v6 `(stream_id, call_id)` proposal
-/// ownership and the stream's frozen attempt/turn/message identity, and that
-/// owning message must still be on the active Surface; payload bounds are
-/// store invariants; and a Questionnaire settlement must satisfy the exact
-/// requested Questionnaire. No new table or column was needed — the generation
-/// proof reuses the retained publication ownership v5 and v6 introduced.
-/// Version 8 froze the Issue #110 derived transcript ordering spine: accepted
-/// inbound, visible canonical messages, publication audits, and interaction
-/// audit facts receive one durable reference position. Bodies remain owned by
-/// Pending Inbound, the Message Ledger, the publication plane, or the Event
-/// Journal.
-///
-/// Version 9 froze the Issue #111 durable **answer obligation**: the adoption
-/// transaction now commits a [`RuntimeEvent::InboundTurnAdopted`] fact naming
-/// the exact adopted batch, and startup recovery decides continuation from
-/// that fact alone rather than from canonical shape.
-///
-/// This is a *semantic* format change with no table change, and it is exactly
-/// the kind that must gate open. A v8 database recorded no such fact, so a v9
-/// reader would read "this conversation was never adopted anything it still
-/// owes an answer for" from a journal that simply predates the vocabulary —
-/// and would silently strand precisely the crash states (an adopted turn
-/// killed in the attempt-start window) that the obligation exists to rescue.
-/// Refusing the file states that honestly instead.
-///
-/// Version 10 freezes the structured Questionnaire interaction audit
-/// vocabulary introduced by Issue #126: the requested subject stores one
-/// bounded questionnaire by value, and terminal settlements distinguish a
-/// submitted answer set from an explicit decline or owning-attempt
-/// cancellation. A v9 journal can contain the obsolete Question payloads,
-/// so it must fail at store open rather than being interpreted by a v10
-/// reader.
-///
-/// Version 11 freezes the structured Agent Status generation descriptor
-/// introduced by Issue #131: canonical Agent Status context messages carry
-/// their UTC generation instant and typed admitted-module membership. A v10
-/// Ledger cannot answer Surface visibility for the closed status modules
-/// without renderer parsing, so it must fail at store open rather than being
-/// interpreted by a v11 reader.
-///
-/// Version 12 freezes the complete Issue #130 Todo Agent Status durability
-/// contract: semantic emission facts and their bounded latest-emission heads
-/// are committed with model-turn start, and the conversation-owned
-/// `logical_step_sequence` records one unit for each newly committed first
-/// request of a logical primary model step. A v11 database has neither this
-/// final suppression format nor the request-snapshot emission binding, so it
-/// is refused.
-///
-/// Version 13 freezes Issue #134's per-request retry correlation and failed
-/// request usage payload. The journal remains envelope-version 1, but an old
-/// store cannot be interpreted under the new request-recovery vocabulary.
-///
-/// Version 14 freezes Issue #136's typed tool cancellation phase.
-/// A version-13 store has only the undifferentiated cancellation status, so it
-/// is rejected rather than decoded with an invented or default phase.
-///
-/// Version 15 freezes Issue #137's one-shot unresolved model-output carryover:
-/// the store root owns the pending Publication Stream identity, and each
-/// Request Snapshot may freeze the exact request-only bounded representation
-/// and canonical insertion anchor. The audit remains the sole body authority;
-/// no raw carryover body is stored in the conversation schema.
-///
-/// Version 16 freezes Issue #140's typed compaction-summary metadata: a
-/// canonical compaction summary now carries validated cumulative
-/// file-operation metadata on its kind, and the summary text follows the
-/// fixed structured Markdown contract with metadata-derived file sections.
-/// A v15 Ledger records the obsolete unit-kind summary, which cannot be
-/// interpreted as typed metadata, so it is rejected rather than decoded with
-/// invented empty metadata.
-///
-/// Version 17 freezes Issue #144's named-subagent ownership identity: the
-/// durable `SubagentOwnershipCommitted` fact carries `(agent,
-/// definition_digest)` instead of a profile name, so an already-committed
-/// child stays bound to the definition it actually started with even after a
-/// configuration publication redefines that agent name.
-///
-/// Version 18 freezes Issue #146's workspace authority facts: a committed
-/// child records its exact workspace snapshot, including the committed base
-/// and runtime-created ref when isolated. A terminal event may additionally
-/// carry the runtime-observed preserved workspace handoff, so recovery cannot
-/// make retained child work undiscoverable. A v17 database has no way to
-/// distinguish the workspace authority, so it is rejected rather than decoded
-/// with invented shared-workspace defaults.
-///
-/// Version 19 freezes Issue #83's native Workflow execution facts. A version
-/// 18 journal cannot decode the Workflow lifecycle vocabulary, and an older
-/// runtime must not open a store after those facts have been appended, so it
-/// is rejected rather than interpreted through a compatibility path.
-///
-/// Version 20 replaces Issue #146's conflated subagent workspace path with
-/// Issue #187's explicit logical-child scope and physical-worktree ownership
-/// facts. A v19 journal can contain the obsolete shape, so it is rejected
-/// rather than decoded with an invented repository-relative authority.
-///
-/// Version 22 freezes Issue #190's retained-workspace disposal resource
-/// lifecycle: a durable disposal intent precedes physical mutation, typed
-/// settlement facts distinguish an authorized partial worktree removal from a
-/// final disposed resource, and terminal settlement facts preserve unresolved
-/// physical ownership durably. A v21 journal has no durable authority for
-/// recovery of the unresolved resource state, so it is rejected rather than
-/// guessed.
-///
-/// A v3/v4/v5/v6/v7/v8/v9/v10/v11/v12/v13/v15/v15/v16/v17/v18/v19/v21/v21 database
-/// must fail at store open; there is no migration or compatibility path.
-/// Version 23 preserves Denied in detached terminal facts (Issue #206).
-/// Version 24 adds Workflow block/node instance lifecycle facts (Issue #217).
-/// Older stores are rejected; there is no compatibility decoding.
-/// Version 26 adds typed native deadline interruption to interaction
-/// outcomes and durable approval settlement, without fabricating user intent.
-/// Version 28 separates proven final Workflow candidates from last-proven
-/// `PhysicalSettlement` recovery guards. Older stores lack this source-content
-/// disposal authority and are rejected without migration.
-/// Version 29 adds Review audit and required Questionnaire invocation identity.
-/// Version 30 adds bounded Loop iteration settlement and explicit exit facts.
-///
-/// Version 31 freezes Issue #242's provider-independent typed Questionnaire
-/// interaction audit representation. A requested Questionnaire subject now
-/// carries the canonical `InteractionRequester` identity and, for each
-/// question, a typed `AnswerSpecification` (`Text`, `Number`, `Integer`,
-/// `Boolean`, `SingleChoice`, `MultiChoice`) in place of the obsolete
-/// choice-only `options` / `multi_select` pair. A settled submission carries
-/// typed scalar answers and addresses a choice by its zero-based option
-/// **index** rather than by the authored label the old
-/// `single_option`/`multiple_option` answers echoed back. Finite `Number`
-/// values are stored in their canonical binary64 encoding.
-///
-/// This is a semantic format change with no table change, and it is exactly
-/// the kind that must gate open: a v31 journal can contain the obsolete
-/// Questionnaire payload, which the typed vocabulary cannot interpret — an
-/// authored label is not an option index, and a v31 request records no
-/// requester identity at all. Refusing the file states that honestly rather
-/// than decoding an old audit fact under invented semantics.
-///
-/// Version 32 freezes Issue #258's effective child execution-profile identity
-/// into the durable subagent ownership fact. `SubagentOwnershipCommitted` now
-/// carries `profile_digest` beside `definition_digest`, because a named role
-/// is only a child's *default* profile once an authorized invocation override
-/// can replace its tools, Skills, or extensions: two children of one role can
-/// share a definition digest and execute materially different contracts.
-///
-/// A v31 journal records ownership facts with no profile identity at all, and
-/// there is nothing a v33 reader could honestly make of them — recomputing the
-/// value from the current role definition or the current resource generation
-/// is exactly the derivation the durable fact exists to prevent. So the file
-/// is refused at open rather than decoded with an invented or reconstructed
-/// identity.
-///
-/// The Runtime Client protocol version and the
-/// [`EVENT_SCHEMA_VERSION`](rustx_types::events::types::EVENT_SCHEMA_VERSION) envelope
-/// framing are independent version domains and are unchanged by this: the
-/// envelope shape did not move, only the semantic vocabulary stored inside
-/// `events.event_json`.
-/// Version 33 originally required rollback journaling for non-creating management reads
-/// and the separated local product workspace allocation contract.
-/// Version 34 adds native revisioned Goal state and atomic Goal/inbound accounting.
-/// Version 36 records Session upload facts and request-time path projection.
-/// Version 35 requires the fixed Journal presentation indexes for bounded Trace
-/// seeks. Older development stores are rejected, never lazily repaired.
-/// Version 37 adds native compare-and-set revisions to Pending Inbound.
-/// Version 39 introduced the Tool occurrence index.
-/// Version 40 makes Tool-result occurrence ownership canonical; prior shapes are refused.
-/// Version 41 adds generation evidence to persisted request terminal events.
-/// Version 42 retains immutable completed-response provenance in lineage bootstrap.
-/// Version 46 stores complete executable Agent authority privately; ownership
-/// events contain only an opaque Agent identity reference.
-/// Older development stores are rejected; secrets never enter execution facts.
-/// Version 47 retains finite Workflow physical-settlement evidence independently
-/// of terminal publication. Older development stores lack the required proof.
-/// Version 48 retains native turn-reading provenance and the semantic read-mutation epoch.
-/// Version 49 separates immutable inherited outcomes from live execution state.
-/// Version 50 retains the required independent task title in private Agent authority.
-/// Version 51 stores immutable checkpoint statistics and local completion correlation
-/// with the canonical Ledger summary, and general Model Profiles in request snapshots
-/// and Session model configuration. Older development stores are refused.
-/// Version 52 requires identity-bearing message fact lookup and a qualifying
-/// context-reading expression index over immutable Journal evidence.
-/// Version 55 indexes reverse immutable Turn membership for exact validation.
-/// Version 56 combines native child history/provenance with frozen shared
-/// Session workspace ownership and removes Candidate/worktree lifecycle facts.
-/// Version 57 requires the immutable inherited transcript watermark in bootstrap identity.
-/// Version 58 adds transaction-owned content byte segments and exact versioned
-/// publication frontier evidence for bounded observation range reads.
-/// Version 59 replaces canonical summary/Surface replacement ownership with
-/// independently durable typed checkpoints, historical activations, operation
-/// receipts and exact frozen request manifests. Earlier stores are refused.
-/// Version 60 normalizes immutable activation eligibility and installed prefix authority.
-/// Immutable context projection plus finite bounded observation layouts.
-/// Version 62 gives request fields explicit inline-header or original-span storage.
-/// Version 67 stores child lookup paths rather than duplicate Source Fact payloads.
-/// Version 68 binds canonical binary `ContentRefs` to frozen fixed-chunk digests.
-/// Version 69 requires explicit native artifact settlement evidence.
-/// Main versions 70/71 removed redundant active history and added the bounded
-/// authenticated Source page codec. The AUX branch independently used 70..=73
-/// for request ownership, audit/lineage and consumer-defined attribution.
-/// Version 74 combines both layouts; neither prior branch layout is accepted.
-/// Version 75 adds bounded Auxiliary retries and first-Human Title admission.
-/// Version 76 retains external Auxiliary delivery and bounded result evidence.
-/// Version 77 includes the native JSON Schema capability and prepared response
-/// schema in frozen request fingerprints, including ordinary text requests.
-/// Version 78 integrated Scheduler definitions, generations and Human-request budgets.
-/// Version 79 combined Scheduler contracts with structured request fingerprints.
-/// Version 80 also includes Workflow node-wait Journal and Auxiliary Call identities.
-/// Version 82 combines Scheduler and physical lifecycle contracts with reasoning-free
-/// model invocations, workspace changes and MCP draft preparation. Earlier stores are rejected.
-/// Version 83 adds original Workflow node input/output Journal facts and data-node kinds.
-/// Version 84 requires exact Workflow run/instance indexes for bounded historical reads.
-/// Version 85 records Session configuration commits as Journal facts with
-/// their own transcript positions.
-/// Version 70 removes the redundant serialized active history from the Surface head.
-/// Version 71 stores authenticated Source pages with a bounded binary codec.
-/// Version 72 excludes unrelated NULL-key rows from scoped event indexes.
-/// Version 73 derives state field previews lazily from retained geometry and bytes.
-/// Version 74 removes independent original-capture Source witness seats.
-/// Version 75 makes ordinary accepted model output and its no-tool boundary atomic.
-/// Version 77 shares eagerly indexed immutable request configuration suffixes.
-/// Version 79 uses compact private request-inspection records and removes obsolete event display copies.
-/// Version 80 keeps publication progress in connection-local memory, consolidates sparse event indexes,
-/// and derives request field previews from authenticated original bytes.
-/// Version 81 stores event quote overlays over native bytes and compact request width runs.
-/// Version 82 shares two sparse event head indexes across four independent read domains.
-/// Version 83 stores compact independent event evidence and prefix-compressed request pages.
-/// Version 84 merges chronological attempt reads through the shared attempt-kind index.
-/// Version 85 stores immutable first content chunks alongside their exact frontier.
-/// Version 86 stores bounded binary Statistics and Execution tuples with unchanged JSON admission.
-/// Version 87 removes redundant trailing sequence keys from rowid event indexes.
-/// Version 90 stores independent statistical contributions with sparse checkpoints.
-/// Version 91 binds shared Request Source preparation to frozen native configuration.
-/// Version 95 stores one fact-bound complete Statistics record per relevant event.
-/// Version 96 stores bounded full-key binary Request Source navigation pages.
-/// Version 98 indexes Workflow coordinates and nodes only for matching facts.
-/// Version 99 scopes the Agent request index to Agent-owned facts.
-/// Version 100 combines the scoped native indexes and observation layout with shared-control inbox semantics.
-/// Version 107 stores timestamp prefix maxima and pins bounded ledger/owner seeks.
-/// It also shares immutable Trace catalog versions with witnessed request bindings.
-/// Version 108 combines these with shared Tool association facts and immutable request payloads.
-/// Version 109 unifies sparse event identities, integer request ownership, selected-input
-/// and Source trees, co-located transcript headers, numeric Content coordinates, and Surface identity.
-/// Version 113 shares typed native event keys across sparse indexes and gives
-/// canonical Tool lookup an independent native Ledger position.
-/// Version 114 adds admission-bound Workflow run snapshots and the generated
-/// workflow-agent node index. Earlier stores are refused; there is no migration.
-/// Version 115 adds authenticated Compaction prefix coverage, invocation evidence,
-/// and independent asynchronous operation facts to the bounded native layout.
-/// Version 116 indexes foreground compaction independently of proactive work.
-/// Version 117 records fenced lifecycle hook obligations and their outcomes.
-/// Version 118 admits plugin-origin metadata in durable Tool facts.
-pub const SQLITE_SCHEMA_VERSION: i64 = 118;
 
 /// One operation in a deterministic admission fault script.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -426,21 +150,13 @@ pub enum RequestStartFaultOperation {
     AfterCompletionInsert,
     /// Fail after the contribution emission fact has staged.
     AfterContributionEventInsert,
-    /// Fail after the latest-emission head has staged.
-    AfterContributionHeadUpsert,
-}
-
-pub struct HiddenContextAuditFixture {
-    pub store: Arc<SqliteConversationStore>,
-    pub before: crate::observation::ObservationReadCut,
-    pub context: crate::TranscriptCommitReceipt,
-    pub audit: crate::PublicationAuditReceipt,
 }
 
 /// Shared Journal observation binding retained by native scoped writers.
 type JournalObserverBinding = Option<(Arc<dyn super::presentation::JournalObserver>, u64)>;
 
 /// The native durable conversation authority for one conversation.
+#[derive(Clone)]
 pub struct SqliteConversationStore {
     pub conversation_id: ConversationId,
     pub conn: Arc<ConnectionOwner>,
@@ -448,18 +164,20 @@ pub struct SqliteConversationStore {
     lineage_request: Option<Arc<super::store::LineageRequest>>,
     write_cancel: Option<Arc<WriteCancellation>>,
     #[cfg(any(test, feature = "test-hooks"))]
-    read_progress_entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    read_progress_entered: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
     journal_observer: Arc<Mutex<JournalObserverBinding>>,
     lifecycle: Option<Arc<dyn crate::sqlite::OwnershipLock>>,
+    session_writer: Option<Arc<writer::SessionWriter>>,
+    scope: Option<(schema::ConversationScope, i64, bool)>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_accept_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
-    head_read_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    head_read_probe: Arc<TestProbe>,
     // Park only after SQLite has granted the writer, before reading pending rows.
     #[cfg(any(test, feature = "test-hooks"))]
-    pending_mutation_transaction_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pending_mutation_transaction_probe: Arc<TestProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
-    pending_adoption_transaction_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pending_adoption_transaction_probe: Arc<TestProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_adopt_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -467,11 +185,11 @@ pub struct SqliteConversationStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub checkpoint_read_counts: Arc<[AtomicUsize; 3]>,
     #[cfg(any(test, feature = "test-hooks"))]
-    fail_projection_history_remaining: AtomicUsize,
+    fail_projection_history_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fail_projected_history_when: Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
+    pub fail_projected_history_when: Arc<ProjectionFailureProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
-    projection_commit_return_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    projection_commit_return_probe: Arc<TestProbe>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_event_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
@@ -495,10 +213,13 @@ pub struct SqliteConversationStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fail_publication_terminal_remaining: Arc<AtomicUsize>,
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fail_publication_audit_remaining: Arc<AtomicUsize>,
-    #[cfg(any(test, feature = "test-hooks"))]
     pub fail_workflow_snapshot_remaining: Arc<AtomicUsize>,
 }
+
+#[cfg(any(test, feature = "test-hooks"))]
+type TestProbe = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+#[cfg(any(test, feature = "test-hooks"))]
+type ProjectionFailureProbe = Mutex<Option<Box<dyn Fn() -> bool + Send>>>;
 
 impl std::fmt::Debug for SqliteConversationStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -510,15 +231,17 @@ impl std::fmt::Debug for SqliteConversationStore {
 }
 
 pub struct ConnectionOwner {
+    held_publication: Mutex<Option<publication::HeldPublication>>,
     hook_clock: hooks::HookClock,
     available: Mutex<ConnectionSlot>,
     wake: Condvar,
     poisoned: AtomicBool,
     lease_generation: AtomicU64,
     active_interrupt: Mutex<Option<(u64, rusqlite::InterruptHandle)>>,
-    pub manifest: Arc<manifest::Owner>,
+    pub history_cache: Arc<history_cache::Owner>,
     append_validation: Arc<append_validation::Owner>,
     response: Arc<observation_response::Owner>,
+    request_read: Mutex<observation_request::RequestReadCache>,
     pub event_guard: event_insert::Guard,
     /// Main-database writes since the current transaction/lease boundary.
     /// Read-only ROLLBACK must not invalidate committed immutable evidence.
@@ -655,38 +378,173 @@ fn writer_busy_delay(count: i32) -> Option<std::time::Duration> {
     (delay > 0).then(|| std::time::Duration::from_millis(delay))
 }
 
-/// Thread-local observation of `writer_busy` for deterministic contention
-/// tests: SQLite invokes the handler on the waiting writer's own thread.
+/// Observes SQLite writer contention for operations submitted on this thread.
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod busy_probe {
     use std::cell::RefCell;
-    type Probe = Box<dyn FnMut(i32)>;
+    use std::sync::{Arc, Mutex};
+    pub(super) type Probe = Arc<Mutex<dyn FnMut(i32) + Send>>;
     thread_local! {
         static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
     }
-    /// Observe this thread's writer busy waits until the returned guard drops.
-    pub fn observe(probe: impl FnMut(i32) + 'static) -> Guard {
-        PROBE.with(|slot| *slot.borrow_mut() = Some(Box::new(probe)));
-        Guard
+    /// Observe writer busy waits until the returned guard drops.
+    pub fn observe(probe: impl FnMut(i32) + Send + 'static) -> Guard {
+        select(Some(Arc::new(Mutex::new(probe))))
     }
-    pub struct Guard;
+    pub struct Guard(Option<Probe>);
     impl Drop for Guard {
         fn drop(&mut self) {
-            PROBE.with(|slot| slot.borrow_mut().take());
+            PROBE.with(|slot| slot.replace(self.0.take()));
         }
     }
+    pub(super) fn current() -> Option<Probe> {
+        PROBE.with(|slot| slot.borrow().clone())
+    }
+    pub(super) fn select(probe: Option<Probe>) -> Guard {
+        Guard(PROBE.with(|slot| slot.replace(probe)))
+    }
     pub fn invoked(count: i32) {
-        PROBE.with(|slot| {
-            if let Some(probe) = slot.borrow_mut().as_mut() {
-                probe(count);
-            }
-        });
+        if let Some(probe) = current() {
+            probe.lock().expect("writer busy probe")(count);
+        }
     }
 }
 
 /// Install the store's writer busy policy ([`writer_busy`]) on `connection`.
 fn writer_busy_policy(connection: &Connection) -> rusqlite::Result<()> {
     connection.busy_handler(Some(writer_busy))
+}
+
+/// Test-only counting of successful outer SQLite write commits per product
+/// root, independent of the database file layout.
+///
+/// Every file-backed connection this crate opens installs one commit hook. A hook is
+/// invoked by SQLite immediately before an outer transaction commits (never
+/// for savepoint releases or read-only transactions), so the count is the
+/// number of durable write transactions, not the number of `COMMIT`
+/// statements a caller happens to execute. An [`commit_counter::Observation`]
+/// matches a connection by path prefix, so the same counter covers every
+/// Session database under the observed product root.
+///
+/// Production builds compile this module away.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod commit_counter {
+    use rusqlite::Connection;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static OBSERVERS: OnceLock<Mutex<Vec<Arc<Observer>>>> = OnceLock::new();
+
+    #[derive(Debug)]
+    struct Observer {
+        root: PathBuf,
+        commits: AtomicU64,
+    }
+
+    impl Observer {
+        fn covers(&self, path: &Path) -> bool {
+            path.starts_with(&self.root)
+        }
+    }
+
+    /// One active commit observation over a product root.
+    ///
+    /// Dropping it stops counting. Connections opened after the observation
+    /// starts are counted too, because installation happens at connection
+    /// open and the registry is process-wide.
+    #[derive(Debug)]
+    pub struct Observation {
+        observer: Arc<Observer>,
+    }
+
+    /// Starts counting commits whose database path is under `root`.
+    #[must_use]
+    pub fn observe(root: impl Into<PathBuf>) -> Observation {
+        let observer = Arc::new(Observer {
+            root: root.into(),
+            commits: AtomicU64::new(0),
+        });
+        OBSERVERS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .expect("commit counter observers")
+            .push(Arc::clone(&observer));
+        Observation { observer }
+    }
+
+    impl Observation {
+        /// Successful outer write commits observed so far.
+        #[must_use]
+        pub fn commits(&self) -> u64 {
+            self.observer.commits.load(Ordering::Relaxed)
+        }
+
+        /// Total bytes currently present in `-wal` sidecars under the root.
+        ///
+        /// Cheap enough for a regression test: metadata reads only, never a
+        /// database read.
+        #[must_use]
+        pub fn wal_bytes(&self) -> u64 {
+            let mut total = 0;
+            let Ok(entries) = std::fs::read_dir(&self.observer.root) else {
+                return 0;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_wal = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with("-wal"));
+                if is_wal {
+                    total += entry.metadata().map_or(0, |metadata| metadata.len());
+                }
+            }
+            total
+        }
+    }
+
+    impl Drop for Observation {
+        fn drop(&mut self) {
+            if let Some(observers) = OBSERVERS.get() {
+                observers
+                    .lock()
+                    .expect("commit counter observers")
+                    .retain(|observer| !Arc::ptr_eq(observer, &self.observer));
+            }
+        }
+    }
+
+    /// Installs the counting hook on one owned connection. Called from every
+    /// non-test connection constructor in this crate.
+    pub(crate) fn install(connection: &Connection, path: &Path) {
+        let path = path.to_path_buf();
+        connection
+            .commit_hook(Some(move || {
+                record(&path);
+                false
+            }))
+            .expect("install test commit counter hook");
+    }
+
+    fn record(path: &Path) {
+        let Some(observers) = OBSERVERS.get() else {
+            return;
+        };
+        let observers = observers.lock().expect("commit counter observers");
+        let mut matched = false;
+        for observer in observers.iter().filter(|observer| observer.covers(path)) {
+            matched = true;
+            observer.commits.fetch_add(1, Ordering::Relaxed);
+        }
+        if matched && std::env::var_os("RUSTX_COMMIT_COUNTER_TRACE").is_some() {
+            eprintln!(
+                "COMMIT path={}\n{}",
+                path.display(),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+    }
 }
 pub struct ConnectionLease<'a> {
     connection: Option<Connection>,
@@ -737,8 +595,32 @@ pub struct StoreGuard<'a> {
     connection: ConnectionLease<'a>,
     cancellable: bool,
     changes: u64,
+    external_commit: bool,
+    conversation_id: &'a ConversationId,
     observer: &'a Mutex<JournalObserverBinding>,
-    event_guard: &'a event_insert::Guard,
+}
+impl StoreGuard<'_> {
+    /// Every Conversation writer carries the held live prefix in its transaction.
+    pub fn transaction_with_behavior(
+        &mut self,
+        behavior: TransactionBehavior,
+    ) -> rusqlite::Result<Transaction<'_>> {
+        let owner = self.connection.owner;
+        let tx = self.connection.transaction_with_behavior(behavior)?;
+        if matches!(
+            behavior,
+            TransactionBehavior::Immediate | TransactionBehavior::Exclusive
+        ) && let Some(live) = owner
+            .held_publication
+            .lock()
+            .expect("held publication")
+            .as_ref()
+        {
+            live.persist(&tx, self.conversation_id)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        }
+        Ok(tx)
+    }
 }
 impl std::ops::Deref for StoreGuard<'_> {
     type Target = Connection;
@@ -753,7 +635,7 @@ impl std::ops::DerefMut for StoreGuard<'_> {
 }
 pub fn journal_prefix(connection: &Connection) -> Result<u64, ConversationStoreError> {
     let through: i64 = connection
-        .prepare_cached("SELECT next_event_sequence FROM rustx_store WHERE id=1")
+        .prepare_cached("SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()")
         .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
     sequence_from_i64(through)
@@ -766,8 +648,23 @@ impl Drop for StoreGuard<'_> {
                 .expect("restore SQLite progress policy");
             writer_busy_policy(&self.connection).expect("restore SQLite busy policy");
         }
-        self.event_guard.publish_statistics(&self.connection);
-        if self.connection.total_changes() == self.changes || !self.connection.is_autocommit() {
+        if (!self.external_commit && self.connection.total_changes() == self.changes)
+            || !self.connection.is_autocommit()
+        {
+            return;
+        }
+        if publication::retire_committed_prefix(
+            &self.connection.owner.held_publication,
+            &self.connection,
+        )
+        .is_err()
+        {
+            // Drop cannot return the retirement error. Fail closed so the
+            // next operation surfaces it instead of reusing uncertain state.
+            self.connection
+                .owner
+                .poisoned
+                .store(true, Ordering::Release);
             return;
         }
         let mut subscription = self.observer.lock().expect("Journal observer lock");
@@ -800,15 +697,17 @@ impl SqliteConversationStore {
             lineage_request: None,
             write_cancel: None,
             #[cfg(any(test, feature = "test-hooks"))]
-            read_progress_entered: Mutex::new(None),
+            read_progress_entered: Arc::default(),
             journal_observer: Arc::new(Mutex::new(None)),
             lifecycle: None,
+            session_writer: None,
+            scope: None,
             #[cfg(any(test, feature = "test-hooks"))]
-            head_read_probe: Mutex::new(None),
+            head_read_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            pending_mutation_transaction_probe: Mutex::new(None),
+            pending_mutation_transaction_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            pending_adoption_transaction_probe: Mutex::new(None),
+            pending_adoption_transaction_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_accept_remaining: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -818,11 +717,11 @@ impl SqliteConversationStore {
             #[cfg(any(test, feature = "test-hooks"))]
             checkpoint_read_counts: Arc::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             #[cfg(any(test, feature = "test-hooks"))]
-            fail_projection_history_remaining: AtomicUsize::new(0),
+            fail_projection_history_remaining: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            fail_projected_history_when: Mutex::default(),
+            fail_projected_history_when: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
-            projection_commit_return_probe: Mutex::new(None),
+            projection_commit_return_probe: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_event_remaining: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -846,8 +745,6 @@ impl SqliteConversationStore {
             #[cfg(any(test, feature = "test-hooks"))]
             fail_publication_terminal_remaining: Arc::new(AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-hooks"))]
-            fail_publication_audit_remaining: Arc::new(AtomicUsize::new(0)),
-            #[cfg(any(test, feature = "test-hooks"))]
             fail_workflow_snapshot_remaining: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -864,6 +761,8 @@ impl SqliteConversationStore {
             Self::from_connection_owner(self.conversation_id.clone(), self.conn.clone());
         writer.write_cancel = Some(Arc::new(WriteCancellation::default()));
         writer.lifecycle.clone_from(&self.lifecycle);
+        writer.session_writer.clone_from(&self.session_writer);
+        writer.scope.clone_from(&self.scope);
         writer.journal_observer = self.journal_observer.clone();
         writer
     }
@@ -937,10 +836,68 @@ impl SqliteConversationStore {
             connection,
             cancellable,
             changes,
+            external_commit: false,
+            conversation_id: &self.conversation_id,
             observer: &self.journal_observer,
-            event_guard: &self.conn.event_guard,
         })
     }
+    fn write_batch<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError> + Send + 'static,
+    ) -> Result<T, ConversationStoreError> {
+        self.write_batch_if(true, move |transaction| write(transaction).map(Some))
+            .map(|value| value.expect("unconditional write batch"))
+    }
+    fn write_batch_without_prefix<T: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, ConversationStoreError> + Send + 'static,
+    ) -> Result<T, ConversationStoreError> {
+        self.write_batch_if(false, move |transaction| write(transaction).map(Some))
+            .map(|value| value.expect("unconditional write batch"))
+    }
+    fn write_batch_if<T: Send + 'static>(
+        &self,
+        persist_prefix: bool,
+        write: impl FnOnce(&Transaction<'_>) -> Result<Option<T>, ConversationStoreError>
+        + Send
+        + 'static,
+    ) -> Result<Option<T>, ConversationStoreError> {
+        if let Some(writer) = &self.session_writer {
+            let owner = self.conn.clone();
+            let conversation = self.conversation_id.clone();
+            let (result, primary) = writer.commit(self, move |transaction| {
+                if persist_prefix
+                    && let Some(live) = owner
+                        .held_publication
+                        .lock()
+                        .expect("held publication")
+                        .as_ref()
+                {
+                    live.persist(transaction, &conversation)?;
+                }
+                write(transaction)
+            })?;
+            if !primary && result.is_some() {
+                self.lock()?.external_commit = true;
+            }
+            return Ok(result);
+        }
+        let mut connection = self.lock()?;
+        let transaction = if persist_prefix {
+            connection.transaction_with_behavior(TransactionBehavior::Immediate)
+        } else {
+            Connection::transaction_with_behavior(&mut connection, TransactionBehavior::Immediate)
+        }
+        .map_err(|error| sqlite_error(&error, format!("write batch: {error}")))?;
+        let result = write(&transaction)?;
+        if result.is_some() {
+            transaction
+                .commit()
+                .map_err(|error| sqlite_error(&error, format!("commit batch: {error}")))?;
+        }
+        Ok(result)
+    }
+
     /// Runs `read` inside one native read snapshot: the leased connection opens
     /// one deferred read transaction, and dropping it rolls the snapshot back.
     fn read_transaction<T>(
@@ -978,10 +935,6 @@ impl SqliteConversationStore {
     pub fn content_read_work() -> (usize, usize) {
         content::last_read_work()
     }
-    #[cfg(any(test, feature = "test-hooks"))]
-    pub fn request_source_read_work() -> observation_request::composed::Work {
-        observation_request::composed::take_work()
-    }
     /// Fails the next `count` publication staging commits.
     #[cfg(target_os = "linux")]
     #[cfg(any(test, feature = "test-hooks"))]
@@ -994,13 +947,6 @@ impl SqliteConversationStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn arm_fail_publication_terminal_times(&self, count: usize) {
         self.fail_publication_terminal_remaining
-            .store(count, Ordering::SeqCst);
-    }
-    /// Fails the next `count` publication audit terminalizations.
-    #[cfg(target_os = "linux")]
-    #[cfg(any(test, feature = "test-hooks"))]
-    pub fn arm_fail_publication_audit_times(&self, count: usize) {
-        self.fail_publication_audit_remaining
             .store(count, Ordering::SeqCst);
     }
     /// Fails the next `count` atomic Workflow snapshot start commits.
@@ -1017,11 +963,6 @@ impl SqliteConversationStore {
     pub fn arm_fail_accept_times(&self, count: usize) {
         self.fail_accept_remaining
             .fetch_add(count, Ordering::SeqCst);
-    }
-    #[cfg(any(test, feature = "test-hooks"))]
-    #[must_use]
-    pub fn hidden_context_audit_fixture() -> HiddenContextAuditFixture {
-        test_support::hidden_context_audit_fixture()
     }
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn arm_fail_next_adopt_commit(&self) {
@@ -1153,7 +1094,7 @@ impl SqliteConversationStore {
             .lock()
             .expect("connection")
             .execute(
-                "UPDATE rustx_store SET next_inbound_sequence = ?1 WHERE id = 1",
+                "UPDATE conversations SET record=json_set(record,'$.inbound_seq',?1) WHERE rowid=rustx_conversation_row()",
                 [value],
             )
             .expect("force sequence");
@@ -1299,6 +1240,7 @@ pub mod canonical;
 pub mod compaction_resources;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod compaction_resources;
+mod forks;
 mod hooks;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod inbox;
@@ -1330,14 +1272,9 @@ pub mod recovery_frontier;
 mod recovery_frontier;
 pub mod request;
 #[cfg(any(test, feature = "test-hooks"))]
-pub mod request_owner_shape;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod request_owner_shape;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod schedule;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schedule;
-pub mod schedule_read;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod scheduled_workflow;
 #[cfg(not(any(test, feature = "test-hooks")))]
@@ -1363,10 +1300,6 @@ mod tests;
 pub mod content;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod content;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod content_encoding;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod content_encoding;
 pub mod content_metadata;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod observation;
@@ -1411,10 +1344,6 @@ pub mod observation_occupancy;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_occupancy;
 #[cfg(any(test, feature = "test-hooks"))]
-pub mod observation_readiness;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod observation_readiness;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod observation_receipt;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_receipt;
@@ -1435,10 +1364,7 @@ mod observation_tools;
 pub mod observation_trace;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_trace;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod workflow_snapshot;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod workflow_snapshot;
+mod workflow_documents;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod workflow_trace;
 #[cfg(not(any(test, feature = "test-hooks")))]
@@ -1545,10 +1471,7 @@ fn optional_display_layout<T>(
 pub mod append_validation;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod append_validation;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod manifest;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod manifest;
+mod history_cache;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod projection;
 #[cfg(not(any(test, feature = "test-hooks")))]
@@ -1573,19 +1496,13 @@ pub use auxiliary::install_lookup_hook as install_auxiliary_lookup_hook;
 pub mod idle_cache;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod idle_cache;
+mod writer;
 
 #[cfg(test)]
 mod scoped_event_index_tests;
 
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod event_heads;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod event_heads;
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod event_holes;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod event_holes;
+#[cfg(test)]
+mod event_holes_tests;
 
 pub mod statements;
 
@@ -1619,24 +1536,12 @@ pub mod event_insert;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod event_insert;
 pub mod event_kind_key;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod event_owner_key;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod event_owner_key;
+pub(crate) mod event_owner_key;
 
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod associations;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod auxiliary_lineage;
 #[cfg(not(any(test, feature = "test-hooks")))]
 pub(crate) mod auxiliary_lineage;
-
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod associations;
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod native_request;
-#[cfg(not(any(test, feature = "test-hooks")))]
-mod native_request;
 
 #[cfg(test)]
 mod optional_layout_tests;
@@ -1648,8 +1553,6 @@ mod final_settlement;
 
 #[cfg(test)]
 mod bounded_work_tests;
-#[cfg(test)]
-mod compact_lookup_tests;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod query_work;
 #[cfg(test)]

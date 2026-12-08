@@ -111,25 +111,15 @@ mod tests {
             rusqlite::ffi::SQLITE_DBSTATUS_STMT_USED,
         )
     }
-    fn inventory(store: &SqliteConversationStore) -> (i32, i32, i32, [u64; 3]) {
+    fn inventory(store: &SqliteConversationStore) -> (i32, i32, i32) {
         use rusqlite::ffi::SQLITE_DBSTATUS_STMT_USED;
         use rusqlite::ffi::{SQLITE_DBSTATUS_CACHE_USED, SQLITE_DBSTATUS_SCHEMA_USED};
         let slot = store.conn.available.lock().unwrap();
         let connection = slot.connection.as_ref().unwrap();
-        let temp = connection
-            .query_row(
-                "SELECT (SELECT count(*) FROM temp.event_observation_readiness),
-                    (SELECT count(*) FROM temp.transcript_observation_readiness),
-                    (SELECT count(*) FROM temp.event_observation_direct)",
-                [],
-                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
-            )
-            .unwrap();
         (
             memory(connection, SQLITE_DBSTATUS_CACHE_USED),
             memory(connection, SQLITE_DBSTATUS_STMT_USED),
             memory(connection, SQLITE_DBSTATUS_SCHEMA_USED),
-            temp,
         )
     }
 
@@ -159,7 +149,7 @@ mod tests {
         let (_root, store) = populated();
         let before = inventory(&store);
         assert!(before.1 > 100_000);
-        let manifest = Arc::clone(&store.conn.manifest);
+        let history_cache = Arc::clone(&store.conn.history_cache);
         let now = age(&store.conn, PAGE_IDLE + Duration::from_secs(1));
         assert!(store.conn.reclaim_idle_cache(now).unwrap());
         assert_eq!(
@@ -184,11 +174,10 @@ mod tests {
         let after = inventory(&store);
         assert_eq!(after.1, 0);
         assert_eq!(after.2, before.2);
-        assert_eq!(after.3, before.3);
         eprintln!(
-            "SQLite (page bytes, statement bytes, schema bytes, TEMP readiness rows): before={before:?}, page idle cache={cache_after}, statement idle={after:?}"
+            "SQLite (page bytes, statement bytes, schema bytes): before={before:?}, page idle cache={cache_after}, statement idle={after:?}"
         );
-        assert!(Arc::ptr_eq(&manifest, &store.conn.manifest));
+        assert!(Arc::ptr_eq(&history_cache, &store.conn.history_cache));
         assert_eq!(
             store
                 .conn

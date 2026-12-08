@@ -60,7 +60,7 @@ impl Default for CompactionAttribution {
 pub(crate) struct ExecutedCompaction {
     pub(crate) newly_committed: bool,
     pub(crate) persisted_event: RuntimeEventEnvelope,
-    /// A degraded frozen carryover to install only after the checkpoint commit.
+    #[cfg(test)]
     pub(crate) carryover_level: Option<crate::model::CarryoverDetailLevel>,
 }
 
@@ -355,7 +355,6 @@ pub(crate) async fn execute_compaction(
             .append_event(crate::events::types::RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                 event_id: crate::runtime::identity::EventId::new(""),
                 sequence: 0,
                 conversation_id: conversation_id.clone(),
@@ -831,7 +830,6 @@ pub(crate) async fn generate_compaction(
                     progress(crate::events::types::RuntimeEventEnvelope {
                         tool_occurrence: None,
                         observation: None,
-                        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                         event_id: crate::runtime::identity::EventId::new(""),
                         sequence: 0,
                         conversation_id: conversation_id.clone(),
@@ -1144,9 +1142,12 @@ pub(crate) fn commit_compaction(
             }
         },
     };
+    #[cfg(not(test))]
+    let _ = carryover_level;
     let completed = ExecutedCompaction {
         newly_committed: receipt.newly_committed,
         persisted_event: receipt.completed,
+        #[cfg(test)]
         carryover_level,
     };
     let reload_current = || -> Result<ConversationState, String> {

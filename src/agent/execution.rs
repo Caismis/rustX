@@ -277,6 +277,8 @@ pub struct AgentExecutionResult {
     pub permission_reminder_consumed: Option<crate::runtime::types::ApprovalMode>,
     /// Native task identity of the last successful primary request start.
     pub permission_task_message: Option<MessageId>,
+    /// Inbox frontier and mutation revision left pending by a pre-dispatch exit.
+    pub(crate) retained_inbox: Option<(u64, u64)>,
 }
 
 impl AgentExecutionResult {
@@ -385,6 +387,7 @@ pub struct AgentExecution<'a> {
     /// invocation has observed it. One pending fresh inbound turn produces
     /// at most one Agent Status generation.
     pending_fresh_inbound: Option<FreshInboundTurn>,
+    pub(crate) staged_inbound: Option<crate::runtime::inbound::InboundBatch>,
     /// One consumable authorization owned by the current Human request.
     /// Foreground Goal Tools borrow it to consume only after create commits.
     goal_creation_authorization: std::sync::Mutex<Option<crate::goal::GoalOrigin>>,
@@ -482,6 +485,7 @@ pub struct AgentExecution<'a> {
     pauses: test_sync::ExecutionPauses,
     turn: u32,
     terminal_emitted: bool,
+    pub(crate) next_turn_started: bool,
     precommitted_terminal: Option<RuntimeEvent>,
     /// Sparse permission-mode reminder eligibility for this attempt.
     pub(crate) permission_reminder: crate::runtime::permission::PermissionReminderState,

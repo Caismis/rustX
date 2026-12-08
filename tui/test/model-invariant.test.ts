@@ -316,7 +316,7 @@ describe("session model A -> B invariant", () => {
     // Every kind of activity that can occur mid-attempt, with the session
     // switching to B in the middle of it.
     const interleaved: RuntimeClientEvent[] = [
-      { type: "assistant_message_started", attempt_id: "a1", message_id: "m1" },
+      { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
       contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"still on A"}, 0, 1),
       { type: "session_model_changed", model_status: { available: true, body_deferred: false }, model: sessionModel(MODEL_B) },
       {

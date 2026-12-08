@@ -3,6 +3,7 @@ use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::scripted_suites::support::audit::assert_permission_reminder;
+mod commit_count_tests;
 mod compaction_head_tests;
 mod delivery_tests;
 mod initial_cut_tests;
@@ -46,7 +47,7 @@ use crate::context::{
     AgentStatusClock, AgentStatusConfig, AgentStatusEngine, DefaultTokenEstimator, TokenEstimator,
 };
 use crate::durable::{ConversationStore, SqliteConversationStore};
-use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use crate::message::content::TextBlock;
 use crate::message::types::{
     AssistantContentBlock, AssistantMessageBlock, ContentBlockIndex, MessageBlock,
@@ -759,7 +760,6 @@ fn durable_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -846,6 +846,7 @@ fn durable_history_fixture() -> DurableHistoryFixture {
         arguments: serde_json::json!({"arguments":{"path": "README.md"}}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("child-assistant"),
         content: vec![
             AssistantContentBlock::Text(TextBlock {
@@ -915,6 +916,7 @@ fn append_durable_history(
                 "child-assistant-committed",
                 &attempt_id,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id().clone(),
                 },
             ),
@@ -1078,7 +1080,6 @@ fn append_auxiliary_test_primary_facts(store: &SqliteConversationStore, ordinal:
     ] {
         store
             .append_event(crate::events::types::RuntimeEventEnvelope {
-                schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                 event_id: crate::runtime::identity::EventId::new(format!(
                     "cold-audit-primary-{ordinal}-{}",
                     store.auxiliary_audit_cut().unwrap().journal
@@ -1725,108 +1726,6 @@ async fn t19_staged_frame_is_projected_before_observer_returns_to_release() {
     finish_tx.send(true).unwrap();
     settled.await;
     assert_eq!(adapter.requests().len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn t19_native_audit_commits_with_worker_parked_before_execution_terminal() {
-    let (_finish, finish_rx) = model_release();
-    let (_, fixture) = host_fixture(
-        vec![vec![
-            GatedStep::Emit(ModelEvent::Started),
-            GatedStep::Emit(ModelEvent::TextDelta {
-                block_index: ContentBlockIndex::new(0),
-                text: "π".repeat(40_000),
-            }),
-            GatedStep::ParkUntilReleased(finish_rx),
-        ]],
-        ToolRegistry::new(),
-        status_engine(),
-    )
-    .await;
-    let inner = fixture.host.weak_inner().upgrade().unwrap();
-    inner.park_projection_worker();
-    let (attachment, _) = fixture
-        .host
-        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
-        .unwrap();
-    let initial = inner.checkpoint().unwrap();
-    let subscription = attachment.subscribe_events(initial.cursor).unwrap();
-    // Armed before the trigger: settlement wakes only registered waiters.
-    let settled = fixture.runtime.settlement_signal().notified();
-    tokio::pin!(settled);
-    settled.as_mut().enable();
-    fixture
-        .host
-        .submit_inbound(submit_content("audit ownership"))
-        .await
-        .unwrap();
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { .. }))
-    })
-    .await;
-    let attempt = {
-        let state = inner.state.lock().unwrap();
-        let active = state.projection.snapshot_ref().attempt.as_ref().unwrap();
-        active
-            .attempt_id
-            .clone()
-            .expect("exact native fixture attempt identity")
-    };
-    let (observed_tx, observed_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *inner.audit_commit_hook.lock().unwrap() = Some(Box::new(move |owner| {
-        let state = owner
-            .state
-            .try_lock()
-            .expect("native audit leaves the raw boundary available");
-        let snapshot = state.projection.snapshot_ref();
-        assert_eq!(snapshot.publication_settlements.len(), 1);
-        assert_eq!(
-            snapshot.publication_settlements[0].settlement.kind,
-            crate::publication::PublicationAuditKind::Incomplete
-        );
-        assert!(matches!(
-            snapshot.attempt.as_ref().unwrap().phase,
-            RuntimeClientAttemptPhase::Running
-        ));
-        assert!(snapshot.attempt.as_ref().unwrap().in_flight.is_none());
-        assert!(
-            snapshot
-                .messages
-                .iter()
-                .all(|message| !matches!(message, MessageBlock::Assistant(_)))
-        );
-        assert_eq!(
-            state
-                .projection
-                .checkpoint_seed()
-                .checkpoint_candidate()
-                .unwrap()
-                .snapshot
-                .publication_settlements
-                .len(),
-            1,
-        );
-        observed_tx.send(()).unwrap();
-        drop(state);
-        release_rx.recv().unwrap();
-    }));
-    let preparation = inner.observation_preparation.lock().unwrap();
-    assert_eq!(
-        fixture.runtime.cancel_current_attempt(&attempt).unwrap(),
-        attempt
-    );
-    observed_rx
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .expect("Audit CPU receipt does not wait for source preparation or the worker");
-    release_tx.send(()).unwrap();
-    drop(preparation);
-    settled.await;
-    inner.unpark_projection_worker();
 }
 
 fn assert_adopted_input(request: &ModelRequest, message_id: &MessageId) {
@@ -4565,7 +4464,6 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
         .append_event(crate::events::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: 1,
             event_id: crate::runtime::identity::EventId::new("after-trace-cut"),
             sequence: 0,
             conversation_id: inner.conversation_id.clone(),
@@ -4596,10 +4494,6 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
         )
         .is_installed()
     );
-    inner
-        .store
-        .mark_observation_direct(committed.sequence, committed.sequence)
-        .unwrap();
     let (continuous, after_cursor) = checkpoint_state(&fixture.host);
     assert!(after_cursor > cursor);
     let id = format!("trace:{}", committed.sequence); // Default checkpoints preserve their published bounded read cache.
@@ -4833,8 +4727,8 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::too_many_lines)] // one two-cut native publication and terminal settlement contract
-async fn background_durable_commit_cannot_publish_a_half_semantic_snapshot() {
+#[allow(clippy::too_many_lines)] // Hold the same job across dispatch and terminal publication.
+async fn background_commits_are_readable_before_registry_publication() {
     struct ReleaseOnDrop(Arc<crate::tools::background::test_sync::CommitBoundaryHook>);
     impl Drop for ReleaseOnDrop {
         fn drop(&mut self) {
@@ -4864,11 +4758,7 @@ async fn background_durable_commit_cannot_publish_a_half_semantic_snapshot() {
     let hook = Arc::new(crate::tools::background::test_sync::CommitBoundaryHook::default());
     let _release_commit = ReleaseOnDrop(hook.clone());
     registry.install_publication_hook(hook.clone());
-    let (baseline, cursor) = fixture
-        .host
-        .checkpoint()
-        .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-        .unwrap();
+    let cursor = fixture.host.checkpoint().unwrap().cursor;
     let commit_registry = registry.clone();
     let commit = tokio::task::spawn_blocking(move || {
         commit_registry
@@ -4883,19 +4773,27 @@ async fn background_durable_commit_cannot_publish_a_half_semantic_snapshot() {
     })
     .await
     .unwrap();
-    // SQLite COMMIT complete; native registry installation deliberately paused.
-    let (during, during_cursor) = fixture
-        .host
-        .checkpoint()
-        .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-        .unwrap();
-    assert_eq!(during_cursor, cursor);
-    assert_eq!(during.jobs, baseline.jobs);
-    assert_eq!(during.trace, baseline.trace);
+    let store = fixture.store.as_deref().unwrap();
+    let trace_at = |cut: &crate::durable::observation::ObservationReadCut| {
+        crate::runtime_client::trace::TraceProjection::at_cut(store, cut)
+            .unwrap()
+            .page(None, 32)
+            .unwrap()
+    };
+    let dispatch_cut = store.observation_read_cut().unwrap();
+    let dispatch_trace = trace_at(&dispatch_cut);
     hook.proceed();
     let BackgroundDispatchOutcome::Accepted { execution_id, .. } = commit.await.unwrap() else {
         panic!("accepted")
     };
+    let job_record = |page: crate::observation::trace::TracePage| {
+        page.records
+            .into_iter()
+            .find(|record| record.native_id.as_deref() == Some(execution_id.as_str()))
+            .unwrap()
+    };
+    let dispatch = job_record(dispatch_trace);
+    assert_eq!(dispatch.timing.ended_at, None);
     await_background_started(&mut started, "published background").await;
     receive_until(&subscription, |event| {
         complete_transition(&event.event)
@@ -4910,7 +4808,6 @@ async fn background_durable_commit_cannot_publish_a_half_semantic_snapshot() {
     fixture.host.projection_settled().await;
     let after_checkpoint = fixture.host.checkpoint().unwrap();
     let after_cursor = after_checkpoint.cursor;
-    let after_cut = after_checkpoint.read_cut;
     let after = after_checkpoint.snapshot;
     assert!(after_cursor > cursor);
     assert!(
@@ -4919,21 +4816,17 @@ async fn background_durable_commit_cannot_publish_a_half_semantic_snapshot() {
             .iter()
             .any(|record| record.job_id == execution_id)
     );
-    assert!(
-        after
-            .trace
-            .records
-            .iter()
-            .any(|record| record.native_id.as_deref() == Some(execution_id.as_str()))
-    );
-    let position = after
+    let running = after
         .trace
         .records
         .iter()
-        .find(|record| record.native_id.as_deref() == Some(execution_id.as_str()))
-        .unwrap()
-        .position
-        .clone();
+        .find(|record| record.id == dispatch.id)
+        .unwrap();
+    assert_eq!(
+        running.state,
+        crate::observation::trace::TraceState::Running
+    );
+    let position = running.position.clone();
     // Isolate native terminal publication from the separate root-attempt
     // admission. Adopting the terminal notice removes Pending Inbox rows
     // and invalidates the historical cut this test deliberately holds.
@@ -4953,54 +4846,24 @@ async fn background_durable_commit_cannot_publish_a_half_semantic_snapshot() {
     })
     .await
     .unwrap();
-    // Terminal COMMIT complete; native lifecycle still running.
-    let inner = fixture.host.weak_inner().upgrade().unwrap();
-    let during_checkpoint = inner
-        .checkpoint_with_trace(std::slice::from_ref(&position))
-        .unwrap_or_else(|error| {
-            panic!(
-                "terminal publication checkpoint: {error:?}; prior={after_cut:?}; durable={:?}; published_cursor={:?}",
-                fixture.store.as_ref().unwrap().observation_read_cut(),
-                host_projection_snapshot(&inner).1,
-            )
-        });
-    let terminal_cursor = during_checkpoint.cursor;
-    assert_eq!(during_checkpoint.read_cut, after_cut);
-    let during_terminal = during_checkpoint.snapshot;
-    assert_eq!(terminal_cursor, after_cursor);
-    assert_eq!(during_terminal.trace_updates.len(), 1);
+    let terminal_cut = store.observation_read_cut().unwrap();
+    assert!(terminal_cut.read.journal > dispatch_cut.read.journal);
+    let terminal = job_record(trace_at(&terminal_cut));
+    assert_eq!(terminal.id, running.id);
     assert_eq!(
-        during_terminal.trace_updates[0].state,
-        crate::observation::trace::TraceState::Running
+        terminal.state,
+        crate::observation::trace::TraceState::Completed
     );
-    assert_eq!(during_terminal.trace_updates[0].timing.duration_ms, None);
-    let RuntimeClientResult::TracePage {
-        page: historical, ..
-    } = inner.trace_page(None, 32, Vec::new()).unwrap()
-    else {
-        panic!("Trace page")
-    };
-    assert_eq!(
-        historical
-            .records
-            .iter()
-            .find(|entry| entry.native_id.as_deref() == Some(execution_id.as_str()))
-            .unwrap()
-            .state,
-        crate::observation::trace::TraceState::Running
-    );
-    assert_eq!(host_projection_snapshot(&inner).1, terminal_cursor);
+    assert_eq!(job_record(trace_at(&dispatch_cut)), dispatch);
     terminal_hook.proceed();
     await_background_terminal(&registry, &execution_id, "settled background").await;
     fixture.host.projection_settled().await;
+    let inner = fixture.host.weak_inner().upgrade().unwrap();
     let settled_checkpoint = inner.checkpoint_with_trace(&[position]).unwrap();
     let settled_cursor = settled_checkpoint.cursor;
     let settled = settled_checkpoint.snapshot;
-    assert!(settled_cursor > terminal_cursor);
-    assert_eq!(
-        settled.trace_updates[0].id,
-        during_terminal.trace_updates[0].id
-    );
+    assert!(settled_cursor > after_cursor);
+    assert_eq!(settled.trace_updates[0].id, terminal.id);
     assert_eq!(
         settled.trace_updates[0].state,
         crate::observation::trace::TraceState::Completed
@@ -5158,7 +5021,7 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
     let cursor = inner.lock_state().projection.cursor();
     let subscriber = attachment.subscribe_events(cursor).unwrap();
     let retained = fixture.host.checkpoint().unwrap();
-    let mut source_fault = source_recovery_tests::OccupancySourceFault::new(&fixture);
+    let source_fault = source_recovery_tests::corrupt_occupancy(&fixture);
     *inner.read_domain_hook.lock().unwrap() = Some(Box::new(|| {
         Err(crate::durable::ConversationStoreError::InvalidReference(
             "one read fault".into(),
@@ -5538,16 +5401,12 @@ async fn captured_snapshot_excludes_later_durable_messages_and_replay_converges(
         for id in ["candidate-later-one", "candidate-later-two"] {
             let message = MessageBlock::User(inbound_text(id, id));
             let receipt = store.append_canonical(&message).unwrap();
-            let position = receipt.ledger_position;
             super::publication::commit_display(&state, &publication, |projection| {
                 projection.apply(ConversationObservation::CanonicalCommitted {
                     attempt_id: None,
                     receipt,
                 });
             });
-            store
-                .mark_canonical_transcript_ready(position, position)
-                .unwrap();
         }
     }));
     let candidate = inner.snapshot_candidate().unwrap();

@@ -1,4 +1,4 @@
-//! Clone, fork and tree-node lineage: exact read cuts of a source conversation,
+//! Fork and tree-node lineage: exact read cuts of a source conversation,
 //! seed remapping under destination identities, inherited projections, and
 //! publication of the prepared destination.
 
@@ -35,8 +35,7 @@ use super::SessionNode;
 use super::SessionNodeOrigin;
 use super::SessionPersistentState;
 use super::SessionSnapshot;
-use super::creation::conversation_database_path;
-use super::creation::initialize_database;
+use super::creation::{create_fork_allocation, initialize_database};
 use super::projection::seed_preview;
 use super::uploads;
 use crate::conversation::SurfaceOp;
@@ -78,6 +77,7 @@ pub(crate) struct PreparedLineage {
     /// because the projection is Session-level root-lineage metadata.
     pub(crate) display_preview: Option<String>,
     pub(crate) database_path: PathBuf,
+    pub(crate) allocation_path: PathBuf,
 }
 
 /// Resolve an explicit routing node without consulting the graph default.
@@ -130,17 +130,8 @@ impl SessionCatalog {
         )
     }
 
-    /// Prepares a clone from captured native authority (R, C). Structural
-    /// revision, message bodies and temporal provenance are immutable inputs
-    /// to this preparation; a later read of R may capture a different C.
-    ///
-    /// The clone preserves the canonical conversation/domain state in effect
-    /// at that cut and the Surface provenance needed for later lineage
-    /// operations. It creates a new `ConversationId` and therefore a fresh
-    /// execution epoch: attempt-, request-, Event-Journal-, and
-    /// execution-derived reminder/cooldown state are not inherited. See
-    /// [`LineageReadCut`] and [`lineage_cut`].
-    pub(crate) fn prepare_clone_session(
+    /// Prepares an independent fork at the captured projection activation.
+    pub(crate) fn prepare_projection_fork(
         &self,
         template: &SessionPersistentState,
         source: &LineageReadCut,
@@ -241,23 +232,19 @@ impl SessionCatalog {
             }
             let conversation_id = ConversationId::from_uuid(uuid)
                 .map_err(|detail| SessionError::Catalog { detail })?;
-            let database_path =
-                conversation_database_path(&self.root, session_id, &conversation_id);
+            let allocation_path = self.allocation_path(session_id, &conversation_id);
             if self
                 .validate_new_node_identity(&node_id, &conversation_id)
                 .is_ok()
                 && self
                     .reject_pending_identity(session_id, &node_id, &conversation_id)
                     .is_ok()
-                && !database_path
-                    .parent()
-                    .expect("conversation directory")
-                    .exists()
+                && !allocation_path.exists()
             {
                 let reservation = self.product.reserve_conversation(&conversation_id);
                 match reservation {
                     Ok(_reservation) => {
-                        chosen = Some((node_id, conversation_id, database_path));
+                        chosen = Some((node_id, conversation_id, allocation_path));
                         break;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -270,12 +257,18 @@ impl SessionCatalog {
                 }
             }
         }
-        let (node_id, conversation_id, database_path) =
+        let (node_id, conversation_id, allocation_path) =
             chosen.ok_or_else(|| SessionError::Catalog {
                 detail: "identity reservation exhausted".into(),
             })?;
-        let seed = lineage_cut(&conversation_id, source, Some(message_id), side)?;
-        let source_artifacts = self.lineage_artifacts(source, &seed)?;
+        let selected = source
+            .canonical
+            .iter()
+            .position(|message| message.id() == message_id)
+            .ok_or_else(|| SessionError::UnknownBoundary {
+                message_id: message_id.clone(),
+            })?;
+        let retained = source.whole_prefix(selected + usize::from(side == LineageSide::After));
         let prepared = PreparedLineage {
             start_hooks: false,
             dynamic_tools: Vec::new(),
@@ -289,14 +282,16 @@ impl SessionCatalog {
             // A branch node never re-projects its Session's root-lineage
             // display preview; `build_node_document` ignores this field.
             display_preview: None,
-            database_path,
+            database_path: self.database_path(session_id),
+            allocation_path,
         };
-        if let Err(error) = initialize_database(
+        if let Err(error) = create_fork_allocation(
             &self.product,
             &prepared.database_path,
+            &prepared.allocation_path,
             &prepared.conversation_id,
-            &seed,
-            source_artifacts.as_ref(),
+            source,
+            retained,
         ) {
             self.discard_prepared_node(&prepared)?;
             return Err(error);
@@ -321,7 +316,8 @@ impl SessionCatalog {
                 detail: format!("cannot reserve Session identity: {error}"),
             }
         })?;
-        let database_path = conversation_database_path(&self.root, &session_id, &conversation_id);
+        let database_path = self.database_path(&session_id);
+        let allocation_path = self.allocation_path(&session_id, &conversation_id);
         let prepared = PreparedLineage {
             start_hooks: false,
             dynamic_tools: Vec::new(),
@@ -334,10 +330,12 @@ impl SessionCatalog {
             generated_title: None,
             display_preview: seed_preview(seed),
             database_path,
+            allocation_path,
         };
         if let Err(error) = initialize_database(
             &self.product,
             &prepared.database_path,
+            &prepared.allocation_path,
             &prepared.conversation_id,
             seed,
             source_artifacts,
@@ -442,8 +440,8 @@ fn restorable_editor_content(
 ///
 /// The cut is the whole point, and it is taken over the source's *Surface
 /// operation history*, not over its final Surface projection. `boundary` is
-/// the message the destination stops before/after — `None` for a clone, which
-/// stops before nothing.
+/// the message the destination stops before or after. A projection cut already
+/// selects its full prefix.
 /// The resulting seed contains only canonical conversation/domain state and
 /// Surface and response provenance; the destination's new `ConversationId` starts a fresh
 /// execution epoch rather than inheriting source execution or reminder state.
@@ -494,10 +492,8 @@ pub(crate) fn lineage_cut(
                 ),
             })
     };
-    // A clone stops before nothing, so nothing is committed at or after its
-    // boundary.
     let cut_at = match boundary {
-        Some(id) => position(id)? + usize::from(side == LineageSide::After),
+        Some(id) => source.whole_prefix(position(id)? + usize::from(side == LineageSide::After)),
         None => source.canonical.len(),
     };
 
@@ -533,10 +529,14 @@ pub(crate) fn lineage_cut(
         seed.canonical(),
         &source.projections,
     )?;
-    let auxiliary_audits =
-        retain_summary_generation_audits(&projections, &source.auxiliary_audits)?;
+    let batches = source
+        .adopted_batches
+        .iter()
+        .take_while(|batch| *batch.end() <= cut_at)
+        .cloned()
+        .collect();
     seed.with_projections(projections)
-        .and_then(|seed| seed.with_auxiliary_audits(auxiliary_audits))
+        .and_then(|seed| seed.with_adopted_batches(batches))
         .map_err(|error| SessionError::Seed {
             detail: error.to_string(),
         })
@@ -560,22 +560,20 @@ fn inherit_projections(
         .zip(mapped)
         .map(|(a, b)| (a.id().clone(), b))
         .collect();
-    let ids: BTreeMap<_, _> = projections
-        .iter()
-        .filter(|p| {
-            p.candidate.base_frontier.0 <= mapped.len() as u64
-                && p.activation.ledger.0 <= mapped.len() as u64
-        })
-        .map(|p| {
-            (
-                p.candidate.checkpoint_id.clone(),
+    let eligible = |p: &&crate::durable::projection::ProjectionCheckpoint| {
+        p.candidate.base_frontier.0 <= mapped.len() as u64
+            && p.activation.ledger.0 <= mapped.len() as u64
+    };
+    let mut ids = BTreeMap::new();
+    for projection in projections.iter().filter(eligible) {
+        ids.entry(projection.candidate.checkpoint_id.clone())
+            .or_insert_with(|| {
                 crate::runtime::identity::CheckpointId::new(format!(
                     "{destination}-checkpoint-{}",
-                    p.activation.activation.0
-                )),
-            )
-        })
-        .collect();
+                    projection.activation.activation.0
+                ))
+            });
+    }
     let installation =
         crate::runtime::identity::LineageInstallationId::new(format!("installation:{destination}"));
     let mut fingerprints = BTreeMap::new();
@@ -594,10 +592,7 @@ fn inherit_projections(
         *reference = CanonicalMessageRef::of(destination, message);
         Ok(())
     };
-    for source in projections
-        .iter()
-        .filter(|p| ids.contains_key(&p.candidate.checkpoint_id))
-    {
+    for source in projections.iter().filter(eligible) {
         let mut checkpoint = source.clone();
         // Coverage coordinates are authenticated in the source Conversation's
         // projection domain. A copied checkpoint is a new opaque root until
@@ -660,51 +655,4 @@ fn inherit_projections(
         copied.push(checkpoint);
     }
     Ok(copied)
-}
-
-/// Retain only source audit snapshots named by copied checkpoints.
-///
-/// The source read may discover snapshots for the complete eligible timeline;
-/// a Fork that excludes a checkpoint must not copy its unrelated Summary Call.
-pub(crate) fn retain_summary_generation_audits(
-    projections: &[crate::durable::projection::ProjectionCheckpoint],
-    source_audits: &[crate::durable::reading::AuxiliaryAuditSnapshot],
-) -> Result<Vec<crate::durable::reading::AuxiliaryAuditSnapshot>, SessionError> {
-    let mut source = BTreeMap::new();
-    for audit in source_audits {
-        let key = (
-            audit.source_conversation_id.clone(),
-            audit.call_id.clone(),
-            audit.through_journal,
-        );
-        if source.insert(key, audit).is_some() {
-            return Err(SessionError::Seed {
-                detail: "duplicate Summary generation audit dependency".into(),
-            });
-        }
-    }
-    let mut retained = Vec::new();
-    let mut seen = BTreeSet::new();
-    for projection in projections {
-        let Some(reference) = &projection.candidate.summary_generation else {
-            continue;
-        };
-        let key = (
-            reference.conversation_id.clone(),
-            reference.call_id.clone(),
-            reference.through_journal,
-        );
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        retained.push(
-            source
-                .remove(&key)
-                .cloned()
-                .ok_or_else(|| SessionError::Seed {
-                    detail: "missing named Summary generation audit dependency".into(),
-                })?,
-        );
-    }
-    Ok(retained)
 }

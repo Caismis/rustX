@@ -1,9 +1,8 @@
 import {validateCanonicalInspectionPage} from '../../protocol/app-server/trace-inspection.ts';
 import assert from 'node:assert/strict';
-import { CompactionSummary } from '../src/ui/components/compaction-summary.ts';
 import { plainText } from '../src/ui/theme.ts';
 import { it } from 'node:test';
-import type {CheckpointPage,TraceFieldSource,TraceInspectionHead,TraceInspectionMessage,TraceRecord} from '../../protocol/app-server/v85.ts';
+import type {CheckpointPage,TraceFieldSource,TraceInspectionHead,TraceInspectionMessage,TraceRecord} from '../../protocol/app-server/v88.ts';
 import {harness,nextRequest} from './support/app-server-harness.ts';
 import {paramsOf} from './support/app-server-peer.ts';
 import {SubagentTranscript} from '../src/app-server/subagent-transcript.ts';
@@ -62,7 +61,7 @@ it('T11 a selected Definition range cannot repaint after its attachment is relea
 });
 
 function canonical(position:number):TraceInspectionMessage {
- const ref={conversation_id:snapshot().conversation_id,source:{type:'canonical_message_block' as const,component:'message_metadata' as const,locator:{type:'by_ledger_position' as const,position},block_index:0},representation:'canonical_json_v1' as const,version:1,content_revision:1,readable_end:2};
+ const ref={conversation_id:snapshot().conversation_id,source:{type:'canonical_message_block' as const,component:'message_metadata' as const,locator:{type:'by_ledger_position' as const,position},block_index:0},representation:'canonical_json_v1' as const,content_revision:1,readable_end:2};
  return {locator:{type:'by_ledger_position',position},identity:null,preview:null,source:null,ordinary_input:false,context_kind:null,attachments:[],fields:[{type:'content',field:'message_id',binding:{path:['message_id'],content_ref:ref,deferred:true}}],collections:[]};
 }
 it('T11 canonical inspection message pages advance without appending history and expose the selected original sources',async()=>{
@@ -159,7 +158,7 @@ it('T11 Child canonical block collection pages expose only finite inline metadat
  const selecting=h.reader.inspectTrace(head.id),request=await nextRequest(h,'agent/traceDetail');h.transport.respond(request.id,{type:'domain_page',page:selected});await selecting;
  const loading=h.reader.selectTraceCollection(),pageRequest=await nextRequest(h,'conversation/checkpointPage');
  assert.deepEqual(paramsOf(pageRequest,'conversation/checkpointPage'),{target:h.target,agent_id:h.agent.agent_id,cut:selected.read_cut,domain,offset:0,limit:32});
- const bytes=Buffer.from('ORIGINAL_BODY'),reference={conversation_id:h.agent.child_conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,version:1,content_revision:1,readable_end:bytes.length};
+ const bytes=Buffer.from('ORIGINAL_BODY'),reference={conversation_id:h.agent.child_conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,content_revision:1,readable_end:bytes.length};
  const first:CheckpointPage={domain,cursor:'12',read_cut:selected.read_cut,total:'33',items:[{offset:'0',identity:'text',value:{type:'text'},content:[{path:['value','text'],content_ref:reference,deferred:true}],deferred:true}],next_offset:'1'};
  h.transport.respond(pageRequest.id,{type:'checkpoint_page',page:first});await loading;assert.equal(h.reader.collectionSources.length,2);
  const index=h.reader.deferred.length+h.reader.deferredJournal.length+h.reader.deferredAttemptIdentities.length+h.reader.traceFields.length;
@@ -223,7 +222,7 @@ for(const oldFailure of [false,true])it(`T11 Root byte selection preserves B's s
 it('T11 Root canonical pages expose inline metadata and exact advertised bytes at the original retained inspection cut',async()=>{
  const h=await harness(),{head,domain}=blockHead(subagent('reader','definition','inactive'));
  const showing=h.dispatcher.submit('/observation trace trace:9'),detail=await nextRequest(h,'session/traceDetail'),original=page(head);h.transport.respond(detail.id,{type:'domain_page',page:original});await showing;
- const raw=' { "n": 1.0000, "opaque": 18446744073709551615 } ',bytes=Buffer.from(raw),reference={conversation_id:h.target.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'raw_json_utf8' as const,version:1,content_revision:1,readable_end:bytes.length};
+ const raw=' { "n": 1.0000, "opaque": 18446744073709551615 } ',bytes=Buffer.from(raw),reference={conversation_id:h.target.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'raw_json_utf8' as const,content_revision:1,readable_end:bytes.length};
  const listing=h.dispatcher.submit(`/observation ${domain}`),request=await nextRequest(h,'conversation/checkpointPage');h.transport.respond(request.id,{type:'checkpoint_page',page:{domain,cursor:'12',read_cut:original.read_cut,total:'33',items:[{offset:'0',identity:'tool_call',value:{type:'tool_call',id:'native-call'},content:[{path:['value','arguments'],content_ref:reference,deferred:false}],deferred:true}],next_offset:'1'}});const shown=await listing;
  assert.equal(shown.kind,'inspect');if(shown.kind==='inspect'){assert.match(shown.body,/native-call/);assert.doesNotMatch(shown.body,/observation-value/);}
  assert.equal(h.session.observationContent.length,1);assert.equal(h.session.observationContent[0]?.binding.deferred,false,'an exact advertised raw ref remains readable even beside finite inline metadata');
@@ -235,7 +234,7 @@ it('T11 Root canonical pages expose inline metadata and exact advertised bytes a
 it('T11 Root selected canonical Page retirement rejects late original bytes before dispatcher publication',async()=>{
  const h=await harness(),{head,domain}=blockHead(subagent('reader','definition','inactive'));
  const show=h.dispatcher.submit('/observation trace trace:9'),detail=await nextRequest(h,'session/traceDetail'),original=page(head);h.transport.respond(detail.id,{type:'domain_page',page:original});await show;
- const reference={conversation_id:h.target.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,version:1,content_revision:1,readable_end:4};
+ const reference={conversation_id:h.target.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,content_revision:1,readable_end:4};
  const listing=h.dispatcher.submit(`/observation ${domain}`),request=await nextRequest(h,'conversation/checkpointPage');h.transport.respond(request.id,{type:'checkpoint_page',page:{domain,cursor:'12',read_cut:original.read_cut,total:'33',items:[{offset:'0',identity:'text',value:{type:'text'},content:[{path:['value','text'],content_ref:reference,deferred:true}],deferred:true}],next_offset:'1'}});await listing;
  const reading=h.dispatcher.submit('/content 1'),range=await nextRequest(h,'conversation/contentRead');const replacing=h.dispatcher.submit('/observation trace trace:10'),fresh=await nextRequest(h,'session/traceDetail',1);h.transport.respond(fresh.id,{type:'domain_page',page:page(toolHead('trace:10'),'13')});await replacing;
  h.transport.respond(range.id,{type:'content_chunk',chunk:{content_ref:reference,offset:0,data_base64:Buffer.from('LATE').toString('base64'),readable_end:4,end_offset:4,next_offset:null,complete:true}});const refused=await reading;assert.equal(refused.kind,'transient');if(refused.kind==='transient')assert.doesNotMatch(refused.text,/LATE/);assert.equal(h.session.observationContent.length,0);assert.equal(h.session.state.cursor,'0');h.client.close();
@@ -249,7 +248,7 @@ it('T11 Root canonical Tool pages validate sparse original block coordinates at 
 
 it('T11 a held old Root canonical Page cannot replace a newer page in the same native inspection',async()=>{
  const h=await harness(),{head,domain}=blockHead(subagent('reader','definition','inactive')),show=h.dispatcher.submit('/observation trace trace:9'),detail=await nextRequest(h,'session/traceDetail'),original=page(head);h.transport.respond(detail.id,{type:'domain_page',page:original});await show;
- const native=(offset:number):CheckpointPage=>({domain,cursor:'12',read_cut:original.read_cut,total:'33',items:[{offset:String(offset),identity:`block-${offset}`,value:{type:'text'},content:[{path:['value','text'],content_ref:{conversation_id:h.target.conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:1},block_index:offset},representation:'utf8_text',version:1,content_revision:1,readable_end:4},deferred:true}],deferred:true}],next_offset:String(offset+1)});
+ const native=(offset:number):CheckpointPage=>({domain,cursor:'12',read_cut:original.read_cut,total:'33',items:[{offset:String(offset),identity:`block-${offset}`,value:{type:'text'},content:[{path:['value','text'],content_ref:{conversation_id:h.target.conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:1},block_index:offset},representation:'utf8_text',content_revision:1,readable_end:4},deferred:true}],deferred:true}],next_offset:String(offset+1)});
  const baseline=h.dispatcher.submit(`/observation ${domain}`),first=await nextRequest(h,'conversation/checkpointPage');h.transport.respond(first.id,{type:'checkpoint_page',page:native(0)});await baseline;
  const old=h.dispatcher.submit(`/observation ${domain}`),oldRequest=await nextRequest(h,'conversation/checkpointPage',1),fresh=h.dispatcher.submit(`/observation ${domain} 1`),freshRequest=await nextRequest(h,'conversation/checkpointPage',2);h.transport.respond(freshRequest.id,{type:'checkpoint_page',page:native(1)});assert.equal((await fresh).kind,'inspect');h.transport.respond(oldRequest.id,{type:'checkpoint_page',page:native(0)});assert.equal((await old).kind,'transient');
  assert.equal(h.session.observationContent.length,1);const source=h.session.observationContent[0]!.binding.content_ref.source;assert.equal(source.type,'canonical_message_block');if(source.type==='canonical_message_block')assert.equal(source.block_index,1);assert.equal(h.session.state.cursor,'0');h.client.close();
@@ -278,7 +277,7 @@ it('T11 canonical geometry rejects noncanonical coordinate strings independently
 it('T11 Child Tool heads expose original result blocks independently of metadata and lifecycle settlement',async()=>{
  const h=await childReader(),head=toolHead(),domain='messages.ledger:7.blocks',metadata=Buffer.from('{"role":"tool","result":{"status":{"type":"success"}}}');
  head.content={type:'tool',definition:{type:'absent'}};head.record.collections=[{domain,total:'2',loaded:'0',next_offset:'0',revision:'1'}];
- const ref=(component:'payload'|'message_metadata',block:number,end:number,representation:'canonical_json_v1'|'raw_json_utf8'|'utf8_text')=>({conversation_id:h.agent.child_conversation_id,source:{type:'canonical_message_block' as const,component,locator:{type:'by_ledger_position' as const,position:7},block_index:block},representation,version:1,content_revision:1,readable_end:end});
+ const ref=(component:'payload'|'message_metadata',block:number,end:number,representation:'canonical_json_v1'|'raw_json_utf8'|'utf8_text')=>({conversation_id:h.agent.child_conversation_id,source:{type:'canonical_message_block' as const,component,locator:{type:'by_ledger_position' as const,position:7},block_index:block},representation,content_revision:1,readable_end:end});
  const metaRef=ref('message_metadata',0,metadata.length,'canonical_json_v1');head.record.fields=[{type:'content',field:'result',binding:{path:['result'],source_path:['result'],content_ref:metaRef,deferred:true}}];
  const showing=h.reader.inspectTrace(head.id),detail=await nextRequest(h,'agent/traceDetail'),selected=childPage(h.agent,head);h.transport.respond(detail.id,{type:'domain_page',page:selected});await showing;assert.equal(h.reader.inspectionMessage,undefined);assert.deepEqual(h.reader.inspectionCollections,head.record.collections);
  const base=h.reader.deferred.length+h.reader.deferredJournal.length+h.reader.deferredAttemptIdentities.length,meta=h.reader.loadContent(base),metaRequest=await nextRequest(h,'conversation/contentRead');h.transport.respond(metaRequest.id,{type:'content_chunk',chunk:{content_ref:metaRef,offset:0,data_base64:metadata.toString('base64'),readable_end:metadata.length,end_offset:metadata.length,next_offset:null,complete:true}});await meta;assert.equal(h.reader.content?.text,metadata.toString());
@@ -294,37 +293,12 @@ it('T11 Child Tool heads expose original result blocks independently of metadata
 
 it('T11 Root Tool result metadata and original image bytes remain independently reachable through native record collections',async()=>{
  const h=await harness(),head=toolHead(),domain='messages.ledger:7.blocks',metadata=Buffer.from('{"role":"tool","result":{"status":{"type":"success"}}}');head.content={type:'tool',definition:{type:'absent'}};head.record.collections=[{domain,total:'1',loaded:'0',next_offset:'0',revision:'1'}];
- const source={type:'canonical_message_block' as const,component:'message_metadata' as const,locator:{type:'by_ledger_position' as const,position:7},block_index:0},metaRef={conversation_id:h.target.conversation_id,source,representation:'canonical_json_v1' as const,version:1,content_revision:1,readable_end:metadata.length};head.record.fields=[{type:'content',field:'result',binding:{path:['result'],source_path:['result'],content_ref:metaRef,deferred:true}}];
+ const source={type:'canonical_message_block' as const,component:'message_metadata' as const,locator:{type:'by_ledger_position' as const,position:7},block_index:0},metaRef={conversation_id:h.target.conversation_id,source,representation:'canonical_json_v1' as const,content_revision:1,readable_end:metadata.length};head.record.fields=[{type:'content',field:'result',binding:{path:['result'],source_path:['result'],content_ref:metaRef,deferred:true}}];
  const showing=h.dispatcher.submit('/observation trace trace:9'),detail=await nextRequest(h,'session/traceDetail'),selected=page(head);h.transport.respond(detail.id,{type:'domain_page',page:selected});await showing;assert.ok(h.session.observationCollections.some(row=>row.frontier.domain===domain));
  const readingMeta=h.dispatcher.submit('/content 1'),meta=await nextRequest(h,'conversation/contentRead');h.transport.respond(meta.id,{type:'content_chunk',chunk:{content_ref:metaRef,offset:0,data_base64:metadata.toString('base64'),readable_end:metadata.length,end_offset:metadata.length,next_offset:null,complete:true}});const resultMeta=await readingMeta;assert.equal(resultMeta.kind,'inspect');if(resultMeta.kind==='inspect')assert.ok(resultMeta.body.includes(metadata.toString()));
  const bytes=Buffer.from([137,80,78,71,0,255]),reference={...metaRef,source:{...source,component:'payload' as const},representation:'binary_bytes' as const,readable_end:bytes.length},loading=h.dispatcher.submit(`/observation ${domain}`),request=await nextRequest(h,'conversation/checkpointPage');h.transport.respond(request.id,{type:'checkpoint_page',page:{domain,cursor:'12',read_cut:selected.read_cut,total:'1',items:[{offset:'0',identity:'image',value:{type:'image',mime_type:'image/png'},content:[{path:['value','binary'],content_ref:reference,deferred:true}],deferred:true}],next_offset:null}});await loading;
  const reading=h.dispatcher.submit('/content 2'),payload=await nextRequest(h,'conversation/contentRead',1);assert.deepEqual(paramsOf(payload,'conversation/contentRead').content_ref,reference);h.transport.respond(payload.id,{type:'content_chunk',chunk:{content_ref:reference,offset:0,data_base64:bytes.toString('base64'),readable_end:bytes.length,end_offset:bytes.length,next_offset:null,complete:true}});const result=await reading;assert.equal(result.kind,'inspect');if(result.kind==='inspect'){assert.match(result.body,/Binary bytes \(Base64\)/);assert.ok(result.body.includes(bytes.toString('base64')));}
  assert.equal(h.session.state.cursor,'0');assert.equal(h.transport.transportCount('conversation/checkpointValueRead'),0);assert.equal(h.transport.transportCount('inbound/queue'),0);h.client.close();
-});
-
-it('selected Projection provenance uses its returned cut and rejects a held range after replacement',async()=>{
- const h=await harness();
- const source:TraceFieldSource={type:'value',field:'provenance',domain:'context.projections.1.items.0.provenance',item_offset:0,path:[],encoded_bytes:'2'};
- const detail=(id:string,revision:string):import('../../protocol/app-server/v85.ts').ProjectionDetail=>({
-  read_cut:checkpoint(snapshot(),revision).read_cut,
-  checkpoint:{checkpoint_id:id,activation_id:'1',base_frontier:'1',activation_ledger:'1',transcript_anchor:'1',origin:{conversation_id:h.target.conversation_id,activation:'1',completed_journal:'1'},destination_installation:null,original_items:0,derived_items:1,summary_preview:null},
-  next_item:null,items:[{occurrence:{checkpoint_id:id,item_index:0},content:{request_occurrence:null,role:'user',message_id:null,source:null,provenance:{type:'derived',sources:[],checkpoint_sources:[],transformations:['summary'],truncated:false},provenance_source:source,blocks:[],truncated:true}}],
- });
- const marker = { ...detail('original', '7').checkpoint, summary_preview: { text: 'Partial summary', truncated: true } };
- const hint = new CompactionSummary(marker, true).render(120).map(plainText).join('\n');
- const command = hint.match(/\/context projection \S+/)?.[0];
- assert.ok(command);
- const opening=h.dispatcher.submit(command);const request=await nextRequest(h,'session/projectionDetail');
- assert.equal(paramsOf(request,'session/projectionDetail').checkpoint_id,marker.checkpoint_id);
- const first=detail('original','7');h.transport.respond(request.id,{type:'projection_detail',detail:first});await opening;
- const listing=await h.dispatcher.submit('/content');assert.equal(listing.kind,'inspect');if(listing.kind==='inspect')assert.match(listing.body,/projection:original\/0 · provenance/);
- const reading=h.dispatcher.submit('/content 1');const range=await nextRequest(h,'conversation/checkpointValueRead');
- assert.deepEqual(paramsOf(range,'conversation/checkpointValueRead'),{target:h.target,agent_id:null,cut:first.read_cut,domain:source.domain,item_offset:0,path:[],offset:0,max_bytes:65536});
- const replacing=h.dispatcher.submit('/context projection replacement');const replacement=await nextRequest(h,'session/projectionDetail',1);
- h.transport.respond(replacement.id,{type:'projection_detail',detail:detail('replacement','9')});await replacing;
- h.transport.respond(range.id,{type:'checkpoint_value_chunk',chunk:{cut:first.read_cut,domain:source.domain,item_offset:0,path:[],offset:0,bytes_base64:'e30=',readable_end:2,next_offset:null,representation:'canonical_json_v1'}});
- const old=await reading;assert.equal(old.kind,'transient');if(old.kind==='transient')assert.match(old.text,/replaced/);
- assert.equal(h.session.state.cursor,'0');assert.equal(h.session.deferredTraceFields[0]?.record,'projection:replacement/0');h.client.close();
 });
 
 it('lists compaction Calls and reads later Calls’ physical requests at the selected cut', async () => {

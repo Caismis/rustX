@@ -55,6 +55,7 @@ impl TraceProjection<'_> {
             fields,
             collections,
             configuration,
+            context,
             ..
         } = facts;
         Ok(TraceRecord {
@@ -94,6 +95,7 @@ impl TraceProjection<'_> {
                 )
             }),
             configuration,
+            context,
             request: summary,
         })
     }
@@ -198,6 +200,9 @@ impl TraceProjection<'_> {
                 model: summary.model,
                 model_source: field(fields, TraceFieldKind::Model),
                 retry_number: summary.retry_number,
+                provider_id: summary.provider_id,
+                max_retries: summary.max_retries,
+                retry_delay_ms: summary.retry_delay_ms,
                 previous_failure_kind: self
                     .store
                     .observation_request_retry_failure_at(request.start_sequence, self.through)?,

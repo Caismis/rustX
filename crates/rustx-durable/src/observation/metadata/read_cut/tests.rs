@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 fn cut() -> CheckpointReadCut {
     CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         activation_id: None,
         revision: 1,
@@ -20,7 +19,6 @@ fn cut() -> CheckpointReadCut {
 #[serde(deny_unknown_fields)]
 struct PlainCut<'a> {
     canonical_foreground: &'a Option<crate::observation::cut::CanonicalForegroundReadCut>,
-    live_publication: &'a Option<crate::observation::cut::LivePublicationReadCut>,
     conversation_id: &'a ConversationId,
     activation_id: &'a Option<rustx_types::runtime::identity::SubagentId>,
     revision: u64,
@@ -33,7 +31,6 @@ struct PlainCut<'a> {
 fn plain(cut: &CheckpointReadCut) -> PlainCut<'_> {
     let CheckpointReadCut {
         canonical_foreground,
-        live_publication,
         conversation_id,
         activation_id,
         revision,
@@ -44,7 +41,6 @@ fn plain(cut: &CheckpointReadCut) -> PlainCut<'_> {
     } = cut;
     PlainCut {
         canonical_foreground,
-        live_publication,
         conversation_id,
         activation_id,
         revision: *revision,
@@ -116,18 +112,8 @@ fn read_cut_shared_maps_preserve_plain_wire_schema_and_composed_size() {
             message_id: rustx_types::runtime::identity::MessageId::new("header-水\"\\"),
         };
         headed.canonical_foreground = Some(crate::observation::cut::CanonicalForegroundReadCut {
-            locator: locator.clone(),
+            locator,
             total: quantity,
-        });
-        headed.live_publication = Some(crate::observation::cut::LivePublicationReadCut {
-            source: crate::observation::content::ContentSource::CanonicalMessageBlock {
-                component: crate::observation::content::CanonicalContentComponent::Payload,
-                locator,
-                block_index: rustx_types::message::types::ContentBlockIndex::new(0),
-            },
-            revision: quantity,
-            block_total: quantity,
-            tool_total: quantity,
         });
         headed.activation_id = Some(rustx_types::runtime::identity::SubagentId::new(
             "activation",
@@ -135,6 +121,7 @@ fn read_cut_shared_maps_preserve_plain_wire_schema_and_composed_size() {
         headed.source_cut = Some(crate::observation::ObservationReadCut {
             read: crate::reading::ConversationReadCut {
                 conversation_id: headed.conversation_id.clone(),
+                through: quantity,
                 journal: quantity,
                 transcript: quantity,
                 mutation_revision: quantity,
@@ -246,11 +233,11 @@ fn read_cut_map_exact_size_keeps_original_large_key_and_encoded_budget_boundarie
         value.domain_revisions.insert("x".repeat(length).into(), 7);
         check(&value);
     }
-    let json = serde_json::json!({"canonical_foreground":null,"live_publication":null,
+    let json = serde_json::json!({"canonical_foreground":null,
         "conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"revision":0,"through":0,
         "source_cut":null,"domain_revisions":{},"collection_cuts":{},"unknown":true});
     assert!(serde_json::from_value::<CheckpointReadCut>(json).is_err());
-    let source = r#"{"canonical_foreground":null,"live_publication":null,"conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"revision":0,"through":0,"source_cut":null,"domain_revisions":{"z":1,"a":2,"z":3},"collection_cuts":{}}"#;
+    let source = r#"{"canonical_foreground":null,"conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"revision":0,"through":0,"source_cut":null,"domain_revisions":{"z":1,"a":2,"z":3},"collection_cuts":{}}"#;
     let decoded: CheckpointReadCut = serde_json::from_str(source).unwrap();
     assert_eq!(decoded.domain_revisions.get("z"), Some(&3));
     check(&decoded);

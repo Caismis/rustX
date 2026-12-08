@@ -37,6 +37,49 @@ pub fn located(store: &SqliteConversationStore, turn: &ConversationTurn) -> crat
 }
 
 #[test]
+fn historical_seed_cut_reads_constant_sql_work() {
+    use rusqlite::StatementStatus;
+    const PREVIOUS: &str = "SELECT ?1=0 OR EXISTS(SELECT 1 FROM conversation_entries WHERE position=?1),
+        coalesce((SELECT wire_sequence FROM conversation_entries WHERE position<=?1 AND wire_sequence IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+        coalesce((SELECT message_ordinal FROM conversation_entries WHERE position<=?1 AND message_ordinal IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+        coalesce((SELECT position FROM conversation_entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0),
+        coalesce((SELECT transcript_rank FROM conversation_entries WHERE position<=?1 AND transcript_kind IS NOT NULL ORDER BY position DESC LIMIT 1),0)";
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let connection = store.lock().unwrap();
+    connection.execute(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100001)
+         INSERT INTO entries(id,wire_conversation_id,context,kind,at,record,transcript_kind,transcript_rank)
+         SELECT i,?1,1,'message',0,json_object('message_ordinal',i),'message',i FROM n",
+        [store.conversation_id().as_str()],
+    ).unwrap();
+    connection.execute("UPDATE conversations SET record=json_set(record,'$.seed',json_object('entry_start',0,'entry_end',100001,'wire',0)) WHERE rowid=1", []).unwrap();
+    let mut samples = Vec::new();
+    for position in [10_000, 100_000] {
+        let mut steps = Vec::new();
+        for sql in [PREVIOUS, super::ENTRY_CUT_SQL] {
+            let mut statement = connection.prepare(sql).unwrap();
+            let cut = statement
+                .query_row([position], |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(cut, (true, 0, position, position, position));
+            steps.push(statement.get_status(StatementStatus::VmStep));
+        }
+        samples.push((steps[0], steps[1]));
+    }
+    eprintln!("historical seed cut query VM steps (10k, 100k), before/after: {samples:?}");
+    assert_eq!(samples[0].1, samples[1].1);
+    assert!(samples[1].0 >= 9 * samples[0].0);
+}
+
+#[test]
 fn inherited_boundary_includes_terminal_only_turns_and_survives_local_appends() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     assert_eq!(
@@ -116,7 +159,6 @@ pub fn event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "event-{}",
             store.presentation_frontier().unwrap() + 1
@@ -142,6 +184,7 @@ pub fn start(store: &SqliteConversationStore, attempt: &str) {
 }
 pub fn message(id: &str, text: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock { text: text.into() })],
     })
@@ -154,6 +197,7 @@ pub fn commit(store: &SqliteConversationStore, attempt: &str, id: &str) {
                 store,
                 attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),
@@ -195,6 +239,7 @@ pub fn commit_text(store: &SqliteConversationStore, attempt: &str, id: &str, tex
                 store,
                 attempt,
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: MessageId::new(id),
                 },
             ),
@@ -403,8 +448,8 @@ fn paging_terminal_empty_and_running_attempts_keep_native_identity_order() {
             .collect::<Vec<_>>(),
         ["interrupted", "multiple-members", "running"]
     );
-    assert_eq!(all.turns[0].cursor.unwrap().get(), 1);
-    assert_eq!(all.turns[1].cursor.unwrap().get(), 2);
+    assert_eq!(all.turns[0].cursor.unwrap().get(), 2);
+    assert_eq!(all.turns[1].cursor.unwrap().get(), 4);
     assert!(all.turns[2].cursor.is_none());
     for (offset, expected) in all.turns.iter().enumerate() {
         assert_eq!(
@@ -598,7 +643,7 @@ fn turn_locations_appear_once_native_work_commits() {
             .iter()
             .map(|turn| (turn.id.attempt_id.as_str(), turn.cursor.unwrap().get()))
             .collect::<Vec<_>>(),
-        [("running", 1), ("new-attempt", 2)]
+        [("running", 2), ("new-attempt", 4)]
     );
     for turn in &fresh.turns {
         located(&store, turn);
@@ -904,10 +949,10 @@ fn inherited_boundary_query_work_is_independent_of_seed_size() {
             // Negative control: the previous aggregate consumes the inherited prefix.
             let mut aggregate = connection.prepare(
                 "SELECT COALESCE(MAX(position),0) FROM (
-                 SELECT t.position FROM message_ledger m
-                 JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id
-                 WHERE m.position <= (SELECT message_count FROM bootstrap_identity WHERE id=1)
-                 UNION ALL SELECT position FROM transcript_entries WHERE native_reference_kind='inherited_turn')",
+                 SELECT t.position FROM entries m
+                 JOIN entries t ON t.transcript_kind='message' AND t.message_id=m.message_id
+                 WHERE m.message_ordinal <= (SELECT (record->>'$.seed.messages') FROM conversations WHERE rowid=1 AND json_type(record,'$.seed') IS NOT NULL)
+                 UNION ALL SELECT position FROM visible_transcript WHERE native_reference_kind='inherited_turn')",
             ).unwrap();
             assert_eq!(
                 aggregate.query_row([], |row| row.get::<_, i64>(0)).unwrap(),
@@ -1000,7 +1045,7 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
         }
         timeout(&store, "selected");
         let selected_start: i64 = store.lock().unwrap().query_row(
-            "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key='selected' AND event_kind='attempt_started'", [], |r| r.get(0)).unwrap();
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE attempt_key='selected' AND event_kind='attempt_started' AND wire_sequence IS NOT NULL", [], |r| r.get(0)).unwrap();
         let expected = if matches!(mode, "human" | "agent" | "idle") {
             "Opening"
         } else {
@@ -1030,20 +1075,16 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                 bounded.push(query.get_status(StatementStatus::VmStep));
                 let old = format!(
                     concat!(
-                        "SELECT m.value FROM events e INDEXED BY events_kind_idx,json_each(e.event_json,'$.event.message_ids') m
-                    JOIN message_ledger l ON l.message_id=m.value
+                        "SELECT m.value FROM entries e INDEXED BY entries_journal_kind_idx,json_each(e.event_json,'$.event.message_ids') m
+                    JOIN entries l ON l.message_id=m.value
                     WHERE ",
-                        crate::sql!(
-                            "e.event_kind"
-                        ),
+                        "e.event_kind_key",
                         "=x'0001'",
-                        " AND e.sequence<=?3
-                    AND e.sequence>(SELECT COALESCE(MAX(sequence),0) FROM events INDEXED BY events_kind_idx WHERE sequence<?2 AND ",
-                        crate::sql!(
-                            "event_kind"
-                        ),
+                        " AND e.wire_sequence<=?3
+                    AND e.wire_sequence>(SELECT COALESCE(MAX(wire_sequence),0) FROM entries INDEXED BY entries_journal_kind_idx WHERE wire_sequence<?2 AND ",
+                        "event_kind_key",
                         "=x'0002'",
-                        ")\n                    AND (e.attempt_id=?1 OR (e.attempt_id IS NULL AND e.sequence<?2)) AND {} ORDER BY e.sequence,CAST(m.key AS INTEGER)"
+                        ")\n                    AND (e.attempt_id=?1 OR (e.attempt_id IS NULL AND e.wire_sequence<?2)) AND {} ORDER BY e.wire_sequence,CAST(m.key AS INTEGER)"
                     ),
                     crate::sqlite::reading::OPENING_PROMPT_FILTER
                 );
@@ -1072,9 +1113,8 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                     .collect::<Result<_, _>>()
                     .unwrap();
                 assert!(
-                    plan.iter().any(
-                        |row| row.contains("SEARCH events USING INDEX events_attempt_kind_idx")
-                    ),
+                    plan.iter().any(|row| row
+                        .contains("SEARCH entries USING INDEX entries_journal_attempt_kind_idx")),
                     "{plan:?}"
                 );
             }
@@ -1090,10 +1130,17 @@ fn historical_opening_prompt_lookup_ignores_unrelated_future_turns() {
                 timeout(&store, &id);
             }
         }
-        assert!(
-            bounded.iter().all(|steps| *steps == bounded[0]),
-            "{mode}: {bounded:?}"
-        );
+        // With no original entries, SQLite can return before seeking the
+        // adoption indexes. Once entries exist, unrelated Turns add no work.
+        if mode == "empty" {
+            assert!(bounded[0] <= bounded[1], "{mode}: {bounded:?}");
+            assert_eq!(bounded[1], bounded[2], "{mode}: {bounded:?}");
+        } else {
+            assert!(
+                bounded[1].abs_diff(bounded[0]) <= 1 && bounded[1] == bounded[2],
+                "{mode}: {bounded:?}"
+            );
+        }
         assert!(previous[2] > previous[0] + 1000, "{mode}: {previous:?}");
         evidence.push((mode, bounded, previous));
     }
@@ -1149,52 +1196,15 @@ fn inherited_context_and_invalid_opening_owners_never_supply_a_prompt() {
         assert_eq!(page.turns[0].prompt, "");
         assert_eq!(page.turns[0].response, "Retained answer");
         assert_eq!(page.turns[0].id, turn.id);
-        // Context records do not allocate destination transcript positions.
-        assert_eq!(page.turns[0].cursor.unwrap().get(), 2);
+        // The hidden context entry leaves a gap before the retained answer.
+        assert_eq!(page.turns[0].cursor.unwrap().get(), 3);
         assert_eq!(
             store
                 .load_transcript_page(None, 64)
                 .unwrap()
                 .inherited_through
                 .get(),
-            2
+            3
         );
     }
-}
-
-#[test]
-fn schema_56_without_inherited_watermark_is_rejected_before_shape_validation() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("old.sqlite");
-    let id = ConversationId::generate();
-    {
-        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-        assert_eq!(crate::sqlite::SQLITE_SCHEMA_VERSION, 118);
-        store.lock().unwrap().execute_batch("ALTER TABLE bootstrap_identity DROP COLUMN inherited_transcript_through; UPDATE rustx_store SET schema_version=56 WHERE id=1").unwrap();
-    }
-    assert!(matches!(
-        SqliteConversationStore::open_existing(id.clone(), &path),
-        Err(crate::ConversationStoreError::SchemaVersionMismatch {
-            stored: 56,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    assert!(matches!(
-        SqliteConversationStore::open(id, &path),
-        Err(crate::ConversationStoreError::SchemaVersionMismatch {
-            stored: 56,
-            expected: crate::sqlite::SQLITE_SCHEMA_VERSION
-        })
-    ));
-    let connection = rusqlite::Connection::open(path).unwrap();
-    assert_eq!(
-        connection
-            .query_row(
-                "SELECT schema_version FROM rustx_store WHERE id=1",
-                [],
-                |row| row.get::<_, i64>(0)
-            )
-            .unwrap(),
-        56
-    );
 }

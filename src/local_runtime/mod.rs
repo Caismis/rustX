@@ -75,16 +75,16 @@ pub use composition::{
     LocalRuntimeError, StartupSession,
 };
 pub use config::{
-    CURRENT_RUNTIME_SCHEMA_VERSION, CurrentRuntimeConfig, CurrentRuntimeConfigError,
-    McpServerDocument, McpTransportType, ModelTimeoutPolicyDocument,
+    CurrentRuntimeConfig, CurrentRuntimeConfigError, McpServerDocument, McpTransportType,
+    ModelTimeoutPolicyDocument,
 };
 pub use launch::{HostEnvironment, LaunchRequest, resolve};
 pub use process::run_process;
 pub use session::{
-    CatalogCommitError, LineageReadCut, SESSION_CATALOG_SCHEMA_VERSION, SESSION_LIST_PAGE_LIMIT,
-    SESSION_NAME_LIMIT, SESSION_TREE_PAGE_LIMIT, SessionCatalog, SessionError, SessionId,
-    SessionListPage, SessionNode, SessionNodeId, SessionNodeOrigin, SessionNodePage,
-    SessionSnapshot, SessionSummary, SessionUserMessageBoundary, SessionUserMessageBoundaryPage,
+    CatalogCommitError, LineageReadCut, SESSION_LIST_PAGE_LIMIT, SESSION_NAME_LIMIT,
+    SESSION_TREE_PAGE_LIMIT, SessionCatalog, SessionError, SessionId, SessionListPage, SessionNode,
+    SessionNodeId, SessionNodeOrigin, SessionNodePage, SessionSnapshot, SessionSummary,
+    SessionUserMessageBoundary, SessionUserMessageBoundaryPage,
 };
 pub use session_controller::SessionTransitionResult;
 

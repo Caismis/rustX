@@ -67,7 +67,7 @@ pub struct ResponsePageItem {
 pub struct ResponsePage {
     /// Same length and order as the selections, including rows with no owner.
     pub items: Vec<ResponsePageItem>,
-    pub statistics: crate::observation::statistics::ConversationStatistics,
+    pub statistics: Option<crate::observation::statistics::ConversationStatistics>,
 }
 
 /// Bounded live checkpoint domains observed together at one native read cut.
@@ -109,6 +109,9 @@ pub struct WorkflowTraceNode {
     pub timing: crate::observation::trace::TraceTiming,
     pub input: Option<crate::observation::trace::TraceFieldSource>,
     pub output: Option<crate::observation::trace::TraceFieldSource>,
+    /// Schema in the originating request’s frozen catalog for this Tool node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<crate::observation::trace::TraceFieldSource>,
     pub input_preview: Option<String>,
     pub output_preview: Option<String>,
     pub input_omitted: bool,
@@ -136,13 +139,6 @@ pub struct ObservationReadCut {
     pub transcript_total: u64,
     pub surface_revision: SurfaceRevision,
     pub inherited_through: super::TranscriptCursor,
-}
-
-/// Source-owned publication proof; this never advances a client cursor by itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptSourceReady {
-    pub prefix: u64,
-    pub read_cut: ObservationReadCut,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -184,9 +180,6 @@ pub struct MessageHeaderPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptHeader {
     pub tool_calls: Vec<crate::observation::tool::ForegroundToolExecution>,
-    #[serde(default)]
-    pub publication_settlement:
-        Option<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
     pub cursor: super::TranscriptCursor,
     pub reference_kind: String,
     pub reference_id: String,
@@ -266,8 +259,6 @@ pub struct ObservationEventField {
 pub struct ObservationEventWitness {
     /// Exact native Compaction reading, including explicit absence; independent of body layout.
     pub occupancy: Option<OccupancyObservation>,
-    #[serde(default)]
-    pub native_direct: bool,
     /// Same-J native anchor total; absence explicitly denotes unavailable derived evidence.
     pub trace_total: Option<u64>,
     pub source_unavailable: bool,
@@ -285,8 +276,8 @@ pub struct ObservationEventWitness {
     pub timestamp: chrono::DateTime<chrono::Utc>,
     pub event_kind: String,
     pub tool_occurrence: Option<rustx_types::events::types::ToolObservationOccurrence>,
-    /// Exact canonical L for `AssistantMessageCommitted` or `ToolMessageCommitted`.
-    pub result_ledger_position: Option<u64>,
+    /// Highest canonical ledger position required by the Journal fact.
+    pub canonical_ledger_position: Option<u64>,
     pub value: serde_json::Value,
     pub fields: Vec<ObservationEventField>,
     pub deferred: bool,
@@ -603,22 +594,10 @@ pub struct SurfaceBoundaryHeaderPage {
     pub next_offset: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct AuditBlockHeaderPage {
-    pub cut: ObservationReadCut,
-    pub total: u64,
-    pub offset: u64,
-    pub headers: Vec<MessageBlockHeader>,
-    pub next_offset: Option<u64>,
-}
-
 /// Ephemeral read-only receipt of one existing native atomic write. It carries
 /// no client cursor, acknowledgement, or independently mutable execution state.
 #[derive(Debug, Clone)]
 pub struct NativeObservationBatch {
-    /// Source-released contiguous predecessor Journal prefix captured at this append.
-    pub ready_before: Option<u64>,
-    pub ready_t_through: Option<u64>,
     pub trace_total: Option<u64>,
     /// Same-transaction pending publication owned by a registry terminal family.
     pub pending: Option<std::sync::Arc<super::inbox::PendingObservationReceipt>>,

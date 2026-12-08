@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor as waitIdle } from 'xstate';
-import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v85';
+import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v88';
 import { isDurableColdRead } from '../src/client/cold-reads';
 import { RpcFailure } from '../src/client/errors';
 import { deriveSessionProductState } from '../src/bindings/session-product';
@@ -26,7 +26,7 @@ const message = (cursor: string, text: string, role: 'user' | 'assistant' = 'ass
   } };
 const historyOf = (entries: RuntimeClientTranscriptEntry[], next: string | null) => ({
   type: 'session_history' as const, conversation_id: 'conversation-A',
-  window: { cut: { conversation_id: 'conversation-A', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
+  window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
     page: { entries, next_cursor: next } },
 });
 const mutations = (server: Server) => server.requests.filter(row => ['thread/resume', 'thread/start', 'session/detach', 'session/switchNode', 'inbound/queue', 'turn/interrupt', 'session/checkpoint', 'session/subscribe'].includes(row.request.method)).map(row => row.request.method);
@@ -151,7 +151,7 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   const earlier = traceRecord(51, { location: { attempt_id: 'attempt-early', step_id: '1' } });
   const cut = traceCut('A'), native = nativeTraceFixture(earlier, requestDetail(51), cut);
   const payload = 'reconnected payload';
-  const ref = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block' as const, component: 'payload' as const, locator: { type: 'by_ledger_position' as const, position: 1 }, block_index: 0 }, representation: 'utf8_text' as const, version: 1, content_revision: 1, readable_end: payload.length };
+  const ref = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block' as const, component: 'payload' as const, locator: { type: 'by_ledger_position' as const, position: 1 }, block_index: 0 }, representation: 'utf8_text' as const, content_revision: 1, readable_end: payload.length };
   native.contents.set(JSON.stringify(ref), payload);
   server.held.add('session/traceHistory');
   server.handlers.set('thread/resume', () => { throw refusal(kind); });

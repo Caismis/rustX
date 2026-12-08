@@ -1,9 +1,8 @@
 //! Borrowed original-event capture, independent of optional body/summary layouts.
 use super::{
     Connection, ConversationStoreError, OptionalExtension, TraceAdoptionClass, TraceBootstrapFact,
-    TraceCanonicalSummary, TraceFactData, TraceFactHeader, TraceFactKind, TraceFieldKind,
-    TraceFieldSource, TraceTerminalClass, TraceTerminalHeader, TraceToolProposalSummary, decode,
-    encode, encode_fact, header, params, storage, value_source,
+    TraceFactData, TraceFactHeader, TraceFactKind, TraceFieldKind, TraceFieldSource,
+    TraceTerminalClass, TraceTerminalHeader, params, storage, value_source,
 };
 use crate::observation::trace::{TraceLocation, TracePreview, TraceToolOutcome};
 use crate::sqlite::statements::FixedStatements;
@@ -37,9 +36,9 @@ fn attempt_start(
     find(
         connection,
         concat!(
-            "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND event_kind='attempt_started' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1"
+            " AND event_kind_key=x'0002' AND wire_sequence<=?2 ORDER BY wire_sequence DESC LIMIT 1"
         ),
         params![attempt.as_str(), event.sequence],
     )
@@ -58,11 +57,11 @@ fn step_start(
     find(
         connection,
         concat!(
-            "SELECT sequence FROM events INDEXED BY events_step_kind_idx WHERE attempt_key = ",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_step_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
             " AND turn_key = (",
             crate::sqlite::event_owner_key::turn!("?2"),
-            ") AND event_kind='turn_started' AND sequence<=?3 ORDER BY sequence DESC LIMIT 1"
+            ") AND event_kind='turn_started' AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1"
         ),
         params![attempt.as_str(), step.as_str(), event.sequence],
     )
@@ -82,9 +81,9 @@ fn location_attempt_source(
     let request = find(
         connection,
         concat!(
-            "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-            " AND event_kind='model_request_started' AND sequence<=?2 ORDER BY sequence LIMIT 1"
+            " AND event_kind_key=x'0004' AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT 1"
         ),
         params![attempt.as_str(), event.sequence],
     )?;
@@ -105,11 +104,11 @@ fn location_step_source(
     let request = find(
         connection,
         concat!(
-            "SELECT sequence FROM events INDEXED BY events_step_kind_idx WHERE attempt_key = ",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_step_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
             crate::sqlite::event_owner_key::attempt_parameter!("?1"),
             " AND turn_key = (",
             crate::sqlite::event_owner_key::turn!("?2"),
-            ") AND event_kind='model_request_started' AND sequence<=?3 ORDER BY sequence LIMIT 1"
+            ") AND event_kind='model_request_started' AND wire_sequence<=?3 ORDER BY wire_sequence LIMIT 1"
         ),
         params![attempt.as_str(), step.as_str(), event.sequence],
     )?;
@@ -262,7 +261,7 @@ fn position(
 ) -> Result<Option<u64>, ConversationStoreError> {
     find(
         connection,
-        "SELECT position FROM message_ledger WHERE message_id=?1",
+        "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
         [id.as_str()],
     )
 }
@@ -277,7 +276,7 @@ fn terminal_owner(
             let started = format!("hook:{}:hook_run_started", run.run_id);
             Ok(find(
                 connection,
-                "SELECT sequence FROM events WHERE event_id=?1 AND sequence<?2",
+                "SELECT wire_sequence FROM conversation_entries WHERE event_id=?1 AND wire_sequence<?2",
                 params![started, before],
             )?
             .or(Some(before)))
@@ -294,7 +293,7 @@ fn terminal_owner(
         E::ModelRequestCompleted { request_id, .. } | E::ModelRequestFailed { request_id, .. } => {
             find(
                 connection,
-                "SELECT sequence FROM events INDEXED BY events_request_id_kind_idx WHERE event_request_id=?1 AND event_kind='model_request_started' AND sequence<?2 ORDER BY sequence DESC LIMIT 1",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1 AND event_kind='model_request_started' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
                 params![request_id.as_str(), before],
             )
         }
@@ -314,7 +313,7 @@ fn terminal_owner(
             if let Some(occurrence) = &event.tool_occurrence {
                 find(
                     connection,
-                    "SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND observation_kind='tool_execution_started' AND sequence<?3 ORDER BY sequence DESC LIMIT 1",
+                    "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND observation_kind='tool_execution_started' AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1",
                     params![
                         occurrence.ledger_position,
                         occurrence.block_index.get(),
@@ -325,11 +324,11 @@ fn terminal_owner(
                 find(
                     connection,
                     concat!(
-                        "SELECT sequence FROM events INDEXED BY events_tool_call_scope_kind_idx WHERE event_tool_call_id=?1 AND attempt_key IS ",
+                        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_tool_call_scope_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_tool_call_id=?1 AND attempt_key IS ",
                         crate::sqlite::event_owner_key::attempt_parameter!("?2"),
                         " AND turn_key IS (",
                         crate::sqlite::event_owner_key::turn!("?3"),
-                        ") AND event_kind='tool_execution_started' AND json_extract(event_json,'$.event.tool_id')=?4 AND sequence<?5 ORDER BY sequence DESC LIMIT 1"
+                        ") AND event_kind_key=x'000a' AND json_extract(event_json,'$.event.tool_id')=?4 AND wire_sequence<?5 ORDER BY wire_sequence DESC LIMIT 1"
                     ),
                     params![
                         tool_call_id.as_str(),
@@ -351,7 +350,7 @@ fn terminal_owner(
             if let Some(request) = tool_request_owner(connection, event)? {
                 return Ok(Some(request));
             }
-            event.tool_occurrence.as_ref().map(|occurrence|find(connection,"SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND observation_kind='tool_execution_started' AND sequence<?3 ORDER BY sequence DESC LIMIT 1",params![occurrence.ledger_position,occurrence.block_index.get(),before])).transpose().map(Option::flatten)
+            event.tool_occurrence.as_ref().map(|occurrence|find(connection,"SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND observation_kind='tool_execution_started' AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1",params![occurrence.ledger_position,occurrence.block_index.get(),before])).transpose().map(Option::flatten)
         }
         E::CompactionCompleted { operation_id, .. }
         | E::CompactionFailed { operation_id, .. }
@@ -364,13 +363,13 @@ fn terminal_owner(
         }
         E::BackgroundTerminalPublished { execution_id, .. } => find(
             connection,
-            "SELECT sequence FROM events INDEXED BY events_execution_id_kind_idx WHERE event_execution_id=?1 AND event_kind='background_execution_committed' AND sequence<?2 ORDER BY sequence DESC LIMIT 1",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_execution_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_execution_id=?1 AND event_kind='background_execution_committed' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
             params![execution_id.as_str(), before],
         ),
         E::SubagentTerminalPublished { subagent_id, .. }
         | E::SubagentTerminalSettled { subagent_id, .. } => find(
             connection,
-            "SELECT sequence FROM events INDEXED BY events_subagent_id_kind_idx WHERE event_subagent_id=?1 AND event_kind='subagent_ownership_committed' AND sequence<?2 ORDER BY sequence DESC LIMIT 1",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_subagent_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_subagent_id=?1 AND event_kind='subagent_ownership_committed' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
             params![subagent_id.as_str(), before],
         ),
         E::WorkflowCompleted { run_id, .. }
@@ -386,7 +385,7 @@ fn terminal_owner(
             };
             find(
                 connection,
-                "SELECT sequence FROM events INDEXED BY events_workflow_coordinates_idx WHERE json_extract(event_json,'$.event.run_id.conversation_id')=?1 AND json_extract(event_json,'$.event.run_id.origin.type')=?2 AND coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id'))=?3 AND json_extract(event_json,'$.event.run_id.invocation')=?4 AND event_kind='workflow_started' AND sequence<?5 ORDER BY sequence DESC LIMIT 1",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_workflow_coordinates_idx WHERE conversation_id=rustx_conversation_row() AND json_extract(event_json,'$.event.run_id.conversation_id')=?1 AND json_extract(event_json,'$.event.run_id.origin.type')=?2 AND coalesce(json_extract(event_json,'$.event.run_id.origin.attempt_id'),json_extract(event_json,'$.event.run_id.origin.start_id'))=?3 AND json_extract(event_json,'$.event.run_id.invocation')=?4 AND event_kind='workflow_started' AND wire_sequence<?5 ORDER BY wire_sequence DESC LIMIT 1",
                 params![
                     run_id.conversation_id.as_str(),
                     kind,
@@ -398,7 +397,7 @@ fn terminal_owner(
         }
         E::InteractionSettled { interaction_id, .. } => find(
             connection,
-            "SELECT sequence FROM events INDEXED BY events_interaction_id_kind_idx WHERE event_interaction_id=?1 AND event_kind='interaction_requested' AND sequence<?2 ORDER BY sequence DESC LIMIT 1",
+            "SELECT wire_sequence FROM entries INDEXED BY entries_journal_interaction_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_interaction_id=?1 AND event_kind='interaction_requested' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
             params![interaction_id.as_str(), before],
         ),
         _ => Ok(Some(before)),
@@ -411,7 +410,7 @@ fn compaction_start(
 ) -> Result<Option<u64>, ConversationStoreError> {
     find(
         connection,
-        "SELECT sequence FROM events INDEXED BY events_compaction_operation_kind_idx WHERE event_operation_id=?1 AND event_kind='compaction_started' AND sequence<?2 ORDER BY sequence DESC LIMIT 1",
+        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_compaction_operation_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_operation_id=?1 AND event_kind='compaction_started' AND wire_sequence<?2 ORDER BY wire_sequence DESC LIMIT 1",
         params![operation.as_str(), before],
     )
 }
@@ -426,7 +425,7 @@ pub fn tool_request_owner(
     };
     find(
         connection,
-        "SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND observation_kind='tool_call_requested' AND sequence<?3 ORDER BY sequence DESC LIMIT 1",
+        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=1 AND observation_kind='tool_call_requested' AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1",
         params![
             occurrence.ledger_position,
             occurrence.block_index.get(),
@@ -436,58 +435,28 @@ pub fn tool_request_owner(
 }
 fn adoption(
     connection: &Connection,
-    sequence: u64,
     ids: &[rustx_types::runtime::identity::MessageId],
-    mut pending_members: Option<&mut Vec<AdoptionMember>>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     let mut first = Vec::with_capacity(ids.len().min(8));
     let mut human = true;
     let mut sender = None;
     let mut unanimous = true;
-    for (ordinal, id) in ids.iter().enumerate() {
+    for id in ids {
         let position =
             position(connection, id)?.ok_or_else(|| storage("original adopted C absent"))?;
         if first.len() < 8 {
             first.push(position);
         }
-        // Numeric membership is captured from the original borrowed adopted IDs.
-        // Its digest binds each selected coordinate to that same native C identity.
-        if let Some(members) = pending_members.as_deref_mut() {
-            let digest: Option<Vec<u8>> = connection.query_row_cached(
-                "SELECT observation_identity_digest FROM message_ledger WHERE position=?1 AND typeof(observation_identity_digest)='blob' AND length(observation_identity_digest)=32",
-                [position], |row| row.get(0),
-            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            members.push(AdoptionMember {
-                ordinal: ordinal as u64,
-                ledger_position: position,
-                digest: digest
-                    .ok_or_else(|| storage("original adopted C identity evidence unavailable"))?,
-            });
-        } else {
-            let inserted = connection.execute_cached(
-                "INSERT INTO trace_adoption_members(source_sequence,ordinal,ledger_position,identity_digest) SELECT ?1,?2,position,observation_identity_digest FROM message_ledger WHERE position=?3 AND typeof(observation_identity_digest)='blob' AND length(observation_identity_digest)=32",
-                params![sequence,ordinal as u64,position],
-            ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            if inserted != 1 {
-                return Err(storage("original adopted C identity evidence unavailable"));
-            }
-        }
-        let bytes: Option<Vec<u8>> = connection
-            .query_row_cached(
-                "SELECT observation_trace_summary FROM message_ledger WHERE position=?1",
-                [position],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let summary: TraceCanonicalSummary = super::decode(
-            &bytes.ok_or_else(|| storage("native adopted classification unavailable"))?,
-        )?;
-        human &= summary.ordinary_input
+        let message = super::super::canonical::ledger::load_message(connection, id)?;
+        let super::super::MessageBlock::User(message) = message else {
+            return Err(storage("adoption references a non-user message"));
+        };
+        human &= message.kind == rustx_types::message::types::InboundKind::Message
             && matches!(
-                summary.source,
-                Some(rustx_types::message::types::UserSource::Human)
+                message.source,
+                rustx_types::message::types::UserSource::Human
             );
-        if let Some(rustx_types::message::types::UserSource::Agent { agent_id }) = summary.source {
+        if let rustx_types::message::types::UserSource::Agent { agent_id } = message.source {
             if let Some(previous) = &sender {
                 unanimous &= previous == &agent_id;
             } else {
@@ -508,18 +477,16 @@ fn adoption(
         unanimous_agent: unanimous.then_some(sender).flatten(),
     })
 }
+#[allow(clippy::too_many_lines)] // Keep the closed mapping from Journal events to Trace facts together.
 fn core_data(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     fields: &mut Vec<TraceFieldSource>,
-    pending_members: Option<&mut Vec<AdoptionMember>>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     match &event.event {
         E::AttemptStarted { .. } => Ok(TraceFactData::AttemptStart),
         E::TurnStarted => Ok(TraceFactData::StepStart),
-        E::InboundTurnAdopted { message_ids } => {
-            adoption(connection, event.sequence, message_ids, pending_members)
-        }
+        E::InboundTurnAdopted { message_ids } => adoption(connection, message_ids),
         E::ModelRequestStarted { request_id, .. } => {
             alias(
                 fields,
@@ -528,14 +495,42 @@ fn core_data(
                 "request_id",
                 request_id.as_str(),
             )?;
+            let frozen: Option<(u32, String)> = connection.query_row_cached(
+                "SELECT content->>'$.snapshot.identity.retry_number', content->>'$.snapshot.provisional_message_id'
+                   FROM request_documents WHERE scope=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND kind='request' AND key=?2 AND wire_sequence=?3",
+                params![event.conversation_id.as_str(), request_id.as_str(), event.sequence],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional().map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
+            let (retry_number, assistant_message_id) = if let Some((retry, message)) = frozen {
+                let message = if message.len() <= 512 {
+                    Some(rustx_types::runtime::identity::MessageId::new(message))
+                } else {
+                    fields.push(TraceFieldSource::Value {
+                        field: TraceFieldKind::ProvisionalMessageId,
+                        domain: format!(
+                            "trace.records.{}.detail.request.assistant_message_id",
+                            event.sequence
+                        ),
+                        item_offset: 0,
+                        path: Vec::new(),
+                        encoded_bytes: super::super::observation_request_summary::serialized_bytes(
+                            &message,
+                        )?,
+                    });
+                    None
+                };
+                (Some(retry), message)
+            } else {
+                (None, None)
+            };
             Ok(TraceFactData::RequestStart {
                 start_sequence: event.sequence,
-                retry_number: None,
+                retry_number,
                 request_id: (request_id.as_str().len() <= 512).then(|| request_id.clone()),
-                assistant_message_id: None,
+                assistant_message_id,
             })
         }
-        E::AssistantMessageCommitted { message_id } => {
+        E::AssistantMessageCommitted { message_id, .. } => {
             alias(
                 fields,
                 event,
@@ -616,6 +611,9 @@ fn actor_data(
     fields: &mut Vec<TraceFieldSource>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     match &event.event {
+        E::ConfigurationApplied { change } => Ok(TraceFactData::Configuration {
+            change: change.clone(),
+        }),
         E::BackgroundExecutionCommitted {
             execution_id,
             tool_call_id,
@@ -878,13 +876,37 @@ fn foreign_terminal_data(
     };
     Ok(TraceFactData::Terminal(ending))
 }
+fn contribution(
+    connection: &Connection,
+    sequence: u64,
+    message_id: &rustx_types::runtime::identity::MessageId,
+    producer: &rustx_types::runtime::identity::ContextContributorIdentity,
+    request_id: &rustx_types::runtime::identity::RequestId,
+) -> Result<TraceFactData, ConversationStoreError> {
+    let already_emitted: bool = connection.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE event_message_id=?1 AND event_kind='context_contribution_emitted' AND event_request_id=?2 AND wire_sequence<?3)",
+        params![message_id.as_str(), request_id.as_str(), sequence],
+        |row| row.get(0),
+    ).map_err(|error| storage(error.to_string()))?;
+    let ledger_position = if already_emitted {
+        None
+    } else {
+        Some(
+            position(connection, message_id)?
+                .ok_or_else(|| storage("original emitted Context absent"))?,
+        )
+    };
+    Ok(TraceFactData::ContextContribution {
+        ledger_position,
+        producer: producer.clone(),
+    })
+}
 fn data(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     fields: &mut Vec<TraceFieldSource>,
     execution: Option<&super::super::observation_execution::Captured>,
     pending: bool,
-    adoption_members: &mut Vec<AdoptionMember>,
 ) -> Result<TraceFactData, ConversationStoreError> {
     match &event.event {
         E::AttemptStarted { .. }
@@ -896,16 +918,12 @@ fn data(
         | E::ToolExecutionStarted { .. }
         | E::ToolMessageCommitted { .. }
         | E::CompactionStarted { .. }
-        | E::CompactionOperationUpdated { .. } => core_data(
-            connection,
-            event,
-            fields,
-            pending.then_some(adoption_members),
-        ),
+        | E::CompactionOperationUpdated { .. } => core_data(connection, event, fields),
         E::BackgroundExecutionCommitted { .. }
         | E::SubagentOwnershipCommitted { .. }
         | E::WorkflowStarted { .. }
-        | E::InteractionRequested { .. } => actor_data(event, fields),
+        | E::InteractionRequested { .. }
+        | E::ConfigurationApplied { .. } => actor_data(event, fields),
         E::ModelRequestCompleted { .. }
         | E::ModelRequestFailed { .. }
         | E::ToolExecutionCompleted { .. }
@@ -981,128 +999,39 @@ fn data(
                 disposition: Some(*disposition),
             })
         }
-        E::ConfigurationApplied { change } => Ok(TraceFactData::Configuration {
-            change: change.clone(),
-        }),
+        E::ContextContributionEmitted {
+            message_id,
+            producer,
+            request_id,
+            ..
+        } => contribution(connection, event.sequence, message_id, producer, request_id),
         _ => terminal_data(connection, event, fields, execution, pending),
     }
 }
-pub struct Prepared {
-    pub bytes: Vec<u8>,
-    pub owner: Option<u64>,
-    adoption_members: Vec<AdoptionMember>,
-}
-struct AdoptionMember {
-    ordinal: u64,
-    ledger_position: u64,
-    digest: Vec<u8>,
-}
-impl Prepared {
-    pub fn insert_dependencies(
-        &self,
-        connection: &Connection,
-        event: &RuntimeEventEnvelope,
-    ) -> Result<(), ConversationStoreError> {
-        for member in &self.adoption_members {
-            connection.execute_cached(
-                "INSERT INTO trace_adoption_members(source_sequence,ordinal,ledger_position,identity_digest) VALUES(?1,?2,?3,?4)",
-                params![event.sequence,member.ordinal,member.ledger_position,member.digest],
-            ).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        }
-        if let E::AssistantMessageCommitted { message_id } = &event.event {
-            capture_assistant_relations(connection, event, message_id);
-        }
-        Ok(())
-    }
-}
-fn capture_assistant_relations(
+pub fn owner_at(
     connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    message_id: &rustx_types::runtime::identity::MessageId,
-) {
-    let _ = super::super::optional_display_layout(connection, || {
-        super::capture_definitions(
-            connection,
-            event,
-            position(connection, message_id)?
-                .ok_or_else(|| storage("original Assistant C absent"))?,
-            message_id,
-        )
-    });
-    let _ = super::super::optional_display_layout(connection, || {
-        capture_accepted_relation(connection, event, message_id)
-    });
+    sequence: u64,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let mut event = super::super::journal::find_event_at_sequence(connection, sequence)?
+        .ok_or_else(|| storage("native Trace owner fact unavailable"))?;
+    event.tool_occurrence = super::super::observation::tool_occurrence_receipt(connection, &event)?;
+    terminal_owner(connection, &event)
 }
-pub fn index_event(
+
+pub fn header_from_event(
     connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    execution: Option<&super::super::observation_execution::Captured>,
-) -> Result<(), ConversationStoreError> {
-    if let Some(prepared) = prepare_event(connection, event, execution, false)? {
-        connection.prepare_cached("UPDATE events SET observation_trace_fact=?2,observation_trace_owner=?3 WHERE sequence=?1")
-            .and_then(|mut statement| statement.execute(params![event.sequence, prepared.bytes, prepared.owner]))
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    mut event: RuntimeEventEnvelope,
+) -> Result<TraceFactHeader, ConversationStoreError> {
+    if !super::required(&event) {
+        return Err(ConversationStoreError::InvalidReference(
+            "event is outside the Trace".into(),
+        ));
     }
-    Ok(())
-}
-pub fn prepare_event(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    execution: Option<&super::super::observation_execution::Captured>,
-    pending: bool,
-) -> Result<Option<Prepared>, ConversationStoreError> {
-    if event.event.is_auxiliary_model_request()
-        || matches!(
-            event.event,
-            E::AuxiliaryCallStarted { .. } | E::AuxiliaryCallSettled { .. }
-        )
-    {
-        return Ok(None);
-    }
-    let Some(kind) =
-        TraceFactKind::parse(super::super::observation_event::native_kind(&event.event))
-    else {
-        return Ok(None);
-    };
-    if let E::ModelRequestStarted { request_id, .. } = &event.event {
-        let retained: bool = connection
-            .query_row_cached(
-                "SELECT EXISTS(SELECT 1 FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1))",
-                [request_id.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if retained {
-            return Ok(None);
-        } // The native caller captures core after actual J binding.
-    }
-    let mut canonical_fields_ready = None;
-    if let E::AssistantMessageCommitted { message_id } = &event.event {
-        // Presentation refresh is separate from this J row's own identity,
-        // location and lifecycle proof. Reads still prefer retained raw spans.
-        let staged: bool = connection.query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM publication_streams INDEXED BY publication_streams_message_settlement_idx WHERE message_id=?1 AND settlement IS NULL)",
-            [message_id.as_str()], |row| row.get(0),
-        ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        canonical_fields_ready = Some(
-            !staged
-                && super::super::optional_display_layout(connection, || {
-                    refresh_raw_bindings(
-                        connection,
-                        &event.conversation_id,
-                        position(connection, message_id)?
-                            .ok_or_else(|| storage("original Assistant C absent"))?,
-                    )
-                })?
-                .is_some(),
-        );
-        if !pending {
-            capture_assistant_relations(connection, event, message_id);
-        }
-    }
+    let kind = TraceFactKind::parse(super::super::observation_event::native_kind(&event.event))
+        .ok_or_else(|| storage("unknown native Trace kind"))?;
+    event.tool_occurrence = super::super::observation::tool_occurrence_receipt(connection, &event)?;
     let mut fields = Vec::new();
-    let mut adoption_members = Vec::new();
-    let header = TraceFactHeader {
+    Ok(TraceFactHeader {
         sequence: event.sequence,
         timestamp: event.timestamp,
         kind,
@@ -1110,102 +1039,16 @@ pub fn prepare_event(
             .event
             .model_request_owner()
             .map(crate::observation::RequestOwnerKind::from),
-        owner_anchor: terminal_owner(connection, event)?,
-        location: location(connection, event, pending)?,
-        fact: data(
-            connection,
-            event,
-            &mut fields,
-            execution,
-            pending,
-            &mut adoption_members,
-        )?,
-        bootstrap: bootstrap(connection, event, pending)?,
-        canonical_fields_ready,
+        owner_anchor: terminal_owner(connection, &event)?,
+        location: location(connection, &event, false)?,
+        fact: data(connection, &event, &mut fields, None, false)?,
+        bootstrap: bootstrap(connection, &event)?,
+        canonical_fields_ready: matches!(event.event, E::AssistantMessageCommitted { .. })
+            .then_some(true),
         fields,
-    };
-    Ok(Some(Prepared {
-        bytes: encode_fact(&header)?,
-        owner: header.owner_anchor,
-        adoption_members,
-    }))
-}
-fn save(connection: &Connection, header: &TraceFactHeader) -> Result<(), ConversationStoreError> {
-    connection.prepare_cached("UPDATE events SET observation_trace_fact=?2,observation_trace_owner=?3 WHERE sequence=?1").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?.execute(params![header.sequence,encode_fact(header)?,header.owner_anchor]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-pub fn request_core(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    snapshot: &crate::model::snapshot::RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
-    let prepared = prepare_request_core(connection, event, snapshot, false)?;
-    connection.execute_cached("UPDATE events SET observation_trace_fact=?2,observation_trace_owner=?3 WHERE sequence=?1",params![event.sequence,prepared.bytes,prepared.owner]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(())
-}
-
-pub fn prepare_request_core(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    snapshot: &crate::model::snapshot::RequestSnapshot,
-    pending: bool,
-) -> Result<Prepared, ConversationStoreError> {
-    let mut fields = Vec::new();
-    alias(
-        &mut fields,
-        event,
-        TraceFieldKind::RequestId,
-        "request_id",
-        snapshot.request_id.as_str(),
-    )?;
-    if snapshot.provisional_message_id.as_str().len() > 512 {
-        fields.push(TraceFieldSource::Value {
-            field: TraceFieldKind::ProvisionalMessageId,
-            domain: format!(
-                "trace.records.{}.detail.request.assistant_message_id",
-                event.sequence
-            ),
-            item_offset: 0,
-            path: Vec::new(),
-            encoded_bytes: super::super::observation_request_summary::serialized_bytes(
-                &snapshot.provisional_message_id.as_str(),
-            )?,
-        });
-    }
-    let header = TraceFactHeader {
-        sequence: event.sequence,
-        timestamp: event.timestamp,
-        kind: TraceFactKind::ModelRequestStarted,
-        owner: event
-            .event
-            .model_request_owner()
-            .map(crate::observation::RequestOwnerKind::from),
-        owner_anchor: Some(event.sequence),
-        location: location(connection, event, pending)?,
-        bootstrap: None,
-        canonical_fields_ready: None,
-        fields,
-        fact: TraceFactData::RequestStart {
-            start_sequence: event.sequence,
-            retry_number: Some(snapshot.identity.retry_number),
-            request_id: (snapshot.request_id.as_str().len() <= 512)
-                .then(|| snapshot.request_id.clone()),
-            assistant_message_id: (snapshot.provisional_message_id.as_str().len() <= 512)
-                .then(|| snapshot.provisional_message_id.clone()),
-        },
-    };
-    let step = step_start(connection, event, pending)?;
-    if pending {
-        connection.execute_cached("UPDATE request_snapshots SET observation_step_anchor=?2,observation_retry_number=?3 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",params![snapshot.request_id.as_str(),step,snapshot.identity.retry_number]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    } else {
-        connection.execute_cached("UPDATE request_snapshots SET observation_step_anchor=?2,observation_retry_number=?3 WHERE started_sequence=?1",params![event.sequence,step,snapshot.identity.retry_number]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    }
-    Ok(Prepared {
-        bytes: encode_fact(&header)?,
-        owner: header.owner_anchor,
-        adoption_members: Vec::new(),
     })
 }
+
 pub fn tool_status(status: &Status) -> (TraceToolOutcome, Option<TracePreview>) {
     let (_, outcome, detail) = self::status(status);
     (outcome, detail)
@@ -1214,7 +1057,6 @@ pub fn tool_status(status: &Status) -> (TraceToolOutcome, Option<TracePreview>) 
 fn bootstrap(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    pending: bool,
 ) -> Result<Option<TraceBootstrapFact>, ConversationStoreError> {
     Ok(match &event.event {
         E::AttemptCancelled { reason, .. } => {
@@ -1227,267 +1069,53 @@ fn bootstrap(
             detail: TracePreview::of(error),
         }),
         E::CompactionCompleted { .. } => {
-            super::super::observation_occupancy::witness_with_pending(connection, event, pending)?
-                .map(|reading| TraceBootstrapFact::CompactionCompleted {
+            super::super::observation_occupancy::witness(connection, event)?.map(|reading| {
+                TraceBootstrapFact::CompactionCompleted {
                     reading: Box::new(reading),
-                })
+                }
+            })
         }
         E::TurnStarted => {
             let attempt = event
                 .attempt_id
                 .as_ref()
                 .ok_or_else(|| storage("original Turn has no Attempt"))?;
-            let previous = find(
-                connection,
-                concat!(
-                    "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+            let number = connection.query_row_cached(
+                concat!("SELECT count(*) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key=",
                     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                    " AND event_kind='turn_started' AND sequence<?2 ORDER BY sequence DESC LIMIT 1"
-                ),
-                params![attempt.as_str(), event.sequence],
-            )?;
-            let number = if let Some(previous) = previous {
-                match header(connection, previous, event.sequence)?.bootstrap {
-                    Some(TraceBootstrapFact::Turn { number }) => number
-                        .checked_add(1)
-                        .ok_or_else(|| storage("native Turn count overflow"))?,
-                    _ => return Err(storage("native Turn count evidence unavailable")),
-                }
-            } else {
-                1
-            };
+                    " AND event_kind_key=x'0003' AND wire_sequence<=?2"),
+                params![attempt.as_str(), event.sequence], |row| row.get(0),
+            ).map_err(|error| super::super::sqlite_error(&error, error.to_string()))?;
             Some(TraceBootstrapFact::Turn { number })
         }
         _ => None,
     })
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! {static COMPARE_WORK:std::cell::Cell<(usize,usize,usize,usize)>=const {std::cell::Cell::new((0,0,0,0))};}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn accepted_compare_work() -> (usize, usize, usize, usize) {
-    COMPARE_WORK.with(|work| work.replace((0, 0, 0, 0)))
-}
-/// Compare the frozen original field, without parsing the growing request object.
-pub fn accepted_identity_equal(
-    connection: &Connection,
-    start: u64,
-    through: u64,
-    identity: &str,
-) -> Result<bool, ConversationStoreError> {
-    struct Compare<'a> {
-        connection: &'a Connection,
-        start: u64,
-        through: u64,
-        bytes: Vec<u8>,
-        index: usize,
-        offset: u64,
-        end: u64,
-        same: bool,
-        failure: Option<ConversationStoreError>,
-    }
-    impl std::io::Write for Compare<'_> {
-        fn write(&mut self, expected: &[u8]) -> std::io::Result<usize> {
-            if self.index == self.bytes.len() {
-                match super::super::observation_request::read_at(
-                    self.connection,
-                    self.start,
-                    self.through,
-                    &["assistant_message_id".into()],
-                    self.offset,
-                    65_536,
-                ) {
-                    Ok(chunk) => {
-                        #[cfg(any(test, feature = "test-hooks"))]
-                        {
-                            let (rows, bytes) = crate::sqlite::content::last_read_work();
-                            COMPARE_WORK.with(|work| {
-                                let (calls, max_rows, max_bytes, total) = work.get();
-                                work.set((
-                                    calls + 1,
-                                    max_rows.max(rows),
-                                    max_bytes.max(bytes),
-                                    total + chunk.bytes.len(),
-                                ));
-                            });
-                        }
-
-                        self.bytes = chunk.bytes;
-                        self.index = 0;
-                        self.end = chunk.readable_end;
-                    }
-                    Err(error) => {
-                        self.failure = Some(error);
-                        return Err(std::io::Error::other("original identity field unavailable"));
-                    }
-                }
-            }
-            let count = expected.len().min(self.bytes.len() - self.index);
-            if count == 0 || expected[..count] != self.bytes[self.index..self.index + count] {
-                self.same = false;
-                return Err(std::io::Error::other("original identity differs"));
-            }
-            self.index += count;
-            self.offset += count as u64;
-            Ok(count)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut compare = Compare {
-        connection,
-        start,
-        through,
-        bytes: Vec::new(),
-        index: 0,
-        offset: 0,
-        end: 0,
-        same: true,
-        failure: None,
-    };
-    let result = serde_json::to_writer(&mut compare, &identity);
-    if let Some(error) = compare.failure {
-        return Err(error);
-    }
-    Ok(result.is_ok() && compare.same && compare.offset == compare.end)
-}
-
-fn refresh_raw_bindings(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    position: u64,
-) -> Result<(), ConversationStoreError> {
-    let bytes: Option<Vec<u8>> = connection
-        .query_row_cached(
-            "SELECT observation_trace_summary FROM message_ledger WHERE position=?1",
-            [position],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut summary: TraceCanonicalSummary =
-        decode(&bytes.ok_or_else(|| storage("native canonical Trace summary unavailable"))?)?;
-    let mut changed = false;
-    for call in &mut summary.calls {
-        for field in &mut call.fields {
-            changed |= prefer_original_raw(connection, conversation, field)?;
-        }
-    }
-    if changed {
-        connection
-            .execute_cached(
-                "UPDATE message_ledger SET observation_trace_summary=?2 WHERE position=?1",
-                params![position, encode(&summary)?],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    } else {
-        validate_unchanged_header(&summary)?;
-    }
-    let mut statement=connection.prepare_cached("SELECT block_index,observation_trace_proposal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_observation_idx WHERE observation_ledger=?1 ORDER BY block_index").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map([position], |row| {
-            Ok((row.get::<_, u32>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    for row in rows {
-        let (block, bytes) = row.map_err(|error| storage(error.to_string()))?;
-        let mut proposal: TraceToolProposalSummary =
-            decode(&bytes.ok_or_else(|| storage("native proposal header unavailable"))?)?;
-        let mut changed = false;
-        for field in &mut proposal.fields {
-            changed |= prefer_original_raw(connection, conversation, field)?;
-        }
-        if changed {
-            connection.execute_cached("UPDATE canonical_tool_calls SET observation_trace_proposal=?3 WHERE observation_ledger=?1 AND block_index=?2",params![position,block,encode(&proposal)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        } else {
-            validate_unchanged_header(&proposal)?;
-        }
-    }
-    Ok(())
-}
-// Deserialization can supply omitted Option fields. Retain the existing typed
-// encoding admission even when an unchanged binding needs no physical rewrite.
-fn validate_unchanged_header(value: &impl serde::Serialize) -> Result<(), ConversationStoreError> {
-    crate::observation::bounded::bounded_len(value, super::HEADER_ENCODED_MAX)
-        .map(|_| ())
-        .ok_or_else(|| storage("native Trace header exceeds bound"))
-}
-/// Mandatory original raw retention precedes this optional presentation update.
-/// A failed update leaves the original J header's false readiness marker intact.
-pub fn settle_fields(
+/// Keep the producing request on the canonical assistant in the settlement transaction.
+pub fn producing_request(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
-    let E::AssistantMessageCommitted { message_id } = &event.event else {
-        return Ok(());
+) -> Result<Option<String>, ConversationStoreError> {
+    let (E::AssistantMessageCommitted { message_id, .. }, Some(attempt), Some(step)) =
+        (&event.event, &event.attempt_id, &event.turn_id)
+    else {
+        return Ok(None);
     };
-    refresh_raw_bindings(
-        connection,
-        &event.conversation_id,
-        position(connection, message_id)?.ok_or_else(|| storage("original Assistant C absent"))?,
-    )?;
-    let mut fact = super::header(connection, event.sequence, event.sequence)?;
-    fact.canonical_fields_ready = Some(true);
-    save(connection, &fact)
-}
-pub fn prefer_original_raw(
-    connection: &Connection,
-    conversation: &rustx_types::runtime::identity::ConversationId,
-    field: &mut TraceFieldSource,
-) -> Result<bool, ConversationStoreError> {
-    if let TraceFieldSource::Content {
-        field: TraceFieldKind::Arguments,
-        binding,
-    } = field
-    {
-        let raw = crate::sqlite::content::descriptor(
-            connection,
-            conversation,
-            &binding.content_ref.source,
-            rustx_types::observation::content::ContentRepresentation::RawJsonUtf8,
-        )?;
-        if let Some(raw) = raw {
-            if *binding.content_ref != raw {
-                binding.content_ref = raw.into();
-                return Ok(true);
-            }
-        } else if binding.content_ref.representation
-            == rustx_types::observation::content::ContentRepresentation::RawJsonUtf8
-        {
-            return Err(storage("required original raw Tool arguments unavailable"));
-        }
-    }
-    Ok(false)
-}
-
-// Optional accepted-input presentation cannot suppress this Assistant's own
-// original C/J fact when the request body read layout is missing.
-fn capture_accepted_relation(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-    message_id: &rustx_types::runtime::identity::MessageId,
-) -> Result<(), ConversationStoreError> {
-    if let (Some(attempt), Some(step)) = (&event.attempt_id, &event.turn_id) {
-        let start = find(
-            connection,
-            concat!(
-                "SELECT sequence FROM events INDEXED BY events_step_kind_idx WHERE attempt_key = ",
-                crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND turn_key = (",
-                crate::sqlite::event_owner_key::turn!("?2"),
-                ") AND event_kind='model_request_started' AND sequence<?3 ORDER BY sequence DESC LIMIT 1"
-            ),
-            params![attempt.as_str(), step.as_str(), event.sequence],
-        )?;
-        if let Some(start) = start {
-            // Coordinates select the candidate; exact original frozen
-            // provisional equality alone proves this accepted relation.
-            let equal =
-                accepted_identity_equal(connection, start, event.sequence, message_id.as_str())?;
-            if equal {
-                connection.execute_cached("UPDATE request_snapshots SET observation_accepted_ledger=?2 WHERE started_sequence=?1",params![start,position(connection,message_id)?]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            }
-        }
-    }
-    Ok(())
+    connection.query_row_cached(
+        concat!(
+            "SELECT CASE WHEN count(*)=1 THEN min(r.key) END FROM entries e INDEXED BY entries_journal_step_kind_idx ",
+            "CROSS JOIN documents h ON h.kind='request' AND h.scope_kind='conversation' ",
+            "AND h.owner_id=e.conversation_id AND h.family=0 AND h.key_value=e.event_request_id ",
+            "CROSS JOIN document_revisions r ON r.document_id=h.id AND r.seq=1 ",
+            "AND r.kind='request' AND r.position=e.id AND r.scope=e.conversation_id ",
+            "WHERE e.conversation_id=rustx_conversation_row() AND e.attempt_key = ",
+            crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+            " AND e.turn_key = (", crate::sqlite::event_owner_key::turn!("?2"),
+            ") AND e.event_kind='model_request_started' AND e.wire_sequence<?3 ",
+            "AND r.content->>'$.snapshot.provisional_message_id'=?4"
+        ),
+        params![attempt.as_str(), step.as_str(), event.sequence, message_id.as_str()],
+        |row| row.get(0),
+    ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
 }

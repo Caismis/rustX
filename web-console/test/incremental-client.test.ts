@@ -5,7 +5,7 @@ import { incrementalAgent } from './incremental-agent-fixture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from './fixture';
 import { tracePage, traceRecord } from './trace-fixture';
-import type { RuntimeClientEvent } from '../../protocol/app-server/v85';
+import type { RuntimeClientEvent } from '../../protocol/app-server/v88';
 const servers: Server[] = [];
 const create = async () => { const s = new Server(); servers.push(s); await s.attached('A'); expect(s.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);expect(s.requests.filter(row=>row.request.method==='session/subscribe')).toHaveLength(1);s.requests.splice(0,s.requests.length,...s.requests.filter(row=>!['session/checkpoint','session/subscribe'].includes(row.request.method))); return s; };
 afterEach(() => { for (const s of servers) s.client.disconnect(); servers.length = 0; });
@@ -13,7 +13,7 @@ function emit(s: Server, cursor: string, event: RuntimeClientEvent) {
   s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor, event } });
 }
 const started: RuntimeClientEvent = { type: 'attempt_started', attempt_id: 'attempt' };
-const open: RuntimeClientEvent = { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message' };
+const open: RuntimeClientEvent = { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' };
 const delta = (base=0): RuntimeClientEvent => contentAdvance({attempt_id:'attempt',message_id:'message',block_index:0,kind:'text',delta:'x'}, base, base + 1);
 it('production client consumes 100 contiguous deltas once with zero snapshot RPCs', async () => {
   const s = await create(); emit(s, '1', started); emit(s, '2', open);

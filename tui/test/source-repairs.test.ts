@@ -40,8 +40,8 @@ function receipt(overrides: Partial<ConfigRepairReceipt> = {}): ConfigRepairRece
     after_revision: "sha256:after",
     changed_count: 3,
     changes: [
-      { kind: "updated_schema_version", from: 8, to: 10 },
       { kind: "removed_field", object_path: "agent.plugins.todo" },
+      { kind: "removed_field", object_path: "agent.plugins.stale" },
       { kind: "removed_native_tool", position: 1, name: null, reason: "unknown" },
     ],
     truncated: false,
@@ -102,8 +102,8 @@ it("words repaired, combined, unresolved and uncertain receipts without values",
     "## User rustx.toml",
     "Status: repaired",
     "Original backup: kept in private rustX storage",
-    "~ schema_version 8 → 10",
     "- unknown field in agent.plugins.todo",
+    "- unknown field in agent.plugins.stale",
     "- unknown top-level field",
     "- unknown field in models.*.profiles.*",
     "- agent.tools.builtin[1] (unknown Native Tool)",
@@ -133,7 +133,7 @@ it("never presents an uncertain publication as a confirmed application", () => {
   const uncertain = renderRepairInspection([{ target: WORKSPACE, receipt: receipt({ target: WORKSPACE, status: "commit_uncertain", diagnostic: "publication was not durably confirmed; reread the source before editing" }) }]);
   assert.doesNotMatch(uncertain, /^Applied:/m);
   assert.match(uncertain, /Status: commit uncertain — reread before editing; nothing is replayed/);
-  assert.match(uncertain, /Possibly published; durability not confirmed:\n~ schema_version 8 → 10/);
+  assert.match(uncertain, /Possibly published; durability not confirmed:\n- unknown field in agent.plugins.todo/);
 });
 
 it("presents each pending receipt once and acknowledges on input", () => {

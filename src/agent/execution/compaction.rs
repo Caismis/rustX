@@ -1,7 +1,6 @@
 //! Proactive and overflow-recovery compaction of the attempt conversation as
 //! its own independent canonical transition.
 
-use super::request::FrozenCarryover;
 use super::terminal::Terminal;
 use super::{AgentExecution, DurableFailureKind};
 use crate::context::compaction::{
@@ -261,13 +260,38 @@ impl AgentExecution<'_> {
                     ContextError::new(ContextErrorKind::CannotFit, error.to_string())
                 })?;
         }
-        let staged = self.stage_accepted_context(&mut context).map_err(|error| {
+        let context_blocks = self.stage_accepted_context(&mut context).map_err(|error| {
             ContextError::new(
                 ContextErrorKind::Internal,
                 format!("staged context cannot be committed: {error}"),
             )
         })?;
+        let staged = self.staged_inbound_blocks().chain(context_blocks).collect();
         Ok((context, staged))
+    }
+
+    fn compaction_fresh_inbound(&self) -> Option<&FreshInboundTurn> {
+        // Queued input lives in the request overlay, outside the retirable history.
+        if self.staged_inbound.is_some() {
+            return None;
+        }
+        self.pending_fresh_inbound.as_ref()
+    }
+
+    fn compaction_attempt(&self) -> Option<&crate::runtime::identity::AttemptId> {
+        self.staged_inbound
+            .is_none()
+            .then_some(&self.request.attempt_id)
+    }
+
+    fn emit_compaction(&mut self, event: RuntimeEvent) {
+        let mut envelope = self.event_envelope(event);
+        // Before admission, the rewrite belongs to committed conversation history.
+        if self.compaction_attempt().is_none() {
+            envelope.attempt_id = None;
+            envelope.turn_id = None;
+        }
+        self.emit_envelope(envelope);
     }
 
     fn install_compaction_context(&mut self, context: crate::context::AcceptedContext) {
@@ -317,18 +341,7 @@ impl AgentExecution<'_> {
         };
         let observed = self.reusable_observation().cloned();
         let must_cover = self.continuation_owner.clone();
-        let fresh = self.pending_fresh_inbound.clone();
-        let anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|value| value.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
+        let fresh = self.compaction_fresh_inbound().cloned();
         let captured = crate::context::compaction::capture_compaction(
             &self.context_runtime,
             self.conversation.revision(),
@@ -342,8 +355,6 @@ impl AgentExecution<'_> {
                 fresh_inbound: fresh.as_ref(),
                 protected_context_ids: &self.logical_step.context_ids,
                 staged_request_context: &staged_request_context,
-                carryover: carryover.as_ref(),
-                carryover_anchor: anchor,
                 ..CompactionConstraints::default()
             },
             &admission.cancellation,
@@ -489,42 +500,25 @@ impl AgentExecution<'_> {
             }
         };
         let must_cover = self.continuation_owner.clone();
-        let fresh = self.pending_fresh_inbound.clone();
-        let anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|value| value.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
-        let fallbacks = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| mandatory && anchor.is_some())
-            .map_or_default(FrozenCarryover::fallbacks);
+        let fresh = self.compaction_fresh_inbound().cloned();
         let constraints = CompactionConstraints {
             must_cover_through: must_cover.as_ref(),
             fresh_inbound: fresh.as_ref(),
             protected_context_ids: &self.logical_step.context_ids,
             staged_request_context: &staged_request_context,
-            carryover_fallbacks: &fallbacks,
-            carryover: carryover.as_ref(),
-            carryover_anchor: anchor,
             estimate_correction: correction,
             ..CompactionConstraints::default()
         };
         let signal = self.cancellation.signal();
+        let compaction_attempt = self.compaction_attempt().cloned();
         let current = CurrentInstallation {
             context: &self.context_runtime,
             request: input.request,
             constraints: &constraints,
-            attempt_id: Some(&self.request.attempt_id),
-            turn_id: Some(TurnId::new(self.turn.to_string())),
+            attempt_id: compaction_attempt.as_ref(),
+            turn_id: compaction_attempt
+                .as_ref()
+                .map(|_| TurnId::new(self.turn.to_string())),
             installer_cancellation: Some(&signal),
         };
         let result = activate_generated(
@@ -565,8 +559,6 @@ impl AgentExecution<'_> {
                     &ready.admission,
                     CompactionDisposition::Committed,
                 )?;
-                self.install_committed_carryover(completed.carryover_level)
-                    .map_err(|error| Self::context_failure_terminal(&error))?;
                 Ok(true)
             }
             Ok(ActivationOutcome::Superseded) => {
@@ -666,24 +658,11 @@ impl AgentExecution<'_> {
             Err(error) if deferrable_proactive_failure(error.kind) => return Ok(false),
             Err(error) => return Err(Self::context_failure_terminal(&error)),
         };
-        let anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|value| value.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
         let constraints = CompactionConstraints {
             must_cover_through: self.continuation_owner.as_ref(),
-            fresh_inbound: self.pending_fresh_inbound.as_ref(),
+            fresh_inbound: self.compaction_fresh_inbound(),
             protected_context_ids: &self.logical_step.context_ids,
             staged_request_context: &staged_request_context,
-            carryover: carryover.as_ref(),
-            carryover_anchor: anchor,
             estimate_correction: correction,
             ..CompactionConstraints::default()
         };
@@ -787,7 +766,12 @@ impl AgentExecution<'_> {
             return Err(self.cancelled_terminal());
         }
         self.logical_step.compaction_budget = Some(budget.clone());
-        self.emit(RuntimeEvent::CompactionStarted {
+        let fresh_inbound = if self.staged_inbound.is_none() {
+            fresh_inbound
+        } else {
+            None
+        };
+        self.emit_compaction(RuntimeEvent::CompactionStarted {
             operation_id: operation_id.clone(),
             mode: if overflow.is_some() {
                 crate::context::operation::CompactionMode::Overflow
@@ -848,9 +832,6 @@ impl AgentExecution<'_> {
             .engine
             .admissible_input_limit(self.compaction_budgets().primary_output_budget)
             .ok();
-        // Context owns carryover fallback and final fit within this one
-        // operation, so an already accepted Summary fragment is never replayed
-        // merely because a less detailed carryover is needed.
         let result = if need == CompactionNeed::Mandatory
             && self
                 .asynchronous
@@ -873,7 +854,6 @@ impl AgentExecution<'_> {
                 fresh_inbound,
                 input,
                 estimate_correction,
-                need,
                 operation.as_ref(),
             )
             .await
@@ -886,7 +866,7 @@ impl AgentExecution<'_> {
         match result {
             Ok(BlockingRun::Interrupted(terminal)) => {
                 if self.durable_failure_terminal_from_state().is_none() {
-                    self.emit(RuntimeEvent::CompactionCancelled { operation_id });
+                    self.emit_compaction(RuntimeEvent::CompactionCancelled { operation_id });
                 }
                 Err(self
                     .durable_failure_terminal_from_state()
@@ -935,7 +915,6 @@ impl AgentExecution<'_> {
         fresh_inbound: Option<&FreshInboundTurn>,
         input: &CompactionInput<'_>,
         estimate_correction: Option<EstimateCorrection>,
-        need: CompactionNeed,
         operation: &dyn crate::context::summarizer::SummaryOperation,
     ) -> Result<CompletedCompaction, ContextError> {
         let (activated_context, staged_request_context) = self.compaction_installation_input()?;
@@ -945,20 +924,6 @@ impl AgentExecution<'_> {
         // gate reads the attempt's request identity, which the compaction
         // is about to be handed mutable access to.
         let observed = self.reusable_observation().cloned();
-        let carryover_anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|carryover| carryover.anchor.as_ref());
-        let frozen_carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| carryover_anchor.is_some());
-        let carryover = frozen_carryover.and_then(FrozenCarryover::admitted);
-        let carryover_fallbacks = frozen_carryover
-            .filter(|_| need == CompactionNeed::Mandatory)
-            .map_or_default(FrozenCarryover::fallbacks);
         // The Context owner publishes only already-persisted chunk facts.
         // Capture the same native observation seam without borrowing the
         // mutable conversation that Context exclusively owns during commit.
@@ -977,6 +942,10 @@ impl AgentExecution<'_> {
                 );
             }
         };
+        let compaction_attempt = self.compaction_attempt().cloned();
+        let compaction_turn = compaction_attempt
+            .as_ref()
+            .map(|_| TurnId::new(self.turn.to_string()));
         let result = execute_compaction_in_operation(
             &mut self.conversation,
             &self.context_runtime,
@@ -990,17 +959,14 @@ impl AgentExecution<'_> {
                 fresh_inbound,
                 protected_context_ids: &self.logical_step.context_ids,
                 staged_request_context: &staged_request_context,
-                carryover: carryover.as_ref(),
-                carryover_fallbacks: &carryover_fallbacks,
-                carryover_anchor,
                 estimate_correction,
-                focus: None,
+                ..CompactionConstraints::default()
             },
             &cancellation,
             CompactionAttribution {
                 operation_id: operation_id.clone(),
-                attempt_id: Some(self.request.attempt_id.clone()),
-                turn_id: Some(TurnId::new(self.turn.to_string())),
+                attempt_id: compaction_attempt,
+                turn_id: compaction_turn,
             },
             operation,
             Some(&progress),
@@ -1034,7 +1000,6 @@ impl AgentExecution<'_> {
                     fresh_inbound,
                     input,
                     estimate_correction,
-                    CompactionNeed::Mandatory,
                     operation,
                 )
                 .await
@@ -1049,7 +1014,6 @@ impl AgentExecution<'_> {
                     fresh_inbound,
                     input,
                     estimate_correction,
-                    CompactionNeed::Mandatory,
                     operation,
                 )
                 .await
@@ -1060,7 +1024,11 @@ impl AgentExecution<'_> {
         let attempt_id = self.request.attempt_id.clone();
         let attempt_signal = self.cancellation.signal();
         let store = self.store.clone();
-        let owner = match store.projection_owner(Some(&attempt_id)) {
+        let compaction_attempt = self.compaction_attempt().cloned();
+        let compaction_turn = compaction_attempt
+            .as_ref()
+            .map(|_| TurnId::new(self.turn.to_string()));
+        let owner = match store.projection_owner(compaction_attempt.as_ref()) {
             Ok(owner) => owner,
             Err(error) => {
                 return self
@@ -1072,29 +1040,14 @@ impl AgentExecution<'_> {
             }
         };
         let observed = self.reusable_observation().cloned();
-        let frozen_carryover = self.logical_step.frozen_carryover.clone();
-        let anchor = frozen_carryover
-            .as_ref()
-            .and_then(|value| value.anchor.clone());
-        let carryover = frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
-        let carryover_fallbacks = frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .map_or_default(FrozenCarryover::fallbacks);
         let protected_ids = self.logical_step.context_ids.clone();
         let constraints = CompactionConstraints {
             must_cover_through,
             fresh_inbound,
             protected_context_ids: &protected_ids,
             staged_request_context: &staged_request_context,
-            carryover: carryover.as_ref(),
-            carryover_fallbacks: &carryover_fallbacks,
-            carryover_anchor: anchor.as_ref(),
             estimate_correction,
-            focus: None,
+            ..CompactionConstraints::default()
         };
         let captured = match crate::context::compaction::capture_compaction(
             &self.context_runtime,
@@ -1108,8 +1061,8 @@ impl AgentExecution<'_> {
             blocking_cancellation,
             CompactionAttribution {
                 operation_id: operation_id.clone(),
-                attempt_id: Some(attempt_id.clone()),
-                turn_id: Some(TurnId::new(self.turn.to_string())),
+                attempt_id: compaction_attempt.clone(),
+                turn_id: compaction_turn.clone(),
             },
             operation,
         )
@@ -1165,8 +1118,8 @@ impl AgentExecution<'_> {
                     context: &self.context_runtime,
                     request: input.request,
                     constraints: &constraints,
-                    attempt_id: Some(&attempt_id),
-                    turn_id: Some(TurnId::new(self.turn.to_string())),
+                    attempt_id: compaction_attempt.as_ref(),
+                    turn_id: compaction_turn.clone(),
                     installer_cancellation: Some(&attempt_signal),
                 };
                 let disposition =
@@ -1177,7 +1130,9 @@ impl AgentExecution<'_> {
                             blocking_cancellation.cancel();
                             drop(generation);
                             operation.close().await;
-                            self.emit(RuntimeEvent::CompactionCancelled { operation_id });
+                            self.emit_compaction(RuntimeEvent::CompactionCancelled {
+                                operation_id,
+                            });
                             if let Some(terminal) = self.durable_failure_terminal_from_state() {
                                 let _ = self.settle_background(
                                     coordinator.as_ref(),
@@ -1278,7 +1233,6 @@ impl AgentExecution<'_> {
                     self.permission_reminder.mark_after_compaction();
                     self.install_compaction_context(activated_context);
                 }
-                self.install_committed_carryover(completed.carryover_level)?;
                 self.durable_failure_kind = Some(DurableFailureKind::Compaction);
                 self.durable_failure = Some(format!(
                     "committed projection could not be installed: {error}"
@@ -1312,39 +1266,10 @@ impl AgentExecution<'_> {
             self.permission_reminder.mark_after_compaction();
             self.install_compaction_context(activated_context);
         }
-        self.install_committed_carryover(completed.carryover_level)?;
         Ok(CompletedCompaction {
             input_tokens_after,
             already_recorded: false,
         })
-    }
-
-    /// A selected carryover level becomes effective only after the checkpoint
-    /// is confirmed, including the confirmed-commit reconciliation path.
-    fn install_committed_carryover(
-        &mut self,
-        level: Option<crate::model::CarryoverDetailLevel>,
-    ) -> Result<(), ContextError> {
-        let Some(level) = level else {
-            return Ok(());
-        };
-        let valid = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .is_some_and(|carryover| level >= carryover.level);
-        if !valid {
-            let message = "committed compaction returned an invalid carryover level";
-            self.durable_failure_kind = Some(DurableFailureKind::Compaction);
-            self.durable_failure = Some(message.to_owned());
-            return Err(ContextError::new(ContextErrorKind::Internal, message));
-        }
-        self.logical_step
-            .frozen_carryover
-            .as_mut()
-            .expect("validated carryover")
-            .level = level;
-        Ok(())
     }
 
     /// A failure is optional only before authoritative state changed and only
@@ -1367,7 +1292,7 @@ impl AgentExecution<'_> {
             && overflow.is_none()
             && deferrable_proactive_failure(error.kind);
         if eligible && error.kind == ContextErrorKind::NoEligibleHistory {
-            self.emit(RuntimeEvent::CompactionSkipped {
+            self.emit_compaction(RuntimeEvent::CompactionSkipped {
                 operation_id: operation_id.clone(),
             });
             if let Some(terminal) = self.durable_failure_terminal_from_state() {
@@ -1404,7 +1329,7 @@ impl AgentExecution<'_> {
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return terminal;
         }
-        self.emit(RuntimeEvent::CompactionCancelled {
+        self.emit_compaction(RuntimeEvent::CompactionCancelled {
             operation_id: operation_id.clone(),
         });
         self.durable_failure_terminal_from_state()
@@ -1425,7 +1350,7 @@ impl AgentExecution<'_> {
             return terminal;
         }
 
-        self.emit(RuntimeEvent::CompactionFailed {
+        self.emit_compaction(RuntimeEvent::CompactionFailed {
             operation_id: operation_id.clone(),
             error: error.message.clone(),
         });

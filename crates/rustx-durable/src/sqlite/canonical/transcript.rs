@@ -1,9 +1,6 @@
 //! Bounded reads of the derived transcript ordering spine and Surface boundaries.
 
-use crate::sqlite::canonical::ledger::{
-    apply_surface_op, read_surface_head, surface_append_operation,
-    validate_surface_operation_references_from_ledger,
-};
+use crate::sqlite::canonical::ledger::load_surface_history;
 use crate::sqlite::{decode, nonnegative, provenance, seq_to_i64, storage};
 use crate::{
     ConversationStoreError, SurfaceUserMessageBoundary, SurfaceUserMessageBoundaryPage,
@@ -12,22 +9,26 @@ use crate::{
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
-use rustx_publication::PublicationAudit;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
-use rustx_types::message::types::{
-    AssistantContentBlock, InboundKind, MessageBlock, UserMessageBlock,
-};
+use rustx_types::message::types::{InboundKind, MessageBlock};
 use rustx_types::runtime::identity::MessageId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub fn load_canonical_rows(
     connection: &Connection,
 ) -> Result<Vec<MessageBlock>, ConversationStoreError> {
+    load_canonical_through(connection, i64::MAX)
+}
+
+pub(in crate::sqlite) fn load_canonical_through(
+    connection: &Connection,
+    through: i64,
+) -> Result<Vec<MessageBlock>, ConversationStoreError> {
     let mut statement = connection
-        .prepare("SELECT message_id,message_json FROM message_ledger ORDER BY position")
+        .prepare_cached("SELECT message_id,resolved_message_json FROM canonical_messages WHERE message_ordinal<=?1 ORDER BY message_ordinal")
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("load Ledger: {error}")))?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([through], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|error| {
@@ -48,64 +49,44 @@ pub fn load_canonical_rows(
     .collect()
 }
 
-/// One indexed range per Assistant, then indexed result-message seeks.
-/// No provider-id query or JSON filtering of the historical Ledger.
+/// Looks up results by the explicit occurrence recorded in their canonical bodies.
 pub fn load_transcript_tools(
     connection: &Connection,
     assistant: &rustx_types::message::types::AssistantMessageBlock,
 ) -> Result<Vec<crate::TranscriptTool>, ConversationStoreError> {
-    let mut tool_calls = Vec::new();
-    let mut statement = connection.prepare(TRANSCRIPT_TOOLS_SQL).map_err(|error| {
-        crate::sqlite::sqlite_error(&error, format!("transcript Tool associations: {error}"))
-    })?;
-    let rows = statement
-        .query_map([assistant.id.as_str()], |row| {
-            Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript Tool rows: {error}"))
-        })?;
-    for row in rows {
-        let (block_index, result_json) =
-            row.map_err(|error| storage(format!("transcript Tool row: {error}")))?;
-        let Some(AssistantContentBlock::ToolCall(call)) =
-            assistant.content.get(block_index as usize)
-        else {
-            return Err(storage(
-                "canonical Tool occurrence references a non-Tool block",
-            ));
-        };
-        let result = result_json
-            .map(|json| decode::<MessageBlock>(&json, "transcript Tool result"))
-            .transpose()?
-            .map(|message| match message {
-                MessageBlock::Tool(tool)
-                    if tool.occurrence.assistant_message_id == assistant.id
-                        && tool.occurrence.block_index.get() == block_index
-                        && tool.tool_call_id == call.id
-                        && tool.tool_id == call.tool_id =>
-                {
-                    Ok(std::sync::Arc::unwrap_or_clone(tool.result))
+    let mut tools = Vec::new();
+    for (index, call) in super::tools::calls(assistant) {
+        let block_index = rustx_types::message::types::ContentBlockIndex::new(
+            u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?,
+        );
+        let result = super::tools::result_position(connection, &assistant.id, block_index)?
+            .map(|position| {
+                let message =
+                    crate::sqlite::observation::canonical_blocks::load(connection, position)?;
+                match message {
+                    MessageBlock::Tool(tool)
+                        if tool.occurrence.assistant_message_id == assistant.id
+                            && tool.occurrence.block_index == block_index
+                            && tool.tool_call_id == call.id
+                            && tool.tool_id == call.tool_id =>
+                    {
+                        Ok(std::sync::Arc::unwrap_or_clone(tool.result))
+                    }
+                    _ => Err(storage(
+                        "canonical Tool occurrence references a foreign result",
+                    )),
                 }
-                _ => Err(storage(
-                    "canonical Tool occurrence references a foreign result",
-                )),
             })
             .transpose()?;
-        tool_calls.push(crate::TranscriptTool {
+        tools.push(crate::TranscriptTool {
             message_id: assistant.id.clone(),
-            block_index: rustx_types::message::types::ContentBlockIndex::new(block_index),
+            block_index,
             call: call.clone(),
             result,
         });
     }
-    Ok(tool_calls)
+    Ok(tools)
 }
-
-pub const TRANSCRIPT_TOOLS_SQL: &str =
-    "SELECT c.block_index,l.message_json FROM canonical_tool_calls c
-    LEFT JOIN message_ledger l ON l.message_id=c.result_message_id
-    WHERE c.assistant_message_id=?1 ORDER BY c.block_index";
 
 /// Reads the bounded transcript ordering spine newest-first, resolves each
 /// reference through its canonical durable owner, and returns the selected
@@ -136,8 +117,8 @@ pub fn load_transcript_page(
     let mut statement = connection
         .prepare(
             "SELECT position,native_reference_kind,native_reference_id
-             FROM transcript_entries
-             WHERE position>0 AND position < ?1
+             FROM visible_transcript
+             WHERE position < ?1
              ORDER BY position DESC
              LIMIT ?2",
         )
@@ -199,8 +180,7 @@ pub fn load_transcript_page(
     })
 }
 
-pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str =
-    "SELECT COALESCE((SELECT inherited_transcript_through FROM bootstrap_identity WHERE id=1),0)";
+pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str = "SELECT COALESCE((SELECT (record->>'$.seed.transcript') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL),0)";
 
 /// The seed owns canonical Ledger positions, not remapped message spelling or
 /// origin Conversation IDs. Context messages have no transcript row, while
@@ -210,6 +190,10 @@ pub const INHERITED_TRANSCRIPT_THROUGH_SQL: &str =
 pub fn inherited_transcript_through(
     connection: &Connection,
 ) -> Result<TranscriptCursor, ConversationStoreError> {
+    if super::super::forks::is_fork(connection)? {
+        let (position, _) = super::super::forks::transcript_bounds(connection)?;
+        return nonnegative(position, "inherited transcript boundary").map(TranscriptCursor::new);
+    }
     let position: i64 = connection
         .prepare_cached(INHERITED_TRANSCRIPT_THROUGH_SQL)
         .map_err(|error| {
@@ -242,10 +226,19 @@ pub fn load_transcript_item(
             )?,
         }),
 
+        "fork_terminal" => Ok(TranscriptItem::InheritedTurn {
+            provenance: super::super::forks::terminal(
+                connection,
+                reference_id
+                    .parse::<u64>()
+                    .map_err(|error| storage(error.to_string()))?,
+            )?,
+        }),
+
         "message" => {
             let ledger_json: Option<String> = connection
                 .query_row(
-                    "SELECT message_json FROM message_ledger WHERE message_id=?1",
+                    "SELECT resolved_message_json FROM canonical_messages WHERE message_id=?1",
                     [reference_id],
                     |row| row.get(0),
                 )
@@ -259,28 +252,9 @@ pub fn load_transcript_item(
             let message = if let Some(json) = ledger_json {
                 decode::<MessageBlock>(&json, "transcript message")?
             } else {
-                let json: String = connection
-                    .query_row(
-                        "SELECT message_json FROM pending_inbound WHERE message_id=?1",
-                        [reference_id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| {
-                        crate::sqlite::sqlite_error(
-                            &error,
-                            format!("transcript pending lookup: {error}"),
-                        )
-                    })?
-                    .ok_or_else(|| {
-                        ConversationStoreError::InvalidReference(format!(
-                            "transcript message reference {reference_id} has no durable owner"
-                        ))
-                    })?;
-                MessageBlock::User(decode::<UserMessageBlock>(
-                    &json,
-                    "transcript pending message",
-                )?)
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "transcript message reference {reference_id} has no durable owner"
+                )));
             };
             if rustx_conversation::message_id_of(&message).as_str() != reference_id {
                 return Err(ConversationStoreError::InvalidReference(format!(
@@ -288,33 +262,6 @@ pub fn load_transcript_item(
                 )));
             }
             Ok(TranscriptItem::Message { message })
-        }
-        "publication_audit" => {
-            let json: String = connection
-                .query_row(
-                    "SELECT audit_json FROM publication_audits WHERE stream_id=?1",
-                    [reference_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("transcript publication audit lookup: {error}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(format!(
-                        "transcript publication audit reference {reference_id} has no durable audit"
-                    ))
-                })?;
-            let audit: PublicationAudit = decode(&json, "transcript publication audit")?;
-            if audit.stream_id.as_str() != reference_id {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "transcript publication audit reference {reference_id} contains a different stream"
-                )));
-            }
-            Ok(TranscriptItem::PublicationAudit { audit })
         }
         "interaction_event" | "configuration_event" | "attempt_terminal" => {
             load_transcript_event(connection, reference_kind, reference_id)
@@ -377,7 +324,6 @@ pub fn load_user_message_boundaries(
     Ok(load_user_message_boundaries_page_internal(connection, through, None)?.boundaries)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn load_user_message_boundaries_page_internal(
     connection: &Connection,
     through: SurfaceRevision,
@@ -390,24 +336,13 @@ pub fn load_user_message_boundaries_page_internal(
             "historical user-message boundary page limit must be positive",
         ));
     }
-    let Some((head_revision, _)) = read_surface_head(connection)? else {
-        if through == SurfaceRevision::INITIAL {
-            return Ok(SurfaceUserMessageBoundaryPage {
-                boundaries: Vec::new(),
-                next_offset: None,
-            });
-        }
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {through} has no durable head"
-        )));
-    };
-    let head_revision = SurfaceRevision::new(nonnegative(head_revision, "Surface revision")?);
-    if through > head_revision {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {through} is newer than head {head_revision}"
-        )));
+    let history = load_surface_history(connection, through)?;
+    if history.is_empty() {
+        return Ok(SurfaceUserMessageBoundaryPage {
+            boundaries: Vec::new(),
+            next_offset: None,
+        });
     }
-
     let ledger: BTreeMap<MessageId, MessageBlock> = load_canonical_rows(connection)?
         .into_iter()
         .map(|message| {
@@ -415,53 +350,14 @@ pub fn load_user_message_boundaries_page_internal(
             (id, message)
         })
         .collect();
-    let mut active = Vec::new();
     let mut boundaries = Vec::new();
     let mut boundary_count = 0_usize;
-    let mut seen = BTreeSet::new();
-    let mut statement = connection
-        .prepare(
-            "SELECT s.revision,s.compaction_generation,s.message_id,m.message_id
-             FROM surface_ops s LEFT JOIN message_ledger m ON m.position=s.ledger_position AND m.message_id=s.message_id WHERE s.revision <= ?1 ORDER BY s.revision",
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read Surface history: {error}"))
-        })?;
-    let rows = statement
-        .query_map([seq_to_i64(through.get())?], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("read Surface history query: {error}"))
-        })?;
-    let mut expected_revision = 1_u64;
-    for row in rows {
-        let (stored_revision, stored_generation, message_id, ledger_message_id) =
-            row.map_err(|error| storage(format!("Surface history row: {error}")))?;
-        if u64::try_from(stored_revision).ok() != Some(expected_revision) {
-            return Err(ConversationStoreError::InvalidReference(
-                "Surface operation revisions are not contiguous from revision 1".to_owned(),
-            ));
-        }
-        let _ = nonnegative(stored_generation, "canonical append metadata")?;
-        let operation = surface_append_operation(message_id, ledger_message_id.as_deref())?;
-        validate_surface_operation_references_from_ledger(&ledger, &operation)?;
-        let appended_message_id = match &operation {
-            SurfaceOp::Append { message_id } => Some(message_id.clone()),
-        };
-        apply_surface_op(&mut active, &operation)?;
-        if let Some(message_id) = appended_message_id
-            && let Some(MessageBlock::User(user)) = ledger.get(&message_id)
+    for (index, SurfaceOp::Append { message_id }) in history.into_iter().enumerate() {
+        if let Some(MessageBlock::User(user)) = ledger.get(&message_id)
             && user.kind == InboundKind::Message
-            && seen.insert(message_id)
         {
             let boundary = SurfaceUserMessageBoundary {
-                surface_revision: SurfaceRevision::new(expected_revision),
+                surface_revision: SurfaceRevision::new(index as u64 + 1),
                 message: user.clone(),
             };
             let include = page.is_none_or(|(offset, limit)| {
@@ -474,18 +370,6 @@ pub fn load_user_message_boundaries_page_internal(
                 .checked_add(1)
                 .ok_or_else(|| storage("historical user-message boundary count exhausted"))?;
         }
-        expected_revision = expected_revision
-            .checked_add(1)
-            .ok_or_else(|| storage("Surface revision is exhausted"))?;
-    }
-    let expected_next_revision = through
-        .get()
-        .checked_add(1)
-        .ok_or_else(|| storage("Surface revision is exhausted"))?;
-    if expected_revision != expected_next_revision {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "Surface revision {through} has a non-contiguous operation history"
-        )));
     }
     let next_offset = page.and_then(|(offset, _)| {
         let end = offset.saturating_add(boundaries.len());
@@ -506,4 +390,4 @@ pub fn load_user_message_boundaries_page(
     load_user_message_boundaries_page_internal(connection, through, Some((offset, limit)))
 }
 
-pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND event_kind='assistant_message_committed' AND sequence<=?2";
+pub const TRANSCRIPT_ATTEMPTS_SQL: &str = "SELECT attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND event_kind='assistant_message_committed' AND wire_sequence<=?2";

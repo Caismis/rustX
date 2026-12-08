@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ContentChunk, ContentRef, ForegroundToolExecution } from '../../protocol/app-server/v85';
+import type { ContentChunk, ContentRef, ForegroundToolExecution } from '../../protocol/app-server/v88';
 import { Content } from '../src/app/agent/Message';
 import { Tool } from '../src/app/agent/Tool';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
@@ -11,7 +11,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const original = nativeTool('tool-write', 'write', { path: 'report.md', content: '# Native write report\n\n保留水🙂原文' }, []);
 const deferred: ForegroundToolExecution = { ...original, state: { ...original.state, arguments: '' } };
 const bytes = new TextEncoder().encode(original.state.arguments);
-const reference: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: original.occurrence.locator, block_index: 0 }, representation: 'raw_json_utf8', version: 1, content_revision: 1, readable_end: bytes.length };
+const reference: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: original.occurrence.locator, block_index: 0 }, representation: 'raw_json_utf8', content_revision: 1, readable_end: bytes.length };
 const chunk = (offset: number): ContentChunk => {
   const end = Math.min(bytes.length, offset + 31), data = bytes.slice(offset, end);
   return { content_ref: reference, offset, end_offset: end, readable_end: bytes.length, data_base64: btoa(Array.from(data, b => String.fromCharCode(b)).join('')), next_offset: end === bytes.length ? null : end, complete: end === bytes.length };
@@ -91,7 +91,7 @@ it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after liv
     const frozen = { ...deferred, state: { type: 'running' as const, arguments: '' } };
     server.handlers.set('session/historyPage', request => {
       if (request.method !== 'session/historyPage') throw Error();
-      expect(request.params.cut).toEqual(cut.source_cut);
+      expect(request.params.cut).toEqual({ conversation_id: cut.source_cut!.read.conversation_id, through: cut.source_cut!.read.through });
       const result = page(request.params.domain);
       result.page.items[0].value = frozen as never;
       return result;
@@ -109,7 +109,7 @@ it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after liv
     expect(await ui.findByText('# Native write report')).toBeTruthy();
     expect(ui.container.querySelector('[data-tool-renderer="write"] [data-state]')?.getAttribute('data-state')).toBe('running');
     const requests = server.requests.filter(({request})=>request.method === (mode === 'child' ? 'conversation/checkpointPage' : 'session/historyPage'));
-    expect(requests[0].request.params).toMatchObject(mode === 'child' ? {agent_id:'worker',cut:{activation_id:'worker-activation',revision:'0',source_cut:cut.source_cut}} : {cut:cut.source_cut});
+    expect(requests[0].request.params).toMatchObject(mode === 'child' ? {agent_id:'worker',cut:{activation_id:'worker-activation',revision:'0',source_cut:cut.source_cut}} : {cut:{conversation_id:cut.source_cut!.read.conversation_id,through:cut.source_cut!.read.through}});
   } finally { server.client.disconnect(); }
 });
 

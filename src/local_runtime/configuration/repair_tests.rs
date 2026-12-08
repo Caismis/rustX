@@ -213,16 +213,15 @@ fn unknown_tool(position: u32) -> ConfigRepairChange {
 
 #[test]
 fn the_issue_example_converges_to_its_documented_result() {
-    let before = "schema_version = 8\n\n[agent.tools]\nbuiltin = [\"read\", \"old_tool\", \"grep\", \"read\"]\n\n[agent.plugins.todo]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
+    let before = "[agent.tools]\nbuiltin = [\"read\", \"old_tool\", \"grep\", \"read\"]\n\n[agent.plugins.todo]\nenabled = true\nunknown_permission = true\n\n[native_tools.old_tool]\napproval = \"always\"\n";
     let plan = plan(before.as_bytes()).unwrap();
     assert_eq!(
         String::from_utf8(plan.candidate.clone()).unwrap(),
-        "schema_version = 14\n\n[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
+        "[agent.tools]\nbuiltin = [\"read\", \"grep\"]\n\n[agent.plugins.todo]\nenabled = true\n"
     );
     assert_eq!(
         plan.changes,
         vec![
-            ConfigRepairChange::UpdatedSchemaVersion { from: 8, to: 14 },
             // Issue #544: the whole obsolete native_tools overlay is unknown.
             removed(""),
             removed("agent.plugins.todo"),
@@ -239,9 +238,8 @@ fn the_issue_example_converges_to_its_documented_result() {
 
 #[test]
 fn the_rule_anchors_are_typed_source_schema_fields() {
-    // The two fields repair edits by name are members of the generated schema.
+    // The nested field repair edits by name is a member of the generated schema.
     let schema = source_schema();
-    assert!(schema["properties"][SCHEMA_VERSION_FIELD].is_object());
     let [agent, tools, builtin] = BUILTIN_SELECTION_PATH;
     assert!(schema["properties"][agent].is_object());
     assert!(schema["$defs"]["AgentProfileLayer"]["properties"][tools].is_object());
@@ -250,8 +248,7 @@ fn the_rule_anchors_are_typed_source_schema_fields() {
 
 #[test]
 fn obsolete_auxiliary_model_fields_are_rejected_not_silently_removed() {
-    let text = r#"schema_version = 8
-[agent.model]
+    let text = r#"[agent.model]
 model = "local/a"
 summary_model = "local/b"
 title_model = "local/c"
@@ -367,11 +364,11 @@ CUSTOM_TOKEN = "SECRET_ENV"
 
 #[test]
 fn comments_and_unrelated_bytes_survive_deletions() {
-    let text = "# head comment\nschema_version = 14 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
+    let text = "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\nstale = 'x'\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"nope\",\n  \"grep\",\n]\n";
     let repaired = candidate(text);
     assert_eq!(
         repaired,
-        "# head comment\nschema_version = 14 # trailing\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
+        "# head comment\n\n# before agent\n[agent]\ndescription = 'kept'   # spaced comment\n\n[agent.tools]\n# list comment\nbuiltin = [\n  \"read\", # first\n  \"grep\",\n]\n"
     );
 }
 
@@ -438,38 +435,6 @@ fn native_tool_entries_are_classified_by_the_native_domain() {
         changes("[agent.tools]\nbuiltin = [\"read\", 3, \"read\"]\n"),
         [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
     );
-}
-
-#[test]
-fn explicit_schema_versions_are_normalized_and_omission_is_preserved() {
-    for from in [0_i64, 8, 9, 10, 99, -1] {
-        let text = format!("schema_version = {from} # authored\n");
-        assert_eq!(
-            changes(&text),
-            vec![ConfigRepairChange::UpdatedSchemaVersion { from, to: 14 }]
-        );
-        assert_eq!(candidate(&text), "schema_version = 14 # authored\n");
-    }
-    assert_eq!(
-        changes("schema_version = 14\n"),
-        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
-    );
-    assert_eq!(
-        changes("schema_version = 14 # authored\n"),
-        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
-    );
-    assert_eq!(
-        changes("[agent]\ndescription = 'x'\n"),
-        [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
-    );
-    assert!(!candidate("[agent]\nstale = 1\n").contains("schema_version"));
-    // A non-integer version is a type error, not version metadata.
-    for wrong in ["'10'", "10.0", "true"] {
-        assert_eq!(
-            changes(&format!("schema_version = {wrong}\n")),
-            [] as [crate::local_runtime::configuration::repair::ConfigRepairChange; 0]
-        );
-    }
 }
 
 #[test]
@@ -639,8 +604,6 @@ fn nonrepairable_sources_stay_unchanged_with_a_safe_unresolved_receipt() {
         USER.replace("model = \"local/a\"", "model = \"local/missing\"") + "legacy = 1\n",
         // A missing required Model fact.
         USER.replace("context_window = 128000\n", "") + "legacy = 1\n",
-        // A wrong-type version cannot be normalized.
-        format!("schema_version = 'SECRET_VERSION'\n{USER}legacy = 1\n"),
     ];
     for text in &cases {
         fixture.write(&fixture.workspace, text);
@@ -2021,16 +1984,16 @@ fn a_failed_staging_leaves_no_candidate_and_the_source_unchanged() {
 }
 
 #[test]
-fn an_unsupported_user_version_is_invalid_in_projection_and_resolution_alike() {
+fn an_unknown_user_field_is_invalid_in_projection_and_resolution_alike() {
     let fixture = Fixture::new();
-    let text = format!("schema_version = 9\n{USER}");
+    let text = format!("obsolete_switch = true\n{USER}");
     fixture.write(&SourceTarget::User, &text);
     let settings = fixture
         .manager
         .read_source_settings(&fixture.workspace)
         .unwrap();
     assert!(settings.user.authored.is_none());
-    assert!(settings.user.diagnostic.unwrap().contains("schema_version"));
+    assert!(settings.user.diagnostic.is_some());
     assert!(settings.resolved.is_none());
     assert!(settings.prospective_diagnostic.is_some());
     assert!(
@@ -2056,8 +2019,8 @@ fn an_unsupported_user_version_is_invalid_in_projection_and_resolution_alike() {
     );
     let authored: toml::Value = toml::from_str(&committed).unwrap();
     assert!(
-        authored.get("schema_version").is_none(),
-        "manual repair preserves the input's implicit current schema version"
+        authored.get("obsolete_switch").is_none(),
+        "manual repair writes only the authored semantic units"
     );
     let path = fixture.path(&SourceTarget::User);
     let original = super::super::capture::parse_layer(&path, USER.as_bytes(), false).unwrap();
@@ -3266,66 +3229,27 @@ fn sized(prefix: &str, size: usize) -> String {
 #[test]
 fn a_repair_candidate_exactly_at_the_bound_is_published_and_readable() {
     let fixture = Fixture::new();
-    let original = sized(&format!("schema_version = 9\n{USER}"), bound() - 1);
+    let prefix = format!("{USER}legacy = 1\n");
+    let removed = prefix.len() - plan(prefix.as_bytes()).unwrap().candidate.len();
+    let original = sized(&prefix, bound());
     fixture.write(&SourceTarget::User, &original);
     assert_eq!(
         fixture.repair(&SourceTarget::User, &SourceTarget::User),
         RepairOutcome::Committed
     );
     let published = std::fs::read(fixture.path(&SourceTarget::User)).unwrap();
-    assert_eq!(published.len(), bound());
-    assert!(published.starts_with(b"schema_version = 14\n"));
+    assert_eq!(published.len(), bound() - removed);
+    assert!(!String::from_utf8_lossy(&published).contains("legacy = 1"));
     // The normal native reader accepts exactly what was published.
     let read = fixture
         .manager
-        .read_source_settings(&SourceTarget::User)
+        .read_source_settings(&fixture.workspace)
         .unwrap();
     assert!(read.user.diagnostic.is_none(), "{:?}", read.user.diagnostic);
     assert!(read.user.authored.is_some());
     assert_eq!(
         read.user.revision,
         super::super::super::settings::revision(Some(&published))
-    );
-}
-
-#[test]
-fn a_repair_growing_past_the_bound_is_unresolved_without_a_backup() {
-    let fixture = Fixture::new();
-    let original = sized(&format!("schema_version = 9\n{USER}"), bound());
-    fixture.write(&SourceTarget::User, &original);
-    // The original itself is readable at exactly the bound.
-    assert!(rustx_bounded_file::read_bounded(&fixture.path(&SourceTarget::User)).is_ok());
-    let candidate = plan(original.as_bytes()).unwrap().candidate;
-    assert_eq!(candidate.len(), bound() + 1);
-    let sequence = fixture.sequence();
-    let (outcome, steps) = traced(None, || {
-        fixture.repair(&SourceTarget::User, &SourceTarget::User)
-    });
-    assert_eq!(outcome, RepairOutcome::Unchanged);
-    // Nothing was created, linked, synced or published.
-    assert_eq!(steps, []);
-    assert_eq!(fixture.read(&SourceTarget::User), original);
-    assert!(!fixture.manager.runtime_root().exists());
-    assert_eq!(fixture.backups(), [] as [std::path::PathBuf; 0]);
-    let receipt = fixture.receipt(&SourceTarget::User).unwrap();
-    assert_eq!(fixture.sequence(), sequence + 1);
-    assert_eq!(receipt.status, ConfigRepairStatus::Unresolved);
-    assert_eq!(
-        receipt.changes,
-        [ConfigRepairChange::UpdatedSchemaVersion { from: 9, to: 14 }]
-    );
-    assert!(!receipt.backup_available);
-    assert!(receipt.after_revision.is_none());
-    assert_eq!(
-        receipt.diagnostic.as_deref(),
-        Some(
-            "the repaired document would exceed the authored file size limit; the source is unchanged"
-        )
-    );
-    // No writer lock was taken either: the source directory is untouched.
-    assert_eq!(
-        Swap::entries(fixture.path(&SourceTarget::User).parent().unwrap()),
-        ["rustx.toml"]
     );
 }
 

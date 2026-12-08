@@ -356,7 +356,7 @@ facts, and stateless replay remains subject to independent native validation.
 
 ## Historical timeline, lineage and archives
 
-Clone/Fork copies historical checkpoint boundaries and immutable dependency closure
+A fork copies historical checkpoint boundaries and immutable dependencies
 into destination-owned scopes. Source Origin Activation and Destination Installation
 are separate identities. Both `(L100,P1)` and `(L100,P2)` survive cloning; selecting
 mapped P1 or P2 in a later fork retains the corresponding semantics, including
@@ -616,7 +616,7 @@ that validated frozen input without contributor, upload, image or preflight resa
 
 ## Bounded historical activation eligibility
 
-SQLite schema 60 stores immutable activation identity, checkpoint identity, activation
+The store keeps immutable activation identity, checkpoint identity, activation
 Ledger frontier, destination-visible Journal position and installation identity as small
 normalized coordinates. This is the durable eligibility representation, cross-checked
 against committed Journal/installation anchors; JSON is selected content, never an alternate
@@ -634,7 +634,7 @@ or future payload hashing/decoding occurs. For page size p (at most 64), scalar 
 and selected payload/fact reads are O(p), with indexed seeks rather than a timeline scan.
 Selected checkpoint materialization retains the existing cumulative byte budget.
 One short SQLite snapshot covers selection, materialization and cursor derivation,
-including detail and Clone/Fork reads. Resource checkpoint reads validate their entire
+including detail and fork reads. Resource checkpoint reads validate their entire
 frozen cut before size checks and content loading.
 A cut proves publication coordinates, not the payload integrity of an unrelated activation.
 Keyed immutable canonical reads therefore never decode the current projection payload;

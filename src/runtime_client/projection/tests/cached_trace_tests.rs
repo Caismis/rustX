@@ -113,9 +113,6 @@ fn native_trace_only_duplicate_and_delayed_receipts_do_not_add_publications() {
         publish_source_fact(&mut projection, |projection| {
             projection.apply_native_batch(event.observation.native_batch().unwrap());
         });
-        store
-            .mark_observation_direct(event.sequence, event.sequence)
-            .unwrap();
         receipts.push(event);
     }
     let current = projection.checkpoint_candidate().unwrap();
@@ -129,7 +126,6 @@ fn native_trace_only_duplicate_and_delayed_receipts_do_not_add_publications() {
             .observation_event_witness(event.sequence, receipts[1].sequence)
             .unwrap()
             .unwrap();
-        assert!(witness.native_direct);
         publish_source_fact(&mut projection, |projection| {
             projection.apply(ConversationObservation::JournalBatch {
                 through: Some(event.sequence),
@@ -211,20 +207,11 @@ fn commit_result_without_terminal_j(
             result: success_result().into(),
         }))
         .unwrap();
-    let cursor = receipt.transcript_cursor.unwrap().get();
     publish_source_fact(projection, |projection| {
         projection.apply(ConversationObservation::CanonicalCommitted {
             attempt_id: Some(attempt()),
             receipt,
         });
-    });
-    store
-        .mark_canonical_transcript_ready(cursor, cursor)
-        .unwrap();
-    publish_source_fact(projection, |projection| {
-        projection.apply(ConversationObservation::TranscriptSourceReady(
-            store.transcript_source_ready().unwrap(),
-        ));
     });
 }
 

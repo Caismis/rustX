@@ -248,7 +248,7 @@ bind stdio child or external WebSocket
   -> interactive
 ```
 
-`/new`, `/resume`, `/clone`, `/fork`, and `/tree` use App Server operations.
+`/new`, `/resume`, `/fork`, and `/tree` use App Server operations.
 Changing Sessions only changes client focus; other attachments and running
 Sessions remain live in the same server process. Returning to a Session reuses
 its projection when the attachment is still following the selected node. A
@@ -358,7 +358,7 @@ The command-to-surface classification is:
 | `/model` and `/model list` | picker; the selection result is transient |
 | `/resume` | picker; a direct session id is a control operation with transient result |
 | `/fork`, `/tree` | picker; the selected session operation has transient/replacement feedback |
-| `/new`, `/clone` | control with transient/replacement feedback |
+| `/new` | control with transient/replacement feedback |
 | `/name` | inspection of the active Session's name, as transient feedback |
 | `/name <text>`, `/model <provider/model>` | control with transient result |
 | `/cancel`, `/compact` | control with transient acceptance/validation result |
@@ -421,7 +421,6 @@ Sessions afterwards.
   are unnamed by default; `/resume` lists an unnamed Session by its first
   message, and a name replaces that line without touching history, identity,
   or lineage. Nothing is ever resolved by a name.
-- `/clone` — clone the committed conversation head into a new Session.
 - `/fork` — choose a historical user message and open an editable fork in a
   new Session.
 - `/tree` — inspect the active Session graph, select a node, or branch from a
@@ -1169,7 +1168,7 @@ attachment replacement or terminal transport ends observation without replay
 or a fabricated outcome.
 
 Deletion is permanent from rustX's perspective, including owned internal lineages
-and child conversations. Independent `/fork` and `/clone` Sessions and project
+and child conversations. Independent `/fork` Sessions and project
 files are preserved. The current Session can be deleted directly; the server
 settles its runtime before durable deletion. Agents share the Session
 workspace, so deletion never touches project files.

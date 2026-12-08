@@ -1,10 +1,10 @@
 import {applicationReceipt} from './fixture';
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { App } from '../src/app/App';
 import { AppServerClient } from '../src/client/app-server';
-import type { ConfigurationApplication, SourceTarget } from '../../protocol/app-server/v85';
+import type { ConfigurationApplication, SourceTarget } from '../../protocol/app-server/v88';
 import type { ProductHostWorkspaces, WorkspaceCatalog } from '../src/workspaces/host';
 import { Server, TOKEN, endpoint } from './fixture';
 import { ConnectionController } from '../src/connection/controller';
@@ -33,7 +33,7 @@ function failing(sources: SourceTarget[]): ConfigurationApplication {
   return { scope: 'ses', version: '1', desired: { input_revision: 'i', attempt: '1' },
     sources, units: { capabilities: { status: 'failed', diagnostic: 'boom' } } };
 }
-function hostWith(list: () => Promise<WorkspaceCatalog>): ProductHostWorkspaces {
+function hostWith(list: ProductHostWorkspaces['listWorkspaces']): ProductHostWorkspaces {
   return {
     listWorkspaces: list,
     classifyLocations: async cwds => cwds.map(cwd => ['/workspace/A', '/workspace/B'].includes(cwd) ? { authorized: true as const, workspaceId: cwd === '/workspace/A' ? 'wA' : 'wB' } : { authorized: false as const, reason: 'denied' as const }),
@@ -46,21 +46,33 @@ function hostWith(list: () => Promise<WorkspaceCatalog>): ProductHostWorkspaces 
  * Workspace author as one owner, then hand back the held catalog lookup. */
 async function mountOwnerFailure() {
   server.handlers.set('session/configuration', () => ({ type: 'session_configuration', projection:(applicationReceipt((failing([{ kind: 'workspace', directory: '/workspace/A' }])))) }));
-  let hold = false;
-  let held = deferred<WorkspaceCatalog>();
-  const host = hostWith(async () => { if (hold) { hold = false; return held.promise; } return catalog(); });
+  let held: (ReturnType<typeof deferred<WorkspaceCatalog>> & { started: ReturnType<typeof deferred<void>> }) | undefined;
+  const host = hostWith(async signal => {
+    if (held && !signal) {
+      const lookup = held;
+      held = undefined;
+      lookup.started.resolve(undefined);
+      return lookup.promise;
+    }
+    return catalog();
+  });
   await server.connect();
-  render(<App client={server.client} workspaceHost={host} />);
-  await screen.findByRole('button', { name: 'Open Session A' });
-  fireEvent.click(screen.getByRole('button', { name: 'Open Session A' }));
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(<App client={server.client} workspaceHost={host} />); });
+  const sidebar = within(view.container.querySelector<HTMLElement>('#home-sidebar')!);
+  const session = sidebar.getByRole('button', { name: 'Open Session A' });
+  await act(async () => { fireEvent.click(session); });
+  await server.waitFor('session/configuration', 1);
   await screen.findByText(/could not be applied/);
   return {
+    sidebar,
     startLookup() {
-      hold = true; held = deferred<WorkspaceCatalog>();
+      const lookup = { ...deferred<WorkspaceCatalog>(), started: deferred<void>() };
+      held = lookup;
       // Some cases invoke the owner entry point while the retained Home
       // surface is hidden by the independent Settings page.
       fireEvent.click(screen.getByRole('button', { name: 'Open Workspace Settings — /workspace/A', hidden: true }));
-      return held;
+      return lookup;
     },
   };
 }
@@ -74,9 +86,9 @@ const release = async (held: ReturnType<typeof deferred<WorkspaceCatalog>>, succ
 it('navigation A: a newer User Settings decision fences a stale owner-lookup failure', async () => {
   const { startLookup } = await mountOwnerFailure();
   const held = startLookup();
-  fireEvent.click(screen.getByRole('button', { name: 'Home' }));
-  await screen.findByRole('button', { name: 'Open Session A' });
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  await held.started.promise;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); });
   await screen.findByRole('heading', { name: 'General' });
   await release(held);
   // The newer target stands, and the obsolete rejection never becomes an error.
@@ -85,12 +97,12 @@ it('navigation A: a newer User Settings decision fences a stale owner-lookup fai
 });
 
 it('navigation B: a newer Workspace Settings decision fences a stale owner-lookup failure', async () => {
-  const { startLookup } = await mountOwnerFailure();
+  const { sidebar, startLookup } = await mountOwnerFailure();
   const held = startLookup();
-  fireEvent.click(screen.getByRole('button', { name: 'Home' }));
-  await screen.findByRole('button', { name: 'Workspace actions for Workspace B' });
-  fireEvent.click(screen.getByRole('button', { name: 'Workspace actions for Workspace B' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace settings' }));
+  await held.started.promise;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
+  await act(async () => { fireEvent.click(sidebar.getByLabelText('Workspace actions for Workspace B', { selector: 'button' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace settings' })); });
   await screen.findByRole('button', { name: /^Workspace B$/ });
   await release(held);
   // Workspace B stays the target; the failed lookup for A cannot retarget it.
@@ -103,8 +115,8 @@ it('navigation C: leaving Settings fences a stale owner-lookup failure', async (
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
   await screen.findByRole('heading', { name: 'General' });
   const held = startLookup();
-  fireEvent.click(screen.getByRole('button', { name: 'Home' }));
-  await screen.findByRole('button', { name: 'Open Session A' });
+  await held.started.promise;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
   expect(screen.queryByRole('heading', { name: 'General' })).toBeNull();
   await release(held);
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -146,9 +158,9 @@ it('navigation success: a current lookup still commits the exact owning Workspac
 it('navigation success: a delayed successful lookup is fenced by a newer navigation', async () => {
   const { startLookup } = await mountOwnerFailure();
   const held = startLookup();
-  fireEvent.click(screen.getByRole('button', { name: 'Home' }));
-  await screen.findByRole('button', { name: 'Open Session A' });
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  await held.started.promise;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })); });
   await screen.findByRole('heading', { name: 'General' });
   await release(held, true);
   // The late success cannot reopen or retarget the newer Settings decision.
@@ -171,9 +183,9 @@ const selected = (name: string) => screen.getByRole('tab', { name }).getAttribut
 async function recoveryWithStaleLookup() {
   const { startLookup } = await mountOwnerFailure();
   const held = startLookup();
-  fireEvent.click(screen.getByRole('button', { name: 'Home' }));
-  await screen.findByRole('button', { name: 'View options' });
-  fireEvent.click(screen.getByRole('button', { name: 'View options' }));
+  await held.started.promise;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Home' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'View options' })); });
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Close all views' })); });
   await act(async () => { await server.client.disconnect(); });
   fireEvent.click(await screen.findByRole('button', { name: 'Show details' }));

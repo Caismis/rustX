@@ -19,9 +19,13 @@ impl ClientInner {
         if cut.conversation_id != self.conversation_id {
             return Err(RuntimeClientError::ReadCutExpired);
         }
-        self.lock_published_state()
-            .projection
-            .validate_checkpoint_cut(cut)?;
+        let live = {
+            let state = self.lock_published_state();
+            state.projection.validate_checkpoint_cut(cut)?;
+            matches!(domain, "attempt.in_flight.blocks" | "attempt.foreground")
+                .then(|| state.projection.live_page_source(cut))
+                .flatten()
+        };
         #[cfg(test)]
         {
             let hook = self.checkpoint_page_admitted_hook.lock().unwrap().take();
@@ -41,10 +45,8 @@ impl ClientInner {
         if let Some(page) = self.domain_source_page(cut, domain, offset, limit)? {
             return Ok(page);
         }
-        if (domain == "attempt.in_flight.blocks" || domain == "attempt.foreground")
-            && cut.live_publication.is_some()
-        {
-            return self.live_page(cut, domain, offset, limit);
+        if let Some((source, revision)) = live {
+            return self.live_page(cut, domain, offset, limit, &source, revision);
         }
         if domain == "attempt.foreground" && cut.canonical_foreground.is_some() {
             return self.canonical_foreground_page(cut, offset, limit);
@@ -70,15 +72,6 @@ impl ClientInner {
         }
         if domain == "trace.records" {
             return super::super::trace::checkpoint_page(self.store.as_ref(), cut, offset, limit);
-        }
-        if super::super::audit_observation::selection(domain).is_some() {
-            return super::super::audit_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            );
         }
         if domain == "pending_interactions" {
             return self.pending_page(cut, offset, limit);

@@ -645,17 +645,15 @@ impl ClientInner {
         domain: &str,
         offset: u64,
         limit: usize,
+        live: &crate::observation::content::ContentSource,
+        revision: u64,
     ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
-        let live = cut
-            .live_publication
-            .as_ref()
-            .ok_or(RuntimeClientError::ReadCutExpired)?;
         let source = if domain == "attempt.foreground" {
             self.store
-                .live_tool_header_page(&live.source, live.revision, offset, limit)
+                .live_tool_header_page(live, revision, offset, limit)
         } else {
             self.store
-                .live_block_header_page(&live.source, live.revision, offset, limit)
+                .live_block_header_page(live, revision, offset, limit)
         }
         .map_err(|_| RuntimeClientError::ContentSourceUnavailable)?;
         let items = source
@@ -1052,20 +1050,6 @@ impl ClientInner {
             return super::super::trace::header_read(
                 self.store.as_ref(),
                 cut,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            )
-            .map(Some);
-        }
-        if super::super::projection_history::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::projection_history::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
                 item_offset,
                 path,
                 (offset, max_bytes),

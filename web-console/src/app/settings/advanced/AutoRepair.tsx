@@ -2,19 +2,18 @@ import { SettingsNotice } from '../SettingsFeedback';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from '../../../locale/react';
 import type { Translate } from '../../../locale/translation';
-import type { ConfigRepairChange, ConfigRepairReceipt } from '../../../../../protocol/app-server/v85';
+import type { ConfigRepairChange, ConfigRepairReceipt } from '../../../../../protocol/app-server/v88';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
 /** One redacted native repair change, worded. Never an authored key, identity
  * or value: native receipts carry schema paths (`*` for an identity),
- * positions, native Tool names and version numbers only. */
+ * positions and native Tool names only. */
 export function repairChangeLabel(tx: Translate, change: ConfigRepairChange): string {
   switch (change.kind) {
     case 'removed_field': return change.object_path === ''
       ? tx('settings:auto-repair.removed-root-field')
       : tx('settings:auto-repair.removed-field', { path: change.object_path });
     case 'removed_native_tool': return tx(`settings:auto-repair.removed-tool-${change.reason}`, { entry: `agent.tools.builtin[${change.position}]`, name: change.name ?? '' });
-    case 'updated_schema_version': return tx('settings:auto-repair.updated-schema-version', { from: change.from, to: change.to });
   }
 }
 

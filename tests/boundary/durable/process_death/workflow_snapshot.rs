@@ -90,30 +90,19 @@ editor:
       title: Review Agent Node
 ";
 
-fn snapshot_table_counts(database: &std::path::Path) -> (i64, i64, i64) {
+fn snapshot_document_count(database: &std::path::Path, kind: &str) -> i64 {
     let connection = Connection::open_with_flags(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .expect("open dead child sqlite read-only");
-    let run_rows: i64 = connection
-        .query_row("SELECT COUNT(*) FROM workflow_run_snapshots", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let def_rows: i64 = connection
+    connection
         .query_row(
-            "SELECT COUNT(*) FROM workflow_definition_snapshots",
-            [],
+            "SELECT COUNT(*) FROM document_revisions WHERE kind = ?1",
+            [kind],
             |row| row.get(0),
         )
-        .unwrap();
-    let chunk_rows: i64 = connection
-        .query_row("SELECT COUNT(*) FROM workflow_snapshot_chunks", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    (run_rows, def_rows, chunk_rows)
+        .unwrap()
 }
 
 fn started_run(durable: &super::harness::Durable) -> (u64, WorkflowRunId) {
@@ -152,10 +141,10 @@ async fn workflow_start_crash_before_snapshot_rolls_back_all_rows() {
         0,
         "SIGKILL before snapshot publication must roll back WorkflowStarted with its transaction"
     );
+    assert_eq!(snapshot_document_count(&lab.database(), "workflow-run"), 0);
     assert_eq!(
-        snapshot_table_counts(&lab.database()),
-        (0, 0, 0),
-        "precommit SIGKILL must leave zero workflow snapshot run/definition/chunk rows"
+        snapshot_document_count(&lab.database(), "workflow-definition"),
+        0
     );
 
     let requests_before_reopen = emulator.requests().await.len();
@@ -170,7 +159,11 @@ async fn workflow_start_crash_before_snapshot_rolls_back_all_rows() {
 
     let journal_before_inspect = durable.journal().len();
     let canonical_before_inspect = durable.canonical().len();
-    assert_eq!(snapshot_table_counts(&lab.database()), (0, 0, 0));
+    assert_eq!(snapshot_document_count(&lab.database(), "workflow-run"), 0);
+    assert_eq!(
+        snapshot_document_count(&lab.database(), "workflow-definition"),
+        0
+    );
     assert_eq!(durable.journal().len(), journal_before_inspect);
     assert_eq!(durable.canonical().len(), canonical_before_inspect);
 
@@ -182,7 +175,11 @@ async fn workflow_start_crash_before_snapshot_rolls_back_all_rows() {
     let journal_after_reopen = durable.journal().len();
     let canonical_after_reopen = durable.canonical().len();
     assert_eq!(emulator.requests().await.len(), requests_before_reopen);
-    assert_eq!(snapshot_table_counts(&lab.database()), (0, 0, 0));
+    assert_eq!(snapshot_document_count(&lab.database(), "workflow-run"), 0);
+    assert_eq!(
+        snapshot_document_count(&lab.database(), "workflow-definition"),
+        0
+    );
     let _cut_after = durable.store().observation_read_cut().unwrap();
     assert_eq!(durable.journal().len(), journal_after_reopen);
     assert_eq!(durable.canonical().len(), canonical_after_reopen);
@@ -211,7 +208,11 @@ async fn workflow_start_crash_after_commit_retains_complete_valid_binding() {
         1
     );
     let (start_seq, run_id) = started_run(&durable);
-    assert_eq!(snapshot_table_counts(&lab.database()), (1, 1, 1));
+    assert_eq!(snapshot_document_count(&lab.database(), "workflow-run"), 1);
+    assert_eq!(
+        snapshot_document_count(&lab.database(), "workflow-definition"),
+        1
+    );
     assert_eq!(
         durable.count_events(|event| matches!(event, RuntimeEvent::WorkflowNodeStarted { .. })),
         0,

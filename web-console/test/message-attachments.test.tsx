@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ContentRef, MessageBlock } from '../../protocol/app-server/v85';
+import type { ContentRef, MessageBlock } from '../../protocol/app-server/v88';
 import { Message } from '../src/app/agent/Message';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
@@ -43,7 +43,7 @@ it('hoisting files preserves the original deferred text block index, including a
   const server = new Server(); await server.attached('A');
   try {
     const text = 'Native text after two attachments', bytes = new TextEncoder().encode(text);
-    const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'user-attachment' }, block_index: 2 }, representation: 'utf8_text', version: 1, content_revision: 1, readable_end: bytes.length };
+    const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'user-attachment' }, block_index: 2 }, representation: 'utf8_text', content_revision: 1, readable_end: bytes.length };
     server.handlers.set('conversation/contentRead', request => {
       if (request.method !== 'conversation/contentRead') throw Error('Expected content read');
       expect(request.params.content_ref).toEqual(ref);

@@ -560,7 +560,6 @@ fn durable_host(
 fn historical_cut(cut: &crate::observation::cut::CheckpointReadCut) -> bool {
     cut.revision == 0
         && cut.canonical_foreground.is_none()
-        && cut.live_publication.is_none()
         && cut.domain_revisions.is_empty()
         && cut.collection_cuts.is_empty()
 }
@@ -578,8 +577,7 @@ fn historical_selection(cut: &crate::observation::cut::CheckpointReadCut, domain
             || super::journal_observation::selection(domain).is_some()
             || crate::runtime_client::delivery::selection(domain).is_some()
             || super::occupancy::selection(domain).is_some()
-            || super::attempt_identity::selection(domain).is_some()
-            || super::projection_history::selection(domain).is_some())
+            || super::attempt_identity::selection(domain).is_some())
 }
 
 fn cold_agent_value_read(

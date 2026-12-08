@@ -29,7 +29,7 @@
 //! candidate after unlocking, and installs its cursor before releasing the native
 //! observation. Producers do no source reads or large serialization in that sink.
 //!
-//! [`PendingObservations`] is the worker rendezvous for indexed journal readiness,
+//! [`PendingObservations`] is the worker rendezvous for committed journal events,
 //! finite pending-head replacement and disposable activity. Native J progress is
 //! retained as scalar frontiers; the worker reads bounded pages from the existing
 //! journal index. It does not retain every journal body in a FIFO. Native owner
@@ -97,9 +97,7 @@ pub(crate) enum ConversationObservation {
         occurrence: crate::events::types::ToolObservationOccurrence,
         observation: Box<ConversationObservation>,
     },
-    /// One ready semantic publication batch and its represented durable prefix.
-    /// The queue cannot release this batch while any earlier Trace-affecting
-    /// commit still awaits its owner's infallible native installation.
+    /// One batch of committed observations and its journal position.
     JournalBatch {
         through: Option<u64>,
         observations: Vec<ConversationObservation>,
@@ -115,12 +113,10 @@ pub(crate) enum ConversationObservation {
     /// publication boundary. Every Goal change is a durable phase/revision
     /// change; there is no activation-only Goal observation.
     GoalChanged(crate::observation::goal::RuntimeClientGoalView),
-    /// One finite witness from the native Journal publication-ready prefix.
+    /// One finite witness from the native Journal committed prefix.
     JournalFact(crate::durable::observation::ObservationEventWitness),
-    /// Scalar native publication release; body remains solely in the Journal source.
+    /// Wake the projection worker to process journal or display demand.
     JournalSourceReady,
-    /// Existing native T readiness; selected outside the Projection lock.
-    TranscriptSourceReady(crate::durable::observation::TranscriptSourceReady),
     /// One canonical internal runtime fact of an attempt.
     #[cfg(test)]
     Event {
@@ -148,11 +144,8 @@ pub(crate) enum ConversationObservation {
         attempt_id: Option<AttemptId>,
         receipt: crate::durable::TranscriptCommitReceipt,
     },
-    /// Finite audit settlement captured in the native publication transaction.
-    AuditSettled {
-        attempt_id: AttemptId,
-        receipt: crate::durable::PublicationAuditReceipt,
-    },
+    /// A live generation closed without a canonical commit.
+    PublicationDiscarded { start: PublicationStreamStart },
     /// One canonical message commit (the loop's commit observation seam;
     /// the internal committed-message events reference identity only).
     #[cfg(test)]
@@ -369,82 +362,10 @@ impl ConversationObservation {
             Self::CanonicalCommitted { receipt, .. } => {
                 Some(receipt.observation.read_cut.read.journal)
             }
-            Self::AuditSettled { receipt, .. } => Some(receipt.read_cut.read.journal),
 
             Self::CollectionProof { observation, .. }
             | Self::ToolOccurrenceProof { observation, .. } => observation.source_sequence(),
             _ => None,
-        }
-    }
-    pub(crate) fn publish_journal_source(
-        &self,
-        store: &dyn crate::durable::ConversationStore,
-        fanout: &ObservationFanout,
-    ) {
-        let result = match self {
-            Self::Published {
-                journal_sequence,
-                observation,
-            } => {
-                observation.publish_journal_source(store, fanout);
-                store
-                    .event_transcript_cursor_at_sequence(*journal_sequence)
-                    .and_then(|cursor| {
-                        cursor.map_or(Ok(()), |cursor| {
-                            store.mark_observation_transcript_ready(cursor.get())
-                        })
-                    })
-                    .and_then(|()| {
-                        store.mark_observation_ready(*journal_sequence, *journal_sequence)
-                    })
-                    .map(|()| *journal_sequence)
-            }
-            Self::CanonicalCommitted { receipt, .. } => store
-                .mark_canonical_transcript_ready(
-                    receipt.observation.first_position,
-                    receipt.observation.last_position,
-                )
-                .map(|()| receipt.observation.read_cut.read.journal),
-            Self::AuditSettled { receipt, .. } => store
-                .mark_observation_transcript_ready(receipt.transcript_cursor.get())
-                .map(|()| receipt.read_cut.read.journal),
-            Self::InteractionPending {
-                audit: Some((event, cursor)),
-                ..
-            }
-            | Self::InteractionSettled {
-                audit: Some((event, cursor)),
-                ..
-            } => store
-                .mark_observation_transcript_ready(cursor.get())
-                .and_then(|()| store.mark_observation_ready(event.sequence, event.sequence))
-                .map(|()| event.sequence),
-            #[cfg(test)]
-            Self::InboundEnqueued(item) => item.transcript_cursor().map_or(Ok(0), |cursor| {
-                store
-                    .mark_observation_transcript_ready(cursor.get())
-                    .map(|()| 0)
-            }),
-            Self::ObservationBatch(items)
-            | Self::JournalBatch {
-                observations: items,
-                ..
-            } => {
-                for item in items {
-                    item.publish_journal_source(store, fanout);
-                }
-                return;
-            }
-            Self::CollectionProof { observation, .. }
-            | Self::ToolOccurrenceProof { observation, .. } => {
-                observation.publish_journal_source(store, fanout);
-                return;
-            }
-            _ => return,
-        };
-        match result {
-            Ok(through) => fanout.source_ready(through),
-            Err(_) => fanout.source_failed(),
         }
     }
     pub(crate) fn facts(&self) -> ObservationFacts<'_> {
@@ -506,13 +427,15 @@ struct FixtureJournal {
 /// traffic provably never consumes queue capacity, synchronization
 /// authority, or terminal progress required by the reliable lane.
 pub(crate) struct PendingObservations {
+    /// Admission installs the frozen model and its first-turn receipt before Journal replay.
+    admission_publication: Mutex<()>,
     /// The delivery lanes.
     state: Mutex<PendingState>,
     /// Wakes the worker task on every push and on close.
     notify: tokio::sync::Notify,
     /// Set with every wake, cleared by a Journal drain before it reads. A
     /// drain with nothing signaled since the previous one has no new source
-    /// to read: every commit, readiness release and queued fact signals.
+    /// to read: every commit and queued fact signals.
     source_signaled: AtomicBool,
     #[cfg(test)]
     diagnostic: Mutex<QueueDiagnostic>,
@@ -540,8 +463,7 @@ pub(crate) struct PendingObservations {
 struct QueueDiagnostic {
     source_signals: usize,
     drain: Option<(&'static str, std::time::Instant)>,
-    window: Option<(u64, u64, Option<u64>)>,
-    ready: Option<(u64, std::time::Instant)>,
+    window: Option<(u64, u64)>,
     committed: Option<(Option<u64>, std::time::Instant)>,
     woke: Option<std::time::Instant>,
 }
@@ -586,7 +508,6 @@ pub(crate) trait PublicationProjectionCommit: Send + Sync {
         &self,
         receipt: &crate::durable::GoalObservationReceipt,
     ) -> NativeReceiptInstallation;
-    fn native_audit(&self, attempt: &AttemptId, receipt: &crate::durable::PublicationAuditReceipt);
     fn native_pending(
         &self,
         receipt: Option<&crate::durable::PendingObservationReceipt>,
@@ -654,6 +575,7 @@ impl SessionObservationMetadata {
 
 pub(crate) struct ObservationFanout {
     activity: tokio::sync::watch::Sender<()>,
+    pub(crate) trace_live: crate::runtime_client::trace::live_inspection::LiveInspection,
     /// The primary queue owned by the Runtime Client projection.
     primary: Arc<PendingObservations>,
     /// Serializes publication and close so every consumer sees the same
@@ -675,6 +597,7 @@ impl ObservationFanout {
         Self {
             primary,
             activity: tokio::sync::watch::channel(()).0,
+            trace_live: crate::runtime_client::trace::live_inspection::LiveInspection::default(),
             dispatch: Mutex::new(()),
             session_metadata: tokio::sync::watch::channel(SessionObservationMetadata::default()).0,
 
@@ -687,6 +610,13 @@ impl ObservationFanout {
                 .0,
             )),
         }
+    }
+
+    pub(crate) fn admission_publication(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.primary
+            .admission_publication
+            .lock()
+            .expect("admission publication")
     }
 
     pub(crate) fn activity_changes(&self) -> tokio::sync::watch::Receiver<()> {
@@ -811,6 +741,7 @@ impl ObservationFanout {
                 activity.1.send_replace(value);
             }
         }
+        self.trace_live.event(event, occurrence);
         let apply = |queue: &PendingObservations| match event {
             RuntimeEvent::ToolExecutionStarted { tool_call_id, .. } => {
                 if let Some(occurrence) = occurrence {
@@ -826,10 +757,6 @@ impl ObservationFanout {
         apply(&self.primary);
     }
 
-    pub(crate) fn source_ready(&self, through: u64) {
-        use crate::durable::presentation::JournalObserver;
-        self.primary.ready(through);
-    }
     pub(crate) fn source_failed(&self) {
         use crate::durable::presentation::JournalObserver;
         self.primary.committed(None);
@@ -842,6 +769,7 @@ impl ObservationFanout {
     ) {
         if let Some(projection) = self.publication_projection.get() {
             projection.native_pending(receipt.map(Arc::as_ref), cut);
+            self.primary.signal();
         } else if let Some(receipt) = receipt {
             self.primary
                 .push(ConversationObservation::PendingReceipt(Arc::clone(receipt)));
@@ -859,16 +787,6 @@ impl ObservationFanout {
             projection.native_goal(receipt)
         } else {
             NativeReceiptInstallation::Unavailable
-        }
-    }
-
-    pub(crate) fn native_audit(
-        &self,
-        attempt: &AttemptId,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        if let Some(projection) = self.publication_projection.get() {
-            projection.native_audit(attempt, receipt);
         }
     }
 
@@ -918,7 +836,11 @@ impl ObservationFanout {
             self.canonical_metadata(canonical);
         }
         if let Some(projection) = self.publication_projection.get() {
-            projection.native_batch(batch)
+            let installed = projection.native_batch(batch);
+            // The Journal wakes the worker at commit, before the receipt
+            // makes the corresponding read domains eligible for refresh.
+            self.primary.signal();
+            installed
         } else {
             NativeReceiptInstallation::Unavailable
         }
@@ -954,13 +876,9 @@ impl ObservationFanout {
 
 /// The delivery lanes behind the one queue lock.
 struct PendingState {
-    // Client-only publication synchronization, not execution state. Each key
-    // exists only from durable COMMIT to the owner's synchronous publication.
-    unpublished: std::collections::BTreeSet<u64>,
     // Latest Trace-affecting receipt; ignored Journal kinds cannot advance it.
     committed_through: Option<u64>,
     journal_read: u64,
-    transcript_read: Option<crate::durable::observation::TranscriptSourceReady>,
     journal_failed: bool,
     /// The reliable lane: ordered, non-lossy semantic/lifecycle
     /// observations.
@@ -986,38 +904,13 @@ struct PendingState {
     fixture_progress_counts: (u64, u64),
 }
 
-fn retire_interaction_receipts(
-    observation: &ConversationObservation,
-    unpublished: &mut std::collections::BTreeSet<u64>,
-) {
-    match observation {
-        ConversationObservation::InteractionPending {
-            audit: Some((event, _)),
-            ..
-        }
-        | ConversationObservation::InteractionSettled {
-            audit: Some((event, _)),
-            ..
-        } => {
-            unpublished.remove(&event.sequence);
-        }
-        ConversationObservation::ObservationBatch(observations) => {
-            for observation in observations {
-                retire_interaction_receipts(observation, unpublished);
-            }
-        }
-        _ => {}
-    }
-}
-
 impl PendingObservations {
     pub(crate) fn new() -> Self {
         Self {
+            admission_publication: Mutex::new(()),
             state: Mutex::new(PendingState {
-                unpublished: std::collections::BTreeSet::new(),
                 committed_through: None,
                 journal_read: 0,
-                transcript_read: None,
                 journal_failed: false,
                 reliable: VecDeque::new(),
                 pending_head: None,
@@ -1123,7 +1016,6 @@ impl PendingObservations {
             observation,
         } = observation
         {
-            state.unpublished.remove(&journal_sequence);
             if self.journal.get().is_some() {
                 state.committed_through = Some(
                     state
@@ -1148,7 +1040,6 @@ impl PendingObservations {
         } else {
             observation
         };
-        retire_interaction_receipts(&observation, &mut state.unpublished);
         for fact in observation.facts() {
             if let ConversationObservation::SubagentLifecycle { snapshot, .. } = fact {
                 state.latest_activity.remove(&snapshot.subagent_id);
@@ -1393,9 +1284,6 @@ impl PendingObservations {
             // was about to fold, it folds nothing from here on.
             return Vec::new();
         }
-        if !state.unpublished.is_empty() && !state.journal_failed {
-            return Vec::new();
-        }
         let mut drained: Vec<ConversationObservation> = state.reliable.drain(..).collect();
         if let Some(receipt) = state.pending_head.take() {
             drained.push(ConversationObservation::PendingReceipt(receipt));
@@ -1408,7 +1296,6 @@ impl PendingObservations {
         if state.committed_through.is_some() || state.journal_failed {
             let committed = state.committed_through.take();
             let through = if std::mem::take(&mut state.journal_failed) {
-                state.unpublished.clear();
                 None
             } else {
                 committed
@@ -1425,6 +1312,10 @@ impl PendingObservations {
     }
 
     fn journal_source_window(&self) -> Result<Option<(u64, u64)>, ()> {
+        let _admission = self
+            .admission_publication
+            .lock()
+            .expect("admission publication");
         let state = self.state.lock().expect("native source cursor");
         #[cfg(test)]
         if self.parked.load(Ordering::Acquire) {
@@ -1442,20 +1333,20 @@ impl PendingObservations {
     fn journal_witness_page(
         store: &dyn crate::durable::ConversationStore,
         after: u64,
-        ready: u64,
+        through: u64,
     ) -> Option<Vec<crate::durable::observation::ObservationEventWitness>> {
-        let end = ready.min(after.saturating_add(32));
+        let end = through.min(after.saturating_add(32));
         (after.saturating_add(1)..=end)
             .map(|sequence| {
                 store
-                    .observation_event_witness(sequence, ready)
+                    .observation_event_witness(sequence, through)
                     .ok()
                     .flatten()
             })
             .collect()
     }
 
-    #[allow(clippy::too_many_lines)] // Test-only stage probes preserve the production drain sequence.
+    #[allow(clippy::too_many_lines)] // Keep the bounded queue drain and its cursor update together.
     fn drain_journal(
         &self,
         store: &dyn crate::durable::ConversationStore,
@@ -1479,29 +1370,11 @@ impl PendingObservations {
         #[cfg(test)]
         {
             let mut diagnostic = self.diagnostic.lock().unwrap();
-            diagnostic.window = Some((after, through, None));
+            diagnostic.window = Some((after, through));
         }
         #[cfg(test)]
-        self.drain_stage("transcript");
-        let Ok(transcript) = store.transcript_source_ready() else {
-            self.source_read_failed();
-            return Vec::new();
-        };
-        #[cfg(test)]
-        self.drain_stage("frontier");
-        let Ok(ready) = store.observation_ready_frontier(after, through) else {
-            self.source_read_failed();
-            return vec![ConversationObservation::JournalBatch {
-                through: None,
-                observations: Vec::new(),
-            }];
-        };
-        #[cfg(test)]
-        {
-            self.diagnostic.lock().unwrap().window = Some((after, through, Some(ready)));
-            self.drain_stage("witness");
-        }
-        let Some(facts) = Self::journal_witness_page(store, after, ready) else {
+        self.drain_stage("witness");
+        let Some(facts) = Self::journal_witness_page(store, after, through) else {
             self.source_read_failed();
             return Vec::new();
         };
@@ -1512,15 +1385,11 @@ impl PendingObservations {
             self.source_signaled.store(true, Ordering::Release);
             return Vec::new();
         }
-        // Admission is still capped at 32. Reserve only the possible work at
-        // this cut: most wakeups contain a handful of large enum values, not
-        // a full page. Include the current-source slots and transcript receipt
-        // so filling the page cannot grow past its existing allocation bound.
+        // Reserve space for the current source slots and at most 32 transitions.
         let current_sources = usize::from(state.pending_head.is_some())
             + usize::from(!state.latest_progress.is_empty())
             + usize::from(!state.latest_activity.is_empty())
-            + usize::from(state.latest_offhead_activity.is_some())
-            + usize::from(transcript.prefix > 0);
+            + usize::from(state.latest_offhead_activity.is_some());
         let capacity = facts
             .len()
             .saturating_add(state.reliable.len())
@@ -1569,7 +1438,7 @@ impl PendingObservations {
                 observations,
             });
         }
-        if transitions.is_empty() && ready == after {
+        if transitions.is_empty() && through == after {
             while transitions.len() < 32
                 && state
                     .reliable
@@ -1580,16 +1449,8 @@ impl PendingObservations {
             }
         }
         Self::drain_current_sources(&mut state, through, &mut transitions);
-        let transcript_changed = transcript.prefix > 0
-            && (state.journal_read > after || state.transcript_read.as_ref() != Some(&transcript));
-        let transcript_deferred = transcript_changed && transitions.len() >= 32;
-        if transcript_changed && !transcript_deferred {
-            state.transcript_read = Some(transcript.clone());
-            transitions.push(ConversationObservation::TranscriptSourceReady(transcript));
-        }
-        let more = transcript_deferred
-            || state.pending_head.is_some()
-            || state.journal_read < ready
+        let more = state.pending_head.is_some()
+            || state.journal_read < through
             || state.reliable.front().is_some_and(|item| {
                 item.source_sequence()
                     .is_none_or(|owned| owned <= state.journal_read)
@@ -1668,11 +1529,10 @@ impl PendingObservations {
             .state
             .lock()
             .expect("pending observation queue lock poisoned");
-        !state.unpublished.is_empty()
-            || (self.journal.get().is_some()
-                && state
-                    .committed_through
-                    .is_some_and(|through| state.journal_read < through))
+        self.journal.get().is_some()
+            && state
+                .committed_through
+                .is_some_and(|through| state.journal_read < through)
     }
 
     pub(crate) fn can_publish_prepared_reads(&self) -> bool {
@@ -1701,7 +1561,6 @@ impl PendingObservations {
             .lock()
             .expect("pending observation queue lock poisoned");
         state.reliable.clear();
-        state.unpublished.clear();
         state.committed_through = None;
         state.journal_failed = false;
         state.pending_head = None;
@@ -1716,69 +1575,13 @@ impl PendingObservations {
         self.signal();
     }
 
-    /// Test-only: removes and returns the single oldest queued
-    /// observation, so a test can stop between two enqueues and inspect the
-    /// consumer's state at exactly that cut. The reliable lane's oldest
-    /// entry wins; an empty reliable lane pops the disposable lanes in the
-    /// documented drain order (live tool progress in tool-call order, then
-    /// subagent activity in subagent-identity order, the latter wrapped as
-    /// [`ConversationObservation::SubagentActivity`]).
-    #[cfg(test)]
-    pub(crate) fn pop_one(&self) -> Option<ConversationObservation> {
-        let mut state = self
-            .state
-            .lock()
-            .expect("pending observation queue lock poisoned");
-        if !state.unpublished.is_empty() {
-            return None;
-        }
-        if state.committed_through.is_some() || state.journal_failed {
-            let through = state
-                .committed_through
-                .take()
-                .filter(|_| !state.journal_failed);
-            state.journal_failed = false;
-            let mut observations: Vec<_> = state.reliable.drain(..).collect();
-            if let Some(receipt) = state.pending_head.take() {
-                observations.push(ConversationObservation::PendingReceipt(receipt));
-            }
-            observations.extend(std::mem::take(&mut state.latest_progress).into_values());
-            observations.extend(std::mem::take(&mut state.fixture_progress).into_values());
-            observations.extend(std::mem::take(&mut state.latest_activity).into_values());
-            observations.extend(state.latest_offhead_activity.take());
-            return Some(ConversationObservation::JournalBatch {
-                through,
-                observations,
-            });
-        }
-        if let Some(receipt) = state.pending_head.take() {
-            return Some(ConversationObservation::PendingReceipt(receipt));
-        }
-        if let Some(observation) = state.reliable.pop_front() {
-            return Some(observation);
-        }
-        if let Some((_, observation)) = state.latest_progress.pop_first() {
-            return Some(observation);
-        }
-        if let Some((_, observation)) = state.fixture_progress.pop_first() {
-            return Some(observation);
-        }
-        state
-            .latest_activity
-            .pop_first()
-            .map(|(_, observation)| observation)
-            .or_else(|| state.latest_offhead_activity.take())
-    }
-
     /// Test-only: stops the projection worker from folding anything, so a
     /// test owns the fold schedule and can inspect every cut of the
     /// observation stream deterministically.
     ///
     /// Parking takes the state lock, so it is ordered against every
     /// concurrent `drain`: a worker either drained before the park or
-    /// drains nothing after it. [`pop_one`](PendingObservations::pop_one)
-    /// and [`queued`](PendingObservations::queued) deliberately ignore the
-    /// park — they are the test's own hands on the queue.
+    /// drains nothing after it. Tests can inspect the parked queue with `queued`.
     #[cfg(test)]
     pub(crate) fn park(&self) {
         let _state = self
@@ -1818,7 +1621,6 @@ impl PendingObservations {
             && state.latest_offhead_activity.is_none()
             && state.latest_progress.is_empty()
             && state.fixture_progress.is_empty()
-            && state.unpublished.is_empty()
             && state
                 .committed_through
                 .is_none_or(|through| state.journal_read >= through)
@@ -1918,6 +1720,7 @@ impl crate::durable::presentation::JournalObserver for PendingObservations {
             .lock()
             .expect("pending observation queue lock poisoned");
         if let Some(through) = through {
+            state.journal_failed = false;
             state.committed_through = Some(
                 state
                     .committed_through
@@ -1930,19 +1733,6 @@ impl crate::durable::presentation::JournalObserver for PendingObservations {
         #[cfg(test)]
         {
             self.diagnostic.lock().unwrap().committed = Some((through, std::time::Instant::now()));
-        }
-        self.signal();
-    }
-    fn ready(&self, through: u64) {
-        #[cfg(not(test))]
-        let _ = through;
-        self.state
-            .lock()
-            .expect("native source publication")
-            .journal_failed = false;
-        #[cfg(test)]
-        {
-            self.diagnostic.lock().unwrap().ready = Some((through, std::time::Instant::now()));
         }
         self.signal();
     }
@@ -1965,19 +1755,16 @@ impl PendingObservations {
             return "queue diagnostic busy or poisoned".into();
         };
         let stages = format!(
-            "drain={:?} window={:?} ready={:?} committed={:?} woke_ago={:?}",
+            "drain={:?} window={:?} committed={:?} woke_ago={:?}",
             diagnostic.drain.map(|(name, at)| (name, at.elapsed())),
             diagnostic.window,
-            diagnostic
-                .ready
-                .map(|(through, at)| (through, at.elapsed())),
             diagnostic
                 .committed
                 .map(|(through, at)| (through, at.elapsed())),
             diagnostic.woke.map(|at| at.elapsed())
         );
         format!(
-            "owners={} progress={} reliable={} journal_read={} through={:?} failed={} reports={} matches={} pending_head={} unpublished={} activity={} offhead={} {stages}",
+            "owners={} progress={} reliable={} journal_read={} through={:?} failed={} reports={} matches={} pending_head={} activity={} offhead={} {stages}",
             state.progress_owners.len(),
             state.latest_progress.len(),
             state.reliable.len(),
@@ -1987,7 +1774,6 @@ impl PendingObservations {
             state.fixture_progress_counts.0,
             state.fixture_progress_counts.1,
             state.pending_head.is_some(),
-            state.unpublished.len(),
             state.latest_activity.len(),
             state.latest_offhead_activity.is_some(),
         )
@@ -2022,7 +1808,6 @@ impl PendingObservations {
             let mut state = self.state.lock().expect("fixture finite observations");
             state.journal_failed = false;
             state.committed_through = None;
-            state.unpublished.clear();
         }
         for envelope in recorder.read_after(*cursor) {
             *cursor = envelope.sequence;
@@ -2103,7 +1888,6 @@ impl PendingObservations {
             // original-source fixture reader. It is never an installation ACK.
             state.journal_failed = false;
             state.committed_through = None;
-            state.unpublished.clear();
             let mut queued = state.reliable.drain(..).collect::<Vec<_>>();
             queued.extend(
                 state
@@ -2132,11 +1916,6 @@ impl PendingObservations {
         };
         for event in events {
             if trace_fact_requires_publication(&event.event) {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .unpublished
-                    .insert(event.sequence);
                 self.committed(Some(event.sequence));
             }
         }
@@ -2236,8 +2015,7 @@ mod tests {
     use crate::runtime::identity::{AgentId, ConversationId, ToolCallId};
     use crate::runtime::subagent::{SubagentObservation, SubagentState};
 
-    /// T20: the publication-ready J highwater owns no committed body buffers.
-    /// The tiny readiness COMMIT is the source release linearization point.
+    /// A committed Journal highwater owns no event body buffers.
     #[test]
     fn t20_native_journal_workset_retains_scalar_highwater_and_bounded_pages() {
         use crate::durable::{ConversationStore, SqliteConversationStore};
@@ -2250,9 +2028,8 @@ mod tests {
         assert_eq!(store.observe_journal(queue.clone()).unwrap(), 0);
         queue.park();
         for ordinal in 0..73 {
-            let started = store
+            store
                 .append_event(RuntimeEventEnvelope {
-                    schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("started-{ordinal}")),
@@ -2266,12 +2043,8 @@ mod tests {
                     },
                 })
                 .unwrap();
-            store
-                .mark_observation_ready(started.sequence, started.sequence)
-                .unwrap();
             let event = store
                 .append_event(RuntimeEventEnvelope {
-                    schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("source-{ordinal}")),
@@ -2295,9 +2068,6 @@ mod tests {
                 observation: Box::new(ConversationObservation::JournalSourceReady),
             });
             assert_eq!(queue.queued(), 0, "committed body stays at native J source");
-            store
-                .mark_observation_ready(event.sequence, event.sequence)
-                .unwrap();
         }
         assert!(
             queue.drain().is_empty(),
@@ -2340,7 +2110,7 @@ mod tests {
     }
 
     /// A drain with nothing signaled since the previous drain has no new
-    /// committed or released source, so it reads nothing.
+    /// committed source, so it reads nothing.
     #[test]
     fn unsignaled_journal_drain_reads_no_source() {
         use crate::durable::{ConversationStore, SqliteConversationStore};
@@ -2354,7 +2124,6 @@ mod tests {
         let commit = |ordinal: usize| {
             store
                 .append_event(RuntimeEventEnvelope {
-                    schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                     tool_occurrence: None,
                     observation: None,
                     event_id: EventId::new(format!("signal-{ordinal}")),
@@ -2369,88 +2138,15 @@ mod tests {
                 })
                 .unwrap()
         };
-        let release = |event: &RuntimeEventEnvelope| {
-            store
-                .mark_observation_ready(event.sequence, event.sequence)
-                .unwrap();
-            queue.push(ConversationObservation::Published {
-                journal_sequence: event.sequence,
-                observation: Box::new(ConversationObservation::JournalSourceReady),
-            });
-        };
         let signals = queue.source_signal_count();
-        let first = commit(0);
+        commit(0);
         assert_eq!(queue.source_signal_count(), signals + 1);
-        // Commit and owner readiness are different wakeups for the same event.
-        // Let the reader consume both separately instead of relying on batching.
-        sqlite.begin_query_work();
-        assert!(
-            queue.drain().is_empty(),
-            "the owner has not released the event"
-        );
-        let before_ready = sqlite.finish_query_work();
-        assert_eq!(before_ready["BEGIN DEFERRED"].0, 1);
-        release(&first);
-        assert_eq!(queue.source_signal_count(), signals + 3);
-        sqlite.begin_query_work();
         assert_eq!(queue.drain().len(), 1);
-        let after_ready = sqlite.finish_query_work();
-        assert_eq!(after_ready["BEGIN DEFERRED"].0, 1);
         sqlite.begin_query_work();
         assert!(queue.drain().is_empty());
         assert!(sqlite.finish_query_work().is_empty());
-        release(&commit(1));
+        commit(1);
         assert_eq!(queue.drain().len(), 1);
-    }
-
-    #[test]
-    fn unpublished_earlier_commit_cannot_be_overtaken_by_a_later_owner() {
-        use crate::runtime::identity::EventId;
-        let queue = PendingObservations::new();
-        let receipt = |sequence| RuntimeEventEnvelope {
-            tool_occurrence: None,
-            observation: None,
-            schema_version: 1,
-            event_id: EventId::new(format!("receipt-{sequence}")),
-            sequence,
-            conversation_id: ConversationId::new("conv_8307904d-d256-77de-8e8a-63789f0ed1a5"),
-            attempt_id: Some(AttemptId::new("attempt")),
-            turn_id: None,
-            timestamp: chrono::DateTime::UNIX_EPOCH,
-            event: RuntimeEvent::AttemptStarted {
-                attempt_id: AttemptId::new("attempt"),
-            },
-        };
-        queue.committed_fixture(Some(vec![receipt(1)]));
-        queue.committed_fixture(Some(vec![receipt(2)]));
-        let published = |sequence| ConversationObservation::Published {
-            journal_sequence: sequence,
-            observation: Box::new(ConversationObservation::Event {
-                attempt_id: AttemptId::new("attempt"),
-                event: receipt(sequence).event,
-            }),
-        };
-        queue.push(published(2));
-        assert!(queue.drain().is_empty());
-        assert!(queue.pop_one().is_none());
-        queue.push(published(1));
-        let batch = queue.drain();
-        assert!(
-            matches!(batch.as_slice(), [ConversationObservation::JournalBatch { through: Some(2), observations }] if observations.len() == 2)
-        );
-        assert!(queue.drain().is_empty());
-        // A fact excluded from Trace cannot independently publish a cursor.
-        let mut ignored = receipt(3);
-        // Tool execution progress is native execution state that Trace never
-        // consumes, so it allocates no Trace-only cursor transition.
-        ignored.event = RuntimeEvent::ToolExecutionProgress {
-            tool_call_id: ToolCallId::new("call-1"),
-            tool_id: crate::runtime::identity::ToolId::new("tool-1"),
-            execution_id: None,
-            progress: crate::tools::types::ToolProgress::default(),
-        };
-        queue.committed_fixture(Some(vec![ignored]));
-        assert!(queue.drain().is_empty());
     }
 
     /// A minimal subagent snapshot carrying only the identity and the
@@ -2509,7 +2205,6 @@ mod tests {
         let envelope = |event| RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: conversation.clone(),
@@ -2528,6 +2223,7 @@ mod tests {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: message.clone(),
                     content: vec![AssistantContentBlock::ToolCall(
                         crate::tools::types::ToolCall {
@@ -2539,6 +2235,7 @@ mod tests {
                     )],
                 }),
                 envelope(RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: message,
                 }),
             )

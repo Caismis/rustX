@@ -199,11 +199,6 @@ impl Owner {
                     message: capture.message(message, &self.conversation, &field),
                 }
             }
-            RuntimeClientTranscriptItem::PublicationAudit { audit } => {
-                RuntimeClientTranscriptItem::PublicationAudit {
-                    audit: capture.audit(audit, &self.conversation, &path)?,
-                }
-            }
             other => crate::observation::bounded::bounded_clone(
                 other,
                 crate::observation::bounded::CHECKPOINT_ITEM_BYTES,

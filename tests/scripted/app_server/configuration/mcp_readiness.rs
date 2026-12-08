@@ -1756,9 +1756,14 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
         configure(&fixture, &[("late", &mcp)]);
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
+        // Finish the initial capture before subscribing so it cannot race the
+        // resync triggered under the background ownership lock.
+        let probe = fixture.manager.probe(&session.active_conversation_id);
+        probe.status_before_wait.arm();
         fixture.manager.load(&session.id, None).await.unwrap();
+        probe.status_before_wait.entered().await;
         let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
-        let mut status_changes=fixture.manager.status_notifications();
+        let mut status_changes = fixture.manager.status_notifications();
         let mut publications = runtime.runtime_catalog_publications();
         let before = *publications.borrow();
         let background = runtime.tool_runtime().background().clone();
@@ -1794,6 +1799,7 @@ async fn live_catalog_publication_never_parks_on_background_ownership() {
             .unwrap();
         assert!(fixture.manager.thread_statuses(vec![session.active_conversation_id.clone()]).await.is_err(),"a long native source lock makes reads unavailable without parking Coordinator");
         loop {if matches!(status_changes.recv().await.unwrap(),crate::local_runtime::session_runtime_manager::status::ThreadStatusEvent::ResyncRequired){break;}}
+        probe.status_before_wait.release();
         *mcp.control.schema_kind.lock().unwrap() = "integer";
         runtime
             .capability()
@@ -2377,7 +2383,6 @@ async fn completed_recovery_rebases_over_todo_adoption_and_sibling_replacement()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines, clippy::large_futures)] // Real pagination, cold admission and native settlement share one fixture.
 async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
-    use crate::durable::ScheduledWorkflowStore;
     use crate::runtime::workflow::scheduled::lifecycle::{
         ScheduledWorkflowOutcome, ScheduledWorkflowState,
     };
@@ -2499,7 +2504,7 @@ async fn scheduler85_review_cold_targets_bound_held_mcp_pagination() {
                 std::sync::Arc::new(
                     crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                         controller.clone(),
-                        access.database_path.parent().unwrap(),
+                        &access.allocation_path,
                     )
                     .unwrap(),
                 ),

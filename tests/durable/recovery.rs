@@ -34,8 +34,8 @@ use rustx::context::ContextGeneration;
 use rustx::conversation::message_id_of;
 use rustx::durable::{ConversationStore, InboundDraft, SqliteConversationStore};
 use rustx::events::types::{
-    AttemptFailure, BackgroundTerminalState, EVENT_SCHEMA_VERSION, RuntimeEvent,
-    RuntimeEventEnvelope, SubagentTerminalState,
+    AttemptFailure, BackgroundTerminalState, RuntimeEvent, RuntimeEventEnvelope,
+    SubagentTerminalState,
 };
 use rustx::message::content::TextBlock;
 use rustx::message::types::{
@@ -135,6 +135,7 @@ fn user_block(id: &str, body: &str) -> MessageBlock {
 
 fn assistant_with_calls(id: &str, calls: &[&str]) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: calls
             .iter()
@@ -215,7 +216,6 @@ fn envelope(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id(),
@@ -1337,6 +1337,7 @@ fn started_tool_with_unknown_outcome_becomes_outcome_unknown_and_is_never_replay
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -1486,6 +1487,7 @@ fn known_request_with_unknown_tool_outcome_stays_indeterminate() {
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -1580,6 +1582,7 @@ fn mixed_sibling_batch_is_recovered_only_from_durable_evidence() {
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -1698,6 +1701,7 @@ fn a_failed_sibling_repair_commits_no_prefix() {
     // siblings genuinely remain missing.
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant-1-recovered-tool-call-b"),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: "collides with the second recovery identity".to_owned(),
@@ -1753,6 +1757,7 @@ fn known_foreground_tool_result_is_recovered_verbatim_and_never_replayed() {
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -1896,6 +1901,7 @@ fn second_crash_after_tool_repair_preserves_external_start_evidence() {
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -2073,6 +2079,7 @@ fn second_crash_after_known_outcome_repair_preserves_external_start() {
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -2191,6 +2198,7 @@ fn recovery_repairs_exact_occurrences_when_provider_ids_repeat_on_the_surface() 
                         Some(attempt.clone()),
                         Some(TurnId::new("0")),
                         RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
                             message_id: MessageId::new(owner),
                         },
                     ),
@@ -2355,6 +2363,7 @@ fn historical_attempt_tool_evidence_never_aliases_the_unsettled_attempt() {
                     Some(first.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),
@@ -2923,6 +2932,7 @@ fn a_long_settled_attempt_retains_bounded_repair_evidence() {
                         Some(attempt.clone()),
                         Some(turn.clone()),
                         RuntimeEvent::AssistantMessageCommitted {
+                            aborted: false,
                             message_id: assistant_id,
                         },
                     ),
@@ -3073,6 +3083,7 @@ fn a_mixed_unresolved_batch_keeps_unknown_dominance_after_repair() {
                     Some(attempt.clone()),
                     Some(TurnId::new("0")),
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("assistant-1"),
                     },
                 ),

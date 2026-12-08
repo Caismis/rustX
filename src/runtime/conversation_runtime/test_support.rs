@@ -400,14 +400,21 @@ pub(super) async fn headless_runtime_with_options(
     let conversation_id = ConversationId::new("conv_d9e0ddde-2c51-755b-8a4e-1932c402870e");
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
-    let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(
-        &workspace,
-        dir.path().join("artifacts"),
-    )
-    .with_extensions(
-        crate::extensions::NativeAgentExtensions::with_todo()
-            .and_agent_status(options.status_engine.config().clone()),
+    let artifacts = dir.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).expect("artifacts");
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::open(
+            conversation_id.clone(),
+            &artifacts.join("conversation.sqlite"),
+        )
+        .expect("fixture store"),
     );
+    let mut config = crate::tools::runtime::ConversationRuntimeConfig::new(&workspace, &artifacts)
+        .with_extensions(
+            crate::extensions::NativeAgentExtensions::with_todo()
+                .and_agent_status(options.status_engine.config().clone()),
+        );
+    config.durable_binding = Some(crate::durable::ConversationStoreBinding::new(store));
     config.execution_scope = options.execution_scope;
     let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
@@ -564,7 +571,7 @@ pub(super) async fn headless_runtime_with_options(
 pub(super) async fn headless_runtime_over_store(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
 ) -> (ConversationRuntime, Arc<FakeModel>) {
     headless_runtime_over_store_with(dir, conversation_id, store, vec![one_turn_script()], None)
         .await
@@ -575,7 +582,7 @@ pub(super) async fn headless_runtime_over_store(
 pub(super) async fn headless_runtime_over_store_with(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     scripts: Vec<Vec<FakeStep>>,
     probe: Option<CoordinatorProbe>,
 ) -> (ConversationRuntime, Arc<FakeModel>) {
@@ -596,7 +603,7 @@ pub(super) async fn headless_runtime_over_store_with(
 pub(super) async fn headless_runtime_over_store_with_policy(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     scripts: Vec<Vec<FakeStep>>,
     probe: Option<CoordinatorProbe>,
     model_timeout_policy: crate::model::ModelTimeoutPolicy,
@@ -674,7 +681,7 @@ pub(super) async fn headless_runtime_over_store_with_policy(
 pub(super) async fn headless_runtime_over_store_with_subagents(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     admission_gate: Option<Arc<crate::runtime::conversation_runtime::Gate>>,
 ) -> (
     ConversationRuntime,
@@ -715,7 +722,7 @@ pub(super) async fn headless_runtime_over_store_with_subagents(
 pub(super) async fn subagent_runtime_config_with_registry(
     dir: &tempfile::TempDir,
     conversation_id: &str,
-    store: Arc<dyn ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     registry_conversation: &ConversationId,
     registry_agent: &AgentId,
     runtime_agent: &AgentId,
@@ -1693,7 +1700,7 @@ pub(super) async fn runtime_with_model_at(
 }
 
 #[tokio::test]
-async fn missing_native_event_receipt_never_releases_individual_sources() {
+async fn missing_native_event_receipt_reports_observation_failure() {
     let dir = tempfile::tempdir().unwrap();
     let conversation = ConversationId::new("conv_436572e9-e9e5-7ce9-a5bb-dd7e28c1d862");
     let runtime = runtime_at(&dir, conversation.as_str(), Vec::new(), Vec::new())
@@ -1722,7 +1729,7 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
                 attempt_id: attempt.clone(),
                 error: crate::events::types::AttemptFailure::Runtime {
                     error: crate::runtime::types::RuntimeError::Internal {
-                        message: "terminal source release fixture".into(),
+                        message: "missing terminal receipt fixture".into(),
                     },
                 },
             },
@@ -1734,14 +1741,6 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
         .unwrap()
         .expect("failed terminal owns a real transcript position");
     assert_eq!(terminal_cursor.get(), cut.read.transcript);
-    let before_j = store
-        .observation_ready_frontier(0, failed.sequence)
-        .unwrap();
-    let before_t = store
-        .observation_transcript_ready_frontier(0, cut.read.transcript)
-        .unwrap();
-    assert!(before_j < failed.sequence);
-    assert!(before_t < cut.read.transcript);
     let observer = super::RuntimeObserver::new(&runtime.inner);
     for event in [&started, &failed] {
         assert!(
@@ -1749,7 +1748,7 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
             "the real durable writer supplies evidence"
         );
         // Lose the complete native evidence after commit, as when a family
-        // witness cannot be constructed. Each callback must leave J/T shut.
+        // witness cannot be constructed. The observer reports the missing receipt.
         crate::agent::observer::AgentExecutionObserver::observe_event(
             &observer,
             &attempt,
@@ -1757,18 +1756,6 @@ async fn missing_native_event_receipt_never_releases_individual_sources() {
             event.sequence,
             None,
             None,
-        );
-        assert_eq!(
-            store
-                .observation_ready_frontier(0, failed.sequence)
-                .unwrap(),
-            before_j
-        );
-        assert_eq!(
-            store
-                .observation_transcript_ready_frontier(0, cut.read.transcript)
-                .unwrap(),
-            before_t
         );
         assert!(
             matches!(
@@ -1795,12 +1782,22 @@ pub(super) async fn runtime_with_model_probe_at(
     std::fs::create_dir_all(&workspace).expect("workspace");
     let artifacts = dir.path().join("artifacts");
     std::fs::create_dir_all(&artifacts).expect("artifacts");
+    let store = Arc::new(
+        crate::durable::SqliteConversationStore::open(
+            conversation_id.clone(),
+            &artifacts.join("conversation.sqlite"),
+        )
+        .expect("fixture store"),
+    );
     let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
-        crate::tools::runtime::ConversationRuntimeConfig::new(&workspace, &artifacts)
-            .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
-                crate::context::AgentStatusConfig::default(),
-            )),
+        crate::tools::runtime::ConversationRuntimeConfig {
+            durable_binding: Some(crate::durable::ConversationStoreBinding::new(store)),
+            ..crate::tools::runtime::ConversationRuntimeConfig::new(&workspace, &artifacts)
+                .with_extensions(crate::extensions::NativeAgentExtensions::with_agent_status(
+                    crate::context::AgentStatusConfig::default(),
+                ))
+        },
     )
     .expect("tool runtime");
     let coordinator = crate::capabilities::CapabilityCoordinator::new(
@@ -1871,6 +1868,7 @@ pub(super) fn fixed_time() -> chrono::DateTime<chrono::Utc> {
 
 pub(super) fn assistant_tool_block(id: &str, call: &str) -> MessageBlock {
     MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
+        aborted: false,
         id: crate::runtime::identity::MessageId::new(id),
         content: vec![crate::message::types::AssistantContentBlock::ToolCall(
             crate::tools::types::ToolCall {
@@ -1962,7 +1960,6 @@ pub(super) fn attempt_event(
     crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
         event_id: crate::runtime::identity::EventId::new(event_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),

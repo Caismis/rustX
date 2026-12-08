@@ -12,15 +12,17 @@ export function SettingsBackButton({
   current,
   onClick,
   className,
+  disabled,
 }: {
   label: ReactNode;
   current?: ReactNode;
   onClick: () => void;
+  disabled?: boolean;
   className?: string;
 }) {
   return (
     <div className={clsx(settingsPageShellCss.breadcrumbBar, className)}>
-      <button type="button" className={settingsPageShellCss.backButton} onClick={onClick}>
+      <button type="button" className={settingsPageShellCss.backButton} disabled={disabled} onClick={onClick}>
         <span className={settingsPageShellCss.backIcon} aria-hidden="true">
           <IconChevronLeftOutline14 />
         </span>

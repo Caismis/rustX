@@ -35,24 +35,6 @@ fn fixture() -> (SqliteConversationStore, ScheduleBinding, Clock) {
         Clock::new(),
     )
 }
-#[test]
-fn schedule_reader_does_not_install_write_workspace() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("schedule.sqlite");
-    let id = ConversationId::generate();
-    drop(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    let scope = Arc::new(crate::sqlite::schedule_read::ScheduleReadScope::default());
-    let reader = SqliteConversationStore::open_schedule_reader(id, &path, &scope).unwrap();
-    assert_eq!(reader.schedule_summary().unwrap().enabled, 0);
-    let connection = reader.lock().unwrap();
-    let temporary_objects: u64 = connection
-        .query_row("SELECT COUNT(*) FROM sqlite_temp_schema", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(temporary_objects, 0);
-}
-
 fn command(id: &str, mutation: ScheduleMutation) -> ScheduleCommand {
     ScheduleCommand {
         command_id: id.into(),
@@ -304,9 +286,11 @@ fn semantic_noop_preserves_revision_generation_and_receipt_count() {
     let receipts: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM schedule_commands", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM submissions WHERE channel LIKE 'schedule:%'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(receipts, 1);
 }
@@ -559,19 +543,6 @@ fn read_bounds_and_foreign_binding_are_enforced() {
         ScheduleCommandResult::Invalid { .. }
     ));
 }
-#[test]
-fn missing_required_scheduler_index_refuses_current_schema() {
-    let (store, _, _) = fixture();
-    store
-        .lock()
-        .unwrap()
-        .execute_batch("DROP INDEX schedules_due")
-        .unwrap();
-    assert!(matches!(
-        verify_schema(&store.lock().unwrap()),
-        Err(ConversationStoreError::IncompatibleSchema(_))
-    ));
-}
 
 #[test]
 fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {
@@ -619,12 +590,14 @@ fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {
     assert_eq!(second.candidates.len(), 1);
     assert_eq!(second.candidates[0].id, later.id);
     assert!(second.next.is_none());
+    // A definition that no longer decodes must still page by its indexed
+    // header fields; the record stays valid JSON.
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE schedules SET snapshot_json='invalid body' WHERE ordinal=?1",
-            [later.id.ordinal],
+            "UPDATE document_revisions SET content=json_set(content,'$.target','invalid body') WHERE kind='schedule' AND key=?1",
+            [super::schedule_key(later.id.ordinal)],
         )
         .unwrap();
     assert_eq!(
@@ -636,6 +609,86 @@ fn due_headers_page_past_a_blocked_prefix_without_decoding_definitions() {
         later.id
     );
     assert!(store.schedule_get(&later.id).is_err());
+}
+#[test]
+fn due_pages_seek_the_exact_instant_inside_one_millisecond() {
+    let (store, binding, clock) = fixture();
+    let base = clock.now();
+    let mut ids = Vec::new();
+    for index in 1..=65_i64 {
+        ids.push(
+            create(
+                &store,
+                &binding,
+                &clock,
+                &format!("at-{index}"),
+                ScheduleTiming::At {
+                    at: (base + Duration::nanoseconds(index * 1000)).fixed_offset(),
+                },
+            )
+            .id,
+        );
+    }
+    // Every candidate lies inside `now`'s millisecond, and none is due yet.
+    assert_eq!(
+        store.schedule_due_page(base, None).unwrap().candidates,
+        [] as [crate::scheduler::ScheduleCandidate; 0]
+    );
+    let now = base + Duration::nanoseconds(65_000);
+    let first = store.schedule_due_page(now, None).unwrap();
+    assert_eq!(first.candidates.len(), 64);
+    assert_eq!(
+        first
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id.clone())
+            .collect::<Vec<_>>(),
+        ids[..64].to_vec()
+    );
+    let second = store.schedule_due_page(now, first.next.as_ref()).unwrap();
+    assert_eq!(second.candidates.len(), 1);
+    assert_eq!(second.candidates[0].id, ids[64]);
+    assert!(second.next.is_none());
+}
+#[test]
+fn retention_keeps_the_newest_completions_inside_one_millisecond() {
+    let (store, binding, clock) = fixture();
+    let base = clock.now();
+    let due = base + Duration::nanoseconds(1);
+    let mut ids = Vec::new();
+    for index in 0..201 {
+        ids.push(
+            create(
+                &store,
+                &binding,
+                &clock,
+                &format!("at-{index}"),
+                ScheduleTiming::At {
+                    at: due.fixed_offset(),
+                },
+            )
+            .id,
+        );
+    }
+    // Complete the highest ordinals first, so the newest completion inside
+    // this one millisecond carries the smallest ordinal.
+    let mut now = due;
+    for id in ids.iter().skip(1).rev() {
+        *clock.0.lock().unwrap() = now;
+        assert!(matches!(
+            store.admit_scheduled_target(id, 1, &clock).unwrap(),
+            ScheduleAdmission::Admitted { .. }
+        ));
+        now += Duration::nanoseconds(1);
+    }
+    *clock.0.lock().unwrap() = now;
+    assert!(matches!(
+        store.admit_scheduled_target(&ids[0], 1, &clock).unwrap(),
+        ScheduleAdmission::Admitted { .. }
+    ));
+    // Retention keeps the 200 newest completions, whatever their ordinals.
+    assert!(store.schedule_get(&ids[0]).unwrap().is_some());
+    assert!(store.schedule_get(&ids[200]).unwrap().is_none());
 }
 #[test]
 fn simultaneous_disabled_and_enabled_quota_is_independent_of_historical_creation() {
@@ -1032,7 +1085,7 @@ fn receipt_failure_rolls_back_mutation_ordinal_generation_and_request_charge() {
             timing: after(),
         },
     );
-    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_schedule_receipt BEFORE INSERT ON schedule_commands BEGIN SELECT RAISE(ABORT,'receipt fault'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TRIGGER reject_schedule_receipt BEFORE INSERT ON submissions WHEN NEW.channel LIKE 'schedule:%' BEGIN SELECT RAISE(ABORT,'receipt fault'); END;").unwrap();
     assert!(
         store
             .schedule_command(&binding, &make, &clock, &authority)

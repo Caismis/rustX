@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v85';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
 import { Server } from './fixture';
 
 let server: Server;
@@ -15,7 +15,7 @@ const row = (cursor: number): RuntimeClientTranscriptEntry => ({
 });
 const historyOf = (entries: RuntimeClientTranscriptEntry[], next: string | null) => ({
   type: 'session_history' as const, conversation_id: 'conversation-A',
-  window: { cut: { conversation_id: 'conversation-A', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
+  window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' },
     page: { entries, next_cursor: next } },
 });
 

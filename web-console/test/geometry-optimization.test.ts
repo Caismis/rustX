@@ -44,14 +44,17 @@ function area(model: GeometryModel) {
   }
   return total;
 }
-it('certifies a convex planar disk and retains its exact surface, hierarchy and original arrays', async () => {
-  const source = grid(), before = source.meshes[0].positions.slice(), result = await optimizeModel(source);
+it('certifies a convex planar disk and retains its exact surface, hierarchy and original arrays', () => {
+  const side = 96;
+  const source = grid(side), before = Buffer.from(source.meshes[0].positions.slice().buffer);
+  const result = optimizeModel(source, Infinity);
   expect(result.meshes[0].indices!.length).toBe(6);
   expect(result.meshes[0].positions.length).toBeLessThan(source.meshes[0].positions.length/2);
-  expect(area(result)).toBe(180*180); expect(result.root).toBe(source.root);
-  expect(source.meshes[0].positions).toEqual(before); expect(source.meshes[0].indices).toBeUndefined();
+  expect(area(result)).toBe(side*side); expect(result.root).toBe(source.root);
+  expect(Buffer.from(source.meshes[0].positions.buffer).equals(before)).toBe(true);
+  expect(source.meshes[0].indices).toBeUndefined();
   const admitted = modelScene(result);
-  try { expect(admitted.bounds.min.toArray()).toEqual([0,0,0]); expect(admitted.bounds.max.toArray()).toEqual([180,180,0]); }
+  try { expect(admitted.bounds.min.toArray()).toEqual([0,0,0]); expect(admitted.bounds.max.toArray()).toEqual([side,side,0]); }
   finally { disposeScene([admitted.scene]); }
 });
 it('certifies constant RGB tuples while retaining authored signed-zero normals at the hull', () => {
@@ -71,8 +74,8 @@ it('certifies constant RGB tuples while retaining authored signed-zero normals a
     expect(output.normals![at + 2]).toBe(1);
   }
 });
-it('retains a small hole and hard color seams instead of closing or blending them', async () => {
-  const source = grid(180, true, true), result = await optimizeModel(source);
+it('retains a small hole and hard color seams instead of closing or blending them', () => {
+  const source = grid(180, true, true), result = optimizeModel(source, Infinity);
   exactTriangles(source.meshes[0], result.meshes[0]);
   expect(area(result)).toBe(180*180-4);
   const {positions:p,indices,colors} = result.meshes[0];

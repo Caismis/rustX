@@ -52,7 +52,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
     await expect(goal).toContainText('New authoritative Goal objective');
     await expect(workflow.locator('[data-workflow-node]')).toHaveCount(5);
     await expect(job).toContainText('Updated job output');
-    await expect(root).toContainText('Complete summary ready');
+    await expect(root).toContainText('Visible summary preview');
     await expect(root.locator('[data-retained-reading]')).toHaveCount(6);
     await expect(header).toBeFocused();
     await expect(root).toHaveAttribute('data-loading-flash', 'false');

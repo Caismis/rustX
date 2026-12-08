@@ -783,52 +783,17 @@ fn branching_and_switching_the_active_node_keeps_the_root_projection() {
 }
 
 // P09
-#[allow(clippy::too_many_lines)] // Clone, fork, and post-compaction-head clone in one seed audit.
+#[allow(clippy::too_many_lines)] // One fork preview audit.
 #[test]
-fn clone_and_fork_carry_the_seed_projection_into_the_visibility_commit() {
+fn fork_carries_the_seed_projection_into_the_visibility_commit() {
     let (_directory, mut catalog, _config) = open_catalog();
     let history = vec![user("u1", "seed alpha"), user("u2", "later beta")];
     let (conversation, session, node) = append_history(&catalog, &history);
-    // Deliberately never persist the source projection: the clone must
+    // Deliberately never persist the source projection: the fork must
     // derive from the frozen seed, never copy the source row.
     let store = store_for(&catalog, &session, &conversation);
     let revision = store.load_head().expect("source head").revision;
     let source = lineage_at(&store, &conversation, revision);
-    let clone = catalog
-        .prepare_clone_session(&state(), &source)
-        .expect("prepare clone");
-    assert_eq!(
-        clone.display_preview.as_deref(),
-        Some("seed alpha"),
-        "the clone's projection is derived from the frozen seed"
-    );
-    let clone_id = clone.session_id.clone();
-    catalog
-        .publish_session(
-            &clone,
-            SessionNodeOrigin::Clone {
-                source_session: session.clone(),
-                source_node: node.clone(),
-                source_surface_revision: revision,
-            },
-        )
-        .expect("publish clone");
-    let opens = opens_on_this_thread();
-    let page = catalog
-        .list_page(None, 0, SESSION_LIST_PAGE_LIMIT)
-        .expect("session page");
-    assert_eq!(
-        opens_on_this_thread() - opens,
-        0,
-        "the clone's row lists its born projection without a store open"
-    );
-    let row = page
-        .sessions
-        .iter()
-        .find(|row| row.id == clone_id)
-        .expect("clone row");
-    assert_eq!(row.preview.as_deref(), Some("seed alpha"));
-
     // A fork cutting before the first user message retains no subject.
     let (fork_empty, editor) = catalog
         .prepare_fork_session(
@@ -852,6 +817,9 @@ fn clone_and_fork_carry_the_seed_projection_into_the_visibility_commit() {
                 source_message: MessageId::new("u1"),
                 source_locator: fixture_source_locator(&store, "u1"),
                 side: LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &store, "u1",
+                ) - 1,
             },
         )
         .expect("publish pre-input fork");
@@ -1080,6 +1048,10 @@ fn tree_and_history_projections_are_bounded_and_continuable() {
                 source_message: MessageId::new("source-user-c"),
                 source_locator: fixture_source_locator(&source_store, "source-user-c"),
                 side: crate::local_runtime::session::LineageSide::Before,
+                source_retained: crate::local_runtime::session::tests::fixture_source_position(
+                    &source_store,
+                    "source-user-c",
+                ) - 1,
             },
         )
         .expect("publish tree node");

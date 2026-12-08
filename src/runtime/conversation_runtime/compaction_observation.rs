@@ -36,7 +36,6 @@ pub(super) fn reconcile_compaction_restart(
         store.append_event(crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -59,7 +58,6 @@ impl RuntimeInner {
         let envelope = |event| crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(""),
             sequence: 0,
             conversation_id: self.conversation_id.clone(),
@@ -96,7 +94,6 @@ impl RuntimeInner {
             .append_event(crate::events::types::RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
                 event_id: crate::runtime::identity::EventId::new(""),
                 sequence: 0,
                 conversation_id: self.conversation_id.clone(),
@@ -130,22 +127,6 @@ impl RuntimeInner {
         };
         if !fanout.native_batch(batch).is_installed() {
             fanout.source_failed();
-            return;
-        }
-        if let Some(canonical) = &batch.canonical
-            && self
-                .store
-                .mark_canonical_transcript_ready(canonical.first_position, canonical.last_position)
-                .is_err()
-        {
-            fanout.source_failed();
-            return;
-        }
-        if let Some((first, last)) = batch.journal_range {
-            match self.store.mark_observation_direct(first, last) {
-                Ok(()) => fanout.source_ready(last),
-                Err(_) => fanout.source_failed(),
-            }
         }
     }
 }
@@ -178,7 +159,6 @@ mod tests {
         crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: EventId::new(""),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),

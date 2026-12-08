@@ -60,10 +60,10 @@ function deferred<T>(): {
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v85.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v88.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
-    representation: "binary_bytes", version: 1, content_revision: 1, readable_end: 3,
+    representation: "binary_bytes", content_revision: 1, readable_end: 3,
   };
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["binary"], content_ref: ref, deferred: true }] });
   const observing = h.dispatcher.submit("/content 1");
@@ -174,7 +174,6 @@ describe("command registry", () => {
         "/resume",
         "/session",
         "/name",
-        "/clone",
         "/fork",
         "/tree",
         "/tools",
@@ -769,30 +768,6 @@ describe("CommandDispatcher", () => {
     const methods = h.transport.log.requests.map((request) => request.method);
     assert.ok(!methods.includes("session/switchNode"));
     assert.ok(!methods.includes("turn/interrupt"));
-  });
-
-  it("clones the exact committed head, read authoritatively first", async () => {
-    const h = await harness();
-    const cloning = h.dispatcher.submit("/clone");
-    const head = await nextRequest(h, "session/boundaries");
-    h.transport.respond(head.id, {
-      type: "boundaries",
-      surface_revision: "17",
-      boundaries: [],
-      next_offset: null,
-    });
-    const fork = await nextRequest(h, "thread/fork");
-    const params = paramsOf(fork, "thread/fork");
-    // A clone is a fork with no boundary, at the exact revision just read.
-    assert.equal(params.surface_revision, "17");
-    assert.equal(params.boundary, null);
-    h.transport.respond(fork.id, { thread:threadFor(sessionView({ id: "ses_eb278475-f606-7143-97df-8cb657e1c7ee" })),
-      type: "session_transition",
-      session: sessionView({ id: "ses_eb278475-f606-7143-97df-8cb657e1c7ee" }),
-    });
-
-    const outcome = await cloning;
-    assert.equal(outcome.kind, "focus_session");
   });
 
   it("names the Session as metadata without emitting a conversation message", async () => {

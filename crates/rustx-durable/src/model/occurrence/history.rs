@@ -12,30 +12,14 @@ pub struct HistoricalToolAssociation {
     pub result_message: u32,
     pub source: CanonicalCallSource,
     pub wire_id: Option<ProviderWireCorrelationId>,
-    /// One shared set for the complete assistant; stored separately from each fact.
+    /// One shared set for the complete assistant.
     #[serde(skip)]
     pub native_origins: Arc<Vec<[u8; 32]>>,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AssociationRoot {
-    pub id: u64,
-    pub digest: [u8; 32],
-    pub count: u32,
-    pub private_bytes: u64,
-}
-#[derive(Debug, Clone, Copy)]
-pub struct StoredAssociation {
-    pub owner: u64,
-    pub epoch: u64,
-    pub root: AssociationRoot,
 }
 #[derive(Debug)]
 pub struct AssociationNode {
     pub parent: Option<Arc<Self>>,
     pub value: HistoricalToolAssociation,
-    pub count: u32,
-    pub first_origin_set: bool,
-    pub stored: Mutex<Option<StoredAssociation>>,
 }
 // A retained old cut may own the last reference to a long suffix. Release it
 // iteratively rather than recursing once for every historical association.
@@ -116,7 +100,6 @@ impl ToolAssociationHistory {
     /// Panics if the association count exceeds `u32::MAX`. Native selections
     /// admit at most 8192 occurrences.
     pub fn push_back(&mut self, mut value: HistoricalToolAssociation) {
-        let first_origin_set = !self.origins.contains_key(&value.call_message);
         if let Some(origins) = self.origins.get(&value.call_message) {
             if Arc::ptr_eq(origins, &value.native_origins) || origins == &value.native_origins {
                 value.native_origins = Arc::clone(origins);
@@ -154,9 +137,6 @@ impl ToolAssociationHistory {
         let node = Arc::new(AssociationNode {
             parent: self.head.clone(),
             value,
-            first_origin_set,
-            count: u32::try_from(self.len() + 1).expect("bounded Tool history"),
-            stored: Mutex::new(None),
         });
         self.values.push_back(node.clone());
         self.head = Some(node);

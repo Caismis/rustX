@@ -18,6 +18,7 @@ fn commit_delivery_result(
     store
         .append_canonical(&MessageBlock::Assistant(
             crate::message::types::AssistantMessageBlock {
+                aborted: false,
                 id: proposal_id.clone(),
                 content: vec![AssistantContentBlock::ToolCall(crate::tools::ToolCall {
                     id: call_id.clone(),
@@ -266,8 +267,7 @@ async fn t08_t12_t14_t19_cold_host_selects_tiny_delivery_from_giant_original_too
     assert_eq!(selected.cut, store.observation_read_cut().unwrap());
     assert_eq!((selected.ledger_position, selected.index), (2, 0));
     assert_eq!(selected.file, file);
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert!(rows > 0 && rows <= 2 && bytes > 0 && bytes <= 16_384);
+
     let from_host = host
         .inner
         .session_file_reference(
@@ -276,8 +276,7 @@ async fn t08_t12_t14_t19_cold_host_selects_tiny_delivery_from_giant_original_too
         )
         .unwrap();
     assert_eq!(from_host, file);
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert!(rows > 0 && rows <= 2 && bytes > 0 && bytes <= 16_384);
+
     assert_delivery_access(&root, directory.path(), &from_host);
     assert_delivery_head(&host, &checkpoint, &file, 2, false);
     assert!(
@@ -358,12 +357,22 @@ async fn t08_t14_t19_delivery_corruption_and_failed_tool_keep_native_authority()
         Err(RuntimeClientError::ContentSourceUnavailable)
     ));
     let diagnostic = rusqlite::Connection::open(&path).unwrap();
-    let changed = diagnostic.execute("UPDATE content_frontiers SET bytes=NULL WHERE source_kind='canonical_file_delivery' AND source_id=9 AND block_index=0 AND representation='j'", []).unwrap();
-    assert_eq!(changed, 1, "one original selected span");
+    diagnostic
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message',json('{}')) WHERE message_ordinal=2",
+            [],
+        )
+        .unwrap();
     assert!(matches!(
         host.inner.session_file_reference(&source, 0),
         Err(RuntimeClientError::ObservationUnavailable { .. })
     ));
+    diagnostic
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_ordinal=2",
+            [serde_json::to_string(&originals[0]).unwrap()],
+        )
+        .unwrap();
     assert_eq!(host.checkpoint().unwrap(), checkpoint);
     assert_eq!(
         store
@@ -415,8 +424,7 @@ async fn t08_t12_t14_t19_host_reads_escaped_delivery_metadata_above_sixteen_kib(
         )
         .unwrap();
     assert_eq!(selected, file);
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert!(rows > 0 && rows <= 2 && bytes > 16_384 && bytes <= 65_536);
+
     assert_eq!(
         crate::tools::session_files::read_authorized(&root, &selected, || Ok(())).unwrap(),
         b"escaped original protected bytes"

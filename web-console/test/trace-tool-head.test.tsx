@@ -1,7 +1,7 @@
 import {traceRefreshed} from './fixture';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,CheckpointReadCut,TraceRecord,TraceToolDefinitionSelection,TraceInspectionHead} from '../../protocol/app-server/v85';
+import type {CheckpointPage,CheckpointReadCut,TraceRecord,TraceToolDefinitionSelection,TraceInspectionHead} from '../../protocol/app-server/v88';
 import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/trajectory/TrajectoryInspector';
 import {ArtifactContext} from '../src/app/components/Artifact';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
@@ -110,7 +110,7 @@ it('keeps original indexed Request headers separate and rejects a malformed Tool
 it('Tool Payload reads bounded original RawJsonUtf8 windows without parsing opaque numbers',async()=>{
  const server=new Server();servers.push(server);const record=row(),cut={...checkpoint(snapshot()).read_cut,revision:'9',through:'300'};
  const prefix=' {"padding":"',raw=prefix+'x'.repeat(65535-prefix.length)+'🙂","opaque":18446744073709551615} \n',bytes=new TextEncoder().encode(raw);
- const reference={conversation_id:cut.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:2},block_index:0},representation:'raw_json_utf8' as const,version:1,content_revision:1,readable_end:bytes.length};
+ const reference={conversation_id:cut.conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:2},block_index:0},representation:'raw_json_utf8' as const,content_revision:1,readable_end:bytes.length};
  record.tool!.fields=[{type:'content',field:'arguments',binding:{path:['tool','arguments'],source_path:[],content_ref:reference,deferred:true}}];
  server.snapshots.set('A',{...snapshot(),trace:{records:[record],next_cursor:null}});await server.attached('A');
  server.handlers.set('session/traceDetail',()=>({type:'domain_page',page:toolPage(cut,record,{type:'absent'})}));

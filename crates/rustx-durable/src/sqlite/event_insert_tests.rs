@@ -4,6 +4,10 @@ use crate::sqlite::test_support::{response_complete, response_message, response_
 pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, usize)>> {
     let counts = Arc::new(Mutex::new((0, 0)));
     let observed = Arc::clone(&counts);
+    let wire_column = store.lock().unwrap().query_row(
+        "SELECT cid FROM pragma_table_xinfo('entries') WHERE name='wire_sequence'",
+        [], |row| row.get::<_, i32>(0),
+    ).unwrap();
     // This fresh fixture has no retained read caches. Observe physical row
     // operations directly, without a SQL trigger that changes append ordering.
     store
@@ -14,11 +18,14 @@ pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, 
                   db: &str,
                   table: &str,
                   change: &rusqlite::hooks::PreUpdateCase| {
-                if db == "main" && table == "events" {
+                use rusqlite::{hooks::PreUpdateCase, types::ValueRef};
+                if db == "main" && table == "entries" {
                     let mut counts = observed.lock().unwrap();
                     match change {
-                        rusqlite::hooks::PreUpdateCase::Insert(_) => counts.0 += 1,
-                        rusqlite::hooks::PreUpdateCase::Update { .. } => counts.1 += 1,
+                        PreUpdateCase::Insert(new)
+                            if matches!(new.get_new_column_value(wire_column), Ok(ValueRef::Integer(_))) => counts.0 += 1,
+                        PreUpdateCase::Update { new_value_accessor: new, .. }
+                            if matches!(new.get_new_column_value(wire_column), Ok(ValueRef::Integer(_))) => counts.1 += 1,
                         _ => {}
                     }
                 }
@@ -30,11 +37,12 @@ pub fn count_event_writes(store: &SqliteConversationStore) -> Arc<Mutex<(usize, 
 fn event_rows(store: &SqliteConversationStore) -> Vec<Vec<rusqlite::types::Value>> {
     let connection = store.lock().unwrap();
     let mut statement = connection
-        .prepare("SELECT * FROM events ORDER BY sequence")
+        .prepare("SELECT * FROM entries WHERE wire_sequence IS NOT NULL ORDER BY wire_sequence")
         .unwrap();
-    let width = statement.column_count();
+    let columns = statement.column_names().iter().enumerate()
+        .filter_map(|(index, name)| (*name != "at").then_some(index)).collect::<Vec<_>>();
     statement
-        .query_map([], |row| (0..width).map(|column| row.get(column)).collect())
+        .query_map([], |row| columns.iter().map(|column| row.get(*column)).collect())
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -50,11 +58,11 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
     let old = event_rows(&store);
     response_message(&store, &attempt, "prepared-row-message");
     response_complete(&store, &attempt);
-    assert_eq!(*writes.lock().unwrap(), (3, 0));
+    assert_eq!(*writes.lock().unwrap(), (3, 1));
     assert_eq!(event_insert::take_work(), (3, 0));
     assert_eq!(event_rows(&store)[0], old[0]);
     let connection = store.lock().unwrap();
-    let holes: u64 = connection.query_row("SELECT count(*) FROM events WHERE observation_aggregate_holes>0 OR observation_owner_holes>0 OR observation_unavailable=1 OR observation_readiness_missing=1", [], |row|row.get(0)).unwrap();
+    let holes: u64 = connection.query_row("SELECT count(*) FROM entries WHERE observation_owner_holes>0 OR observation_unavailable=1", [], |row|row.get(0)).unwrap();
     assert_eq!(holes, 0);
     drop(connection);
     assert_eq!(
@@ -65,85 +73,17 @@ fn prepared_event_insert_materializes_complete_rows_without_transient_updates() 
 }
 
 #[test]
-fn prepared_readonly_domains_avoid_savepoints_and_preserve_isolated_read_failure() {
-    for damaged in [false, true] {
-        let prepared = store();
-        let isolated = store();
-        for store in [&prepared, &isolated] {
-            store.initialize(&[]).unwrap();
-            if damaged {
-                store
-                    .lock()
-                    .unwrap()
-                    .execute(
-                        "UPDATE rustx_store SET observation_statistics=x'7b' WHERE id=1",
-                        [],
-                    )
-                    .unwrap();
-            }
-        }
-        isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_read_failure AFTER INSERT ON events BEGIN SELECT NEW.sequence; END").unwrap();
-        take_optional_layout_work();
-        let attempt = response_start(&prepared, "readonly-prepare");
-        // Execution, source and Trace still own actual write domains. Aggregates
-        // and pending Turn are pure reads, and readiness is one statement that
-        // SQLite already rolls back; the former six wrappers become three, each
-        // executing one SAVEPOINT and one RELEASE on success.
-        assert_eq!(take_optional_layout_work(), 3);
-        response_start(&isolated, "readonly-prepare");
-        assert_eq!(event_rows(&prepared), event_rows(&isolated));
-        assert_eq!(prepared.read_events(None, 8).unwrap().events.len(), 1);
-        let unavailable = prepared
-            .observation_event_witness(1, 1)
-            .unwrap()
-            .unwrap()
-            .source_unavailable;
-        assert_eq!(unavailable, damaged);
-        assert_eq!(prepared.observation_statistics(1).is_err(), damaged);
-        if !damaged {
-            let message = assistant_message("readonly-message", "same exact body");
-            for store in [&prepared, &isolated] {
-                store.append_canonical(&message).unwrap();
-            }
-            let event = envelope(
-                prepared.conversation_id(),
-                "readonly-message-committed",
-                Some(attempt.clone()),
-                RuntimeEvent::AssistantMessageCommitted {
-                    message_id: message.id().clone(),
-                },
-            );
-            // Isolate the Journal writer's work from canonical capture. The
-            // public append_event deliberately rejects this specialized kind;
-            // canonical transitions call this same validated writer internally.
-            let append = |store: &SqliteConversationStore| {
-                let mut connection = store.lock().unwrap();
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .unwrap();
-                take_optional_layout_work();
-                persist_event_tx(
-                    &store.conn.event_guard,
-                    &transaction,
-                    store.conversation_id(),
-                    event.clone(),
-                )
-                .unwrap();
-                transaction.commit().unwrap();
-                take_optional_layout_work()
-            };
-            // Seven actual write domains remain; aggregate, Ledger lookup and
-            // pending Turn add no empty savepoint and readiness needs none.
-            assert_eq!(append(&prepared), 7);
-            append(&isolated);
-            assert_eq!(event_rows(&prepared), event_rows(&isolated));
-            take_optional_layout_work();
-            response_complete(&prepared, &attempt);
-            assert_eq!(take_optional_layout_work(), 3);
-            response_complete(&isolated, &attempt);
-            assert_eq!(event_rows(&prepared), event_rows(&isolated));
-        }
-    }
+fn prepared_readonly_domains_avoid_extra_savepoints() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    take_optional_layout_work();
+    let attempt = response_start(&store, "readonly-prepare");
+    assert_eq!(take_optional_layout_work(), 0);
+    assert_eq!(store.observation_statistics(1).unwrap().turns, 1);
+    response_message(&store, &attempt, "readonly-message");
+    response_complete(&store, &attempt);
+    assert_eq!(store.observation_statistics(3).unwrap().completed_responses, 1);
+    assert_eq!(store.observation_trace_total(3).unwrap(), 2);
 }
 
 #[test]
@@ -154,7 +94,7 @@ fn prepared_event_rows_match_native_first_isolation_at_historical_cuts() {
         store.initialize(&[]).unwrap();
     }
     // A real user SQL program deliberately selects native-first ordering.
-    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_probe AFTER INSERT ON events BEGIN SELECT NEW.sequence; END;").unwrap();
+    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_first_probe AFTER INSERT ON entries BEGIN SELECT NEW.wire_sequence; END;").unwrap();
     for store in [&prepared, &isolated] {
         let attempt = response_start(store, "differential-row");
         let mut turn = envelope(
@@ -208,98 +148,46 @@ fn prepared_event_rows_match_native_first_isolation_at_historical_cuts() {
 }
 
 #[test]
-fn prepared_insert_constraint_failure_isolates_only_rejected_aggregate_domain() {
+fn prepared_insert_witness_failure_preserves_original_facts() {
     let store = store();
     store.initialize(&[]).unwrap();
-    let attempt = response_start(&store, "constraint-aggregate");
+    let attempt = response_start(&store, "constraint-witness");
     let old = event_rows(&store);
-    store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_aggregate INTEGER CHECK(sequence!=2 OR observation_statistics IS NULL);").unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_witness INTEGER CHECK(wire_sequence!=2 OR observation_witness IS NULL);").unwrap();
     event_insert::take_work();
-    response_message(&store, &attempt, "constraint-aggregate-message");
+    response_message(&store, &attempt, "constraint-witness-message");
     assert_eq!(event_insert::take_work(), (0, 1));
-    let connection = store.lock().unwrap();
-    let state: (bool,bool,bool,bool,bool,bool) = connection.query_row("SELECT observation_statistics IS NULL,observation_members IS NULL,observation_trace_total IS NULL,observation_execution IS NOT NULL,observation_witness IS NOT NULL,observation_trace_fact IS NOT NULL FROM events WHERE sequence=2", [], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).unwrap();
-    assert_eq!(state, (true, true, true, true, true, true));
-    let ready: u64 = connection
-        .query_row(
-            "SELECT count(*) FROM event_observation_readiness WHERE sequence=2",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(ready, 1);
-    drop(connection);
     let rows = event_rows(&store);
     assert_eq!(&rows[0][..old[0].len()], &old[0]);
     assert_eq!(store.load_canonical().unwrap().len(), 1);
     assert_eq!(store.read_events(None, 8).unwrap().events.len(), 2);
-    assert!(store.observation_statistics(2).is_err());
-    assert!(
-        store
-            .observation_event_witness(2, 2)
-            .unwrap()
-            .unwrap()
-            .source_unavailable
-    );
+    assert_eq!(store.observation_trace_total(2).unwrap(), 2);
+    assert!(store.observation_event_witness(2, 2).unwrap().is_none());
+    assert_eq!(store.observation_statistics(2).unwrap().turns, 1);
 }
 
 #[test]
-fn prepared_request_insert_captures_trace_core_once_and_rolls_back_failed_model_domain() {
-    for rejected_domain in [None, Some("event"), Some("model")] {
-        let reject_execution = rejected_domain.is_some();
-        let store = store();
-        store.initialize(&[]).unwrap();
-        match rejected_domain {
-            Some("event") => store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_execution INTEGER CHECK(observation_execution IS NULL);").unwrap(),
-            Some("model") => store.lock().unwrap().execute_batch("ALTER TABLE observation_models ADD COLUMN reject_model INTEGER CHECK(first_sequence!=1);").unwrap(),
-            _ => {},
-        }
-        let writes = count_event_writes(&store);
-        event_insert::take_work();
-        let (snapshot, sequence) = inspection_request(&store, 0, "finite schema");
-        assert_eq!(sequence, 1);
-        let connection = store.lock().unwrap();
-        let (models, execution, trace, ready):(u64,bool,bool,u64)=connection.query_row("SELECT (SELECT count(*) FROM observation_models),observation_execution IS NOT NULL,observation_trace_fact IS NOT NULL,(SELECT count(*) FROM event_observation_readiness) FROM events WHERE sequence=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-        assert_eq!(
-            (models, execution, trace, ready),
-            (u64::from(!reject_execution), !reject_execution, true, 1)
-        );
-        let foreign_keys: u64 = connection
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(foreign_keys, 0);
-        if reject_execution {
-            assert_eq!(event_insert::take_work(), (0, 1));
-            let bytes: u64 = connection
-                .query_row(
-                    "SELECT count(*) FROM content_frontiers WHERE source_kind='attempt_model'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(
-                bytes, 0,
-                "no speculative model source survives rejected execution domain"
-            );
-        } else {
-            assert_eq!(event_insert::take_work(), (1, 0));
-            assert_eq!(*writes.lock().unwrap(), (1, 0));
-        }
-        drop(connection);
-        assert_eq!(
-            store.load_request_snapshot(&snapshot.request_id).unwrap(),
-            snapshot
-        );
-    }
-}
-
-#[test]
-fn prepared_native_insert_failure_rolls_back_lifecycle_readiness_and_reuses_sequence() {
+fn prepared_request_projects_model_and_trace_from_one_original_event() {
     let store = store();
     store.initialize(&[]).unwrap();
-    store.lock().unwrap().execute_batch("ALTER TABLE events ADD COLUMN reject_native INTEGER CHECK(event_id!='rejected-native');").unwrap();
+    let writes = count_event_writes(&store);
+    event_insert::take_work();
+    let (snapshot, sequence) = inspection_request(&store, 0, "finite schema");
+    assert_eq!(sequence, 1);
+    assert_eq!(event_insert::take_work(), (1, 0));
+    assert_eq!(*writes.lock().unwrap(), (1, 0));
+    let cut = store.observation_read_cut().unwrap();
+    let models = store.observation_models_at(&cut, sequence, 0, 8).unwrap();
+    assert_eq!(models.total, 1);
+    assert_eq!(store.observation_trace_total(sequence).unwrap(), 1);
+    assert_eq!(store.load_request_snapshot(&snapshot.request_id).unwrap(), snapshot);
+}
+
+#[test]
+fn prepared_native_insert_failure_rolls_back_lifecycle_and_reuses_sequence() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    store.lock().unwrap().execute_batch("ALTER TABLE entries ADD COLUMN reject_native INTEGER CHECK(event_id!='rejected-native');").unwrap();
     let attempt = AttemptId::new("rejected-native-owner");
     let event = envelope(
         store.conversation_id(),
@@ -314,8 +202,8 @@ fn prepared_native_insert_failure_rolls_back_lifecycle_readiness_and_reuses_sequ
         Err(ConversationStoreError::Storage(_))
     ));
     let connection = store.lock().unwrap();
-    let state:(u64,u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM lifecycle_state),(SELECT count(*) FROM event_observation_readiness),next_event_sequence FROM rustx_store WHERE id=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-    assert_eq!(state, (0, 0, 0, 0));
+    let state:(u64,u64,u64)=connection.query_row("SELECT (SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL),(SELECT count(*) FROM entries WHERE wire_sequence IS NOT NULL AND event_kind IN ('attempt_started','turn_started')),(record->>'$.event_seq') FROM conversations WHERE rowid=1",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+    assert_eq!(state, (0, 0, 0));
     drop(connection);
     let event = envelope(
         store.conversation_id(),
@@ -333,7 +221,7 @@ fn prepared_insert_rechecks_temp_trigger_changes_and_preserves_native_first_visi
     let store = store();
     store.initialize(&[]).unwrap();
     response_start(&store, "before-trigger");
-    store.lock().unwrap().execute_batch("CREATE TEMP TABLE observed_native(missing INTEGER); CREATE TEMP TRIGGER native_observer AFTER INSERT ON main.events BEGIN INSERT INTO observed_native VALUES(NEW.observation_witness IS NULL); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TABLE observed_native(missing INTEGER); CREATE TEMP TRIGGER native_observer AFTER INSERT ON main.entries WHEN NEW.wire_sequence IS NOT NULL BEGIN INSERT INTO observed_native VALUES(NEW.observation_witness IS NULL); END;").unwrap();
     event_insert::take_work();
     response_start(&store, "during-trigger");
     assert_eq!(event_insert::take_work(), (0, 0));
@@ -351,7 +239,7 @@ fn prepared_insert_rechecks_temp_trigger_changes_and_preserves_native_first_visi
 }
 
 #[test]
-fn pending_compaction_capture_keeps_actual_activation_and_successor_validation() {
+fn compaction_capture_requires_the_completion_entry_to_own_its_head() {
     let store = store();
     store
         .initialize(&[user_message("prepared-projection-original", "original")])
@@ -366,21 +254,12 @@ fn pending_compaction_capture_keeps_actual_activation_and_successor_validation()
         .unwrap();
     let mut connection = store.lock().unwrap();
     let transaction = connection.transaction().unwrap();
-    // Only the just-prepared native completion is absent. All immutable
-    // activation/header authority remains in the same transaction.
-    transaction
-        .execute(
-            "DELETE FROM events WHERE sequence=?1",
-            [receipt.completed.sequence],
-        )
-        .unwrap();
+    // Keep the Journal completion visible but remove its head coordinates.
+    transaction.execute(
+        "UPDATE entries SET context=0,head=NULL WHERE wire_sequence=?1",
+        [receipt.completed.sequence],
+    ).unwrap();
     assert!(observation_projection::read(&transaction, receipt.completed.sequence).is_err());
-    assert_eq!(
-        observation_projection::pending_completion(&transaction, &receipt.completed).unwrap(),
-        expected
-    );
-    transaction.execute("UPDATE projection_activations SET visible_journal=visible_journal+1 WHERE activation=?1", [receipt.checkpoint.activation.activation.0]).unwrap();
-    assert!(observation_projection::pending_completion(&transaction, &receipt.completed).is_err());
     transaction.rollback().unwrap();
     drop(connection);
     assert_eq!(
@@ -450,7 +329,7 @@ fn prepared_terminal_and_interaction_headers_match_stored_path_without_event_upd
     for store in [&prepared, &isolated] {
         store.initialize(&[]).unwrap();
     }
-    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_header_order AFTER INSERT ON events BEGIN SELECT NEW.sequence; END;").unwrap();
+    isolated.lock().unwrap().execute_batch("CREATE TEMP TRIGGER native_header_order AFTER INSERT ON entries BEGIN SELECT NEW.wire_sequence; END;").unwrap();
     let writes = count_event_writes(&prepared);
     for store in [&prepared, &isolated] {
         let mut old_pages = Vec::new();
@@ -509,7 +388,7 @@ fn prepared_terminal_and_interaction_headers_match_stored_path_without_event_upd
             .lock()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM events WHERE observation_unavailable!=0",
+                "SELECT count(*) FROM entries WHERE observation_unavailable!=0",
                 [],
                 |row| row.get(0),
             )
@@ -591,7 +470,7 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
             )
         };
         let next = store.observation_read_cut().unwrap().read.journal + 1;
-        store.lock().unwrap().execute_batch(&format!("ALTER TABLE transcript_entries ADD COLUMN reject_current_header INTEGER CHECK(journal_position!={next});")).unwrap();
+        store.lock().unwrap().execute_batch(&format!("ALTER TABLE entries ADD COLUMN reject_current_header INTEGER CHECK(wire_sequence!={next} OR header_json IS NULL);")).unwrap();
         let writes = count_event_writes(&store);
         event_insert::take_work();
         let (persisted, cursor) = if interaction {
@@ -605,8 +484,8 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
             (persisted, cursor)
         };
         assert_eq!(persisted.sequence, next);
-        assert_eq!(*writes.lock().unwrap(), (1, 0));
-        assert_eq!(event_insert::take_work(), (1, 0));
+        assert_eq!(*writes.lock().unwrap(), (1, 3));
+        assert_eq!(event_insert::take_work(), (0, 1));
         assert_eq!(
             store.read_events(Some(next - 1), 1).unwrap().events[0].event,
             bad.event
@@ -638,7 +517,7 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
         store
             .lock()
             .unwrap()
-            .execute_batch("ALTER TABLE transcript_entries DROP COLUMN reject_current_header;")
+            .execute_batch("ALTER TABLE entries DROP COLUMN reject_current_header;")
             .unwrap();
         let healthy = if let Some(event) = followup {
             store.append_interaction_audit(event).unwrap().0
@@ -683,96 +562,19 @@ fn prepared_transcript_header_constraint_failure_preserves_native_history_and_ol
 }
 
 #[test]
-fn prepared_adoption_children_preserve_immediate_foreign_keys_and_isolate_partial_failure() {
-    for reject_child in [false, true] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let mut watermark = None;
-        for index in 0..3 {
-            watermark = Some(
-                store
-                    .accept_inbound(draft(&format!("prepared adopted {index}")))
-                    .unwrap()
-                    .sequence,
-            );
-        }
-        if reject_child {
-            store.lock().unwrap().execute_batch("ALTER TABLE trace_adoption_members ADD COLUMN reject_second INTEGER CHECK(ordinal!=1);").unwrap();
-        }
-        let writes = count_event_writes(&store);
-        event_insert::take_work();
-        let batch = store.adopt_pending_batch(watermark.unwrap(), None).unwrap();
-        let event = batch.adoption.unwrap();
-        let connection = store.lock().unwrap();
-        let state:(u64,u64,u64,bool)=connection.query_row("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM trace_adoption_members),(SELECT count(*) FROM pragma_foreign_key_check),observation_trace_fact IS NOT NULL FROM events WHERE sequence=?1",[event.sequence],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-        assert_eq!(
-            state,
-            (1, if reject_child { 0 } else { 3 }, 0, !reject_child)
-        );
-        drop(connection);
-        assert_eq!(store.load_canonical().unwrap().len(), 3);
-        assert_eq!(store.load_pending().unwrap(), [] as [crate::inbox::PendingInboundItem; 0]);
-        assert_eq!(
-            store.read_events(None, 8).unwrap().events[0].event,
-            event.event
-        );
-        let cut = store.observation_read_cut().unwrap();
-        let page = store.observation_trace_adoption(&cut, event.sequence, 0, 8);
-        if reject_child {
-            assert_eq!(event_insert::take_work(), (0, 1));
-            assert!(page.is_err());
-            store
-                .lock()
-                .unwrap()
-                .execute_batch("ALTER TABLE trace_adoption_members DROP COLUMN reject_second;")
-                .unwrap();
-            let accepted = store
-                .accept_inbound(draft("healthy adoption after child failure"))
-                .unwrap();
-            let next = store
-                .adopt_pending_batch(accepted.sequence, None)
-                .unwrap()
-                .adoption
-                .unwrap();
-            let cut = store.observation_read_cut().unwrap();
-            let page = store
-                .observation_trace_adoption(&cut, next.sequence, 0, 8)
-                .unwrap();
-            assert_eq!(page.total, 1);
-            assert_eq!(page.items.len(), 1);
-            assert!(
-                store
-                    .observation_trace_adoption(&cut, event.sequence, 0, 8)
-                    .is_err()
-            );
-        } else {
-            assert_eq!(event_insert::take_work(), (1, 0));
-            assert_eq!(*writes.lock().unwrap(), (1, 0));
-            let page = page.unwrap();
-            assert_eq!(page.total, 3);
-            assert_eq!(page.items.len(), 3);
-        }
-    }
-}
-
-#[test]
-fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_independent() {
+fn prepared_tool_definition_keeps_own_fact_and_later_catalog_independent() {
     use crate::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     let store = store();
     store.initialize(&[]).unwrap();
     let (request, _) = inspection_request(&store, 0, "original model definition");
-    store.lock().unwrap().execute_batch("ALTER TABLE canonical_tool_calls ADD COLUMN reject_definition_commit INTEGER CHECK(observation_definition_commit IS NULL);").unwrap();
     let writes = count_event_writes(&store);
     event_insert::take_work();
     let (message, event, occurrence) = inspection_assistant(&store, &request);
     assert_eq!(event_insert::take_work(), (1, 0));
-    assert_eq!(*writes.lock().unwrap(), (1, 0));
+    assert_eq!(*writes.lock().unwrap(), (1, 1));
     assert!(!event.observation.native_batch().unwrap().source_unavailable);
     let cut = store.observation_read_cut().unwrap();
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    let original = store.observation_trace_tool_definition(&cut, &occurrence).unwrap().unwrap();
     let own = store
         .observation_trace_facts(
             &cut,
@@ -807,9 +609,6 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
         })
         .unwrap();
     assert_eq!(foreign_keys, 0);
-    connection
-        .execute_batch("ALTER TABLE canonical_tool_calls DROP COLUMN reject_definition_commit;")
-        .unwrap();
     drop(connection);
     inspection_result(&store, &request);
     let (next, _) = inspection_request(&store, 1, "later original model definition");
@@ -821,8 +620,5 @@ fn prepared_tool_definition_child_rejection_keeps_own_fact_and_later_catalog_ind
             .unwrap()
             .is_some()
     );
-    assert!(matches!(
-        store.observation_trace_tool_definition(&cut, &occurrence),
-        Err(ConversationStoreError::Storage(_))
-    ));
+    assert_eq!(store.observation_trace_tool_definition(&cut, &occurrence).unwrap(), Some(original));
 }

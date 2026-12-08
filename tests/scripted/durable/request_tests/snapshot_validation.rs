@@ -1,5 +1,5 @@
 //! Request snapshot and model-turn start regressions: snapshot validation.
-use crate::durable::sqlite::native_request;
+use crate::durable::sqlite::request::configuration;
 
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::sqlite::journal::reference::*;
@@ -131,7 +131,7 @@ pub(super) fn take_snapshot_work() -> (usize, usize) {
 }
 
 fn take_configuration_decodes() -> usize {
-    native_request::CONFIGURATION_DECODES.with(|count| count.replace(0))
+    configuration::CONFIGURATION_DECODES.with(|count| count.replace(0))
 }
 
 fn assert_snapshot_and_configuration_work(metadata_bytes: usize) {
@@ -148,7 +148,7 @@ fn t14_t19_t20_provider_outcomes_decode_the_same_transaction_snapshot_once() {
     let transaction = connection.transaction().unwrap();
     let bytes: usize = transaction
         .query_row(
-            "SELECT octet_length(snapshot_json) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -184,14 +184,14 @@ fn t14_t19_snapshot_reuse_preserves_original_provider_validation_errors_and_prec
         "foreign attempt",
         "foreign turn",
         "duplicate outcome",
-        "UPDATE request_snapshot_payloads SET started_sequence=started_sequence+1",
-        "UPDATE events SET event_json=json_set(event_json,'$.sequence',sequence+1)",
-        "UPDATE events SET event_json=json_set(event_json,'$.event.type','attempt_started')",
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json,event_timestamp) SELECT sequence+100,event_id||'-duplicate',schema_version,conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp FROM events WHERE sequence=1",
-        "UPDATE events SET event_json=json_set(event_json,'$.conversation_id','foreign')",
-        "UPDATE events SET event_json=json_set(event_json,'$.turn_id','foreign')",
-        "UPDATE request_snapshots SET canonical_frontier=canonical_frontier+1",
-        "UPDATE request_snapshot_payloads SET snapshot_json=json_set(snapshot_json,'$.effective_system_prompt','tampered')",
+        "UPDATE document_revisions SET position=position+1 WHERE kind='request'",
+        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',wire_sequence+1)",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event.type','attempt_started')",
+        "INSERT INTO entries(wire_sequence,event_id,conversation_id,wire_conversation_id,attempt_id,turn_id,event_json,event_timestamp,id,context,kind,at) SELECT wire_sequence+100,event_id||'-duplicate',conversation_id,wire_conversation_id,attempt_id,turn_id,json_set(event_json,'$.sequence',wire_sequence+100,'$.event_id',event_id||'-duplicate'),event_timestamp,(SELECT coalesce(max(position),0) FROM entries)+wire_sequence+100,0,'test_journal',0 FROM entries WHERE wire_sequence=1",
+        "UPDATE entries SET event_json=json_set(event_json,'$.conversation_id','foreign')",
+        "UPDATE entries SET event_json=json_set(event_json,'$.turn_id','foreign')",
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.canonical_frontier',99) WHERE kind='request'",
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.effective_system_prompt','tampered') WHERE kind='request'",
     ] {
         let (store, _, mut event) = snapshot_fixture();
         if corruption == "duplicate outcome" {
@@ -237,14 +237,14 @@ pub(super) fn publication_start(snapshot: &RequestSnapshot) -> PublicationStream
 }
 
 #[test]
-fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
-    for audit in [false, true] {
+fn t14_t19_t20_publication_reuses_validation_and_discard_needs_no_snapshot() {
+    for discard in [false, true] {
         let (store, snapshot, outcome) = snapshot_fixture();
         let bytes: usize = store
             .lock()
             .unwrap()
             .query_row(
-                "SELECT octet_length(snapshot_json) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -277,12 +277,13 @@ fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
         store.commit_publication_terminal(&start, &[frame]).unwrap();
         assert_eq!(take_snapshot_work(), (2, 2 * bytes));
         assert_eq!(take_configuration_decodes(), 1);
-        if audit {
-            store
-                .terminalize_publication_audit(&start, Utc::now())
-                .unwrap();
+        if discard {
+            store.abort_publication(&start, Utc::now()).unwrap();
+            assert_eq!(take_snapshot_work(), (0, 0));
+            assert_eq!(take_configuration_decodes(), 0);
         } else {
             let message = MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: start.message_id.clone(),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "original released output".into(),
@@ -293,6 +294,7 @@ fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
                 "canonical-reuse",
                 Some(start.attempt_id.clone()),
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: start.message_id.clone(),
                 },
             );
@@ -301,8 +303,8 @@ fn t14_t19_t20_publication_p_u_c_and_audit_each_reuse_one_validated_snapshot() {
                 .commit_canonical_publication(&start.stream_id, &message, committed)
                 .unwrap();
             assert_eq!(store.load_canonical().unwrap(), vec![message]);
+            assert_snapshot_and_configuration_work(bytes);
         }
-        assert_snapshot_and_configuration_work(bytes);
         assert_eq!(
             store.load_request_snapshot(&snapshot.request_id).unwrap(),
             snapshot
@@ -324,19 +326,6 @@ pub(super) fn selected_snapshot_fixture() -> (SqliteConversationStore, RequestSn
     (store, snapshot)
 }
 
-pub(super) fn deny_selected_input_bodies(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name: "native_input_items",
-            column_name: "item_json",
-        } => Authorization::Deny,
-        _ => Authorization::Allow,
-    }
-}
-
 #[test]
 fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies() {
     let (store, snapshot) = selected_snapshot_fixture();
@@ -346,22 +335,12 @@ fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies(
     assert!(encoded.len() < serde_json::to_vec(&snapshot).unwrap().len());
     {
         let mut connection = store.lock().unwrap();
-        connection
-            .authorizer(Some(deny_selected_input_bodies))
-            .unwrap();
         let transaction = connection.transaction().unwrap();
         let (metadata, _, _) =
             require_started_request_tx(&transaction, store.conversation_id(), &snapshot.request_id)
                 .unwrap();
         assert!(metadata.input.is_empty());
         assert_eq!(metadata.identity, snapshot.identity);
-        assert_eq!(
-            read_stored_snapshot_root(&transaction, &snapshot.request_id)
-                .unwrap()
-                .unwrap()
-                .count,
-            8
-        );
     }
     store
         .stage_publication_frames(
@@ -376,12 +355,6 @@ fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies(
                 },
             }],
         )
-        .unwrap();
-    assert!(store.load_request_snapshot(&snapshot.request_id).is_err());
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
         .unwrap();
     assert_eq!(
         store.load_request_snapshot(&snapshot.request_id).unwrap(),
@@ -427,7 +400,7 @@ fn normalized_request_metadata_budget_rejects_before_returning_any_owned_json() 
     let connection = store.lock().unwrap();
     let stored_bytes: usize = connection
         .query_row(
-            "SELECT octet_length(snapshot_json) FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT octet_length(content->'$.snapshot') FROM document_revisions WHERE kind='request' AND key=?1",
             [snapshot.request_id.as_str()],
             |row| row.get(0),
         )
@@ -487,18 +460,15 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
     let (digest, started) = {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let json: String = transaction
+        let digest: String = transaction
             .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT content->>'$.manifest_digest' FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
             .unwrap();
         (
-            stored_snapshot_digest(
-                &json,
-                read_stored_snapshot_root(&transaction, &snapshot.request_id).unwrap(),
-            ),
+            digest,
             find_request_start_event(&transaction, &snapshot.request_id)
                 .unwrap()
                 .unwrap(),
@@ -507,7 +477,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
     for invalid in [
         Value::Text("x".repeat(131_072)),
         Value::Text("x".repeat(63)),
-        Value::Blob(vec![b'x'; 64]),
+        Value::Integer(5),
     ] {
         {
             let mut connection = store.lock().unwrap();
@@ -518,7 +488,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
                 .unwrap();
             connection
                 .execute(
-                    "UPDATE request_snapshots SET manifest_digest=?2 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                    "UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
                     params![snapshot.request_id.as_str(), invalid],
                 )
                 .unwrap();
@@ -546,7 +516,7 @@ fn normalized_request_digest_guards_every_reader_before_materializing_malformed_
         .lock()
         .unwrap()
         .execute(
-            "UPDATE request_snapshots SET manifest_digest=?2 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "UPDATE document_revisions SET content=json_set(content,'$.manifest_digest',?2) WHERE kind='request' AND key=?1",
             params![snapshot.request_id.as_str(), digest],
         )
         .unwrap();

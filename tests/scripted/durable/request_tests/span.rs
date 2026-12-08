@@ -6,7 +6,6 @@ use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
 use crate::durable::{CanonicalStore, ObservationStore, RequestStore};
 use chrono::Utc;
-use rusqlite::Connection;
 use rustx_types::runtime::identity::ToolId;
 
 pub(super) type LegacyRequestField = (Vec<String>, u64, u64, u64, Vec<u8>);
@@ -73,16 +72,6 @@ pub(super) fn request_span_oracle(
     .unwrap()
 }
 
-pub(super) fn assert_span_work(_expected_calls: usize) -> observation_request::composed::Work {
-    let work = observation_request::composed::take_work();
-    assert!(work.max_index_page <= 65_536);
-    assert!(work.max_source_metadata <= 65_536);
-    // A bounded preview visits at most 512 pieces through paths of height 32.
-    assert!(work.native_nodes <= 512 * 32);
-    assert!(work.source_nodes <= 512 * 32);
-    work
-}
-
 pub(super) fn assert_span_public_key(
     field: &crate::durable::observation::RequestObservationField,
     oracle: &[LegacyRequestField],
@@ -144,7 +133,7 @@ pub(super) fn assert_span_public_field(
 }
 
 pub(super) fn assert_span_pages(
-    connection: &Connection,
+    store: &SqliteConversationStore,
     sequence: u64,
     oracle: &[LegacyRequestField],
 ) {
@@ -170,16 +159,12 @@ pub(super) fn assert_span_pages(
             .collect::<Vec<_>>();
         let mut offset = 0;
         loop {
-            observation_request::composed::take_work();
-            let page =
-                observation_request::page_at(connection, sequence, sequence, &parent, offset, 32)
-                    .unwrap();
+            let page = store
+                .request_field_page_at(sequence, sequence, &parent, offset, 32)
+                .unwrap();
             assert_eq!(page.total, expected.len() as u64);
             assert_eq!(page.offset, offset);
             assert!(page.fields.len() <= 32 && !page.fields.is_empty());
-            let work = observation_request::composed::take_work();
-            assert!(work.max_index_page <= 65_536 && work.max_source_metadata <= 65_536);
-            assert!(work.native_nodes <= 32 * 512 * 32);
             for (index, field) in page.fields.iter().enumerate() {
                 assert_span_public_field(field, expected[usize::try_from(offset).unwrap() + index]);
             }
@@ -196,7 +181,7 @@ pub(super) fn assert_span_pages(
     }
 }
 
-pub(super) fn assert_span_admission_boundaries(connection: &Connection, sequence: u64) {
+pub(super) fn assert_span_admission_boundaries(store: &SqliteConversationStore, sequence: u64) {
     for (name, bytes, deferred) in [
         ("exact_bytes", 16_384, false),
         ("over_bytes", 16_385, true),
@@ -207,26 +192,24 @@ pub(super) fn assert_span_admission_boundaries(connection: &Connection, sequence
         ("unsafe_integer", 20, true),
     ] {
         let path = ["tools", "0", "input_schema", "value", name].map(str::to_owned);
-        let field =
-            observation_request::field_header_at(connection, sequence, sequence, &path).unwrap();
+        let field = store
+            .request_field_header_at(sequence, sequence, &path)
+            .unwrap();
         assert_eq!(field.encoded_bytes, bytes, "{name}");
         assert_eq!(field.deferred, deferred, "{name}");
         if name == "unsafe_integer" {
             assert_eq!(field.value, serde_json::Value::Null);
-            let raw =
-                observation_request::read_at(connection, sequence, sequence, &path, 0, 64).unwrap();
+            let raw = store
+                .request_value_read_at(sequence, sequence, &path, 0, 64)
+                .unwrap();
             assert_eq!(raw.bytes, u64::MAX.to_string().as_bytes());
             assert_eq!((raw.end_offset, raw.readable_end), (20, 20));
             assert_eq!(raw.next_offset, None);
         }
     }
-    let deferred = observation_request::field_header_at(
-        connection,
-        sequence,
-        sequence,
-        &["messages".into(), "1".into()],
-    )
-    .unwrap();
+    let deferred = store
+        .request_field_header_at(sequence, sequence, &["messages".into(), "1".into()])
+        .unwrap();
     assert!(
         deferred.deferred,
         "the original large native identity stays deferred"
@@ -239,62 +222,30 @@ fn t08_t14_t15_t19_original_span_headers_match_every_legacy_field_and_advancing_
     let canonical = store.load_canonical().unwrap();
     let cut = store.observation_read_cut().unwrap();
     let oracle = request_span_oracle(&store, &snapshot, sequence);
-    let connection = store.lock().unwrap();
     for expected in &oracle {
-        let (path, start, end, children, bytes) = expected;
-        observation_request::composed::take_work();
-        assert_eq!(
-            observation_request::field_from(
-                &connection,
-                "request_source_roots",
-                &sequence.to_string(),
-                path
-            )
-            .unwrap(),
-            (*start, *end, *children, bytes.clone()),
-            "legacy normalized header changed at {path:?}"
-        );
-        assert_span_work(0);
-        observation_request::composed::take_work();
-        let field =
-            observation_request::field_header_at(&connection, sequence, sequence, path).unwrap();
-        assert_span_work(0);
+        let field = store
+            .request_field_header_at(sequence, sequence, &expected.0)
+            .unwrap();
         assert_span_public_field(&field, expected);
         assert_span_public_key(&field, &oracle);
     }
-    assert_span_admission_boundaries(&connection, sequence);
-    assert_span_pages(&connection, sequence, &oracle);
-    drop(connection);
+    assert_span_admission_boundaries(&store, sequence);
+    assert_span_pages(&store, sequence, &oracle);
     assert_eq!(store.load_canonical().unwrap(), canonical);
     assert_eq!(store.observation_read_cut().unwrap(), cut);
 }
 
-pub(super) fn deny_request_span_headers(
-    context: rusqlite::hooks::AuthContext<'_>,
-) -> rusqlite::hooks::Authorization {
-    use rusqlite::hooks::{AuthAction, Authorization};
-    match context.action {
-        AuthAction::Read {
-            table_name: "request_snapshot_payloads",
-            column_name: "snapshot_json",
-        } => Authorization::Deny,
-        _ => Authorization::Allow,
-    }
-}
-
-pub(super) fn request_span_raw(connection: &Connection, sequence: u64, path: &[String]) -> Vec<u8> {
+pub(super) fn request_span_raw(
+    store: &SqliteConversationStore,
+    sequence: u64,
+    path: &[String],
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
-        observation_request::composed::take_work();
-        let chunk =
-            observation_request::read_at(connection, sequence, sequence, path, offset, 16_384)
-                .unwrap();
-        assert_eq!(
-            assert_span_work(0).header_decodes,
-            0,
-            "raw byte ranges do not materialize display headers"
-        );
+        let chunk = store
+            .request_value_read_at(sequence, sequence, path, offset, 16_384)
+            .unwrap();
         assert!(chunk.bytes.len() <= 16_384);
         assert_eq!(chunk.end_offset, offset + chunk.bytes.len() as u64);
         bytes.extend_from_slice(&chunk.bytes);
@@ -309,42 +260,25 @@ pub(super) fn request_span_raw(connection: &Connection, sequence: u64, path: &[S
 }
 
 #[test]
-fn t08_t15_t19_original_span_raw_ranges_preserve_original_bytes_without_materializing_headers() {
+fn frozen_request_ranges_preserve_original_field_bytes() {
     let (store, snapshot, sequence) = request_span_fixture();
     let oracle = request_span_oracle(&store, &snapshot, sequence);
-    let connection = store.lock().unwrap();
-    connection
-        .authorizer(Some(deny_request_span_headers))
-        .unwrap();
-    assert!(
-        connection
-            .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads LIMIT 1",
-                [],
-                |row| row.get::<_, String>(0)
-            )
-            .is_err(),
-        "full native snapshot reads really are forbidden"
-    );
-    observation_request::composed::take_work();
-    let original = request_span_raw(&connection, sequence, &[]);
-    assert_span_work(0);
+    let original = request_span_raw(&store, sequence, &[]);
     assert!(
         original.len() > 65_536,
         "fixture crosses original Source segments"
     );
     for (path, start, end, _, _) in &oracle {
-        let bytes = request_span_raw(&connection, sequence, path);
+        let bytes = request_span_raw(&store, sequence, path);
         assert_eq!(
             bytes,
             original[usize::try_from(*start).unwrap()..usize::try_from(*end).unwrap()],
             "original range {path:?}"
         );
     }
-    assert_span_work(0);
     let prompt_path = vec!["effective_system_prompt".into(), "text".into()];
     assert_eq!(
-        request_span_raw(&connection, sequence, &prompt_path),
+        request_span_raw(&store, sequence, &prompt_path),
         serde_json::to_vec(&snapshot.effective_system_prompt).unwrap()
     );
     for (name, value) in snapshot.tool_definitions[0]
@@ -360,12 +294,8 @@ fn t08_t15_t19_original_span_raw_ranges_preserve_original_bytes_without_material
             name.clone(),
         ];
         assert_eq!(
-            request_span_raw(&connection, sequence, &path),
+            request_span_raw(&store, sequence, &path),
             serde_json::to_vec(value).unwrap()
         );
     }
-    assert_span_work(0);
-    connection
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
 }

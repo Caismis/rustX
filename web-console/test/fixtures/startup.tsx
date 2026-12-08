@@ -25,7 +25,7 @@ import { Server, snapshot, checkpoint, childConversation, readingWindow } from '
 import { cfg3Source, cfg3Effective } from '../cfg3-data';
 import { traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
 import { RpcFailure } from '../../src/client/errors';
-import type { CheckpointReadCut, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v85';
+import type { CheckpointReadCut, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v88';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
@@ -90,7 +90,7 @@ if (new URL(location.href).searchParams.has('reading-window')) {
   saved.goal = { current: { ...goal, objective_deferred: false, blocked_reason_deferred: false, last_round_message_id_deferred: false, fields: [] } };
   saved.transcript = { entries: entries.slice(-8), next_cursor: entries.at(-8)!.cursor };
   const frontier = String(entries.length);
-  const cut = { conversation_id: saved.conversation_id, journal: frontier, transcript: frontier, mutation_revision: '0', ledger_through: frontier, surface_revision: '0', transcript_total: frontier, pending_through: '0', pending_total: '0' };
+  const cut = { conversation_id: saved.conversation_id, through: frontier, journal: frontier, transcript: frontier, mutation_revision: '0', ledger_through: frontier, surface_revision: '0', transcript_total: frontier, pending_through: '0', pending_total: '0' };
   server.handlers.set('session/transcript', request => {
     if (request.method !== 'session/transcript' || request.params.at.type !== 'older') throw Error('Expected older reading page');
     const before = request.params.at.before;
@@ -131,7 +131,7 @@ if (new URL(location.href).searchParams.has('history-refresh')) {
     if (request.method !== 'session/transcript' || request.params.at.type !== 'message' || request.params.at.id !== 'repair-call') throw Error('Expected exact old message refresh');
     const settled = structuredClone(tool); settled.response_pending = false;
     settled.tool_calls![0].state = { type: 'settled', arguments: "{\"arguments\":{\"command\":\"printf repaired-result\"}}", result: { status: { type: 'success' }, duration_ms: '30', content: [{ type: 'text', text: 'repaired-result' }] } };
-    return { type: 'transcript_window', window: { cut: { conversation_id: saved.conversation_id, journal: '4', transcript: '4', mutation_revision: '0', ledger_through: '4', surface_revision: '0', transcript_total: '4', pending_through: '0', pending_total: '0' }, page: { entries: [settled] }, target_cursor: '2' } };
+    return { type: 'transcript_window', window: { cut: { conversation_id: saved.conversation_id, through: '4', journal: '4', transcript: '4', mutation_revision: '0', ledger_through: '4', surface_revision: '0', transcript_total: '4', pending_through: '0', pending_total: '0' }, page: { entries: [settled] }, target_cursor: '2' } };
   });
   advanceHistory = async () => {
     server.held.add('session/transcript');
@@ -167,7 +167,7 @@ if (new URL(location.href).searchParams.has('subagents')) {
   });
   const childTraceCut = (agent_id: string): CheckpointReadCut => {
     const agent = saved.agents!.find(agent => agent.agent_id === agent_id)!;
-    const read = { conversation_id: agent.child_conversation_id, journal: '70', transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
+    const read = { conversation_id: agent.child_conversation_id, through: '70', journal: '70', transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
     return { conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, revision: '0', through: read.journal, domain_revisions: {}, collection_cuts: {}, source_cut: { read, ledger_through: read.ledger_through, surface_revision: read.surface_revision, transcript_total: read.transcript_total, inherited_through: '0' } };
   };
   server.handlers.set('agent/trace', request => {

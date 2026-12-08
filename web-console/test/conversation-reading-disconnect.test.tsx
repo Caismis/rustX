@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { Server, snapshot, checkpoint, projectionHead, readingWindow } from './fixture';
-import type { ContentRef } from '../../protocol/app-server/v85';
+import type { ContentRef } from '../../protocol/app-server/v88';
 let frames: Map<number, FrameRequestCallback>, serial = 0;
 beforeEach(() => {
   frames = new Map(); vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++serial, callback); return serial; });
@@ -10,51 +10,39 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function paint() { act(() => { const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(0); }); }
-it.each([false, true])('preserves or resumes an expanded compaction summary after reconnect (already loaded: %s)', async alreadyLoaded => {
+it.each([false, true])('keeps an expanded compaction summary through reconnect without a second summary read (page loaded: %s)', async pageLoaded => {
   const server = new Server();
-  const head = { ...projectionHead(), conversation_id: 'conversation-A', transcript_anchor: '1', summary_preview: { text: 'Summary preview', truncated: true } };
+  const head = { ...projectionHead(), conversation_id: 'conversation-A', transcript_anchor: '1', summary_preview: { text: 'Summary preview', truncated: false } };
   const message = { role: 'user' as const, source: 'human' as const, id: 'message', content: [{ type: 'text' as const, text: 'Before compaction' }] };
   const value = { ...snapshot(), context: { compaction_count: 1, compaction_in_progress: false, projection_head: head }, transcript: { entries: [{ cursor: '1', item: { type: 'message' as const, message } }] } };
   server.snapshots.set('A', value); await server.attached('A');
-  let summary = alreadyLoaded ? 'Already released summary' : 'Abandoned summary';
-  server.handlers.set('session/projectionDetail', () => ({ type: 'projection_detail', detail: { read_cut: checkpoint(value).read_cut, checkpoint: { ...head, summary_preview: { text: summary, truncated: false } }, items: [], next_item: null } }));
-  if (!alreadyLoaded) server.held.add('session/projectionDetail');
+  if (!pageLoaded) server.held.add('session/projections');
   try {
     const ui = render(<div data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></div>);
     const toggle = await ui.findByRole('button', { name: 'Context compacted · View compaction summary' });
     fireEvent.click(toggle); toggle.focus();
-    const first = await server.waitFor('session/projectionDetail', 1);
+    const first = await server.waitFor('session/projections', 1);
     const old = server.socket;
-    if (alreadyLoaded) await waitFor(() => expect(ui.getByText('Already released summary')).toBeTruthy());
+    if (pageLoaded) await waitFor(() => expect(ui.getByText('Summary preview')).toBeTruthy());
     else server.commit(first, old);
-    const released = alreadyLoaded ? ui.getByText('Already released summary') : undefined;
     const checkpointCount = server.requests.filter(row => row.request.method === 'session/checkpoint').length;
     const projectionCount = server.requests.filter(row => row.request.method === 'session/projections').length;
     server.held.add('session/checkpoint'); server.held.add('session/projections'); server.loaded.delete('A');
     await act(async () => old.close());
     expect(ui.getByRole('button', { name: 'Context compacted · View compaction summary' })).toBe(toggle);
     expect(document.activeElement).toBe(toggle);
-    expect(server.requests.filter(row => row.request.method === 'session/projectionDetail')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'session/projections')).toHaveLength(1);
     await act(async () => server.connect());
     const held = await server.waitFor('session/checkpoint', checkpointCount + 1);
-    expect(server.requests.filter(row => row.request.method === 'session/projectionDetail')).toHaveLength(1);
-    summary = 'Fresh summary after reconnect';
-    if (!alreadyLoaded) await act(async () => server.reply(first, old));
-    expect(ui.queryByText('Abandoned summary')).toBeNull();
+    expect(server.requests.filter(row => row.request.method === 'session/projections')).toHaveLength(1);
+    if (!pageLoaded) await act(async () => server.reply(first, old));
     server.held.delete('session/checkpoint'); await act(async () => server.reply(held));
     await waitFor(() => expect(server.requests.filter(row => row.request.method === 'session/projections').length).toBeGreaterThan(projectionCount));
-    if (alreadyLoaded) {
-      expect(ui.getByText('Already released summary')).toBe(released);
-      expect(server.requests.filter(row => row.request.method === 'session/projectionDetail')).toHaveLength(1);
-    } else {
-      await waitFor(() => expect(server.requests.filter(row => row.request.method === 'session/projectionDetail')).toHaveLength(2));
-      const fresh = await server.waitFor('session/projectionDetail', 2);
-      server.held.delete('session/projectionDetail'); await act(async () => server.reply(fresh));
-      await waitFor(() => expect(ui.getByText('Fresh summary after reconnect')).toBeTruthy());
-    }
+    server.held.delete('session/projections');
+    for (const row of server.requests.slice(projectionCount)) await act(async () => { server.reply(row.request, old); });
+    await waitFor(() => expect(ui.getByText('Summary preview')).toBeTruthy());
     expect(ui.getByRole('button', { name: 'Context compacted · View compaction summary' })).toBe(toggle);
     expect(document.activeElement).toBe(toggle);
-    expect(ui.queryByText('Abandoned summary')).toBeNull();
   } finally { server.client.dispose(); }
 });
 it.each(['node', 'authority'] as const)('retains compaction-separated process DOM while reconnecting and clears it for a new %s', async replacement => {
@@ -108,7 +96,7 @@ it.each(['node', 'authority'] as const)('retains compaction-separated process DO
 it('hydrates a cold preview while the first attachment is held', async () => {
   const server = new Server(); await server.connect(); server.held.add('thread/resume');
   const entry = (cursor: string) => ({ cursor, item: { type: 'message' as const, message: { id: `message-${cursor}`, role: 'user' as const, source: 'human' as const, content: [{ type: 'text' as const, text: `History ${cursor}` }] } } });
-  server.handlers.set('session/history', request => ({ type: 'session_history', conversation_id: 'conversation-A', window: { cut: { conversation_id: 'conversation-A', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' }, page: request.method === 'session/history' && request.params.at.type === 'latest' ? { entries: [entry('2')], next_cursor: '2' } : { entries: [entry('1')], next_cursor: null } } }));
+  server.handlers.set('session/history', request => ({ type: 'session_history', conversation_id: 'conversation-A', window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' }, page: request.method === 'session/history' && request.params.at.type === 'latest' ? { entries: [entry('2')], next_cursor: '2' } : { entries: [entry('1')], next_cursor: null } } }));
   try {
     const ui = render(<div data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></div>);
     let attaching: Promise<void> | undefined;
@@ -162,7 +150,7 @@ it.each(['user', 'assistant'] as const)('keeps released deferred %s text through
   const content = [{ type: 'text' as const, text: '' }];
   const message = role === 'user' ? { role, source: 'human' as const, id: 'deferred-message', content } : { role, id: 'deferred-message', content };
   const value = { ...snapshot(), messages: [message], transcript: { entries: [{ cursor: '1', item: { type: 'message' as const, message } }] } };
-  const ref: ContentRef = { conversation_id: value.conversation_id, source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: message.id }, block_index: 0 }, representation: 'utf8_text', version: 1, content_revision: 1, readable_end: text.length };
+  const ref: ContentRef = { conversation_id: value.conversation_id, source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: message.id }, block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: text.length };
   server.snapshots.set('A', value);
   server.handlers.set('session/checkpoint', request => {
     if (request.method !== 'session/checkpoint') throw Error('checkpoint');

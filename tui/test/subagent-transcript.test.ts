@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { SubagentTranscript } from '../src/app-server/subagent-transcript.ts';
 import { emptyPresentationState } from '../src/presentation/projection.ts';
 import { checkpoint, snapshot, subagent, userMessage } from './support/fixtures.ts';
-import type { AgentObservation, AgentObservationCursor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v85.ts';
+import type { AgentObservation, AgentObservationCursor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v88.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 const page = (id: string, next?: string): RuntimeClientTranscriptPage => ({ entries: [{ cursor: id, item: { type: 'message', message: userMessage(id, id) } }], next_cursor: next });
 function controlled(id = 'A') {
@@ -68,7 +68,7 @@ test('parent detach fences historical continuation and reads name the exact pare
   const h = await harness(); const reading = h.session.agentTranscriptPage('A', '12'); const read = await nextRequest(h, 'agent/transcript', 0);
   assert.deepEqual(read.params, { target: h.target, agent_id: 'A', at: { type: 'older', before: '12', cut: null }, limit: 32 });
   const detached = h.session.detach(); const detach = await nextRequest(h, 'session/detach', 0); h.transport.respond(detach.id, { type: 'detached' }); await detached;
-  h.transport.respond(read.id, { type: 'transcript_window', window: { cut: { conversation_id: snapshot().conversation_id, journal: '20', transcript: '20', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: page('10') } });
+  h.transport.respond(read.id, { type: 'transcript_window', window: { cut: { conversation_id: snapshot().conversation_id, through: '20', journal: '20', transcript: '20', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: page('10') } });
   assert.equal(await reading, undefined);
   for (const method of ['inbound/queue', 'turn/steer', 'agent/interrupt', 'interaction/respond'] as const) assert.equal(h.transport.transportCount(method), 0); h.client.close();
 });
@@ -141,7 +141,7 @@ test('T19 Child binary content remains exact Base64 instead of entering a UTF8 d
  const reader=new SubagentTranscript(h.session,agent.agent_id);await reader.newest();
  const observe=await nextRequest(h,'agent/observe');
  const bytes=Buffer.from([0xff,0,0xc0,0x81]);
- const reference={conversation_id:agent.child_conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'binary_bytes' as const,version:1,content_revision:1,readable_end:bytes.length};
+ const reference={conversation_id:agent.child_conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'binary_bytes' as const,content_revision:1,readable_end:bytes.length};
  const native=checkpoint(snapshot({conversation_id:agent.child_conversation_id}));native.read_cut.activation_id=agent.activation_id;
  native.content=[{path:['binary'],source_path:[],content_ref:reference,deferred:true}];
  const applied=new Promise<void>(resolve=>{reader.onChange=resolve;});
@@ -193,7 +193,7 @@ test('T08 T19 Child UTF8 ranges preserve a split literal leading U+FEFF', async 
  const reader=new SubagentTranscript(h.session,agent.agent_id);await reader.newest();
  const observe=await nextRequest(h,'agent/observe');
  const original='\uFEFF🙂水', bytes=Buffer.from(original);
- const reference={conversation_id:agent.child_conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,version:1,content_revision:1,readable_end:bytes.length};
+ const reference={conversation_id:agent.child_conversation_id,source:{type:'canonical_message_block' as const,component:'payload' as const,locator:{type:'by_ledger_position' as const,position:1},block_index:0},representation:'utf8_text' as const,content_revision:1,readable_end:bytes.length};
  const native=checkpoint(snapshot({conversation_id:agent.child_conversation_id}));native.read_cut.activation_id=agent.activation_id;
  native.content=[{path:['text'],source_path:[],content_ref:reference,deferred:true}];
  const applied=new Promise<void>(resolve=>{reader.onChange=resolve;});

@@ -254,6 +254,7 @@ async fn text_execution_completes_with_exact_trace() {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(1),
         },
         RuntimeEvent::TurnCompleted,
@@ -268,10 +269,6 @@ async fn text_execution_completes_with_exact_trace() {
         result.publication_frames.len(),
         0,
         "the complete final output uses its canonical receipt"
-    );
-    assert!(
-        result.publication_audits.is_empty(),
-        "a canonically accepted stream never produces an audit"
     );
     assert_outcome(
         &result,
@@ -415,10 +412,9 @@ async fn model_failure_before_content_fails_attempt() {
     );
 }
 
-/// A model failure after partial content settles the publication as a durable
-/// non-canonical audit, while committing no Assistant message.
+/// A failure retains buffered output as an aborted reply before the first checkpoint.
 #[tokio::test]
-async fn model_failure_after_partial_content_commits_nothing() {
+async fn model_failure_before_publication_checkpoint_retains_buffered_output() {
     let model = fake(vec![vec![
         FakeStep::Emit(started()),
         FakeStep::Emit(text(0, "partial")),
@@ -431,26 +427,7 @@ async fn model_failure_after_partial_content_commits_nothing() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
 
-    assert_eq!(
-        result.released_publication_text(),
-        "partial",
-        "failed partial output remains released as publication evidence"
-    );
-    let audit = result
-        .publication_audits
-        .first()
-        .expect("the stream settled as an audit");
-    assert_eq!(
-        audit.kind,
-        rustx::publication::PublicationAuditKind::Incomplete,
-        "publication never reached its own durable terminal"
-    );
-    assert_eq!(audit.content.len(), 1, "the failed text block is audited");
-    assert!(matches!(
-        &audit.content[0],
-        rustx::publication::PublicationAuditBlock::Text { text, .. }
-            if text == "partial"
-    ));
+    assert_eq!(result.released_publication_text(), "");
     assert!(
         !result
             .event_history
@@ -465,7 +442,11 @@ async fn model_failure_after_partial_content_commits_nothing() {
             error: AttemptFailure::Model { .. }
         }
     ));
-    assert_eq!(result.messages().len(), 1, "nothing committed");
+    assert!(
+        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(reply)]
+        if reply.aborted && matches!(reply.content.as_slice(),
+            [AssistantContentBlock::Text(partial)] if partial.text == "partial"))
+    );
 }
 
 /// Every scenario ends with exactly one terminal event.
@@ -690,6 +671,7 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(1),
         },
         RuntimeEvent::ToolCallRequested {
@@ -736,6 +718,7 @@ fn expected_single_tool_trace() -> Vec<RuntimeEvent> {
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant_message_id(2),
         },
         RuntimeEvent::TurnCompleted,
@@ -917,6 +900,10 @@ fn expected_unknown_tool_trace() -> Vec<RuntimeEvent> {
             usage: None,
             generation: None,
         },
+        RuntimeEvent::AssistantMessageCommitted {
+            message_id: assistant_message_id(1),
+            aborted: true,
+        },
         RuntimeEvent::AttemptFailed {
             attempt_id: AttemptId::new("attempt-1"),
             error: AttemptFailure::Runtime {
@@ -983,10 +970,8 @@ async fn unknown_tool_fails_deterministically() {
         1,
         "no continuation is attempted after an unknown tool"
     );
-    assert_eq!(
-        result.messages().len(),
-        1,
-        "the Assistant tool-call message is never committed: preflight rejects          the structurally unresolvable call before the message commit"
+    assert!(
+        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(message)] if message.aborted)
     );
 }
 
@@ -1153,8 +1138,7 @@ async fn cancellation_before_start_settles_cancelled() {
     );
 }
 
-/// Cancellation during model generation after partial text settles
-/// cancelled; the streamed deltas remain, nothing after the terminal.
+/// Cancellation retains streamed text as an aborted reply before settlement.
 #[tokio::test]
 async fn cancellation_during_generation_after_partial_text() {
     let model = fake(vec![vec![
@@ -1197,6 +1181,10 @@ async fn cancellation_during_generation_after_partial_text() {
             request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             model: "fake-model".to_owned(),
         },
+        RuntimeEvent::AssistantMessageCommitted {
+            aborted: true,
+            message_id: MessageId::new("attempt-1-agent-1"),
+        },
         RuntimeEvent::AttemptCancelled {
             attempt_id: AttemptId::new("attempt-1"),
             reason: CancellationReason::UserRequested,
@@ -1210,10 +1198,10 @@ async fn cancellation_during_generation_after_partial_text() {
             reason: CancellationReason::UserRequested,
         },
     );
-    assert_eq!(
-        result.messages().len(),
-        1,
-        "no message committed on cancellation"
+    assert!(
+        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(reply)]
+        if reply.aborted && matches!(reply.content.as_slice(),
+            [AssistantContentBlock::Text(partial)] if partial.text == "partial"))
     );
 }
 
@@ -1501,10 +1489,7 @@ async fn cancellation_during_continuation_generation() {
         result.event_history.last(),
         Some(RuntimeEvent::AttemptCancelled { .. })
     ));
-    assert!(
-        !result.publication_frames.is_empty(),
-        "continuation output released before cancellation stays in the publication trace"
-    );
+
     assert_outcome(
         &result,
         &AttemptOutcome::Cancelled {

@@ -1,16 +1,12 @@
 //! Durable reference validation of Journal facts against their owners.
 
-use super::{
-    find_event_at_sequence, find_event_by_id, load_user_notification_tx,
-    runtime_event_dependency_name,
-};
+use super::{AUTHORITY_KIND, find_event_at_sequence, find_event_by_id, load_user_notification_tx};
 use crate::model::snapshot::ModelRequestOwner;
 use crate::sqlite::auxiliary;
-use crate::sqlite::canonical::ledger::{ledger_message_exists, load_head, load_message_tx};
-use crate::sqlite::native_request;
-use crate::sqlite::publication::proposal::{
-    canonical_generation_owner, record_tool_proposal_dependency,
+use crate::sqlite::canonical::ledger::{
+    canonical_generation_owner, load_head, load_message_tx, validate_tool_dependency,
 };
+use crate::sqlite::request::configuration;
 use crate::sqlite::request::contribution::{
     read_logical_step_progress_tx, validate_contribution_emission_shape,
 };
@@ -23,10 +19,9 @@ use crate::sqlite::request::snapshot::{
 use crate::sqlite::request::{
     reconstruct_request_start_reference, validate_request_start_metadata,
 };
-use crate::sqlite::statements::FixedStatements;
-use crate::sqlite::{decode, projection, storage};
+use crate::sqlite::{decode, storage};
 use crate::{ConversationStoreError, InboundDraft};
-use rusqlite::Transaction;
+use rusqlite::{Transaction, params};
 use rustx_types::events::interaction::{
     InteractionSubject, interaction_arguments_digest, validate_interaction_settlement,
     validate_interaction_subject,
@@ -127,15 +122,8 @@ pub fn validate_approval_subject_against_canonical(
             // The interaction-request transaction is the exact preparation audit
             // boundary. Native execution events are observations, not authority.
             // The coordinator supplies this immutable subject only after preflight.
-            let key = native_approval_key(invocation_id);
-            let exists: bool = transaction
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            if exists {
+            if super::terminal_sequence(transaction, &native_approval_key(invocation_id))?.is_some()
+            {
                 return Err(ConversationStoreError::InvalidReference(
                     "native invocation already has a pinned approval subject".into(),
                 ));
@@ -205,7 +193,7 @@ pub fn validate_approval_subject_against_canonical(
 /// The embedded `SubagentId` is revalidated defensively: the located fact
 /// must actually belong to the requested child before its `child_agent_id`
 /// is trusted as provenance authority. Duplicate ownership facts are
-/// already rejected at commit time by the `lifecycle_state` uniqueness
+/// already rejected at commit time by the ownership uniqueness
 /// probe, so a deterministic lookup cannot miss a second opening fact.
 pub fn find_subagent_ownership(
     transaction: &Transaction<'_>,
@@ -429,8 +417,12 @@ pub fn validate_agent_admission_reference(
     }
     let admitted: bool = transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_authorities WHERE agent_id=?1)",
-            [agent_id.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE kind=?2 AND scope_kind='conversation' AND owner_id=(CASE WHEN ?1=rustx_conversation() THEN rustx_conversation_row() END) AND family=0 AND key_value=?3 AND retired_at IS NULL)",
+            params![
+                envelope.conversation_id.as_str(),
+                AUTHORITY_KIND,
+                agent_id.as_str()
+            ],
             |row| row.get(0),
         )
         .map_err(|error| {
@@ -459,8 +451,9 @@ pub fn validate_agent_admission_reference(
 
 #[allow(clippy::too_many_lines)] // Closed validation of every durable event family.
 pub fn validate_event_reference_with_requests(
-    requests: &mut native_request::Validation<'_, '_>,
+    requests: &mut configuration::Validation<'_, '_>,
     envelope: &RuntimeEventEnvelope,
+    pending: Option<&MessageBlock>,
 ) -> Result<(), ConversationStoreError> {
     let transaction = requests.transaction();
     match &envelope.event {
@@ -618,9 +611,7 @@ pub fn validate_event_reference_with_requests(
                 auxiliary::validate_request_terminal_event_tx(transaction, envelope)?;
             }
         },
-        // Every Tool Plane transition that names a proposal uses the same
-        // semantic owner. This includes execution starts/progress/outcomes
-        // and detached background authorization.
+        // Execution facts must name a ToolCall in the canonical Assistant.
         RuntimeEvent::ToolCallRequested {
             tool_call_id,
             tool_id,
@@ -664,32 +655,14 @@ pub fn validate_event_reference_with_requests(
             tool_id,
             ..
         } => {
-            record_tool_proposal_dependency(
-                transaction,
-                tool_call_id,
-                envelope.attempt_id.as_ref(),
-                envelope.turn_id.as_ref(),
-                Some(tool_id),
-                runtime_event_dependency_name(&envelope.event),
-                false,
-                None,
-            )?;
+            validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), false)?;
         }
         RuntimeEvent::BackgroundExecutionCommitted {
             tool_call_id,
             tool_id,
             ..
         } => {
-            record_tool_proposal_dependency(
-                transaction,
-                tool_call_id,
-                envelope.attempt_id.as_ref(),
-                envelope.turn_id.as_ref(),
-                Some(tool_id),
-                runtime_event_dependency_name(&envelope.event),
-                true,
-                None,
-            )?;
+            validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), true)?;
         }
         RuntimeEvent::SubagentOwnershipCommitted {
             subagent_id,
@@ -716,16 +689,7 @@ pub fn validate_event_reference_with_requests(
                 )));
             }
             if let Some(tool_call_id) = origin.tool_call_id() {
-                record_tool_proposal_dependency(
-                    transaction,
-                    tool_call_id,
-                    envelope.attempt_id.as_ref(),
-                    envelope.turn_id.as_ref(),
-                    None,
-                    runtime_event_dependency_name(&envelope.event),
-                    true,
-                    None,
-                )?;
+                validate_tool_dependency(transaction, tool_call_id, envelope, None, true)?;
             }
             // The durable identity of an ownership fact is canonical: the
             // EventId must be the deterministic `subagent-committed-event:{id}`
@@ -740,17 +704,7 @@ pub fn validate_event_reference_with_requests(
                     envelope.event_id
                 )));
             }
-            let key = format!("subagent:{subagent_id}");
-            let exists: bool = transaction
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .map_err(|error| {
-                    storage(format!("subagent ownership uniqueness probe: {error}"))
-                })?;
-            if exists {
+            if find_event_by_id(transaction, &canonical)?.is_some() {
                 return Err(ConversationStoreError::TerminalViolation(format!(
                     "subagent {subagent_id} already has a durable ownership fact"
                 )));
@@ -817,20 +771,7 @@ pub fn validate_event_reference_with_requests(
                     false,
                 )?;
             }
-            let key = format!("interaction:{interaction_id}");
-            let exists: bool = transaction
-                .query_row_cached(
-                    "SELECT EXISTS(SELECT 1 FROM lifecycle_state WHERE lifecycle_key=?1)",
-                    [&key],
-                    |row| row.get(0),
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("interaction uniqueness probe: {error}"),
-                    )
-                })?;
-            if exists {
+            if find_event_by_id(transaction, &canonical)?.is_some() {
                 return Err(ConversationStoreError::TerminalViolation(format!(
                     "interaction {interaction_id} already has a durable requested fact"
                 )));
@@ -904,65 +845,31 @@ pub fn validate_event_reference_with_requests(
                 ))
             })?;
         }
-        RuntimeEvent::AssistantMessageCommitted { message_id } => {
-            if !ledger_message_exists(transaction, message_id)? {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "committed-message event references missing message {message_id}"
-                )));
-            }
-            if !matches!(
-                load_message_tx(transaction, message_id)?,
-                MessageBlock::Assistant(_)
-            ) {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "Assistant committed-message event references non-Assistant message {message_id}"
-                )));
-            }
-        }
-        RuntimeEvent::ToolMessageCommitted {
-            message_id,
-            tool_call_id,
-        } => {
-            if !ledger_message_exists(transaction, message_id)? {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "committed-message event references missing message {message_id}"
-                )));
-            }
-            let message = load_message_tx(transaction, message_id)?;
-            let MessageBlock::Tool(tool) = message else {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "Tool committed-message event references non-Tool message {message_id}"
-                )));
+        RuntimeEvent::AssistantMessageCommitted { message_id, .. }
+        | RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
+            let loaded;
+            let message = if let Some(pending) = pending {
+                pending
+            } else {
+                loaded = load_message_tx(transaction, message_id)?;
+                &loaded
             };
-            if tool.tool_call_id != *tool_call_id {
-                return Err(ConversationStoreError::InvalidReference(format!(
-                    "Tool committed-message event for {message_id} references tool call {}, body answers {}",
-                    tool_call_id, tool.tool_call_id
-                )));
-            }
-            record_tool_proposal_dependency(
-                transaction,
-                tool_call_id,
-                envelope.attempt_id.as_ref(),
-                envelope.turn_id.as_ref(),
-                Some(&tool.tool_id),
-                runtime_event_dependency_name(&envelope.event),
-                false,
-                Some(&tool.occurrence.assistant_message_id),
-            )?;
-        }
-        RuntimeEvent::CompactionCompleted {
-            checkpoint_id,
-            activation_id,
-            generation,
-            ..
-        } => {
-            let activation = projection::completion_activation(transaction, checkpoint_id)?;
-            if activation.activation != *activation_id || *generation != activation_id.0 {
+            super::validate_canonical_event_for_message(message, &envelope.event)?;
+            if let (MessageBlock::Tool(tool), Some(attempt), Some(turn)) =
+                (message, &envelope.attempt_id, &envelope.turn_id)
+                && let Some(owner) =
+                    canonical_generation_owner(transaction, &tool.tool_call_id, attempt, turn)?
+                && owner != tool.occurrence.assistant_message_id
+            {
                 return Err(ConversationStoreError::InvalidReference(
-                    "compaction completion differs from atomic projection activation".into(),
+                    "Tool result event differs from its canonical Assistant occurrence".into(),
                 ));
             }
+        }
+        RuntimeEvent::CompactionCompleted { .. } => {
+            return Err(ConversationStoreError::InvalidReference(
+                "compaction completion requires its atomic projection activation".into(),
+            ));
         }
         RuntimeEvent::ModelRequestStarted { owner, .. } => match owner {
             ModelRequestOwner::Agent { .. } => {
@@ -1217,7 +1124,8 @@ pub fn validate_event_reference(
     envelope: &RuntimeEventEnvelope,
 ) -> Result<(), ConversationStoreError> {
     validate_event_reference_with_requests(
-        &mut native_request::Validation::new(transaction),
+        &mut configuration::Validation::new(transaction),
         envelope,
+        None,
     )
 }

@@ -22,7 +22,7 @@ import { StepGroup, type StepActivity } from '../../presentation/agent/StepGroup
 import { TurnError } from '../../presentation/agent/TurnError';
 import { RunningStatus } from '../../presentation/agent/RunningStatus';
 import { TurnProcess } from '../../presentation/agent/TurnProcess';
-import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v85';
+import type { RuntimeClientSnapshot, RuntimeClientMessageDescriptor, CompletedResponseView, RuntimeClientTranscriptEntry, MessageBlock, InFlightBlock, AssistantContentBlock, UserContentBlock, ForegroundToolExecution, CanonicalContentLocator } from '../../../../protocol/app-server/v88';
 import { conversation } from '../../bindings/projection';
 import { agentStatusPlacement, isContextInjection, statusesAt } from '../../bindings/agent-status';
 import { TranscriptContinuation } from './TranscriptContinuation';
@@ -49,8 +49,7 @@ import { AssistantMarkdown } from '../../presentation/markdown/AssistantMarkdown
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { FileLinks, FileMentionsContext, producedFileMentions, type MarkdownFileMentions } from '../../presentation/markdown/FileLinks';
 import { useFlowHidden } from '../../presentation/agent/flow-motion';
-import type { PublicationHead } from '../../client/publication-heads';
-import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v85';
+import type { RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v88';
 import { UserMessageEditor, UserMessageVersions, type UserMessageVersionLabels } from './UserMessageVersions';
 import { useUserMessageEdit, type UserMessageHistory } from './user-message-edit';
 import type { ResponseRetry } from './response-retry';
@@ -59,10 +58,9 @@ import type { ResponseRetry } from './response-retry';
  * Harness hidden rows in every work-detail mode. Suppressing a body does not
  * erase the entry's authoritative transcript position, so a `PostToolBatch`
  * annotation anchored there still renders in place — as an annotation-only slot. */
-const hasInlineBody = (entry: RuntimeClientTranscriptEntry) => entry.item.type === 'publication_audit'
-  ? entry.item.audit.content.some(block => block.kind !== 'proposed_tool_call' && block.text.trim() !== '')
-  : entry.item.type === 'configuration_applied' ? hasConfigurationChangeRow(entry.item.change)
-    : entry.item.type !== 'message' || entry.item.message.role !== 'tool' && !isContextInjection(entry.item.message);
+const hasBody = (entry: RuntimeClientTranscriptEntry) => entry.item.type === 'configuration_applied'
+  ? hasConfigurationChangeRow(entry.item.change)
+  : entry.item.type !== 'message' || entry.item.message.role !== 'tool' && !isContextInjection(entry.item.message);
 const noopReveal = () => {};
 /** The turn's own header is the visible disclosure when its content folds. */
 function turnProcessControl(owner: string | undefined, element: HTMLElement): HTMLElement | null {
@@ -98,7 +96,7 @@ function withProcessSpacing(rows: (FlowRow | null)[]) {
     return next;
   });
 }
-export function AgentTranscript({ snapshot, history, accepted = [], publicationHeads = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, compactions = [], contextActivity, workflows }: { snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'publication_settlements'|'pending_interactions'|'inbound'>>; history?: TranscriptCache; accepted?: readonly Submission[]; publicationHeads?: readonly PublicationHead[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows'] }) {
+export function AgentTranscript({ snapshot, history, accepted = [], retrying = false, loadEarlier, loadLater, onHistorical, historicalDisabled, forking, lineageSwitchSafe = false, userMessageHistory, editedMessage, requestFeedback: suppliedFeedback, compactions = [], contextActivity, workflows }: { snapshot: Pick<RuntimeClientSnapshot, 'messages' | 'attempt' | 'transcript' | 'statuses' | 'conversation_id'> & Partial<Pick<RuntimeClientSnapshot,'message_descriptors'|'pending_interactions'|'inbound'>>; history?: TranscriptCache; accepted?: readonly Submission[]; retrying?: boolean; loadEarlier?: () => void; loadLater?: () => void | Promise<void>; onHistorical?: (action: ResponseAction, response: CompletedResponseView) => void; historicalDisabled?: boolean; forking?: CompletedResponseView; lineageSwitchSafe?: boolean; userMessageHistory?: UserMessageHistory; editedMessage?: ResponseRetry['edited']; requestFeedback?: RequestFeedback; compactions?: readonly { head: RuntimeClientProjectionHeadView; content: ReactNode }[]; contextActivity?: ReactNode; workflows?: RuntimeClientSnapshot['workflows'] }) {
   const tx = useTranslation();
   const receiver = useContext(AgentConversationContext);
   const openFile = useContext(FileLinks);
@@ -164,13 +162,6 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
   }>({ scope: toolScope, client: presentationClient.current, presentation: presentation?.owner, values: new Map(), display: new Map() });
   if (headOwners.current.scope !== toolScope || headOwners.current.client !== presentationClient.current || headOwners.current.presentation !== presentation?.owner)
     headOwners.current = { scope: toolScope, client: presentationClient.current, presentation: presentation?.owner, values: new Map(), display: new Map() };
-  const hasBody = (entry: RuntimeClientTranscriptEntry) => hasInlineBody(entry) || entry.item.type === 'publication_audit'
-    && (presentation?.content ?? []).some(binding => binding.content_ref.readable_end > 0
-      && binding.content_ref.source.type === 'durable_transcript_audit' && entry.item.type === 'publication_audit'
-      && binding.content_ref.source.stream_id === entry.item.audit.stream_id
-      && binding.content_ref.representation === 'utf8_text'
-      && (binding.deferred || entry.item.audit.content.some(block => block.block_index === messageSource(binding.content_ref.source)?.block_index
-        && block.kind !== 'proposed_tool_call' && new TextEncoder().encode(block.text).length !== binding.content_ref.readable_end)));
   const canonical = conversation(snapshot);
   // Pending input belongs to the mailbox until the runtime adopts it.
   // A retained history page and the live mailbox can come from different cuts.
@@ -202,11 +193,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
     const message = enrich(entry.item.message);
     return message === entry.item.message ? entry : { ...entry, item: { ...entry.item, message } };
   });
-  const auditHeads: RuntimeClientTranscriptEntry[] = history?.window ? [] : publicationHeads.filter(head => head.read_cut.read.conversation_id === snapshot.conversation_id && !loaded.some(entry => entry.cursor === head.transcript_cursor))
-    .map(head => ({ cursor: head.transcript_cursor, item: { type: 'publication_audit', audit: head.audit } }));
-  const orderedEntries = auditHeads.length ? [...loaded, ...auditHeads].sort((a,b) => BigInt(a.cursor) < BigInt(b.cursor) ? -1 : 1) : loaded;
-  const descriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, orderedEntries, !!history?.window).filter(descriptor => !isContextInjection(descriptor) && !(descriptor.identity && waitingIds.has(descriptor.identity)));
-  const entries = approvalProcessEntries(orderedEntries, descriptors, snapshot.conversation_id);
+  const descriptors = deferredToolDescriptors(snapshot.message_descriptors ?? [], page, loaded, !!history?.window).filter(descriptor => !isContextInjection(descriptor) && !(descriptor.identity && waitingIds.has(descriptor.identity)));
+  const entries = approvalProcessEntries(loaded, descriptors, snapshot.conversation_id);
   // Harness Chat hides system-prompt and ordinary Context rows; committed
   // Tool changes arrive as their own transcript facts, never from requests.
   const requestFeedback = suppliedFeedback ?? noFeedback;
@@ -304,10 +292,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
   };
 
   const latestResponse = entries.filter(entry => entry.completed_response).at(-1);
-  const latestPartial = snapshot.attempt?.phase.type === 'settled' ? entries.filter(entry => entry.item.type === 'publication_audit' && entry.item.audit.attempt_id === snapshot.attempt?.attempt_id).at(-1) : undefined;
   const latestUser = entries.filter(entry => entry.item.type === 'message' && isUser(entry.item.message)).at(-1);
   const durableIds = new Set(entries.flatMap(entry => entry.item.type === 'message' ? [entry.item.message.id] : []));
-  const settledPublications = new Set([...entries.flatMap(entry => entry.item.type === 'publication_audit' ? [entry.item.audit.message_id] : []),...(snapshot.publication_settlements ?? []).flatMap(record => record.settlement.message_id ? [record.settlement.message_id] : [])]);
   // Placement is a property of the authoritative status window and the runtime
   // facts each composition carries, never of what this page happens to hold: an
   // anchor outside the loaded transcript simply draws nothing until it is paged in.
@@ -332,7 +318,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
     workflowPanels(runs.filter(run => owner?.conversation_id === run.id.conversation_id && run.id.origin.type === 'tool'
       && owner.attempt_id === run.id.origin.attempt_id && run.tool_call_id != null
       && (tools.some(tool => tool.call_id === run.tool_call_id) || blocks.some(block => block.type === 'tool_call' && ('id' in block ? block.id : block.call_id) === run.tool_call_id))));
-  const durableFlow = compactionPlacement(turnPresentation(entries, snapshot.conversation_id), compactions, entries, snapshot.transcript, history);
+  const durableFlow = compactionPlacement(turnPresentation(entries), compactions, entries, snapshot.transcript, history);
   const trailingCompaction = durableFlow.filter(node => node.kind === 'compaction' && BigInt(node.marker.head.transcript_anchor) >= BigInt(entries.at(-1)?.cursor ?? '0')).at(-1);
   const pendingMessages = !history?.window ? messages.filter(message => !durableIds.has(message.id) && message.role !== 'tool'
     && !(message.role === 'user' && !isPlainMessageKind(message.kind))) : [];
@@ -341,7 +327,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
   for (const descriptor of snapshot.message_descriptors ?? []) if (descriptor.identity && descriptor.turn_process?.conversation_id === snapshot.conversation_id) headOwners.current.values.set(descriptor.identity, descriptor.turn_process);
   if (activeOwner) for (const tool of snapshot.attempt?.foreground ?? []) if (tool.message_id) headOwners.current.values.set(tool.message_id, activeOwner);
   const heads: StepMessageHead[] = pendingMessages.map(message => ({ message, owner: headOwners.current.values.get(message.id) }));
-  if (!history?.window && streaming && activeOwner && !durableIds.has(streaming.message_id) && !settledPublications.has(streaming.message_id)) heads.push({
+  if (!history?.window && streaming && activeOwner && !durableIds.has(streaming.message_id)) heads.push({
     message: { role: 'assistant', id: streaming.message_id, content: [] }, blocks: streaming.blocks ?? [], owner: activeOwner,
   });
   const descriptorOrder = new Map((snapshot.message_descriptors ?? []).flatMap((descriptor, index) => descriptor.identity ? [[descriptor.identity, index] as const] : []));
@@ -405,18 +391,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
       showDetail: transcriptMode === 'standard',
     };
   };
-  // Publication audits are frozen released output, not diagnostic cards. Empty
-  // failed requests (including overflow before compaction) have no Chat body.
-  // Proposed calls are not executions and must never acquire Tool UI or actions.
   const audit = (entry: RuntimeClientTranscriptEntry) => {
     if (entry.item.type === 'message') return null;
-    if (entry.item.type === 'publication_audit') {
-      const partial = entry.item.audit;
-      const text = partial.content.flatMap(block => block.kind === 'text' || block.kind === 'refusal' ? [block.text] : []).join('');
-      return messageSegments({ role: 'assistant', id: partial.message_id, content: [] },
-        partial.content.flatMap(block => block.kind === 'proposed_tool_call' ? [] : [{ type: block.kind, block_index: block.block_index, text: block.text }]), [], { stopped: true, publicationStream: partial.stream_id,
-          actions: partial.content.some(block => block.kind === 'text' || block.kind === 'refusal') && <div className={turnTailCss.actions} data-clock="end"><CopyMessage text={text} publication={partial}/><MessageTime time={partial.settled_at}/></div> });
-    }
     if (entry.item.type === 'configuration_applied') return <ConfigurationChangeRow change={entry.item.change}/>;
     if (entry.item.type === 'interaction_requested' || entry.item.type === 'interaction_settled') {
       const item = entry.item;
@@ -448,7 +424,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
   });
   // A canonical correction of a message without a published process keeps
   // the same seats, block keys and disclosure state as its streaming form.
-  const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, stopped = false, actions, publicationStream }: { streaming?: boolean; stopped?: boolean; actions?: ReactNode; publicationStream?: string } = {}) => {
+  const messageSegments = (value: MessageBlock, blocks: (InFlightBlock | AssistantContentBlock)[], tools: ForegroundToolExecution[], { streaming = false, actions }: { streaming?: boolean; actions?: ReactNode; } = {}) => {
     const segments: {process:boolean; indices:number[]}[]=[];
     blocks.forEach((block,index)=>{
       const process=block.type==='reasoning'||block.type==='tool_call', previous=segments.at(-1);
@@ -461,7 +437,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
       // Harness seats interruption chrome with the response portion; only a
       // reasoning-only partial keeps it inside its process portion.
       const last = index === (responseTail < 0 ? segments.length - 1 : responseTail);
-      const message=<Message message={value} publicationStream={publicationStream} blocks={blocks} include={segment.indices} streaming={streaming} stopped={stopped && last} actions={last ? actions : undefined} tools={tools}/>;
+      const message=<Message message={value} blocks={blocks} include={segment.indices} streaming={streaming} stopped={value.role === 'assistant' && value.aborted === true && last} actions={last ? actions : undefined} tools={tools}/>;
       return <div className={chatCss.flowItem} data-chat-group-part={segment.process ? undefined : 'response'} key={key}>
         {segment.process ? <StepGroup id={key} counts={[]} open={stepsOpen.has(key)} direct={!groupedLive}
           {...(streaming ? liveGroup(tools, blocks.filter((block,index)=>segment.indices.includes('block_index' in block ? block.block_index : index)&&block.type==='reasoning').map(block=>'text' in block ? block.text ?? '' : '').at(-1)) : {})}
@@ -562,7 +538,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
     const cursor = descriptorTranscriptPosition(descriptor, entries, page);
     insertAtCursor({ kind: 'descriptor', descriptor, cursor }, cursor);
   }
-  if (streaming && !durableIds.has(streaming.message_id) && !settledPublications.has(streaming.message_id)) {
+  if (streaming && !durableIds.has(streaming.message_id)) {
     flow.push({ kind: 'streaming', streaming });
   }
   type InputNode = { kind: 'accepted'; submission: Submission };
@@ -645,7 +621,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
         return <div className={`${chatCss.flowItem} ${chatCss.flow}`} data-chat-group-part={response ? 'response' : undefined} data-chat-flow-kind={isUser(message) ? 'user' : undefined} key={`message:${message.id}`}><MessageSeat key="seat" id={`message:${message.id}`} reveal={childUser ? 'always' : undefined}
           prefix={<>{requestFeedback?.messages.get(message.id)}{descriptor && descriptorOwner(descriptor)}</>}
           bodyHidden={descriptor && descriptorCollapsed(descriptor)} message={message.role !== 'assistant' ? message : undefined} tools={tools} {...((childUser || userMessageHistory || editedMessage) && userControls(message))}
-          other={message.role === 'assistant' ? withTurnMentions(headTurnKey, grouped ? pieces(undefined, grouped, true, head) : messageSegments(message, head.blocks ?? message.content, tools)) : undefined} suffix={descriptor && descriptorResponse(descriptor)}/>{panels}</div>;
+          other={message.role === 'assistant' ? withTurnMentions(headTurnKey, grouped ? pieces(undefined, grouped, true, head) : messageSegments(message, head.blocks ?? message.content, tools, { actions: message.aborted && <StoppedActions id={message.id} blocks={head.blocks ?? message.content} time={descriptor?.turn_process?.ended_at}/> })) : undefined} suffix={descriptor && descriptorResponse(descriptor)}/>{panels}</div>;
       }
       if (node.kind === 'streaming') {
         const tools = snapshot.attempt?.foreground?.filter(tool => tool.message_id === node.streaming.message_id) ?? [];
@@ -700,7 +676,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
       const batch = entry.item.type === 'message' ? steering.rows.get(entry.item.message.id) : undefined;
       const runPanels = invocationPanels(entry.turn_process, entry.tool_calls, entry.item.type === 'message' && entry.item.message.role === 'assistant' ? entry.item.message.content : []);
       const feedback = entry.item.type === 'message' ? requestFeedback?.messages.get(entry.item.message.id)
-        : entry.item.type === 'publication_audit' ? requestFeedback?.messages.get(entry.item.audit.message_id) : undefined;
+        : undefined;
       // An entry whose rows all render in an earlier step group keeps no seat of its own.
       if ((!body || stepped?.length === 0) && !statuses.length && !entrySeat && !feedback && !runPanels.length) return null;
       const seatHidden = (!body || stepped?.length === 0 || !!group && !processOpen && !keepBody) && !entrySeat && !statusSeat && !visibleStatus;
@@ -709,8 +685,8 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
       const trailingHeader = !runPanels.length && (lastStatus ? lastStatus.header && lastStatus.bodyHidden : headerOnly);
       const turnKey = key ?? (entry.turn_process ? attemptOwnerKey(entry.turn_process) : entry.completed_response ? attemptOwnerKey(entry.completed_response.origin) : undefined);
       const deferCollapse = !!key && key === deferredTurnKey && processOpen;
-      const seatContent = reply ?? (stepped ? pieces(entry, stepped, processOpen, undefined, deferCollapse) : body && (entry.item.type === 'message' && entry.item.message.role === 'assistant' ? messageSegments(entry.item.message, entry.item.message.content, toolsOf(entry)) : audit(entry)));
-      return <div className={`${chatCss.flowItem} ${chatCss.flow}`} hidden={seatHidden && !feedback && !runPanels.length} data-chat-group-part={response ? 'response' : undefined} data-chat-steering-batch={batch} data-chat-flow-kind={batch ? 'steering' : entry.item.type === 'message' && isUser(entry.item.message) ? 'user' : undefined} data-chat-trailing-process={trailingHeader || undefined} key={entry.item.type === 'publication_audit' ? `message:${entry.item.audit.message_id}` : entryIdentity(entry)} data-chat-anchor-key={entry.turn_process?.outcome==='completed' && entry.turn_process.control_cursor===entry.cursor ? turnAnchor(entry.turn_process) : undefined}><MessageSeat key="seat" id={entryIdentity(entry)} turnOwner={entry.turn_process ? turnAnchor(entry.turn_process) : undefined} hidden={seatHidden && !feedback} owner={key} onReveal={key ? () => revealTurn(key) : undefined} reveal={entry === latestResponse || entry === latestPartial || entry === latestUser ? 'always' : 'hover'}
+      const seatContent = reply ?? (stepped ? pieces(entry, stepped, processOpen, undefined, deferCollapse) : body && (entry.item.type === 'message' && entry.item.message.role === 'assistant' ? messageSegments(entry.item.message, entry.item.message.content, toolsOf(entry), { actions: entry.item.message.aborted && <StoppedActions id={entry.item.message.id} blocks={entry.item.message.content} time={entry.turn_process?.ended_at}/> }) : audit(entry)));
+      return <div className={`${chatCss.flowItem} ${chatCss.flow}`} hidden={seatHidden && !feedback && !runPanels.length} data-chat-group-part={response ? 'response' : undefined} data-chat-steering-batch={batch} data-chat-flow-kind={batch ? 'steering' : entry.item.type === 'message' && isUser(entry.item.message) ? 'user' : undefined} data-chat-trailing-process={trailingHeader || undefined} key={entryIdentity(entry)} data-chat-anchor-key={entry.turn_process?.outcome==='completed' && entry.turn_process.control_cursor===entry.cursor ? turnAnchor(entry.turn_process) : undefined}><MessageSeat key="seat" id={entryIdentity(entry)} turnOwner={entry.turn_process ? turnAnchor(entry.turn_process) : undefined} hidden={seatHidden && !feedback} owner={key} onReveal={key ? () => revealTurn(key) : undefined} reveal={entry === latestResponse || entry === latestUser ? 'always' : 'hover'}
         prefix={<>
         {entrySeat && disclosure(key!)}
         {entry.completed_response && !process.groups.has(process.attempts.get(attemptOwnerKey(entry.completed_response.origin)) ?? '') && firstHeader(attemptOwnerKey(entry.completed_response.origin)) && <><TurnProcess id={attemptOwnerKey(entry.completed_response.origin)} open tools={entry.turn_process?.tool_call_count ?? 0} messages={entry.turn_process?.message_count ?? 0} durationMs={entry.completed_response.timing?.total_duration_ms ?? undefined}/>{requestFeedback?.attempts.get(attemptOwnerKey(entry.completed_response.origin))}</>}
@@ -737,8 +713,19 @@ export function AgentTranscript({ snapshot, history, accepted = [], publicationH
   </div><div className={chatCss.turnSpacer} data-chat-turn-spacer="" aria-hidden="true"/></ToolDisclosureContext.Provider>;
 }
 
+function StoppedActions({ id, blocks, time }: { id?: string | null; blocks: readonly (UserContentBlock | AssistantContentBlock | InFlightBlock)[]; time?: string | null }) {
+  const text = blocks.flatMap(block => block.type === 'text' || block.type === 'refusal' ? [block.text] : []);
+  return <div className={turnTailCss.actions} data-clock="end">
+    {text.length > 0 && <CopyMessage messageId={id} text={text.join('')} includeRefusals/>}
+    <MessageTime time={time}/>
+  </div>;
+}
+
 function DescriptorContent({ descriptor, editor, actions }: { descriptor: RuntimeClientMessageDescriptor; editor?: ReactNode; actions?: ReactNode }) {
   const { source, read, presentation } = useContentSource(), tx = useTranslation();
+  const stopped = descriptor.kind === 'aborted_assistant';
+  const assistantLabel = tx(stopped ? 'agent:message.incomplete-response' : 'agent:message.assistant-response');
+  const stoppedLabel = stopped ? tx('agent:turn-process.stopped') : undefined;
   const hasBlocks = descriptor.collections.some(frontier => frontier.domain.endsWith('.blocks'));
   const request = { locator: descriptor.locator, offset: 0, total: descriptor.block_count };
   const native = useMessageBlocks(hasBlocks ? [request] : []), blocks = hasBlocks ? native.blocks(request) : undefined;
@@ -748,9 +735,9 @@ function DescriptorContent({ descriptor, editor, actions }: { descriptor: Runtim
   if (blocks) {
     const attachments = blocks.flatMap((block,index) => ['uploaded_file','image','file'].includes(block.type) ? [index] : []);
     return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions} attachments={attachments.length ? <Content blocks={blocks} include={attachments} messageAttachments/> : undefined}>{editor ?? <Content blocks={blocks} include={blocks.map((_,index)=>index).filter(index=>!attachments.includes(index))}/>}</UserMessage>
-      : <AssistantMessage label={tx('agent:message.assistant-response')}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} markdown/></AssistantMessage>;
+      : <AssistantMessage label={assistantLabel} stopped={stoppedLabel} actions={stopped && <StoppedActions id={descriptor.identity} blocks={blocks} time={descriptor.turn_process?.ended_at}/>}><Content messageId={descriptor.identity ?? undefined} blocks={blocks} include={stopped ? undefined : blocks.flatMap((block,index)=>block.type==='tool_call'?[]:[index])} aborted={stopped} markdown/></AssistantMessage>;
   }
-  const content = <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => descriptor.role === 'assistant' ? <AssistantMarkdown text={text}/> : <MarkdownText text={text}/>}</SourceContent>;
+  const content = <SourceContent explicit bindings={bindings} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner}>{text => descriptor.role === 'assistant' ? <><AssistantMarkdown text={text}/>{stopped && <StoppedActions blocks={[{ type: 'text', text }]} time={descriptor.turn_process?.ended_at}/>}</> : <MarkdownText text={text}/>}</SourceContent>;
   return descriptor.role === 'user' ? <UserMessage label={tx('agent:message.your-message')} actions={actions}>{editor ?? content}</UserMessage>
-    : <AssistantMessage label={tx('agent:message.assistant-response')}>{content}</AssistantMessage>;
+    : <AssistantMessage label={assistantLabel} stopped={stoppedLabel}>{content}</AssistantMessage>;
 }

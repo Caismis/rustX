@@ -724,15 +724,15 @@ impl SubagentRegistry {
             state.records[*index].child_conversation_id.clone()
         };
         let root = &self.config.spawn.product_root;
-        let path = super::super::child_conversation_store_path(
-            root.root(),
-            &self.config.spawn.session_id,
-            &child,
-        );
+        let path = super::super::session_store_path(root.root(), &self.config.spawn.session_id);
         let unavailable = SubagentTranscriptError::Unavailable;
         let access = crate::runtime::local_storage::ConversationAccess::existing(
             root,
-            path.parent().expect("child database has a parent"),
+            &super::super::child_conversation_allocation_path(
+                root.root(),
+                &self.config.spawn.session_id,
+                &child,
+            ),
         )
         .map_err(|error| unavailable(error.to_string()))?;
         let path = access

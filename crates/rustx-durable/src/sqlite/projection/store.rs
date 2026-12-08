@@ -1,7 +1,5 @@
 //! The `ProjectionStore` implementation over the projection, compaction, and lineage readers.
 
-use crate::sqlite::native_request;
-
 #[cfg(any(test, feature = "test-hooks"))]
 use super::super::CompactionFaultOperation;
 use crate::process_death;
@@ -12,7 +10,7 @@ use crate::sqlite::{
 };
 use crate::{ConversationStoreError, ProjectionStore};
 use rusqlite::OptionalExtension;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::params;
 use rustx_conversation::SurfaceRevision;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
@@ -93,20 +91,53 @@ impl ProjectionStore for SqliteConversationStore {
         messages: &[MessageId],
     ) -> Result<Vec<crate::response::CompletedResponseProvenance>, ConversationStoreError> {
         let connection = self.lock()?;
-        provenance::selected_responses(&connection, messages)
+        let mut selected = provenance::selected_responses(&connection, messages)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            selected.extend(
+                parent
+                    .completed_responses
+                    .iter()
+                    .filter(|response| {
+                        response
+                            .process_message_ids
+                            .iter()
+                            .any(|id| messages.contains(id))
+                    })
+                    .cloned(),
+            );
+        }
+        Ok(selected)
     }
     fn load_inherited_turns(
         &self,
     ) -> Result<Vec<crate::reading::TurnReadingProvenance>, ConversationStoreError> {
         let connection = self.lock()?;
-        reading::inherited_turns(&connection)
+        let mut turns = reading::inherited_turns(&connection)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            turns.extend(parent.turns.iter().cloned());
+        }
+        Ok(turns)
     }
     fn inherited_turns_for(
         &self,
         messages: &[MessageId],
     ) -> Result<Vec<crate::reading::TurnReadingProvenance>, ConversationStoreError> {
         let connection = self.lock()?;
-        provenance::selected_turns(&connection, messages)
+        let mut turns = provenance::selected_turns(&connection, messages)?;
+        if let Some(parent) = super::super::forks::history(&connection)? {
+            turns.extend(
+                parent
+                    .turns
+                    .iter()
+                    .filter(|turn| {
+                        turn.process_message_ids
+                            .iter()
+                            .any(|id| messages.contains(id))
+                    })
+                    .cloned(),
+            );
+        }
+        Ok(turns)
     }
     fn read_projection_lineage_cut(
         &self,
@@ -146,7 +177,11 @@ impl ProjectionStore for SqliteConversationStore {
             {
                 return Err(storage("fault injected: post-commit hot projection read"));
             }
-            projection::selected_history(transaction, &self.conversation_id, &self.conn.manifest)
+            projection::selected_history(
+                transaction,
+                &self.conversation_id,
+                &self.conn.history_cache,
+            )
         })
     }
     fn auxiliary_history(
@@ -159,7 +194,11 @@ impl ProjectionStore for SqliteConversationStore {
         ConversationStoreError,
     > {
         self.read_transaction(|transaction| {
-            projection::auxiliary_history(transaction, &self.conversation_id, &self.conn.manifest)
+            projection::auxiliary_history(
+                transaction,
+                &self.conversation_id,
+                &self.conn.history_cache,
+            )
         })
     }
 
@@ -184,8 +223,8 @@ impl ProjectionStore for SqliteConversationStore {
         self.read_transaction(|transaction| {
             compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?;
             let bytes:Option<u64>=transaction.query_row(
-                "SELECT octet_length(c.candidate_json)+octet_length(a.activation_json)+coalesce(octet_length(c.occupancy_json),0) FROM projection_checkpoints c JOIN projection_activations a ON a.checkpoint_id=c.checkpoint_id WHERE c.checkpoint_id=?1 AND a.activation<=?2",
-                params![id.as_str(),seq_to_i64(cut.projection_activation.0)?],|row|row.get(0),
+                "SELECT octet_length(c.candidate_json)+octet_length(a.activation_json)+coalesce(octet_length(c.occupancy_json),0) FROM checkpoint_documents c JOIN checkpoint_heads a ON a.position=c.position AND a.checkpoint_id=c.checkpoint_id AND a.conversation_id=c.scope WHERE c.checkpoint_id=?1 AND a.activation<=?2 AND c.scope=?3",
+                params![id.as_str(),seq_to_i64(cut.projection_activation.0)?,self.conversation_id.as_str()],|row|row.get(0),
             ).optional().map_err(|e|storage(e.to_string()))?;
             let bytes = bytes.ok_or_else(|| {
                 ConversationStoreError::InvalidReference(
@@ -208,35 +247,16 @@ impl ProjectionStore for SqliteConversationStore {
     ) -> Result<crate::model::snapshot::RequestSnapshot, ConversationStoreError> {
         limits.validate()?;
         self.read_transaction(|transaction| {
-            let sql = format!(
-                "SELECT {} FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1) AND started_sequence<=?2",
-                native_request::MATERIALIZED_BYTES_SQL
-            );
-            let bytes: Option<u64> = transaction
-                .query_row(
-                    &sql,
-                    params![
-                        request.as_str(),
-                        seq_to_i64(cut.journal.0)?,
-                        native_request::NORMALIZATION_OVERHEAD
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| storage(e.to_string()))?;
             if cut.conversation_id != self.conversation_id {
                 return Err(ConversationStoreError::InvalidReference(
                     "foreign frozen request Resource Read Cut".into(),
                 ));
             }
-            let bytes = bytes.ok_or_else(|| {
-                ConversationStoreError::InvalidReference(
+            if crate::sqlite::request::document::wire_sequence(transaction, request)?
+                .is_none_or(|sequence| sequence > cut.journal.0)
+            {
+                return Err(ConversationStoreError::InvalidReference(
                     "request is absent at the Resource Read Cut".into(),
-                )
-            })?;
-            if bytes > limits.record_bytes as u64 || bytes > limits.page_bytes as u64 {
-                return Err(crate::context_resources::bound(
-                    "historical frozen request exceeds materialization bound",
                 ));
             }
             load_request_snapshot_bounded(
@@ -275,15 +295,6 @@ impl ProjectionStore for SqliteConversationStore {
             projection::timeline_at_journal_cut(transaction, through, after, limit)
         })
     }
-    fn projection_checkpoint_at_journal_cut(
-        &self,
-        through: u64,
-        id: &rustx_types::runtime::identity::CheckpointId,
-    ) -> Result<crate::projection::ProjectionCheckpoint, ConversationStoreError> {
-        self.read_transaction(|transaction| {
-            projection::checkpoint_at_journal_cut(transaction, through, id)
-        })
-    }
     fn projection_owner(
         &self,
         attempt: Option<&rustx_types::runtime::identity::AttemptId>,
@@ -309,31 +320,29 @@ impl ProjectionStore for SqliteConversationStore {
         &self,
         input: crate::projection::ProjectionCommitInput,
     ) -> Result<crate::projection::ProjectionCommitReceipt, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| storage(e.to_string()))?;
-        let result = projection::commit(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            input,
-            |stage| {
-                #[cfg(any(test, feature = "test-hooks"))]
-                if self.consume_compaction_fault(stage) || Self::consume(&self.fail_event_remaining)
-                {
-                    return Err(storage("fault injected: checkpoint transaction"));
-                }
-                #[cfg(not(test))]
-                let _ = stage;
-                Ok(())
-            },
-        )?;
-        process_death::reach("before:commit_projection");
-        transaction.commit().map_err(|e| storage(e.to_string()))?;
+        let store = self.clone();
+        let result = self.write_batch(move |transaction| {
+            let result = projection::commit(
+                &store.conn.event_guard,
+                transaction,
+                &store.conversation_id,
+                input,
+                |stage| {
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    if store.consume_compaction_fault(stage)
+                        || Self::consume(&store.fail_event_remaining)
+                    {
+                        return Err(storage("fault injected: checkpoint transaction"));
+                    }
+                    #[cfg(not(any(test, feature = "test-hooks")))]
+                    let _ = stage;
+                    Ok(())
+                },
+            )?;
+            process_death::reach("before:commit_projection");
+            Ok(result)
+        })?;
         process_death::reach("after:commit_projection");
-        // Stage committed Journal facts and release SQLite before returning a receipt.
-        drop(connection);
         #[cfg(any(test, feature = "test-hooks"))]
         {
             let probe = self

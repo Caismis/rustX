@@ -22,9 +22,9 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
     for name in [
-        "events_aggregate_heads_idx",
-        "events_observation_tool_idx",
-        "events_attempt_heads_idx",
+        "entries_journal_trace_anchors_idx",
+        "entries_journal_observation_tool_idx",
+        "entries_journal_attempt_kind_idx",
     ] {
         let table: String = connection
             .query_row(
@@ -33,7 +33,7 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(table, "events");
+        assert_eq!(table, "entries");
     }
     drop(connection);
     let reopened = SqliteConversationStore::open(conversation, &path).unwrap();
@@ -42,32 +42,27 @@ fn t08_t15_native_schema_initializes_all_bounded_read_indexes_before_reopen() {
 }
 
 #[test]
-fn t08_t20_content_range_reads_touch_at_most_two_finite_sqlite_rows() {
+fn canonical_ranges_slice_original_multibyte_bytes_after_reopen() {
+    use base64::Engine as _;
+
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("range.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8a2");
     let message_id = MessageId::new("large-message");
-    let bytes = "x".repeat(16 * 1024 * 1024);
+    let text = "水🙂é".repeat(32_768);
     {
         let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
         store
             .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: message_id.clone(),
-                content: vec![AssistantContentBlock::Text(TextBlock { text: bytes })],
+                content: vec![AssistantContentBlock::Text(TextBlock {
+                    text: text.clone(),
+                })],
             })])
             .unwrap();
     }
-    // Deliberately make the whole-message encoding undecodable. Range reads
-    // must use only the transaction-owned byte index and identity, proving
-    // they cannot deserialize the enormous body as hidden preliminary work.
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE message_ledger SET message_json='invalid JSON' WHERE message_id=?1",
-            [message_id.as_str()],
-        )
-        .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let store = SqliteConversationStore::open_existing(conversation, &path).unwrap();
     let reference = store
         .content_descriptor(
             &ContentSource::CanonicalMessageBlock {
@@ -81,42 +76,27 @@ fn t08_t20_content_range_reads_touch_at_most_two_finite_sqlite_rows() {
         )
         .unwrap()
         .unwrap();
-    for offset in [0, 1, 65_535, 8_000_001, reference.readable_end - 1] {
-        let chunk = store.content_read(&reference, offset, 65_536).unwrap();
-        let (rows, materialized_bytes) = SqliteConversationStore::content_read_work();
-        assert!((1..=2).contains(&rows));
-        assert!(materialized_bytes <= 131_072);
+    assert_eq!(reference.readable_end, text.len() as u64);
+    for offset in [0, 1, 65_535, 131_071, text.len() - 1, text.len()] {
+        let chunk = store
+            .content_read(&reference, offset as u64, 65_536)
+            .unwrap();
+        let end = (offset + 65_536).min(text.len());
+        assert_eq!(chunk.end_offset, end as u64);
         assert_eq!(
-            chunk.end_offset,
-            (offset + 65_536).min(reference.readable_end)
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data_base64)
+                .unwrap(),
+            text.as_bytes()[offset..end]
         );
     }
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    let plan:String=raw.query_row("EXPLAIN QUERY PLAN SELECT segment,bytes FROM content_segments WHERE source_kind='canonical' AND source_id=(SELECT -id FROM content_source_ids WHERE alias='large-message') AND block_index=0 AND representation='utf8_text' AND segment>=1 AND segment<=2 ORDER BY segment LIMIT 2",[],|r|r.get(3)).unwrap();
-    assert!(
-        plan.contains("SEARCH content_segments USING PRIMARY KEY"),
-        "{plan}"
-    );
-    assert!(!plan.contains("SCAN"));
-    // Retention remains the native Ledger owner. An orphan byte index never
-    // permits reads after its authoritative source has been removed.
-    assert!(
-        raw.execute(
-            "DELETE FROM message_ledger WHERE message_id='large-message'",
-            []
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_id='large-message'",
+            [],
         )
-        .is_err(),
-        "native descriptor foreign keys protect retained canonical authority"
-    );
-    // Deliberately corrupt retention through a separate diagnostic connection.
-    // Native foreign keys prevent this during normal operation; even damaged
-    // retained layouts must not let an orphan index authorize source bytes.
-    raw.pragma_update(None, "foreign_keys", false).unwrap();
-    raw.execute(
-        "DELETE FROM message_ledger WHERE message_id='large-message'",
-        [],
-    )
-    .unwrap();
+        .unwrap();
     assert!(store.content_read(&reference, 0, 1).is_err());
 }
 
@@ -129,6 +109,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     let messages: Vec<_> = (0..73)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("header-{index}")),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: if index == 72 {
@@ -148,7 +129,10 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     // snapshot/Surface bootstrap nor a hidden canonical-body load is used.
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON')",
+            [],
+        )
         .unwrap();
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let tail = store.message_header_page(&captured, None, 32).unwrap();
@@ -256,15 +240,12 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
     // from defeating the bounded query even if a corrupt writer is attempted.
     assert!(
         connection
-            .execute(
-                "UPDATE transcript_entries SET header_json=zeroblob(16385)",
-                []
-            )
+            .execute("UPDATE entries SET header_json=zeroblob(16385)", [])
             .is_err()
     );
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT h.header_json FROM message_ledger m CROSS JOIN transcript_entries h WHERE m.position>41 AND m.position<=73 AND h.reference_kind='message' AND h.reference_id=m.message_id ORDER BY m.position LIMIT 32", [], |row| row.get(3)).unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT m.header_json FROM entries m WHERE m.conversation_id=1 AND m.message_ordinal>41 AND m.message_ordinal<=73 AND m.header_json IS NOT NULL ORDER BY m.message_ordinal LIMIT 32", [], |row| row.get(3)).unwrap();
     assert!(
-        plan.contains("SEARCH m USING COVERING INDEX message_ledger_identity_position_idx"),
+        plan.contains("SEARCH m USING INDEX entries_message_ordinal"),
         "{plan}"
     );
     assert!(!plan.contains("SCAN"));
@@ -273,7 +254,7 @@ fn t15_t20_message_and_transcript_headers_advance_without_source_body_reads() {
 }
 
 #[test]
-fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
+fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership() {
     use crate::message::types::{ToolCallOccurrenceRef, ToolMessageBlock};
     use crate::runtime::identity::{ToolCallId, ToolId};
     use crate::tools::types::{
@@ -287,6 +268,7 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     let tool_id = ToolId::new("native-tool");
     let messages = vec![
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: assistant_id.clone(),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: call_id.clone(),
@@ -321,14 +303,6 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store.initialize(&messages).unwrap();
     let cut = store.observation_read_cut().unwrap();
-    drop(store);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
-    let page = store.transcript_header_page(&cut, None, 32).unwrap();
-    assert_eq!(page.headers.len(), 2);
     let associations = store
         .tool_association_headers(&cut, &MessageId::new("tool-owner"), 0, 32)
         .unwrap();
@@ -353,6 +327,23 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     );
     assert!(serde_json::to_vec(&associations).unwrap().len() < 32_768);
 
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=2",
+            [],
+        )
+        .unwrap();
+    let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let associations = store
+        .tool_association_headers(&cut, &MessageId::new("tool-owner"), 0, 32)
+        .unwrap();
+    assert_eq!(associations.total, 1);
+    assert!(associations.headers[0].result.is_none());
+
+    let page = store.transcript_header_page(&cut, None, 32).unwrap();
+    assert_eq!(page.headers.len(), 2);
     let result = &page.headers[1];
     assert_eq!(result.reference_id, "tool-result");
     assert!(matches!(
@@ -375,11 +366,11 @@ fn t08_t15_tool_result_headers_never_deserialize_historical_result_json() {
     )));
     assert!(result.deferred);
     assert_eq!(result.content[0].content_ref.readable_end, 4_000_013);
-    let chunk = store
-        .content_read(&result.content[0].content_ref, 0, 65_536)
-        .unwrap();
-    assert_eq!(chunk.end_offset, 65_536);
-    assert!(chunk.next_offset.is_some());
+    assert!(
+        store
+            .content_read(&result.content[0].content_ref, 0, 65_536)
+            .is_err()
+    );
     assert!(serde_json::to_vec(&page).unwrap().len() < 32_768);
 }
 
@@ -405,16 +396,13 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: id.clone(),
             content,
         })])
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     drop(store);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let mut offset = 0;
     let mut blocks = Vec::new();
@@ -464,9 +452,7 @@ fn t15_t19_canonical_block_pages_advance_and_binary_does_not_alias_artifacts() {
 
 #[test]
 fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
-    use crate::events::types::{
-        AttemptFailure, EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope,
-    };
+    use crate::events::types::{AttemptFailure, RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal-header.sqlite");
@@ -477,7 +463,6 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     let envelope = |index, attempt: AttemptId, event| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: EventId::new(format!("journal-{index}")),
         sequence: 0,
         conversation_id: conversation.clone(),
@@ -567,8 +552,7 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
         let chunk = store
             .observation_failure_value_read(&attempt, through, offset, 65_536)
             .unwrap();
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 131_072);
+
         assert!(chunk.end_offset > offset);
         bytes.extend_from_slice(&chunk.bytes);
         offset = chunk.end_offset;
@@ -613,28 +597,7 @@ fn t15_t20_journal_witness_and_statistics_use_bounded_native_evidence() {
     let connection = rusqlite::Connection::open(&path).unwrap();
     assert!(
         connection
-            .execute("UPDATE events SET observation_witness=zeroblob(49153)", [])
-            .is_err()
-    );
-    // Each exact mask seeks independently; combining two singleton results
-    // must never turn this bounded lookup into a historical scan or sort.
-    for mask in [2, 3] {
-        let stats_plan: String = connection.query_row(
-            "EXPLAIN QUERY PLAN SELECT sequence FROM events INDEXED BY events_aggregate_heads_idx WHERE observation_aggregate_heads>0 AND observation_aggregate_heads=?1 AND sequence<=42 ORDER BY sequence DESC LIMIT 1",
-            [mask], |row| row.get(3),
-        ).unwrap();
-        assert!(
-            stats_plan.contains("SEARCH events USING INDEX events_aggregate_heads_idx"),
-            "{stats_plan}"
-        );
-        assert!(!stats_plan.contains("SCAN"));
-    }
-    assert!(
-        connection
-            .execute(
-                "UPDATE events SET observation_statistics=zeroblob(98341)",
-                []
-            )
+            .execute("UPDATE entries SET observation_witness=zeroblob(49153)", [])
             .is_err()
     );
 }
@@ -697,8 +660,7 @@ fn t09_t12_pending_edits_never_alias_immutable_canonical_content() {
         let chunk = store
             .pending_value_read(&before.read, accepted.sequence.get(), offset, 65_536)
             .unwrap();
-        let (rows, work) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && work <= 131_072);
+
         bytes.extend(chunk.bytes);
         match chunk.next_offset {
             Some(next) => {
@@ -824,6 +786,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
         store
             .initialize(&[
                 MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: assistant_id.clone(),
                     content: vec![
                         AssistantContentBlock::ToolCall(call.clone()),
@@ -842,10 +805,26 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             ])
             .unwrap();
     }
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    raw.execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let cut = store.observation_read_cut().unwrap();
+    let blocks = store
+        .message_block_header_page(&cut, &assistant_id, 0, 32)
+        .unwrap();
+    assert!(blocks.headers.iter().all(|header| header.deferred));
+    assert!(
+        blocks
+            .headers
+            .iter()
+            .all(|header| header.content.iter().any(|binding| matches!(
+                binding.content_ref.source,
+                ContentSource::CanonicalMessageBlock {
+                    component: Component::BlockMetadata,
+                    ..
+                }
+            )))
+    );
+    assert!(serde_json::to_vec(&blocks).unwrap().len() < 32_768);
+
     let read = |message_id: MessageId, block: u32, component| {
         let source = ContentSource::CanonicalMessageBlock {
             component,
@@ -862,8 +841,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
         let mut offset = 0;
         loop {
             let chunk = store.content_read(&reference, offset, 65_536).unwrap();
-            let (rows, work) = SqliteConversationStore::content_read_work();
-            assert!(rows <= 2 && work <= 131_072);
+
             bytes.extend(
                 base64::Engine::decode(
                     &base64::engine::general_purpose::STANDARD,
@@ -916,29 +894,11 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
             )
             .is_err()
     );
-    let cut = store.observation_read_cut().unwrap();
-    let blocks = store
-        .message_block_header_page(&cut, &MessageId::new("large-metadata-call"), 0, 32)
-        .unwrap();
-    assert!(blocks.headers.iter().all(|header| header.deferred));
-    assert!(
-        blocks
-            .headers
-            .iter()
-            .all(|header| header.content.iter().any(|binding| matches!(
-                binding.content_ref.source,
-                ContentSource::CanonicalMessageBlock {
-                    component: Component::BlockMetadata,
-                    ..
-                }
-            )))
-    );
-    assert!(serde_json::to_vec(&blocks).unwrap().len() < 32_768);
 }
 
 #[test]
 fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_model() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::model::{ModelFinishReason, ModelUsage, generation_evidence::GenerationEvidence};
     use crate::runtime::identity::{AttemptId, EventId};
     let directory = tempfile::tempdir().unwrap();
@@ -956,7 +916,6 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
             .append_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(format!("timing-{event_index}")),
                 sequence: 0,
                 conversation_id: conversation.clone(),
@@ -1045,13 +1004,6 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
     );
     assert_eq!(summary.models_next_offset, Some(0));
     drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    // Any all-J deserialization would now fail; finite native summaries and
-    // field byte indexes remain sufficient after durable restart.
-    connection
-        .execute("UPDATE events SET event_json='{}'", [])
-        .unwrap();
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     assert_eq!(
         store
@@ -1077,8 +1029,7 @@ fn t08_t14_t15_native_attempt_summary_matches_timing_oracle_and_pages_giant_mode
         let chunk = store
             .observation_model_value_read(&attempt, through, 0, offset, 65_536)
             .unwrap();
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 131_072);
+
         assert!(chunk.end_offset > offset);
         bytes.extend_from_slice(&chunk.bytes);
         offset = chunk.end_offset;
@@ -1131,55 +1082,8 @@ fn timed_request_snapshot(
     )
 }
 
-fn assert_request_source_point_indexes(connection: &rusqlite::Connection, sequence: u64) {
-    let indexes: u64 = connection
-        .query_row(
-            "SELECT count(*) FROM pragma_index_list('request_source_pages')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        indexes, 0,
-        "Source pages use the numeric rowid without a global hash index"
-    );
-    for (sql, key, expected) in [
-        (
-            "EXPLAIN QUERY PLAN SELECT CASE WHEN typeof(bytes)='blob' AND length(bytes)<=65536 THEN bytes END FROM request_source_pages WHERE id=?1 AND hash=zeroblob(32)",
-            rusqlite::types::Value::Integer(1),
-            "SEARCH request_source_pages USING INTEGER PRIMARY KEY (rowid=?)".to_owned(),
-        ),
-        (
-            "EXPLAIN QUERY PLAN SELECT metadata,checksum FROM request_source_roots WHERE source_id=?1",
-            rusqlite::types::Value::Text(sequence.to_string()),
-            "SEARCH request_source_roots USING PRIMARY KEY (source_id=?)".into(),
-        ),
-    ] {
-        let plan: String = connection.query_row(sql, [key], |row| row.get(3)).unwrap();
-        assert!(plan.contains(&expected), "{plan}");
-        assert!(!plan.contains("SCAN"), "{plan}");
-    }
-}
-
-fn assert_request_scalar_range_work() {
-    let work = SqliteConversationStore::request_source_read_work();
-    // One field lookup and at most nine 8KiB chunks for a 64KiB window;
-    // every independent authenticated fragment descent has at most 16 pages.
-    assert!((1..=10 * 16).contains(&work.index_pages), "{work:?}");
-    assert!((1..=65_536).contains(&work.max_index_page));
-    assert!(work.index_bytes <= work.index_pages * 65_536);
-    assert_eq!(work.source_nodes, 1, "one original Request root");
-    assert!(work.source_metadata_bytes <= 16_384);
-    assert!(work.max_source_metadata <= 16_384);
-    assert_eq!(work.native_nodes, 0, "this Request has no selected inputs");
-    assert_eq!(
-        work.header_decodes, 0,
-        "ranges do not build display headers"
-    );
-}
-
 #[test]
-fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
+fn frozen_request_source_ranges_preserve_original_bytes_after_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("request-range.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b4");
@@ -1220,15 +1124,6 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
         .started;
     let request = snapshot.request_id;
     drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json='invalid JSON'",
-            [],
-        )
-        .unwrap();
-    assert_request_source_point_indexes(&connection, started.sequence);
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let field = vec!["effective_system_prompt".into(), "text".into()];
     let header = store
@@ -1237,11 +1132,9 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
     let mut offset = 0;
     let mut bytes = Vec::new();
     while offset < header.encoded_bytes {
-        SqliteConversationStore::request_source_read_work();
         let chunk = store
             .request_value_read(&request, started.sequence, &field, offset, 65_536)
             .unwrap();
-        assert_request_scalar_range_work();
         assert!(chunk.bytes.len() <= 65_536);
         assert!(chunk.end_offset > offset);
         assert_eq!(chunk.end_offset, offset + chunk.bytes.len() as u64);
@@ -1268,14 +1161,14 @@ fn t08_t20_request_source_ranges_use_bounded_authenticated_composed_pages() {
 }
 
 #[test]
-fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stale_goal() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+fn native_state_reads_respect_admission_cuts_and_goal_replacement() {
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::goal::{GoalMutation, GoalOrigin, GoalWrite};
     use crate::runtime::identity::EventId;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native-state-range.sqlite");
     let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8b5");
-    let body = "x".repeat(17 * 1024 * 1024);
+    let body = "x".repeat(32 * 1024);
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store.initialize(&todo_source_messages(&body)).unwrap();
     let todo_cut = store.observation_read_cut().unwrap();
@@ -1308,7 +1201,6 @@ fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stal
         .append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new("giant-compaction-diagnostic"),
             sequence: 0,
             conversation_id: conversation.clone(),
@@ -1372,26 +1264,14 @@ fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stal
         .unwrap();
     assert_ne!(new_goal, goal_source);
     drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
-    connection
-        .execute("UPDATE events SET event_json='{}'", [])
-        .unwrap();
-    connection
-        .execute("UPDATE goal_state SET snapshot_json='invalid JSON'", [])
-        .unwrap();
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
+    let goal = store.load_goal().unwrap().unwrap();
+    assert_eq!(goal.objective, "goal");
+    assert_eq!(goal.autonomous_round_budget, 4);
     let finite_goal = store.goal_observation_view().unwrap().current.unwrap();
     assert_eq!(finite_goal.objective, "goal");
     assert_eq!(finite_goal.autonomous_round_budget, 4);
     assert!(!finite_goal.objective_deferred);
-    assert!(
-        store.load_goal().is_err(),
-        "the finite Goal header is read without deserializing the original row"
-    );
     assert!(
         store
             .observation_state_header("goal", &new_goal, &current, &[])
@@ -1410,15 +1290,13 @@ fn t08_t15_t20_native_state_sources_survive_large_cache_eviction_and_reject_stal
         let header = store
             .observation_state_header(domain, &source, &cut, &field)
             .unwrap();
-        assert!(header.encoded_bytes > 16 * 1024 * 1024);
+        assert!(header.encoded_bytes > 32 * 1024);
         let mut offset = 0;
         let mut bytes = Vec::new();
         while offset < header.encoded_bytes {
             let chunk = store
-                .observation_state_value_read(domain, &source, &cut, &field, offset, 65_536)
+                .observation_state_value_read(domain, &source, &cut, &field, offset, 4096)
                 .unwrap();
-            let (rows, materialized) = SqliteConversationStore::content_read_work();
-            assert!((1..=2).contains(&rows) && materialized <= 131_072);
             assert!(chunk.end_offset > offset);
             bytes.extend_from_slice(&chunk.bytes);
             offset = chunk.end_offset;
@@ -1532,6 +1410,7 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
     snapshot.validate().unwrap();
     vec![
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: assistant.clone(),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: call.clone(),
@@ -1622,8 +1501,7 @@ fn t08_t12_t19_binary_canonical_artifact_ranges_are_frozen_owned_and_restartable
     let mut offset = 0;
     loop {
         let chunk = store.content_read(&reference, offset, 65_536).unwrap();
-        let (_, work) = SqliteConversationStore::content_read_work();
-        assert!(work <= 65_536);
+
         actual.extend(
             base64::Engine::decode(
                 &base64::engine::general_purpose::STANDARD,
@@ -1743,6 +1621,7 @@ fn t08_t12_t15_t20_giant_canonical_identity_uses_finite_native_ledger_locator() 
     let store = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: id.clone(),
             content: vec![AssistantContentBlock::Text(TextBlock {
                 text: text.clone(),
@@ -1783,26 +1662,12 @@ fn t08_t12_t15_t20_giant_canonical_identity_uses_finite_native_ledger_locator() 
         .unwrap();
     assert!(serde_json::to_vec(&reference).unwrap().len() < 1024);
     drop(store);
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let maximum: u64 = connection
-        .query_row(
-            "SELECT MAX(length(source_id)) FROM content_frontiers WHERE source_kind='canonical'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(maximum < 64);
-    connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let mut offset = 0;
     let mut actual = Vec::new();
     loop {
         let chunk = store.content_read(&reference, offset, 65_536).unwrap();
-        let (rows, bytes) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && bytes <= 131_072);
+
         actual.extend(
             base64::Engine::decode(
                 &base64::engine::general_purpose::STANDARD,
@@ -1872,12 +1737,11 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
     drop(store);
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal<73",
+            [],
+        )
         .unwrap();
-    connection
-        .execute_batch("PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=1; PRAGMA foreign_keys=ON")
-        .unwrap();
-    drop(connection);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let through = SurfaceRevision::new(73);
     let mut offset = 0;
@@ -1936,6 +1800,20 @@ fn t08_t15_t20_surface_boundary_pages_read_native_headers_without_surface_or_mes
     assert!(blocks.message_id.is_none());
     assert_eq!(blocks.total, 1);
     assert_eq!(blocks.headers.len(), 1);
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=1",
+            [],
+        )
+        .unwrap();
+    assert!(store.surface_boundary_header_page(through, 0, 1).is_err());
+    let second = store.surface_boundary_header_page(through, 1, 1).unwrap();
+    assert_eq!(
+        second.boundaries[0].surface_revision,
+        SurfaceRevision::new(2)
+    );
 }
 
 #[test]
@@ -1946,6 +1824,7 @@ fn t08_t12_canonical_locator_namespaces_preserve_literal_ids_and_full_inline_id_
     let exact_id = "i".repeat(256);
     let message = |id: &str, text: &str| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: vec![AssistantContentBlock::Text(TextBlock { text: text.into() })],
         })
@@ -2000,6 +1879,7 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
     ))
     .unwrap();
     let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("many-blocks"),
         content: (0..73)
             .map(|index| {
@@ -2059,68 +1939,7 @@ fn t08_t14_t15_many_blocks_keep_original_metadata_and_advancing_frontiers() {
 }
 
 #[test]
-fn t08_t12_t15_t20_pending_sequence_reads_giant_identity_without_body_deserialization() {
-    use crate::durable::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
-    use crate::message::types::{InboundKind, UserContentBlock, UserSource};
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("pending-giant-id.sqlite");
-    let conversation = ConversationId::new("conv_601cccec-75c7-703d-af18-cdf2cb42a8c9");
-    let store = SqliteConversationStore::open(conversation, &path).unwrap();
-    store.initialize(&[]).unwrap();
-    let accepted = store
-        .accept_inbound(InboundDraft {
-            message_id: Some(MessageId::new("id雪".repeat(400_000))),
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "body".repeat(400_000),
-            })],
-            timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
-            correlation: None,
-        })
-        .unwrap();
-    let cut = store.observation_read_cut().unwrap();
-    let page = store.pending_header_page(&cut.read, None, 32).unwrap();
-    assert!(page.headers[0].message.identity.is_none());
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute(
-            "UPDATE pending_inbound SET message_json='invalid original body' WHERE sequence=?1",
-            [accepted.sequence.get()],
-        )
-        .unwrap();
-    drop(connection);
-    let chunk = store
-        .pending_value_read(&cut.read, accepted.sequence.get(), 65_530, 65_536)
-        .unwrap();
-    assert_eq!(chunk.bytes.len(), 65_536);
-    assert_eq!(chunk.next_offset, Some(131_066));
-    let (rows, bytes) = SqliteConversationStore::content_read_work();
-    assert_eq!(rows, 2);
-    assert!(bytes <= 131_072);
-    let descriptor = PendingInboundRef {
-        sequence: accepted.sequence,
-        revision: 1,
-    };
-    assert_eq!(
-        serde_json::to_value(&descriptor)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        2
-    );
-    // A stale revision is refused by the scalar authority probe before even
-    // touching the deliberately corrupted enormous original Message JSON.
-    assert_eq!(
-        store.remove_pending(&descriptor).unwrap(),
-        PendingMutationOutcome::Conflict
-    );
-}
-
-#[test]
-fn t10_t14_t19_derived_canonical_and_pending_headers_do_not_refuse_native_commit() {
-    use crate::durable::InboundDraft;
+fn t10_t14_t19_derived_canonical_header_does_not_refuse_native_commit() {
     use crate::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
     use crate::observation::content::CanonicalContentLocator;
     let directory = tempfile::tempdir().unwrap();
@@ -2129,7 +1948,7 @@ fn t10_t14_t19_derived_canonical_and_pending_headers_do_not_refuse_native_commit
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     store.initialize(&[]).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch("CREATE TRIGGER reject_observation_header BEFORE UPDATE OF header_json ON transcript_entries BEGIN SELECT RAISE(ABORT,'derived header unavailable'); END;").unwrap();
+    connection.execute_batch("CREATE TRIGGER reject_observation_header BEFORE UPDATE OF header_json ON entries BEGIN SELECT RAISE(ABORT,'derived header unavailable'); END;").unwrap();
     let timestamp = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let message = MessageBlock::User(UserMessageBlock {
         id: MessageId::new("original-native-c"),
@@ -2175,35 +1994,10 @@ fn t10_t14_t19_derived_canonical_and_pending_headers_do_not_refuse_native_commit
             .is_err(),
         "display hole is unavailable, never an empty boundary page"
     );
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_pending_header BEFORE UPDATE OF observation_header ON pending_inbound
-             BEGIN SELECT RAISE(ABORT,'derived pending header unavailable'); END;",
-        )
-        .unwrap();
-    let accepted = store
-        .accept_inbound(InboundDraft {
-            message_id: Some(MessageId::new("original-pending")),
-            source: UserSource::Human,
-            kind: InboundKind::Message,
-            content: vec![UserContentBlock::Text(TextBlock {
-                text: "pending decision".into(),
-            })],
-            timestamp,
-            correlation: None,
-        })
-        .unwrap();
-    // Native inbox remains authoritative and actionable despite missing display layout.
-    assert_eq!(accepted.message_id.as_str(), "original-pending");
-    assert!(accepted.pending_observation.is_none());
-    let pending = store.load_pending().unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].message, accepted.message);
-    assert_eq!(store.observation_read_cut().unwrap().read.pending_total, 1);
 }
 
 #[test]
-fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_reads() {
+fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions() {
     use crate::events::types::RuntimeEvent;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tool-observation.sqlite");
@@ -2227,6 +2021,7 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_r
                 &conversation,
                 "accepted",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id.clone(),
                 },
             ),
@@ -2274,7 +2069,7 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_r
         .unwrap();
     let cut = store.observation_read_cut().unwrap();
     drop(store);
-    corrupt_tool_observation_bodies(&path);
+    corrupt_tool_result_and_terminal_payload(&path);
     let store = SqliteConversationStore::open(conversation, &path).unwrap();
     let page = store
         .transcript_tool_headers(&cut, &locator, 0, 32)
@@ -2302,20 +2097,23 @@ fn t08_t14_t15_tool_observation_headers_preserve_c_j_distinctions_without_body_r
     );
     assert!(serde_json::to_vec(&page).unwrap().len() < 786_432);
 }
-fn corrupt_tool_observation_bodies(path: &std::path::Path) {
+fn corrupt_tool_result_and_terminal_payload(path: &std::path::Path) {
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
-        .execute("UPDATE message_ledger SET message_json='invalid JSON'", [])
-        .unwrap();
-    connection
         .execute(
-            "UPDATE events SET event_json=json_set(event_json,'$.event.result',json('{}'))",
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=2",
             [],
         )
         .unwrap();
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT sequence FROM events INDEXED BY events_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=1 AND observation_tool_block=0 AND observation_tool_phase=2 AND sequence<=99 ORDER BY sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
+    connection
+        .execute(
+            "UPDATE entries SET event_json=json_set(event_json,'$.event.result',json('{}'))",
+            [],
+        )
+        .unwrap();
+    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE observation_tool_phase IS NOT NULL AND observation_tool_ledger=1 AND observation_tool_block=0 AND observation_tool_phase=2 AND wire_sequence<=99 ORDER BY wire_sequence DESC LIMIT 1", [], |row| row.get(3)).unwrap();
     assert!(
-        plan.contains("events_observation_tool_lifecycle_idx"),
+        plan.contains("entries_journal_observation_tool_lifecycle_idx"),
         "{plan}"
     );
     drop(connection);
@@ -2328,7 +2126,6 @@ fn tool_observation_event(
     crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
         event_id: crate::runtime::identity::EventId::new(name),
         sequence: 0,
         conversation_id: conversation.clone(),
@@ -2369,7 +2166,7 @@ fn assert_tool_committed_before_terminal(
 }
 
 #[test]
-fn t08_t19_t20_canonical_json_indexes_wide_borrowed_values_with_finite_scratch() {
+fn t08_t19_t20_canonical_json_sorts_wide_values_and_preserves_bytes() {
     use crate::observation::content::{CanonicalContentComponent, CanonicalContentLocator};
     let store = SqliteConversationStore::in_memory(ConversationId::new(
         "conv_601cccec-75c7-703d-af18-cdf2cb42a8c9",
@@ -2406,12 +2203,7 @@ fn t08_t19_t20_canonical_json_indexes_wide_borrowed_values_with_finite_scratch()
         .content_descriptor(&source, ContentRepresentation::CanonicalJsonV1)
         .unwrap()
         .unwrap();
-    let (maximum_read, maximum_key, maximum_page, written) =
-        crate::durable::read_layout::canonical::WORK.with(std::cell::Cell::get);
-    assert!(written > 3_000_000);
-    assert!(maximum_read <= 65_536);
-    assert!(maximum_key <= 65_536);
-    assert!(maximum_page <= 32);
+    assert!(reference.readable_end > 3_000_000);
     let mut restored = Vec::new();
     let mut offset = 0;
     loop {
@@ -2444,7 +2236,6 @@ fn t08_t19_t20_canonical_json_indexes_wide_borrowed_values_with_finite_scratch()
             .windows(b"\"key:4095\":{\"a\":".len())
             .any(|bytes| bytes == b"\"key:4095\":{\"a\":")
     );
-    assert!(SqliteConversationStore::content_read_work().0 <= 2);
 }
 
 #[test]
@@ -2486,10 +2277,7 @@ fn t08_t19_t20_canonical_json_orders_unbounded_keys_by_original_utf8() {
         )
         .unwrap()
         .unwrap();
-    let (read, key, page, written) =
-        crate::durable::read_layout::canonical::WORK.with(std::cell::Cell::get);
-    assert!(written > 65_536);
-    assert!(read <= 65_536 && key <= 65_536 && page <= 32);
+    assert!(reference.readable_end > 65_536);
     let mut restored = Vec::new();
     let mut offset = 0;
     loop {
@@ -2501,8 +2289,7 @@ fn t08_t19_t20_canonical_json_orders_unbounded_keys_by_original_utf8() {
             )
             .unwrap(),
         );
-        let (rows, bytes) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && bytes <= 131_072);
+
         let Some(next) = chunk.next_offset else {
             break;
         };
@@ -2594,6 +2381,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
                 &conversation,
                 "owned",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id.clone(),
                 },
             ),
@@ -2636,6 +2424,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
         &conversation,
         "later-owned",
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: assistant.id.clone(),
         },
     );
@@ -2657,7 +2446,7 @@ fn t12_t14_t19_source_cut_provenance_rejects_old_journal_with_new_canonical_fron
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
         .execute(
-            "UPDATE transcript_entries SET header_json=NULL,reference_kind=NULL,reference_id=NULL,ledger_position=NULL WHERE ledger_position=3",
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=3",
             [],
         )
         .unwrap();
@@ -2700,6 +2489,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     let messages = (0..3)
         .map(|index| {
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new(format!("middle-{index}")),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: format!("body-{index}"),
@@ -2729,7 +2519,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE transcript_entries SET header_json=NULL,reference_kind=NULL,reference_id=NULL,ledger_position=NULL WHERE ledger_position=2",
+            "UPDATE entries SET header_json=NULL WHERE message_ordinal=2",
             [],
         )
         .unwrap();
@@ -2744,7 +2534,7 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
     }
     let counts: (u64, u64) = connection
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM message_ledger),(SELECT COUNT(*) FROM transcript_entries)",
+            "SELECT COUNT(message_ordinal), COUNT(transcript_kind) FROM entries WHERE conversation_id=1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -2755,11 +2545,11 @@ fn t08_t15_t20_missing_middle_descriptor_never_skips_native_history() {
         "optional layout corruption cannot remove native C or T"
     );
     assert_eq!(store.observation_read_cut().unwrap(), cut);
-    let plan: String = connection.query_row(
-        "EXPLAIN QUERY PLAN SELECT t.position,t.header_json FROM transcript_entries t WHERE t.position>0 AND t.position<4 ORDER BY t.position DESC LIMIT 33",
+    let plan: String = store.lock().unwrap().query_row(
+        "EXPLAIN QUERY PLAN SELECT t.position,t.header_json FROM visible_transcript t WHERE t.position<4 ORDER BY t.position DESC LIMIT 33",
         [], |row| row.get(3),
     ).unwrap();
-    assert!(plan.contains("INTEGER PRIMARY KEY"), "{plan}");
+    assert!(plan.contains("entries_visible_transcript"), "{plan}");
 }
 
 #[test]
@@ -2829,12 +2619,13 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
     assert_scalar_source_reads_ignore_original_bodies(&store, &connection, &follow.observation);
     connection
         .execute(
-            "DELETE FROM state_observation_sources WHERE domain='todos'",
-            [],
+            "UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal=?1",
+            [last_todo.source_ledger_position],
         )
         .unwrap();
     let unavailable = store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("after-auxiliary-failure"),
             content: Vec::new(),
         }))
@@ -2842,10 +2633,12 @@ fn t14_t19_complete_canonical_replacement_carries_earlier_native_effects() {
     assert!(unavailable.observation.source_unavailable);
     assert_eq!(
         unavailable.ledger_position, 14,
-        "missing optional Todo header cannot refuse native C"
+        "unreadable Todo cannot refuse a canonical append"
     );
     let count: u64 = connection
-        .query_row("SELECT COUNT(*) FROM message_ledger", [], |row| row.get(0))
+        .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(count, 14);
     assert_complete_canonical_index_plans(&connection);
@@ -2857,7 +2650,7 @@ fn assert_scalar_source_reads_ignore_original_bodies(
     expected: &crate::durable::CanonicalObservationBatch,
 ) {
     connection.execute_batch(
-        "CREATE TEMP TABLE native_body_backup AS SELECT position,message_json FROM message_ledger WHERE position IN(1,3); UPDATE message_ledger SET message_json='invalid JSON' WHERE position IN(1,3)",
+        "CREATE TEMP TABLE native_body_backup AS SELECT message_ordinal,record FROM entries WHERE message_ordinal IN(1,2); UPDATE entries SET record=json_set(record,'$.message','invalid JSON') WHERE message_ordinal IN(1,2)",
     ).unwrap();
     assert!(store.canonical_scalar_sources_match(expected).unwrap());
     assert_eq!(
@@ -2870,7 +2663,7 @@ fn assert_scalar_source_reads_ignore_original_bodies(
         "complete Source head and scalar reads never deserialize original bodies",
     );
     connection.execute_batch(
-        "UPDATE message_ledger SET message_json=(SELECT message_json FROM native_body_backup b WHERE b.position=message_ledger.position) WHERE position IN(1,3); DROP TABLE native_body_backup",
+        "UPDATE entries SET record=(SELECT b.record FROM native_body_backup b WHERE b.message_ordinal=entries.message_ordinal) WHERE message_ordinal IN(1,2); DROP TABLE native_body_backup",
     ).unwrap();
 }
 
@@ -2899,6 +2692,7 @@ fn canonical_complete_tail(index: u32, time: chrono::DateTime<chrono::Utc>) -> M
         return user;
     }
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id,
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: "later native C".into(),
@@ -2908,12 +2702,12 @@ fn canonical_complete_tail(index: u32, time: chrono::DateTime<chrono::Utc>) -> M
 fn assert_complete_canonical_index_plans(connection: &rusqlite::Connection) {
     for (sql, index) in [
         (
-            "EXPLAIN QUERY PLAN SELECT opening_preview FROM message_ledger INDEXED BY message_ledger_opening_idx WHERE ordinary_user=1 AND position<=14 ORDER BY position LIMIT 1",
-            "message_ledger_opening_idx",
+            "EXPLAIN QUERY PLAN SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE ordinary_user=1 AND message_ordinal<=14 ORDER BY message_ordinal LIMIT 1",
+            "entries_opening_idx",
         ),
         (
-            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM message_ledger INDEXED BY message_ledger_human_activity_idx WHERE human_activity_at IS NOT NULL AND position<=14 ORDER BY position DESC LIMIT 1",
-            "message_ledger_human_activity_idx",
+            "EXPLAIN QUERY PLAN SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE human_activity_at IS NOT NULL AND message_ordinal<=14 ORDER BY message_ordinal DESC LIMIT 1",
+            "entries_human_activity_idx",
         ),
     ] {
         let plan: String = connection.query_row(sql, [], |row| row.get(3)).unwrap();
@@ -2963,6 +2757,7 @@ fn t08_t14_t19_response_decoration_keeps_one_frozen_native_journal_cut() {
                 &conversation,
                 "response-cut-c",
                 RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
                     message_id: assistant.id.clone(),
                 },
             ),

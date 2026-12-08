@@ -8,34 +8,27 @@ mod tests;
 use crate::ProjectionStore;
 use rusqlite::OptionalExtension;
 use sha2::Digest;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod ledger;
-#[cfg(not(any(test, feature = "test-hooks")))]
-pub mod ledger;
+pub(super) mod tools;
 pub mod transcript;
 
-#[cfg(any(test, feature = "test-hooks"))]
-use self::ledger::append_message_ledger;
 use self::ledger::{
-    append_seeded_ledger_message, append_surface_op, append_transcript_reference, apply_surface_op,
     ensure_surface_head, load_head, load_message, load_surface_history, load_transcript_reference,
     reconstruct_surface, replay_surface_history, update_surface_head,
-    validate_surface_operation_references,
 };
 use self::transcript::{
     inherited_transcript_through, load_canonical_rows, load_transcript_item, load_transcript_page,
     load_transcript_tools, load_user_message_boundaries, load_user_message_boundaries_page,
 };
 use super::journal::{
-    persist_event_tx, persist_event_tx_deferred, validate_canonical_event_for_message,
+    CanonicalCommit, persist_canonical_event_tx, persist_event_tx,
+    validate_canonical_event_for_message,
 };
-use super::publication::proposal::record_tool_proposal_dependency;
 use super::{
     SqliteConversationStore, append_validation, content, decode, encode, journal_prefix,
-    nonnegative, observation, observation_members, observation_occupancy, observation_readiness,
-    observation_receipt, observation_state, observation_statistics, observation_tools,
-    observation_trace, observation_turn, optional_display_layout, projection, provenance, reading,
-    seq_to_i64, storage,
+    nonnegative, observation, observation_receipt, observation_state, observation_tools,
+    observation_turn, optional_display_layout, projection, provenance, reading, seq_to_i64,
+    storage,
 };
 use crate::process_death;
 use crate::{
@@ -45,12 +38,14 @@ use crate::{
     TranscriptItem, TranscriptPage,
 };
 use chrono::Utc;
-use rusqlite::{Connection, TransactionBehavior, params};
+#[cfg(any(test, feature = "test-hooks"))]
+use rusqlite::TransactionBehavior;
+use rusqlite::{Connection, params};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::RuntimeEventEnvelope;
 #[cfg(any(test, feature = "test-hooks"))]
 use rustx_types::message::types::AssistantContentBlock;
-use rustx_types::message::types::{ContentBlockIndex, MessageBlock};
+use rustx_types::message::types::MessageBlock;
 use rustx_types::observation::content::CanonicalContentLocator;
 use rustx_types::runtime::identity::{ConversationId, EventId, MessageId, ToolCallId};
 use sha2::Sha256;
@@ -76,139 +71,50 @@ pub fn tool_result_owner(
     call: &rustx_types::runtime::identity::ToolCallId,
     through: u64,
 ) -> Result<Option<crate::store::canonical::CanonicalToolResultOwner>, ConversationStoreError> {
-    type Row = (
-        String,
-        Option<String>,
-        String,
-        Option<u64>,
-        u32,
-        String,
-        bool,
-    );
-    // The occurrence index is derived from the primary ToolResult.
-    // Use the existing native decoder to retain its JSON, numeric and
-    // duplicate-field rules before trusting this row's Journal owner.
-    let (assistant, owner, stored_call, sequence, block, tool, valid_position): Row = connection
-        .query_row_cached(
-            "SELECT t.assistant_message_id,t.attempt_id,t.call_id,t.commit_sequence,
-                    t.block_index,t.tool_id,coalesce(m.position=t.result_ledger_position,0)
-                 FROM canonical_tool_calls t
-                 JOIN message_ledger m ON m.message_id=t.result_message_id
-                 WHERE t.result_message_id=?1",
-            [message.as_str()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-        .ok_or_else(|| {
-            ConversationStoreError::InvalidReference("missing native ToolResult ownership".into())
-        })?;
     let body = load_message(connection, message)?;
-    if stored_call != call.as_str()
-        || !valid_position
-        || !matches!(body, MessageBlock::Tool(result)
-            if result.occurrence.assistant_message_id.as_str() == assistant.as_str()
-                && result.occurrence.block_index.get() == block
-                && result.tool_call_id.as_str() == stored_call.as_str()
-                && result.tool_id.as_str() == tool.as_str())
-    {
-        return Err(ConversationStoreError::InvalidReference(
-            "native ToolResult correlation or owner differs".into(),
-        ));
+    let MessageBlock::Tool(result) = body else {
+        return Err(storage("missing native ToolResult ownership"));
+    };
+    if result.tool_call_id != *call {
+        return Err(storage("native ToolResult correlation differs"));
     }
-    let Some(sequence) = sequence else {
-        if owner.is_some() {
-            return Err(ConversationStoreError::InvalidReference(
-                "native ToolResult has owner without commit".into(),
-            ));
-        }
+    let assistant_message_id = &result.occurrence.assistant_message_id;
+    let owner = load_message(connection, assistant_message_id)?;
+    let MessageBlock::Assistant(owner) = owner else {
+        return Err(storage("canonical Tool owner is not an Assistant"));
+    };
+    let (_, proposal) = tools::call_at(&owner, result.occurrence.block_index)?;
+    if proposal.id != result.tool_call_id || proposal.tool_id != result.tool_id {
+        return Err(storage("native ToolResult correlation or owner differs"));
+    }
+    let Some(event) = tools::assistant_commit(connection, assistant_message_id)? else {
         return Ok(None);
     };
-    if sequence > through {
+    if event.sequence > through {
         return Err(ConversationStoreError::InvalidReference(
             "native Assistant commit is after the recovery fact".into(),
         ));
     }
-    let assistant = MessageId::new(assistant);
-    let attempt = verified_assistant_commit(connection, &assistant, sequence, owner.as_deref())?;
-    Ok(attempt.map(
+    Ok(event.attempt_id.map(
         |attempt_id| crate::store::canonical::CanonicalToolResultOwner {
-            assistant_message_id: assistant,
+            assistant_message_id: assistant_message_id.clone(),
             attempt_id,
         },
     ))
 }
 
-/// The attempt that committed a canonical Assistant with physical Tool calls,
-/// from the canonical Tool-call index verified against its exact Journal
-/// `AssistantMessageCommitted` fact.
 pub fn assistant_owner(
     connection: &Connection,
     assistant: &MessageId,
 ) -> Result<Option<rustx_types::runtime::identity::AttemptId>, ConversationStoreError> {
-    let row: Option<(Option<String>, Option<u64>)> = connection
-        .query_row_cached(
-            "SELECT attempt_id,commit_sequence FROM canonical_tool_calls
-             WHERE assistant_message_id=?1 ORDER BY block_index LIMIT 1",
-            [assistant.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    match row {
-        None | Some((None, None)) => Ok(None),
-        Some((Some(_), None)) => Err(ConversationStoreError::InvalidReference(
-            "native Assistant has owner without commit".into(),
-        )),
-        Some((owner, Some(sequence))) => {
-            verified_assistant_commit(connection, assistant, sequence, owner.as_deref())
-        }
-    }
-}
-
-fn verified_assistant_commit(
-    connection: &Connection,
-    assistant: &MessageId,
-    sequence: u64,
-    owner: Option<&str>,
-) -> Result<Option<rustx_types::runtime::identity::AttemptId>, ConversationStoreError> {
-    let json: Option<String> = connection
-        .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
-            [crate::sqlite::seq_to_i64(sequence)?],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let Some(json) = json else {
-        return Err(ConversationStoreError::InvalidReference(
-            "missing native Assistant commit".into(),
-        ));
-    };
-    let event: RuntimeEventEnvelope = crate::sqlite::decode(&json, "Assistant commit")?;
-    if event.sequence != sequence
-        || event
-            .attempt_id
-            .as_ref()
-            .map(rustx_types::runtime::identity::AttemptId::as_str)
-            != owner
-        || !matches!(&event.event, rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted { message_id } if message_id == assistant)
+    let message = load_message(connection, assistant)?;
+    if matches!(message, MessageBlock::Assistant(ref owner) if tools::calls(owner).next().is_some())
     {
-        return Err(ConversationStoreError::InvalidReference(
-            "native ToolResult owner disagrees with Journal".into(),
-        ));
+        return Ok(
+            tools::assistant_commit(connection, assistant)?.and_then(|event| event.attempt_id)
+        );
     }
-    Ok(event.attempt_id)
+    Ok(None)
 }
 
 impl CanonicalStore for SqliteConversationStore {
@@ -245,7 +151,7 @@ impl CanonicalStore for SqliteConversationStore {
         let connection = self.lock()?;
         let row: Option<(String, String)> = connection
             .query_row_cached(
-                "SELECT message_id,message_json FROM message_ledger INDEXED BY message_ledger_todo_publication_idx WHERE todo_publication=1 ORDER BY position DESC LIMIT 1",
+                "SELECT message_id,resolved_message_json FROM canonical_messages WHERE todo_publication=1 ORDER BY message_ordinal DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -274,7 +180,7 @@ impl CanonicalStore for SqliteConversationStore {
     }
 
     fn canonical_bodies(&self) -> Arc<rustx_conversation::bodies::CanonicalBodies> {
-        Arc::clone(&self.conn.manifest.bodies)
+        Arc::clone(&self.conn.history_cache.bodies)
     }
 
     fn first_human_source(
@@ -311,7 +217,7 @@ impl CanonicalStore for SqliteConversationStore {
     fn is_initialized(&self) -> Result<bool, ConversationStoreError> {
         let connection = self.lock()?;
         let (initialized, identity): (i64, Option<i64>) = connection
-            .prepare_cached("SELECT s.bootstrap_initialized,b.id FROM rustx_store s LEFT JOIN bootstrap_identity b ON b.id=s.id WHERE s.id=1")
+            .prepare_cached("SELECT (record->>'$.initialized'), CASE WHEN json_type(record,'$.seed') IS NOT NULL THEN 1 END FROM conversations WHERE rowid=rustx_conversation_row()")
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap state: {error}")))?
             .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap state: {error}")))?;
@@ -324,25 +230,29 @@ impl CanonicalStore for SqliteConversationStore {
         }
     }
     fn initialize(&self, messages: &[MessageBlock]) -> Result<(), ConversationStoreError> {
-        let bootstrap: Option<(u64, String)> = self
-            .lock()?
-            .query_row(
-                "SELECT message_count,history_digest FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("bootstrap count: {error}"))
-            })?;
-        let seed = if let Some((count, digest)) = bootstrap {
-            if count != messages.len() as u64 || digest != initial_history_digest(messages)? {
+        let connection = self.lock()?;
+        if super::forks::is_fork(&connection)? {
+            drop(connection);
+            return if self.load_bootstrap_history()? == messages {
+                Ok(())
+            } else {
+                Err(ConversationStoreError::InitialHistoryMismatch)
+            };
+        }
+        let bootstrap = read_seed(&connection)?;
+        drop(connection);
+        let seed = if let Some(bootstrap) = bootstrap {
+            let count = bootstrap.messages;
+            if count != messages.len() as u64
+                || bootstrap.history_digest != initial_history_digest(messages)?
+            {
                 return Err(ConversationStoreError::InitialHistoryMismatch);
             }
             // Runtime reopening supplies canonical bootstrap bodies, not a new
             // Surface. Reconstruct the original immutable seed, never flatten it.
             let history = self.load_surface_history(SurfaceRevision::new(count))?;
-            LineageSeed::replayed(messages.to_vec(), history)?
+            let batches = super::lineage::inherited_adopted_batches(&*self.lock()?)?;
+            LineageSeed::replayed(messages.to_vec(), history)?.with_adopted_batches(batches)?
         } else {
             LineageSeed::history(messages.to_vec())
         };
@@ -360,15 +270,10 @@ impl CanonicalStore for SqliteConversationStore {
             );
         }
         let seed = seed.with_projections(inherited)?;
-        let auxiliary_audits = {
-            let connection = self.lock()?;
-            projection::load_inherited_auxiliary_audits(&connection)?
-        };
         self.initialize_lineage(
             &seed
                 .with_completed_responses(self.load_inherited_responses()?)?
-                .with_turns(self.load_inherited_turns()?)?
-                .with_auxiliary_audits(auxiliary_audits)?,
+                .with_turns(self.load_inherited_turns()?)?,
         )
     }
     #[allow(clippy::too_many_lines)] // One atomic bootstrap owns Ledger, Surface and inherited facts.
@@ -377,8 +282,8 @@ impl CanonicalStore for SqliteConversationStore {
             LineageSeed::replayed(seed.canonical().to_vec(), seed.surface_history().to_vec())?
                 .with_completed_responses(seed.completed_responses().to_vec())?
                 .with_turns(seed.turns().to_vec())?
+                .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(seed.projections().to_vec())?
-                .with_auxiliary_audits(seed.auxiliary_audits().to_vec())?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?;
         let seed = &validated;
         let messages = seed.canonical();
@@ -389,218 +294,155 @@ impl CanonicalStore for SqliteConversationStore {
         let history_digest = initial_history_digest(messages)?;
         let occupancy_digest =
             inherited_occupancy_digest(messages.len() as u64, &history_digest, &occupancy_json);
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("initialize transaction: {error}"))
-            })?;
-        // Fail closed if initialized metadata is missing or damaged. The marker
-        // and identity are written in this same transaction, never independently.
-        read_inherited_occupancy(&transaction)?;
-        let bootstrap: Option<(i64, String, String, String, u64, String)> = transaction
-            .query_row(
-                "SELECT message_count,history_digest,occupancy_json,occupancy_digest,auxiliary_audit_count,auxiliary_audit_digest FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-            )
-            .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("bootstrap probe: {error}")))?;
-        if let Some((
-            count,
-            digest,
-            retained_occupancy,
-            retained_digest,
-            auxiliary_audit_count,
-            auxiliary_audit_digest,
-        )) = bootstrap
-        {
-            let bootstrap_revision = SurfaceRevision::new(
-                u64::try_from(count).map_err(|_| storage("negative bootstrap message count"))?,
-            );
-            projection::verify_lineage(&transaction, seed.projections())?;
-            projection::verify_inherited_auxiliary_audits(&transaction, seed.auxiliary_audits())?;
-            projection::verify_auxiliary_lineage_bootstrap(
-                &transaction,
-                auxiliary_audit_count,
-                &auxiliary_audit_digest,
-            )?;
-            if replay_surface_history(&transaction, bootstrap_revision)?.1 != seed.surface_history()
-            {
-                return Err(ConversationStoreError::InitialHistoryMismatch);
-            }
-            let supplied_count = i64::try_from(messages.len())
-                .map_err(|_| storage("initial message count is not representable"))?;
-            if retained_occupancy != occupancy_json
-                || retained_digest != occupancy_digest
-                || count != supplied_count
-                || digest != history_digest
-                || provenance::responses(&transaction)? != seed.completed_responses()
-                || provenance::turns(&transaction)? != seed.turns()
-            {
-                return Err(ConversationStoreError::InitialHistoryMismatch);
-            }
-            provenance::verify_seed_membership(&transaction, seed)?;
-        } else {
-            let existing: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM message_ledger", [], |row| row.get(0))
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(&error, format!("bootstrap ledger probe: {error}"))
-                })?;
-            if existing != 0 {
-                return Err(storage(
-                    "canonical Ledger exists without bootstrap identity",
-                ));
-            }
-            ensure_surface_head(&transaction)?;
-            // The two parts of the seed go to their two durable homes, in two
-            // passes rather than one, because they are not the same order:
-            // the Ledger is written in canonical commit order, and a
-            // compaction summary the source produced *last* is the fact its
-            // Surface shows *first*. Fusing the passes would force one order
-            // on both and reproduce neither.
-            let append_terminals =
-                |predecessor: Option<&MessageId>| -> Result<(), ConversationStoreError> {
-                    for (index, turn) in seed.turns().iter().enumerate() {
-                        if turn.process_message_ids.is_empty()
-                            && turn.preceding_message_id.as_ref() == predecessor
-                        {
-                            append_transcript_reference(
-                                &transaction,
-                                "inherited_turn",
-                                &index.to_string(),
-                            )?;
-                        }
-                    }
-                    Ok(())
-                };
-            append_terminals(None)?;
-            for message in messages {
-                append_seeded_ledger_message(&transaction, message)?;
-                append_terminals(Some(&rustx_conversation::message_id_of(message)))?;
-            }
-            for item in seed.raw_tool_arguments() {
-                content::index_raw_arguments(&transaction, item)?;
-                let message = messages
-                    .iter()
-                    .find(|message| message.id() == &item.message_id)
-                    .ok_or_else(|| storage("raw Tool canonical source missing"))?;
-                let position: u64 = transaction
-                    .query_row_cached(
-                        "SELECT position FROM message_ledger WHERE message_id=?1",
-                        [item.message_id.as_str()],
+        let store = self.clone();
+        self.write_batch(move |transaction| {
+            let seed = &validated;
+            let messages = seed.canonical();
+            // Fail closed if initialized metadata is missing or damaged. The marker
+            // and identity are written in this same transaction, never independently.
+            read_inherited_occupancy(transaction)?;
+            if let Some(bootstrap) = read_seed(transaction)? {
+                let count = bootstrap.messages;
+                let bootstrap_revision = SurfaceRevision::new(count);
+                projection::verify_lineage(transaction, seed.projections())?;
+                if replay_surface_history(transaction, bootstrap_revision)?.1 != seed.surface_history()
+                {
+                    return Err(ConversationStoreError::InitialHistoryMismatch);
+                }
+                if bootstrap.occupancy.get() != occupancy_json
+                    || bootstrap.occupancy_digest != occupancy_digest
+                    || count != messages.len() as u64
+                    || bootstrap.history_digest != history_digest
+                    || provenance::responses(transaction)? != seed.completed_responses()
+                    || provenance::turns(transaction)? != seed.turns()
+                    || super::lineage::inherited_adopted_batches(transaction)?
+                        != seed.adopted_batches()
+                {
+                    return Err(ConversationStoreError::InitialHistoryMismatch);
+                }
+                provenance::verify_seed_membership(transaction, seed)?;
+            } else {
+                let existing: i64 = transaction
+                    .query_row(
+                        "SELECT COUNT(message_ordinal) FROM conversation_entries",
+                        [],
                         |row| row.get(0),
                     )
-                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-                let _ = optional_display_layout(&transaction, || {
-                    observation::index::index_message(&transaction, message, Some(position))?;
-                    observation_trace::index_proposals(
-                        &transaction,
-                        &self.conversation_id,
-                        position,
-                        message,
-                    )?;
-                    observation_trace::index_canonical(
-                        &transaction,
-                        &self.conversation_id,
-                        position,
-                        message,
+                    .map_err(|error| {
+                        crate::sqlite::sqlite_error(&error, format!("bootstrap ledger probe: {error}"))
+                    })?;
+                if existing != 0 {
+                    return Err(storage(
+                        "canonical Ledger exists without bootstrap identity",
+                    ));
+                }
+                let seed_start: u64 = transaction
+                    .query_row(
+                        "SELECT coalesce(max(position),0) FROM conversation_entries",
+                        [],
+                        |row| row.get(0),
                     )
-                })?;
-            }
-            // The seed's Surface history becomes this lineage's own retained
-            // operation log, replayed from revision 1. Flattening it into one
-            // append per active message would produce the same Surface and a
-            // different history, and a later fork or tree of *this* lineage
-            // reads the history: its branch points would then be this copy's
-            // artefacts rather than the source's real ones.
-            let mut active: Vec<MessageId> = Vec::new();
-            let mut revision = SurfaceRevision::INITIAL;
-            let generation = 0_u64;
-            for operation in seed.surface_history() {
-                revision = revision.next();
-                validate_surface_operation_references(&transaction, operation)?;
-                append_surface_op(&transaction, revision, generation, operation)?;
-                apply_surface_op(&mut active, operation)?;
-            }
-            if revision != SurfaceRevision::INITIAL {
-                update_surface_head(&transaction, revision, generation)?;
-            }
-            transaction
-                .execute(
-                    "INSERT INTO bootstrap_identity(id,message_count,history_digest,turn_count,response_count,occupancy_json,occupancy_digest,provenance_digest,inherited_transcript_through) VALUES(1,?1,?2,?3,?4,?5,?6,?7,(SELECT next_transcript_position FROM rustx_store WHERE id=1))",
-                    params![
-                        i64::try_from(messages.len()).map_err(|_| storage("initial message count is not representable"))?,
-                        history_digest,
-                        seq_to_i64(seed.turns().len() as u64)?,
-                        seq_to_i64(seed.completed_responses().len() as u64)?,
-                        occupancy_json,
-                        occupancy_digest,
-                        provenance::counts_digest(&history_digest,seq_to_i64(seed.turns().len() as u64)?,seq_to_i64(seed.completed_responses().len() as u64)?)
-                    ],
-                )
-                .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert bootstrap identity: {error}")))?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_statistics::seed(&transaction, seed.turns())
-            })?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_occupancy::inherited(&transaction, occupancy.as_ref())
-            })?;
-            provenance::persist(&transaction, seed)?;
-            projection::install_inherited_auxiliary_audits(&transaction, seed.auxiliary_audits())?;
-            let (auxiliary_audit_count, auxiliary_audit_digest) =
-                projection::auxiliary_lineage_bootstrap(&transaction)?;
-            transaction.execute(
-                "UPDATE bootstrap_identity SET auxiliary_audit_count=?1,auxiliary_audit_digest=?2 WHERE id=1",
-                params![seq_to_i64(auxiliary_audit_count)?, auxiliary_audit_digest],
-            ).map_err(|error| crate::sqlite::sqlite_error(&error,format!("install inherited auxiliary audit witness: {error}")))?;
-
-            // The original identity and provenance now exist together. Derived
-            // readers validate this same transaction's complete bootstrap shape;
-            // no external reader sees the marker before COMMIT.
-            projection::install_lineage(&transaction, &self.conversation_id, seed.projections())?;
-            transaction
-                .execute(
-                    "UPDATE rustx_store SET bootstrap_initialized=1 WHERE id=1",
-                    [],
-                )
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(&error, format!("mark lineage bootstrap: {error}"))
-                })?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_members::seed_members(&transaction, seed)
-            })?;
-            let _ = optional_display_layout(&transaction, || {
-                observation_turn::seed(&transaction, seed)
-            })?;
-            for (ordinal, turn) in seed.turns().iter().enumerate() {
-                let _ = optional_display_layout(&transaction, || {
-                    reading::index_inherited_turn(&transaction, seq_to_i64(ordinal as u64)?, turn)
-                })?;
-            }
-            for (ordinal, turn) in seed.turns().iter().enumerate() {
-                if turn.process_message_ids.is_empty() {
-                    let id = ordinal.to_string();
-                    if let Some(cursor) =
-                        load_transcript_reference(&transaction, "inherited_turn", &id)?
-                    {
-                        let _ = optional_display_layout(&transaction, || {
-                            observation::index::index_item(
-                                &transaction,
-                                "inherited_turn",
-                                &id,
-                                TranscriptItem::InheritedTurn {
-                                    provenance: turn.clone(),
-                                },
-                                cursor,
+                    .map_err(|error| crate::sqlite::sqlite_error(&error, "read seed entry boundary"))?;
+                ensure_surface_head(transaction)?;
+                let revision = ledger::seed_copy::copy(transaction, seed)?;
+                for item in seed.raw_tool_arguments() {
+                    content::store_raw_arguments(transaction, item)?;
+                    let message = messages
+                        .iter()
+                        .find(|message| message.id() == &item.message_id)
+                        .ok_or_else(|| storage("raw Tool canonical source missing"))?;
+                    let position: u64 = transaction
+                        .query_row_cached(
+                            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+                            [item.message_id.as_str()],
+                            |row| row.get(0),
+                        )
+                        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+                    let _ = optional_display_layout(transaction, || {
+                        observation::index::index_message(transaction, message, Some(position))
+                    })?;
+                }
+                if revision != SurfaceRevision::INITIAL {
+                    update_surface_head(transaction, revision, 0, None)?;
+                }
+                transaction
+                    .execute(
+                        "UPDATE conversations SET record=json_patch(json_object('seed',json_object(
+                            'messages',?1,'history_digest',?2,'turns',?3,'responses',?4,
+                            'occupancy_json',json(?5),'occupancy_digest',?6,'provenance_digest',?7,
+                            'transcript',coalesce((SELECT max(position) FROM visible_transcript),0),
+                            'projection_count',0,'projection_digest','')),record) WHERE rowid=rustx_conversation_row()",
+                        params![
+                            i64::try_from(messages.len())
+                                .map_err(|_| storage("initial message count is not representable"))?,
+                            history_digest,
+                            seq_to_i64(seed.turns().len() as u64)?,
+                            seq_to_i64(seed.completed_responses().len() as u64)?,
+                            occupancy_json,
+                            occupancy_digest,
+                            provenance::counts_digest(
+                                &history_digest,
+                                seq_to_i64(seed.turns().len() as u64)?,
+                                seq_to_i64(seed.completed_responses().len() as u64)?
                             )
-                        })?;
+                        ],
+                    )
+                    .map_err(|error| {
+                        crate::sqlite::sqlite_error(
+                            &error,
+                            format!("insert bootstrap identity: {error}"),
+                        )
+                    })?;
+                provenance::persist(transaction, seed)?;
+
+                // The original identity and provenance now exist together. Derived
+                // readers validate this same transaction's complete bootstrap shape;
+                // no external reader sees the marker before COMMIT.
+                projection::install_lineage(transaction, &store.conversation_id, seed.projections())?;
+                let empty_seed = messages.is_empty()
+                    && seed.turns().is_empty()
+                    && seed.completed_responses().is_empty()
+                    && seed.projections().is_empty();
+                transaction
+                    .execute(
+                        "UPDATE conversations SET record=json_set(record,'$.initialized',1,'$.seed',json(CASE WHEN ?1 THEN ?2 ELSE json_set(record->'$.seed',
+                            '$.entry_start',?3,'$.entry_end',(SELECT coalesce(max(position),0) FROM conversation_entries),'$.wire',record->>'$.event_seq') END),
+                            '$.transcript',coalesce((SELECT max(position) FROM visible_transcript),0),'$.transcript_count',coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)) WHERE rowid=rustx_conversation_row()",
+                        params![empty_seed, EMPTY_SEED, seed_start],
+                    )
+                    .map_err(|error| {
+                        crate::sqlite::sqlite_error(&error, format!("mark lineage bootstrap: {error}"))
+                    })?;
+                let _ = optional_display_layout(transaction, || {
+                    observation_turn::seed(transaction, seed)
+                })?;
+                for (ordinal, turn) in seed.turns().iter().enumerate() {
+                    let _ = optional_display_layout(transaction, || {
+                        reading::index_inherited_turn(transaction, seq_to_i64(ordinal as u64)?, turn)
+                    })?;
+                }
+                for (ordinal, turn) in seed.turns().iter().enumerate() {
+                    if turn.process_message_ids.is_empty() {
+                        let id = ordinal.to_string();
+                        if let Some(cursor) =
+                            load_transcript_reference(transaction, "inherited_turn", &id)?
+                        {
+                            let _ = optional_display_layout(transaction, || {
+                                observation::index::index_item(
+                                    transaction,
+                                    "inherited_turn",
+                                    &id,
+                                    TranscriptItem::InheritedTurn {
+                                        provenance: turn.clone(),
+                                    },
+                                    cursor,
+                                )
+                            })?;
+                        }
                     }
                 }
             }
-        }
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("initialize commit: {error}"))
+            Ok(())
         })
     }
     fn load_inherited_responses(
@@ -614,13 +456,13 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError>
     {
         let connection = self.lock()?;
-        read_inherited_occupancy(&connection)
+        read_lineage_occupancy(&connection)
     }
     fn load_bootstrap_history(&self) -> Result<Vec<MessageBlock>, ConversationStoreError> {
         let connection = self.lock()?;
         let count: Option<i64> = connection
             .query_row(
-                "SELECT message_count FROM bootstrap_identity WHERE id=1",
+                "SELECT coalesce(record->>'$.parent_ledger',record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -636,8 +478,8 @@ impl CanonicalStore for SqliteConversationStore {
         };
         let mut statement = connection
             .prepare(
-                "SELECT message_json FROM message_ledger
-                 ORDER BY position LIMIT ?1",
+                "SELECT resolved_message_json FROM canonical_messages WHERE message_ordinal IS NOT NULL
+                 ORDER BY message_ordinal LIMIT ?1",
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("bootstrap history query: {error}"))
@@ -669,33 +511,10 @@ impl CanonicalStore for SqliteConversationStore {
             ));
         }
         let connection = self.lock()?;
-        let mut query = connection.prepare_cached("SELECT CASE WHEN octet_length(assistant_message_id)<=4096 THEN assistant_message_id END, block_index, CASE WHEN octet_length(call_id)<=4096 THEN call_id END FROM canonical_tool_calls INDEXED BY canonical_tool_calls_pending WHERE result_message_id IS NULL ORDER BY assistant_message_id,block_index LIMIT ?1").map_err(|e| storage(e.to_string()))?;
-        let rows = query
-            .query_map([limit], |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, u32>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .map_err(|e| storage(e.to_string()))?;
-        rows.map(|row| {
-            let (id, block, wire) = row.map_err(|e| storage(e.to_string()))?;
-            Ok((
-                rustx_types::message::types::ToolCallOccurrenceRef::new(
-                    MessageId::new(id.ok_or_else(|| {
-                        crate::context_resources::bound(
-                            "canonical occurrence identity exceeds bound",
-                        )
-                    })?),
-                    ContentBlockIndex::new(block),
-                ),
-                ToolCallId::new(wire.ok_or_else(|| {
-                    crate::context_resources::bound("canonical wire correlation exceeds bound")
-                })?),
-            ))
-        })
-        .collect()
+        Ok(tools::pending(&connection, 0, i64::MAX as u64, limit)?
+            .into_iter()
+            .map(|(_, occurrence, call)| (occurrence, call))
+            .collect())
     }
     fn load_head(&self) -> Result<DurableConversationHead, ConversationStoreError> {
         self.read_transaction(|transaction| {
@@ -703,7 +522,7 @@ impl CanonicalStore for SqliteConversationStore {
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {
                 transaction
                     .query_row(
-                        "SELECT schema_version FROM rustx_store WHERE id=1",
+                        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
                         [],
                         |row| row.get::<_, i64>(0),
                     )
@@ -724,7 +543,7 @@ impl CanonicalStore for SqliteConversationStore {
                     json_extract(message_json, '$.role') = 'user'
                     AND json_extract(message_json, '$.source') = 'human'
                     AND json_extract(message_json, '$.kind') = 'message'
-             FROM message_ledger WHERE message_id = ?1",
+             FROM ledger_entries WHERE message_id = ?1",
             )
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("Ledger input authorship: {error}"))
@@ -763,25 +582,13 @@ impl CanonicalStore for SqliteConversationStore {
         &self,
         message_id: &MessageId,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-        let position: Option<i64> = self.lock()?.query_row_cached(
-            "SELECT position FROM transcript_entries WHERE native_reference_kind='message' AND native_reference_id=?1",
-            [message_id.as_str()], |row| row.get(0),
-        ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,format!("process control position: {error}")))?;
-        position
-            .map(|value| nonnegative(value, "process control position").map(TranscriptCursor::new))
-            .transpose()
+        load_transcript_reference(&*self.lock()?, "message", message_id.as_str())
     }
     fn event_transcript_cursor(
         &self,
         event_id: &EventId,
     ) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-        let position: Option<i64> = self.lock()?.query_row(
-            "SELECT position FROM transcript_entries WHERE native_reference_kind='attempt_terminal' AND native_reference_id=?1",
-            [event_id.as_str()], |row| row.get(0),
-        ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,format!("terminal control position: {error}")))?;
-        position
-            .map(|value| nonnegative(value, "terminal control position").map(TranscriptCursor::new))
-            .transpose()
+        load_transcript_reference(&*self.lock()?, "attempt_terminal", event_id.as_str())
     }
     fn message_append_revision_by_locator(
         &self,
@@ -791,10 +598,11 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let revision: Option<u64> = connection
             .query_row(
-                "SELECT first_append_revision FROM message_ledger WHERE position=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE surface_revision=?1",
                 [position],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         Ok(revision.map(SurfaceRevision::new))
     }
@@ -805,15 +613,14 @@ impl CanonicalStore for SqliteConversationStore {
         let revision: Option<i64> = self
             .lock()?
             .query_row(
-                "SELECT first_append_revision FROM message_ledger WHERE message_id=?1",
+                "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|error| {
                 crate::sqlite::sqlite_error(&error, format!("message append revision: {error}"))
-            })?
-            .flatten();
+            })?;
         revision
             .map(|value| nonnegative(value, "message append revision").map(SurfaceRevision::new))
             .transpose()
@@ -858,7 +665,7 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<MessageId, ConversationStoreError> {
         let connection = self.lock()?;
         let position = content::canonical_position(&connection, locator)?;
-        let id:Option<String>=connection.query_row("SELECT message_id FROM message_ledger WHERE ordinary_user=1 AND first_append_revision<=?1 AND position=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+        let id:Option<String>=connection.query_row("SELECT message_id FROM ledger_entries WHERE ordinary_user=1 AND message_ordinal<=?1 AND message_ordinal=?2",params![seq_to_i64(boundary_revision.get())?,position],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "Surface boundary locator/revision mismatch".into(),
@@ -874,12 +681,12 @@ impl CanonicalStore for SqliteConversationStore {
         let position = content::canonical_position(&connection, locator)?;
         let id: Option<String> = connection
             .query_row(
-                "SELECT message_id FROM message_ledger WHERE first_append_revision<=?1 AND position=?2",
+                "SELECT message_id FROM ledger_entries WHERE message_ordinal<=?1 AND message_ordinal=?2",
                 params![seq_to_i64(boundary_revision.get())?, position],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         id.map(MessageId::new).ok_or_else(|| {
             ConversationStoreError::InvalidReference(
                 "canonical boundary locator/revision mismatch".into(),
@@ -921,67 +728,85 @@ impl CanonicalStore for SqliteConversationStore {
         event: RuntimeEventEnvelope,
     ) -> Result<(RuntimeEventEnvelope, TranscriptCommitReceipt), ConversationStoreError> {
         validate_canonical_event_for_message(message, &event.event)?;
-        let mut connection = self.lock()?;
-        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(&error, format!("canonical event transaction: {error}"))
-            })?;
-        ensure_surface_head(&transaction)?;
+        let store = self.clone();
+        let message = message.clone();
+        let (persisted, receipt, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            ensure_surface_head(transaction)?;
 
-        let transcript_cursor = validation.append(&transaction, message, None)?;
-        #[cfg(any(test, feature = "test-hooks"))]
-        if Self::consume(&self.fail_event_remaining) {
-            return Err(storage("fault injected: canonical event journal commit"));
-        }
-        process_death::reach_event("before:canonical", &event.event);
-        let mut persisted = persist_event_tx(
-            &self.conn.event_guard,
-            &transaction,
-            &self.conversation_id,
-            event,
-        )?;
-        let mut receipt = canonical_observation_receipt(
-            &transaction,
-            &self.conversation_id,
-            message,
-            transcript_cursor,
-            persisted.event.tool_occurrence.clone(),
-        )?;
-        set_canonical_range(
-            &mut receipt,
-            Some((persisted.event.sequence, persisted.event.sequence)),
-        );
-        persisted.event.observation = if matches!(message, MessageBlock::Tool(_)) {
-            observation_receipt::tool_results(
-                &transaction,
-                &self.conversation_id,
-                std::slice::from_ref(&persisted.event),
-                std::slice::from_ref(message),
-                Arc::clone(&receipt.observation),
-            )
-        } else {
-            observation_receipt::canonical(
-                &transaction,
-                &self.conversation_id,
-                &persisted.event,
-                Arc::clone(&receipt.observation),
-            )
-        }
-        .map(EphemeralObservation::new);
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("canonical event commit: {error}"))
+            let (transcript_cursor, mut persisted) =
+                validation.append_with(transaction, &message, None, false, |entry| {
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    if Self::consume(&store.fail_event_remaining) {
+                        return Err(storage("fault injected: canonical event journal commit"));
+                    }
+                    process_death::reach_event("before:canonical", &event.event);
+                    persist_canonical_event_tx(
+                        &store.conn.event_guard,
+                        transaction,
+                        &store.conversation_id,
+                        event,
+                        CanonicalCommit {
+                            message: entry,
+                            raw_arguments: None,
+                        },
+                    )
+                })?;
+            let mut receipt = canonical_observation_receipt(
+                transaction,
+                &store.conversation_id,
+                &message,
+                transcript_cursor,
+                persisted.event.tool_occurrence.clone(),
+            )?;
+            set_canonical_range(
+                &mut receipt,
+                Some((persisted.event.sequence, persisted.event.sequence)),
+            );
+            persisted.event.observation = if matches!(message, MessageBlock::Tool(_)) {
+                observation_receipt::tool_results(
+                    transaction,
+                    &store.conversation_id,
+                    std::slice::from_ref(&persisted.event),
+                    std::slice::from_ref(&message),
+                    Arc::clone(&receipt.observation),
+                )
+            } else {
+                observation_receipt::canonical(
+                    transaction,
+                    &store.conversation_id,
+                    &persisted.event,
+                    Arc::clone(&receipt.observation),
+                )
+            }
+            .map(EphemeralObservation::new);
+            Ok((persisted, receipt, validation))
         })?;
-        validation.committed(&connection);
+        validation.after_commit();
         process_death::reach_event("after:canonical", &persisted.event.event);
         Ok((persisted.event, receipt))
     }
+    fn commit_tool_completion(
+        &self,
+        completion: crate::ToolCompletion,
+    ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
+        let store = self.clone();
+        let persisted = self.write_batch(move |transaction| {
+            store.persist_tool_completion(transaction, completion)
+        })?;
+        for event in &persisted {
+            process_death::reach_event("after:event", &event.event);
+        }
+        Ok(persisted)
+    }
+
+    #[allow(clippy::too_many_lines)] // One atomic tool round, including its observation receipts.
     fn commit_tool_result_batch(
         &self,
         messages: &[MessageBlock],
         events: &[RuntimeEventEnvelope],
-        hooks: crate::hooks::ToolBatchHooks<'_>,
+        hooks: crate::hooks::ToolBatchHooks,
+        handover: Option<crate::ToolRoundHandover>,
     ) -> Result<(Vec<RuntimeEventEnvelope>, Vec<TranscriptCommitReceipt>), ConversationStoreError>
     {
         if messages.len() != events.len() {
@@ -990,77 +815,104 @@ impl CanonicalStore for SqliteConversationStore {
         for (message, event) in messages.iter().zip(events) {
             validate_canonical_event_for_message(message, &event.event)?;
         }
-        let mut connection = self.lock()?;
-        let mut validation = append_validation::Batch::begin(&self.conn.append_validation);
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| {
-                crate::sqlite::sqlite_error(
-                    &error,
-                    format!("canonical event batch transaction: {error}"),
-                )
-            })?;
-        ensure_surface_head(&transaction)?;
+        let store = self.clone();
+        let messages = messages.to_vec();
+        let events = events.to_vec();
+        let (persisted, receipts, validation) = self.write_batch(move |transaction| {
+            let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
+            ensure_surface_head(transaction)?;
 
-        let mut receipts = Vec::with_capacity(messages.len());
-        for message in messages {
-            receipts.push(validation.append(&transaction, message, None)?);
-        }
-        let mut persisted = Vec::with_capacity(events.len());
-        for event in events {
-            #[cfg(any(test, feature = "test-hooks"))]
-            if Self::consume(&self.fail_event_remaining) {
-                return Err(storage(
-                    "fault injected: canonical batch event journal commit",
-                ));
-            }
-            persisted.push(
-                persist_event_tx_deferred(
-                    &self.conn.event_guard,
-                    &transaction,
-                    &self.conversation_id,
+            let persist_round_event = |event: &RuntimeEventEnvelope| {
+                process_death::reach_event("before:event", &event.event);
+                super::journal::persist_event_tx(
+                    &store.conn.event_guard,
+                    transaction,
+                    &store.conversation_id,
                     event.clone(),
-                )?
-                .event,
-            );
-        }
-        let range = persisted
-            .first()
-            .zip(persisted.last())
-            .map(|(first, last)| (first.sequence, last.sequence));
-        let receipts = canonical_observation_batch(
-            &transaction,
-            &self.conversation_id,
-            &messages
-                .iter()
-                .zip(receipts)
-                .map(|(message, cursor)| (message.id(), cursor))
-                .collect::<Vec<_>>(),
-            range,
-        )?;
-        let shared = receipts
-            .first()
-            .and_then(|receipt| {
-                observation_receipt::tool_results(
-                    &transaction,
-                    &self.conversation_id,
-                    &persisted,
-                    messages,
-                    Arc::clone(&receipt.observation),
                 )
-            })
-            .map(EphemeralObservation::new);
-        for event in &mut persisted {
-            event.observation.clone_from(&shared);
-        }
-        self.hook_journal()
-            .commit_batch(&transaction, messages, hooks, &self.conn.hook_clock)?;
-        process_death::reach("before:append_canonical_batch");
-        transaction.commit().map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("canonical event batch commit: {error}"))
+                .map(|entry| entry.event)
+            };
+            let mut handover = handover;
+            let mut completion = match handover.as_mut().and_then(|round| round.completion.take()) {
+                Some(completion) => store.persist_tool_completion(transaction, completion)?,
+                None => Vec::new(),
+            };
+            let mut receipts = Vec::with_capacity(messages.len());
+            let mut persisted = Vec::with_capacity(events.len());
+            for (message, event) in messages.iter().zip(&events) {
+                let (cursor, fact) =
+                    validation.append_with(transaction, message, None, false, |entry| {
+                        #[cfg(any(test, feature = "test-hooks"))]
+                        if Self::consume(&store.fail_event_remaining) {
+                            return Err(storage(
+                                "fault injected: canonical batch event journal commit",
+                            ));
+                        }
+                        persist_canonical_event_tx(
+                            &store.conn.event_guard,
+                            transaction,
+                            &store.conversation_id,
+                            event.clone(),
+                            CanonicalCommit {
+                                message: entry,
+                                raw_arguments: None,
+                            },
+                        )
+                    })?;
+                receipts.push(cursor);
+                persisted.push(fact.event);
+            }
+            let range = persisted
+                .first()
+                .zip(persisted.last())
+                .map(|(first, last)| (first.sequence, last.sequence));
+            let receipts = canonical_observation_batch(
+                transaction,
+                &store.conversation_id,
+                &messages
+                    .iter()
+                    .zip(receipts)
+                    .map(|(message, cursor)| (message.id(), cursor))
+                    .collect::<Vec<_>>(),
+                range,
+            )?;
+            let shared = receipts
+                .first()
+                .and_then(|receipt| {
+                    observation_receipt::tool_results(
+                        transaction,
+                        &store.conversation_id,
+                        &persisted,
+                        &messages,
+                        Arc::clone(&receipt.observation),
+                    )
+                })
+                .map(EphemeralObservation::new);
+            for event in &mut persisted {
+                event.observation.clone_from(&shared);
+            }
+            store.hook_journal().commit_batch(
+                transaction,
+                &messages,
+                &hooks,
+                &store.conn.hook_clock,
+            )?;
+            completion.append(&mut persisted);
+            let mut persisted = completion;
+            if let Some(round) = &handover {
+                persisted.push(persist_round_event(&round.turn_completed)?);
+                if let Some(next) = &round.next_turn {
+                    persisted.push(persist_round_event(next)?);
+                }
+            }
+            process_death::reach("before:append_canonical_batch");
+            Ok((persisted, receipts, validation))
         })?;
-        validation.committed(&connection);
+        validation.after_commit();
         process_death::reach("after:append_canonical_batch");
+        for event in &persisted {
+            process_death::reach_event("after:event", &event.event);
+        }
         Ok((persisted, receipts))
     }
     #[allow(clippy::too_many_lines)]
@@ -1077,7 +929,7 @@ impl CanonicalStore for SqliteConversationStore {
         let after = after_position.unwrap_or(0);
         let limit = i64::try_from(limit).map_err(|_| storage("page limit is too large"))?;
         let mut statement = connection
-            .prepare("SELECT position,message_json,message_id FROM message_ledger WHERE position > ?1 ORDER BY position LIMIT ?2")
+            .prepare("SELECT message_ordinal,resolved_message_json,message_id FROM canonical_messages WHERE message_ordinal > ?1 ORDER BY message_ordinal LIMIT ?2")
             .map_err(|error| crate::sqlite::sqlite_error(&error,format!("canonical page: {error}")))?;
         let mut rows = statement.query(params![after, limit]).map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("canonical page query: {error}"))
@@ -1137,24 +989,17 @@ impl CanonicalStore for SqliteConversationStore {
     ) -> Result<TranscriptPage, ConversationStoreError> {
         let connection = self.lock()?;
         let messages = serde_json::to_string(&cut.messages).map_err(|e| storage(e.to_string()))?;
-        let publications =
-            serde_json::to_string(&cut.publications).map_err(|e| storage(e.to_string()))?;
         // The bootstrap prefix is immutable canonical history. Subsequent
         // canonical membership comes from captured semantic receipts, never
         // the current ledger head. Pending rows are supplied below from C.
         let mut statement = connection
             .prepare(
-                "SELECT t.position,t.native_reference_kind,t.native_reference_id FROM transcript_entries t
-             WHERE (t.native_reference_kind='message' AND EXISTS
-               (SELECT 1 FROM message_ledger m WHERE m.message_id=t.native_reference_id)
+                "SELECT t.position,t.native_reference_kind,t.native_reference_id FROM visible_transcript t
+             WHERE (t.native_reference_kind='message'
                AND (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?2))))
-             OR (t.native_reference_kind='publication_audit' AND
-               (t.position<=?1 OR t.native_reference_id IN (SELECT value FROM json_each(?3))))
              OR (t.native_reference_kind='inherited_turn' AND t.position<=?1)
-             OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND EXISTS
-               (SELECT 1 FROM events e WHERE e.sequence=(SELECT CAST(substr(t.native_reference_id,length(conversation_id)+8) AS INTEGER) FROM rustx_store WHERE id=1) AND e.event_id=t.native_reference_id AND e.sequence<=?4
-                UNION ALL SELECT 1 FROM events e INDEXED BY events_alias_idx WHERE e.event_id=t.native_reference_id AND e.event_id != e.conversation_id || '-event-' || e.sequence AND e.sequence<=?4))
-             ORDER BY t.position DESC LIMIT ?5",
+             OR (t.native_reference_kind IN ('interaction_event','configuration_event','attempt_terminal') AND t.journal_position<=?3)
+             ORDER BY t.position DESC LIMIT ?4",
             )
             .map_err(|e| storage(e.to_string()))?;
         let references = statement
@@ -1162,7 +1007,6 @@ impl CanonicalStore for SqliteConversationStore {
                 params![
                     seq_to_i64(cut.bootstrap_through)?,
                     messages,
-                    publications,
                     seq_to_i64(cut.journal_through)?,
                     TRANSCRIPT_BOOTSTRAP_PAGE_LIMIT + 1
                 ],
@@ -1190,16 +1034,10 @@ impl CanonicalStore for SqliteConversationStore {
             // Associations are mutable as later Tool results commit. Keep only
             // results whose canonical message belonged to this captured cut.
             for tool in &mut tool_calls {
-                let result: Option<(String, i64)> = connection.query_row(
-                    "SELECT m.message_id,t.position FROM canonical_tool_calls c
-                     JOIN message_ledger m ON m.message_id=c.result_message_id
-                     JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id
-                     WHERE c.assistant_message_id=?1 AND c.block_index=?2",
-                    params![tool.message_id.as_str(), tool.block_index.get()],
-                    |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(|e| storage(e.to_string()))?;
+                let result =
+                    tools::result_transcript(&connection, &tool.message_id, tool.block_index)?;
                 if result.is_some_and(|(id, pos)| {
-                    pos > i64::try_from(cut.bootstrap_through).expect("validated transcript prefix")
-                        && !allowed.contains(id.as_str())
+                    pos > cut.bootstrap_through && !allowed.contains(id.as_str())
                 }) {
                     tool.result = None;
                 }
@@ -1286,23 +1124,35 @@ pub fn canonical_observation_batch(
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let through = journal_prefix(connection)?;
+    let mut read_cut = observation::cut(connection, conversation)?;
+    let through = read_cut.read.journal;
+    let mut stamped = false;
     let mut source_unavailable = false;
     let mut positions = Vec::with_capacity(items.len());
     for (id, _) in items {
-        let position: u64 = connection
+        let (position, journal): (u64, u64) = connection
             .query_row_cached(
-                "SELECT position FROM message_ledger WHERE message_id=?1",
+                "SELECT message_ordinal,header_journal FROM conversation_entries WHERE message_id=?1",
                 [id.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        source_unavailable |= connection.execute_cached("UPDATE transcript_entries SET journal_position=?1,header_json=CAST(json_set(header_json,'$.transcript_cursor',CASE WHEN position>0 THEN position END) AS BLOB) WHERE ledger_position=?2",params![through,position]).is_err();
+        if journal != through {
+            stamped = true;
+            source_unavailable |= connection
+                .execute_cached(
+                    "UPDATE entries SET header_journal=?1 WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?2",
+                    params![through, position],
+                )
+                .is_err();
+        }
         positions.push(position);
     }
     let first_position = *positions.first().expect("nonempty canonical batch");
     let last_position = *positions.last().expect("nonempty canonical batch");
-    let read_cut = observation::cut(connection, conversation)?;
+    if stamped {
+        read_cut = observation::cut(connection, conversation)?;
+    }
     let head = canonical_display_head(connection, conversation, &read_cut, &mut source_unavailable);
     let scalars = complete_canonical_scalars(connection, &read_cut).unwrap_or_else(|_| {
         source_unavailable = true;
@@ -1310,13 +1160,6 @@ pub fn canonical_observation_batch(
     });
     let batch = Arc::new(crate::CanonicalObservationBatch {
         native_release_sequence: None,
-        ready_through: observation_readiness::frontier(connection, 0, through).ok(),
-        ready_t_through: observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.read.transcript,
-        )
-        .ok(),
         source_unavailable,
         todos: scalars.todos,
         read_cut,
@@ -1324,9 +1167,7 @@ pub fn canonical_observation_batch(
         first_position,
         last_position,
         count: items.len() as u64,
-        first_transcript: items.iter().filter_map(|(_, cursor)| *cursor).min(),
         last_transcript: items.iter().filter_map(|(_, cursor)| *cursor).max(),
-        transcript_count: items.iter().filter(|(_, cursor)| cursor.is_some()).count() as u64,
         head,
         human_activity_at: scalars.human_activity_at,
         has_opening_user: scalars.has_opening_user,
@@ -1360,7 +1201,7 @@ pub struct CanonicalSourceScalars {
 // Each timed human row carries the greatest timestamp through its position.
 // Seeking the last such row preserves max-time semantics at any historical cut,
 // including out-of-order timestamps, without scanning later history by time.
-pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM message_ledger INDEXED BY message_ledger_human_activity_idx WHERE human_activity_at IS NOT NULL AND position<=?1 ORDER BY position DESC LIMIT 1";
+pub const HUMAN_ACTIVITY_SQL: &str = "SELECT human_activity_max_seconds,human_activity_max_nanos FROM entries INDEXED BY entries_human_activity_idx WHERE conversation_id=rustx_conversation_row() AND human_activity_at IS NOT NULL AND message_ordinal<=?1 ORDER BY message_ordinal DESC LIMIT 1";
 
 pub fn complete_canonical_scalars(
     connection: &Connection,
@@ -1373,10 +1214,10 @@ pub fn complete_canonical_scalars(
         .optional()
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let opening: Option<Option<String>> = connection.query_row_cached(
-        "SELECT opening_preview FROM message_ledger INDEXED BY message_ledger_opening_idx WHERE ordinary_user=1 AND position<=?1 ORDER BY position LIMIT 1",
+        "SELECT opening_preview FROM entries INDEXED BY entries_opening_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_user=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",
         [cut.ledger_through], |row| row.get(0),
     ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let first_human_position = connection.query_row_cached("SELECT position FROM message_ledger INDEXED BY message_ledger_first_human_idx WHERE ordinary_human=1 AND position<=?1 ORDER BY position LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let first_human_position = connection.query_row_cached("SELECT message_ordinal FROM entries INDEXED BY entries_first_human_idx WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal<=?1 ORDER BY message_ordinal LIMIT 1",[cut.ledger_through],|row|row.get::<_,u64>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     Ok(CanonicalSourceScalars {
         human_activity_at: activity
             .map(|(seconds, nanos)| {
@@ -1419,45 +1260,29 @@ pub fn append_canonical_messages(
     if messages.is_empty() {
         return Ok(Vec::new());
     }
-    let mut connection = store.lock()?;
-    let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("canonical transaction: {error}"))
-        })?;
-    ensure_surface_head(&transaction)?;
+    let owner = store.clone();
+    let messages = messages.to_vec();
+    let (receipts, validation) = store.write_batch(move |transaction| {
+        let mut validation = append_validation::Batch::begin(&owner.conn.append_validation);
+        ensure_surface_head(transaction)?;
 
-    let mut receipts = Vec::with_capacity(messages.len());
-    for message in messages {
-        if let MessageBlock::Tool(tool) = message {
-            record_tool_proposal_dependency(
-                &transaction,
-                &tool.tool_call_id,
-                None,
-                None,
-                Some(&tool.tool_id),
-                "canonical ToolMessage",
-                true,
-                Some(&tool.occurrence.assistant_message_id),
-            )?;
+        let mut receipts = Vec::with_capacity(messages.len());
+        for message in &messages {
+            receipts.push(validation.append(transaction, message, None)?);
         }
-        receipts.push(validation.append(&transaction, message, None)?);
-    }
-    let receipts = canonical_observation_batch(
-        &transaction,
-        &store.conversation_id,
-        &messages
-            .iter()
-            .zip(receipts)
-            .map(|(message, cursor)| (message.id(), cursor))
-            .collect::<Vec<_>>(),
-        None,
-    )?;
-    transaction.commit().map_err(|error| {
-        crate::sqlite::sqlite_error(&error, format!("canonical commit: {error}"))
+        let receipts = canonical_observation_batch(
+            transaction,
+            &owner.conversation_id,
+            &messages
+                .iter()
+                .zip(receipts)
+                .map(|(message, cursor)| (message.id(), cursor))
+                .collect::<Vec<_>>(),
+            None,
+        )?;
+        Ok((receipts, validation))
     })?;
-    validation.committed(&connection);
+    validation.after_commit();
     Ok(receipts)
 }
 
@@ -1466,7 +1291,7 @@ pub fn ordinary_user_by_id(
     id: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     connection
-        .prepare_cached("SELECT ordinary_user FROM message_ledger WHERE message_id=?1")
+        .prepare_cached("SELECT ordinary_user FROM ledger_entries WHERE message_id=?1")
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
         .query_row([id.as_str()], |row| row.get(0))
         .optional()
@@ -1506,25 +1331,34 @@ pub fn append_assistant_history_fixture(
         }
         let message = MessageBlock::Assistant(assistant.clone());
         validate_canonical_event_for_message(&message, &event.event)?;
-        append_message_ledger(&transaction, &message, None)?;
         head.active_message_ids.push(assistant.id.clone());
         head.revision = head.revision.next();
-        append_surface_op(
+        ledger::append_message_entry(
             &transaction,
+            &message,
             head.revision,
-            head.compaction_generation,
-            &SurfaceOp::Append {
-                message_id: assistant.id.clone(),
+            None,
+            false,
+            |entry| {
+                persist_canonical_event_tx(
+                    &store.conn.event_guard,
+                    &transaction,
+                    store.conversation_id(),
+                    event.clone(),
+                    CanonicalCommit {
+                        message: entry,
+                        raw_arguments: None,
+                    },
+                )
             },
         )?;
-        persist_event_tx(
-            &store.conn.event_guard,
-            &transaction,
-            store.conversation_id(),
-            event.clone(),
-        )?;
     }
-    update_surface_head(&transaction, head.revision, head.compaction_generation)?;
+    update_surface_head(
+        &transaction,
+        head.revision,
+        head.compaction_generation,
+        None,
+    )?;
     // Verify the same final durable invariants as ordinary appends, once.
     load_head(&transaction)?;
     transaction.commit().map_err(|error| {
@@ -1532,7 +1366,51 @@ pub fn append_assistant_history_fixture(
     })
 }
 
-pub const INHERITED_OCCUPANCY_SQL: &str = "SELECT s.bootstrap_initialized,b.message_count,b.history_digest,b.occupancy_json,b.occupancy_digest FROM rustx_store s LEFT JOIN bootstrap_identity b ON b.id=s.id WHERE s.id=1";
+// A local conversation has an empty seed. Its fixed hashes can be derived
+// without putting them in the conversation row that is rewritten every turn.
+pub(super) const EMPTY_SEED: &str = r#"{"messages":0,"turns":0,"transcript":0}"#;
+pub const INHERITED_OCCUPANCY_SQL: &str = "SELECT record->>'$.initialized',record->'$.seed' FROM conversations WHERE rowid=rustx_conversation_row()";
+
+#[derive(serde::Deserialize)]
+pub(super) struct SeedRecord {
+    pub(super) messages: u64,
+    pub(super) turns: i64,
+    pub(super) responses: i64,
+    pub(super) history_digest: String,
+    pub(super) provenance_digest: String,
+    #[serde(rename = "occupancy_json")]
+    occupancy: Box<serde_json::value::RawValue>,
+    occupancy_digest: String,
+}
+
+pub(super) fn read_seed(
+    connection: &Connection,
+) -> Result<Option<SeedRecord>, ConversationStoreError> {
+    let (initialized, seed): (i64, Option<String>) = connection
+        .query_row_cached(INHERITED_OCCUPANCY_SQL, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(|error| super::sqlite_error(&error, format!("bootstrap identity: {error}")))?;
+    match (initialized, seed) {
+        (0, None) => Ok(None),
+        (1, Some(seed)) if seed == EMPTY_SEED => {
+            let history_digest = initial_history_digest(&[])?;
+            Ok(Some(SeedRecord {
+                messages: 0,
+                turns: 0,
+                responses: 0,
+                provenance_digest: provenance::counts_digest(&history_digest, 0, 0),
+                occupancy: decode("null", "empty bootstrap occupancy")?,
+                occupancy_digest: inherited_occupancy_digest(0, &history_digest, "null"),
+                history_digest,
+            }))
+        }
+        (1, Some(seed)) => decode(&seed, "bootstrap identity").map(Some),
+        _ => Err(storage(
+            "missing or inconsistent immutable bootstrap metadata",
+        )),
+    }
+}
 
 #[must_use]
 pub fn inherited_occupancy_digest(count: u64, history_digest: &str, occupancy: &str) -> String {
@@ -1549,47 +1427,29 @@ pub fn inherited_occupancy_digest(count: u64, history_digest: &str, occupancy: &
     digest
 }
 
+pub(super) fn read_lineage_occupancy(
+    connection: &Connection,
+) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError> {
+    if let Some(parent) = super::forks::history(connection)? {
+        return Ok(parent.occupancy.clone());
+    }
+    read_inherited_occupancy(connection)
+}
+
 pub fn read_inherited_occupancy(
     connection: &Connection,
 ) -> Result<Option<rustx_types::context::occupancy::ContextOccupancy>, ConversationStoreError> {
-    let (initialized, count, history, json, digest): (
-        i64,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = connection
-        .query_row(INHERITED_OCCUPANCY_SQL, [], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("bootstrap occupancy: {error}"))
-        })?;
-    let (count, history, json, digest) = match (initialized, count, history, json, digest) {
-        (0, None, None, None, None) => return Ok(None),
-        (1, Some(count), Some(history), Some(json), Some(digest)) if count >= 0 => (
-            u64::try_from(count).map_err(|_| storage("negative bootstrap message count"))?,
-            history,
-            json,
-            digest,
-        ),
-        _ => {
-            return Err(storage(
-                "missing or inconsistent immutable bootstrap metadata",
-            ));
-        }
+    let Some(seed) = read_seed(connection)? else {
+        return Ok(None);
     };
-    if digest != inherited_occupancy_digest(count, &history, &json) {
+    let json = seed.occupancy.get();
+    if seed.occupancy_digest
+        != inherited_occupancy_digest(seed.messages, &seed.history_digest, json)
+    {
         return Err(storage("inconsistent immutable bootstrap occupancy"));
     }
     let reading: Option<rustx_types::context::occupancy::ContextOccupancy> =
-        decode(&json, "bootstrap occupancy")?;
+        decode(json, "bootstrap occupancy")?;
     if let Some(reading) = &reading {
         reading
             .validate()
@@ -1616,6 +1476,57 @@ pub fn initial_history_digest(messages: &[MessageBlock]) -> Result<String, Conve
 }
 
 impl SqliteConversationStore {
+    fn persist_tool_completion(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        completion: crate::ToolCompletion,
+    ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
+        use rustx_types::events::types::RuntimeEvent;
+        let terminal = &completion.completed;
+        let RuntimeEvent::ToolExecutionCompleted {
+            tool_call_id: call,
+            tool_id: tool,
+            ..
+        } = &terminal.event
+        else {
+            return Err(ConversationStoreError::InvalidReference(
+                "expected a tool execution completion".into(),
+            ));
+        };
+        for fact in &completion.facts {
+            let same_executor = matches!(&fact.event,
+                RuntimeEvent::ToolExecutionProgress { tool_call_id, tool_id, execution_id: None, .. }
+                | RuntimeEvent::ToolExecutionDeadlineFired { tool_call_id, tool_id, .. }
+                | RuntimeEvent::ToolExecutionCancellationRequested { tool_call_id, tool_id, .. }
+                | RuntimeEvent::ToolExecutionSettlementObserved { tool_call_id, tool_id, .. }
+                | RuntimeEvent::ToolExecutionSettlementControlFailed { tool_call_id, tool_id, .. }
+                if tool_call_id == call && tool_id == tool);
+            if !same_executor
+                || fact.attempt_id != terminal.attempt_id
+                || fact.turn_id != terminal.turn_id
+            {
+                return Err(ConversationStoreError::InvalidReference(
+                    "tool completion facts belong to a different executor".into(),
+                ));
+            }
+        }
+        completion
+            .facts
+            .into_iter()
+            .chain([completion.completed])
+            .map(|event| {
+                process_death::reach_event("before:event", &event.event);
+                persist_event_tx(
+                    &self.conn.event_guard,
+                    transaction,
+                    &self.conversation_id,
+                    event,
+                )
+                .map(|entry| entry.event)
+            })
+            .collect()
+    }
+
     /// A point lookup in the native Ledger, without loading the message or Surface.
     pub fn ordinary_human_boundary(
         &self,
@@ -1625,15 +1536,15 @@ impl SqliteConversationStore {
         match locator {
             CanonicalContentLocator::ByMessageId { message_id } => select_ordinary_human_boundary(
                 &connection,
-                "SELECT message_id,position,first_append_revision FROM message_ledger
-                 WHERE message_id=?1 AND ordinary_human=1 AND first_append_revision IS NOT NULL",
+                "SELECT message_id,message_ordinal,surface_revision FROM ledger_entries
+                 WHERE message_id=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                 [message_id.as_str()],
             ),
             CanonicalContentLocator::ByLedgerPosition { position } => {
                 select_ordinary_human_boundary(
                     &connection,
-                    "SELECT message_id,position,first_append_revision FROM message_ledger
-                 WHERE position=?1 AND ordinary_human=1 AND first_append_revision IS NOT NULL",
+                    "SELECT message_id,message_ordinal,surface_revision FROM ledger_entries
+                     WHERE message_ordinal=?1 AND ordinary_human=1 AND surface_revision IS NOT NULL",
                     [position],
                 )
             }
@@ -1648,11 +1559,11 @@ impl SqliteConversationStore {
         let connection = self.lock()?;
         select_ordinary_human_boundary(
             &connection,
-            "SELECT message_id,position,first_append_revision
-             FROM message_ledger INDEXED BY message_ledger_first_human_idx
-             WHERE ordinary_human=1 AND position>(SELECT message_count FROM bootstrap_identity WHERE id=1)
-                 AND first_append_revision IS NOT NULL
-             ORDER BY position LIMIT 1",
+            "SELECT message_id,message_ordinal,surface_revision
+             FROM entries INDEXED BY entries_first_human_idx
+             WHERE conversation_id=rustx_conversation_row() AND ordinary_human=1 AND message_ordinal>(SELECT coalesce(record->>'$.parent_ledger',record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL)
+                 AND surface_revision IS NOT NULL
+             ORDER BY message_ordinal LIMIT 1",
         [],
         )
     }
@@ -1661,16 +1572,8 @@ impl SqliteConversationStore {
         &self,
         retained_through: u64,
     ) -> Result<(), ConversationStoreError> {
-        let connection = self.lock()?;
-        let count: Option<u64> = connection
-            .query_row_cached(
-                "SELECT message_count FROM bootstrap_identity WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| super::sqlite_error(&error, format!("native branch seed: {error}")))?;
-        if count != Some(retained_through) {
+        let count = self.lineage_seed_count()?;
+        if count != retained_through {
             return Err(storage(
                 "native branch seed disagrees with the retained prefix",
             ));
@@ -1678,13 +1581,12 @@ impl SqliteConversationStore {
         Ok(())
     }
 
-    /// The committed bootstrap prefix length: positions at or below it were
-    /// seeded by lineage and carry no local journal facts of their own.
+    /// The committed inherited prefix, with no local Journal facts of its own.
     pub fn lineage_seed_count(&self) -> Result<u64, ConversationStoreError> {
         let connection = self.lock()?;
         connection
             .query_row_cached(
-                "SELECT message_count FROM bootstrap_identity WHERE id=1",
+                "SELECT coalesce(record->>'$.parent_ledger', record->>'$.seed.messages') FROM conversations WHERE rowid=rustx_conversation_row() AND json_type(record,'$.seed') IS NOT NULL",
                 [],
                 |row| row.get(0),
             )
@@ -1718,6 +1620,7 @@ impl SqliteConversationStore {
         if ledger_through > actual.ledger_through {
             return Err(storage("lineage prefix beyond native Ledger"));
         }
+        let ledger_through = whole_ledger_prefix(&connection, ledger_through)?;
         let journal =
             historical_prefix_journal(&connection, &self.conversation_id, ledger_through)?;
         prefix_cut(&connection, &actual, ledger_through, journal)
@@ -1733,6 +1636,9 @@ impl SqliteConversationStore {
         let actual = observation::cut(&connection, &self.conversation_id)?;
         if ledger_through > actual.ledger_through || journal_through > actual.read.journal {
             return Err(storage("fork cut beyond native history"));
+        }
+        if ledger_through != whole_ledger_prefix(&connection, ledger_through)? {
+            return Err(storage("fork cut splits a shared adoption"));
         }
         prefix_cut(&connection, &actual, ledger_through, journal_through)
     }
@@ -1761,7 +1667,7 @@ pub(super) fn historical_prefix_journal(
     let journal_at = |position| -> Result<Option<u64>, ConversationStoreError> {
         connection
             .query_row_cached(
-                "SELECT journal_position FROM transcript_entries WHERE ledger_position=?1",
+                "SELECT CASE WHEN conversation_id=rustx_conversation_row() THEN header_journal ELSE 0 END FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
                 [position],
                 |row| row.get(0),
             )
@@ -1795,8 +1701,6 @@ pub(super) fn historical_prefix_journal(
         Some(start) if start > retained => Some(start),
         _ => journal_at(ledger_through + 1)?.filter(|sequence| *sequence > retained),
     };
-    // For a shared adoption, the Ledger cut filters its members while the
-    // Journal cut retains the adoption itself.
     let journal = match settled {
         Some(settled) => next.map_or(settled.max(retained), |excluded| {
             settled.max(retained).min(excluded.saturating_sub(1))
@@ -1806,6 +1710,30 @@ pub(super) fn historical_prefix_journal(
         }),
     };
     Ok(journal)
+}
+
+pub(super) fn whole_ledger_prefix(
+    connection: &Connection,
+    through: u64,
+) -> Result<u64, ConversationStoreError> {
+    // A split is possible only if the adjacent messages share an adoption.
+    // The adoption fact lists the entire placement, including context input.
+    let first: Option<u64> = connection
+        .query_row_cached(
+            "SELECT coalesce(
+                (SELECT record->>'$.inherited_adoption' FROM ledger_entries WHERE message_ordinal=?1+1),
+                (SELECT min(m.message_ordinal)
+                 FROM ledger_entries l
+                 JOIN ledger_entries r ON r.message_ordinal=?1+1 AND r.conversation_id=l.conversation_id AND r.header_journal=l.header_journal
+                 JOIN entries a ON a.conversation_id=l.conversation_id AND a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
+                 JOIN json_each(a.event_json,'$.event.message_ids') AS member
+                 JOIN ledger_entries m ON m.conversation_id=l.conversation_id AND m.message_id=member.value
+                 WHERE l.message_ordinal=?1))",
+            [seq_to_i64(through)?],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read adoption boundary"))?;
+    Ok(first.map_or(through, |first| first - 1))
 }
 
 fn prefix_cut(
@@ -1820,10 +1748,10 @@ fn prefix_cut(
     // Pending frontier; presentation pins the mutable-body epoch.
     let transcript: Option<i64> = connection
         .query_row_cached(
-            "SELECT MAX(native_transcript) FROM message_ledger WHERE position<=?1",
+            "SELECT position FROM ledger_entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
             [seq_to_i64(ledger_through)?],
             |row| row.get(0),
-        )
+        ).optional()
         .map_err(|error| {
             super::sqlite_error(&error, format!("lineage prefix transcript: {error}"))
         })?;
@@ -1833,7 +1761,7 @@ fn prefix_cut(
         .unwrap_or(0);
     let transcript_total: i64 = connection
         .query_row_cached(
-            "SELECT COUNT(*) FROM transcript_entries WHERE position>0 AND position<=?1",
+            "SELECT coalesce((SELECT transcript_rank FROM visible_transcript WHERE position<=?1 ORDER BY position DESC LIMIT 1),0)",
             [seq_to_i64(transcript)?],
             |row| row.get(0),
         )
@@ -1841,9 +1769,19 @@ fn prefix_cut(
             super::sqlite_error(&error, format!("lineage prefix transcript count: {error}"))
         })?;
     let transcript_total = nonnegative(transcript_total, "lineage prefix transcript count")?;
+    let through: u64 = connection
+        .query_row_cached(
+            "SELECT max(
+               coalesce((SELECT position FROM ledger_entries WHERE message_ordinal=?1),0),
+               coalesce((SELECT position FROM conversation_entries WHERE wire_sequence=?2),0),?3)",
+            params![ledger_through, journal, transcript],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read lineage position"))?;
     let surface_revision = SurfaceRevision::new(ledger_through);
     let read = crate::reading::ConversationReadCut {
         conversation_id: actual.read.conversation_id.clone(),
+        through,
         journal,
         transcript,
         mutation_revision: actual.read.mutation_revision,
@@ -1864,21 +1802,22 @@ fn prefix_cut(
 
 /// The canonical message identity and recorded Journal frontier of one Ledger
 /// position. Both lookups are primary/unique index seeks.
-const MESSAGE_FRONTIER_SQL: &str = "SELECT l.message_id,t.journal_position FROM message_ledger l LEFT JOIN transcript_entries t ON t.ledger_position=l.position WHERE l.position=?1";
+const MESSAGE_FRONTIER_SQL: &str = "SELECT message_id,CASE WHEN header_json IS NOT NULL THEN header_journal END FROM ledger_entries WHERE message_ordinal=?1";
 
 /// Direct message facts carry the exact Attempt identity in an indexed
 /// generated column.
-const MESSAGE_ATTEMPT_SQL: &str = "SELECT sequence,attempt_id FROM events INDEXED BY events_message_id_kind_idx WHERE event_message_id=?1 AND conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY sequence ASC LIMIT 1";
+const MESSAGE_ATTEMPT_SQL: &str = "SELECT wire_sequence,attempt_id FROM entries INDEXED BY entries_journal_message_id_kind_idx WHERE conversation_id=rustx_conversation_row() AND event_message_id=?1 AND wire_conversation_id=?2 AND attempt_id IS NOT NULL ORDER BY wire_sequence ASC LIMIT 1";
 
 const ATTEMPT_FIRST_SQL: &str = concat!(
-    "SELECT MIN(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
-    crate::sqlite::event_owner_key::attempt_parameter!("?1")
+    "SELECT MIN(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
+    crate::sqlite::event_owner_key::attempt_parameter!("?1"),
+    " AND wire_sequence IS NOT NULL"
 );
 
 const ATTEMPT_END_SQL: &str = concat!(
-    "SELECT MAX(sequence) FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+    "SELECT MAX(wire_sequence) FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-    " AND event_kind IN ('attempt_completed','attempt_cancelled','attempt_timed_out',",
+    " AND wire_sequence IS NOT NULL AND event_kind_key IN (x'0008','attempt_cancelled','attempt_timed_out',",
     "'attempt_limit_exceeded','attempt_failed')"
 );
 
@@ -1912,7 +1851,7 @@ fn message_lineage(
     let adopted_attempt = if frontier > 0 {
         connection
             .query_row_cached(
-                "SELECT event_kind,attempt_id FROM events WHERE sequence=?1",
+                "SELECT event_kind,attempt_id FROM conversation_entries WHERE wire_sequence=?1",
                 [seq_to_i64(frontier)?],
                 |row| {
                     let kind: String = row.get(0)?;

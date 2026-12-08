@@ -59,7 +59,8 @@ for (const width of [1440, 390]) test(`provider single-click navigation and work
       const dialog = page.getByRole('dialog', {name:'Add Model',exact:true});
       await dialog.getByLabel('Model ID', {exact:true}).fill(id);
       await dialog.getByRole('button', {name:'Save Add Model',exact:true}).click();
-      await expect(dialog).toHaveCount(0);
+      // The dialog closes after the native save and its authoritative readback.
+      await expect(dialog).toHaveCount(0, { timeout: 10_000 });
       await expect(settings.getByRole('listitem', {name:`fixture/${id}`,exact:true})).toBeVisible();
     };
     await addModel('fresh-model');

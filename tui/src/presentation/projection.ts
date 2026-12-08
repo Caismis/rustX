@@ -2,7 +2,7 @@ import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity.t
 import { messageDescriptors } from './message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { displayInteraction } from './interaction-display.ts';
-import type { ContentBinding } from '../../../protocol/app-server/v85.ts';
+import type { ContentBinding } from '../../../protocol/app-server/v88.ts';
 import { expandRuntimeEvent, foldRuntimeEvent, checkpointSnapshot, contentBindings, observationCheckpoint, refineToolSlots, statusIdentity, transitionFacts } from '../../../protocol/app-server/projection.ts';
 /**
  * The presentation reducer.
@@ -79,7 +79,6 @@ export function emptyPresentationState(
     pendingInteractions: [],
     messageDescriptors: [],
     deferredTranscriptEntries: [],
-    publicationSettlements: [],
     jobs: [],
     agents: [],
     statuses: [],
@@ -282,7 +281,6 @@ function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, projec
     // Native content and deferred publication settlement change the loaded
     // window itself; the terminal joins the fresh native window to its pages.
     case 'block_content_advanced':
-    case 'assistant_publication_deferred_settled':
       return mergeNativeTranscript(view, snapshotTranscript(projected));
     case 'assistant_message_started':
     case 'tool_call_started':
@@ -330,19 +328,9 @@ function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, projec
         cursor: event.transcript_cursor,
         change: event.item.change,
       }) };
-    case 'assistant_publication_settled':
-      // The stream settled without ever becoming a canonical Assistant
-      // message, so the in-flight card is dropped exactly as the Rust
-      // projection drops it. The audit is committed-for-release output, not
-      // canonical conversation history, so it enters the transcript only as
-      // a typed non-canonical audit and its proposed tool calls never create
-      // a foreground execution slot.
-      return { ...view, transcript: appendTranscriptEntry(dropStreaming(view.transcript, event.attempt_id), {
-        kind: 'publication_audit',
-        key: `publication:${event.audit.stream_id}`,
-        cursor: event.transcript_cursor,
-        audit: event.audit,
-      }) };
+    case 'assistant_message_discarded':
+      return { ...view, transcript: view.transcript.filter(row => row.kind !== 'streaming'
+        || row.attemptId !== event.attempt_id || row.messageId !== event.message_id) };
     case 'message_committed': {
       const transcriptCursor = validateTranscriptCursorContract(event.message, event.transcript_cursor);
       if (isHiddenContextMessage(event.message)) return view;
@@ -481,7 +469,6 @@ function nativeFields(snapshot: RuntimeClientSnapshot): Omit<PresentationState, 
     },
     pendingInteractions: (snapshot.pending_interactions ?? []).map(displayInteraction),
     messageDescriptors: [...snapshot.message_descriptors],
-    publicationSettlements: [...snapshot.publication_settlements ?? []],
     // Native display transitions define the head positions and evictions.
     // The terminal renderer never grows a second Agent/Job collection.
     jobs: [...(snapshot.jobs ?? [])],
@@ -547,8 +534,8 @@ function mergeNativeTranscript(state: TranscriptView, fresh: TranscriptView): Tr
   };
 }
 
-function boundedDeferred(rows: import('../../../protocol/app-server/v85.ts').CheckpointPageItem[]) {
- const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v85.ts').CheckpointPageItem[]=[];let bytes=0;
+function boundedDeferred(rows: import('../../../protocol/app-server/v88.ts').CheckpointPageItem[]) {
+ const unique=new Map(rows.map(row=>[row.offset,row])),kept:import('../../../protocol/app-server/v88.ts').CheckpointPageItem[]=[];let bytes=0;
  for(const row of [...unique.values()].reverse()){const size=new TextEncoder().encode(JSON.stringify(row)).length;if(kept.length===512||bytes+size>4*1024*1024)break;bytes+=size;kept.push(row);}
  return kept.reverse();
 }
@@ -610,13 +597,6 @@ function transcriptEntryFromWire(
         ...(entry.turn_process == null ? {} : { turnProcess: entry.turn_process }),
       };
     }
-    case "publication_audit":
-      return {
-        kind: "publication_audit",
-        key: `publication:${entry.item.audit.stream_id}`,
-        cursor: entry.cursor,
-        audit: entry.item.audit,
-      };
     case "interaction_requested":
       return {
         kind: "interaction_requested",

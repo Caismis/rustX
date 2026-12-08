@@ -434,7 +434,7 @@ pub(crate) async fn committed_present_read_boundary_scenario() {
         let MethodResult::SessionTransition { session: fork, .. } = call(&browser, 4122, Method::SessionFork {
             session_id: target.session_id.clone(), node_id: Some(f.sessions[0].active_node.clone()),
             surface_revision: response_boundary.surface_revision,
-            boundary: Some(response_boundary.closing_locator.clone()),
+            boundary: response_boundary.closing_locator.clone(),
             side: crate::local_runtime::session::LineageSide::After,
         }).await else { panic!() };
         let fork_target = attach_session(&browser, &fork).await;
@@ -836,7 +836,7 @@ pub(crate) async fn delivery_access_boundary_scenario() {
                 session_id: own.session_id.clone(),
                 node_id: Some(f.sessions[0].active_node.clone()),
                 surface_revision: response_boundary.surface_revision,
-                boundary: Some(response_boundary.closing_locator.clone()),
+                boundary: response_boundary.closing_locator.clone(),
                 side: crate::local_runtime::session::LineageSide::After,
             },
         )

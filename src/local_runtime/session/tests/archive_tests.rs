@@ -213,476 +213,6 @@ pub(super) fn settle_auxiliary(
         .unwrap()
 }
 
-#[allow(clippy::type_complexity)]
-fn settled_auxiliary_fixture(
-    completed: bool,
-) -> (
-    TempDir,
-    SessionCatalog,
-    crate::local_runtime::SessionId,
-    ConversationId,
-    SqliteConversationStore,
-    AuxiliaryCallId,
-    RequestId,
-) {
-    let (directory, catalog, _) = open_catalog();
-    let (conversation, session, _) = append_history(&catalog, &[]);
-    let store = store_for(&catalog, &session, &conversation);
-    let (call_id, request_id) = start_auxiliary(
-        &store,
-        AuxiliaryAttribution::new("summary").unwrap(),
-        AuxiliaryAttribution::new("automatic").unwrap(),
-    );
-    settle_auxiliary(&store, call_id.clone(), request_id.clone(), completed);
-    (
-        directory,
-        catalog,
-        session,
-        conversation,
-        store,
-        call_id,
-        request_id,
-    )
-}
-
-fn assert_archive_rejects_corruption(
-    root: &std::path::Path,
-    session: &crate::local_runtime::SessionId,
-) {
-    assert!(matches!(
-        SessionArchiveProducer::prepare(root, session, &CancellationToken::new()),
-        Err(crate::session_archive::SessionArchivePrepareError::CorruptAuthority)
-    ));
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn archive_auxiliary_audit_preserves_owner_usage_and_excludes_provider_prose() {
-    let (directory, _catalog, session, conversation, store, call_id, request_id) =
-        settled_auxiliary_fixture(false);
-    let files = decode(
-        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
-            .unwrap(),
-    )
-    .await;
-    let manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
-    assert_eq!(manifest["format"], "rustx-session-archive/v11");
-    assert_eq!(manifest["schemas"]["journal"], 7);
-    assert_eq!(manifest["schemas"]["generations"], 2);
-    assert_eq!(manifest["schemas"]["auxiliary_audit"], 4);
-    assert_eq!(manifest["schemas"]["inherited_auxiliary_audit"], 4);
-    assert_eq!(
-        manifest["auxiliary_reconstruction"],
-        serde_json::json!({
-            "input": false,
-            "output": false,
-            "reason": "minimal audit facts retain identities and outcomes, not temporary input or generated output",
-        })
-    );
-    assert_eq!(
-        records(&files, &conversation, "requests"),
-        [] as [serde_json::Value; 0]
-    );
-
-    let audit = records(&files, &conversation, "auxiliary_audit");
-    assert_eq!(audit.len(), 4);
-    assert_eq!(
-        audit
-            .iter()
-            .map(|row| row["event"]["type"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [
-            "auxiliary_call_started",
-            "model_request_started",
-            "model_request_failed",
-            "auxiliary_call_settled",
-        ]
-    );
-    for row in &audit {
-        for field in [
-            "schema_version",
-            "event_id",
-            "sequence",
-            "conversation_id",
-            "attempt_id",
-            "turn_id",
-            "timestamp",
-            "event",
-        ] {
-            assert!(row.get(field).is_some(), "{field}");
-        }
-        assert_eq!(row["conversation_id"], serde_json::json!(conversation));
-        assert!(row["attempt_id"].is_null());
-        assert!(row["turn_id"].is_null());
-        for omitted in ["output", "messages", "prompt", "generation_content"] {
-            assert!(row["event"].get(omitted).is_none(), "{omitted}");
-        }
-    }
-    let input = &audit[0]["event"]["input"];
-    assert_eq!(input["mode"], "historical");
-    assert_eq!(input.as_object().unwrap().len(), 2);
-    assert!(input["cut"].is_object());
-    let mut sequences = audit
-        .iter()
-        .map(|row| row["sequence"].as_u64().unwrap())
-        .collect::<Vec<_>>();
-    let unique_sequences = sequences.len();
-    sequences.sort_unstable();
-    sequences.dedup();
-    assert_eq!(sequences.len(), unique_sequences);
-    let started = &audit[1]["event"];
-    assert_eq!(started["request_id"], serde_json::json!(request_id));
-    assert_eq!(
-        started["owner"],
-        serde_json::json!({"type": "auxiliary", "call_id": call_id, "ordinal": 0})
-    );
-    let failed = &audit[2]["event"];
-    assert_eq!(failed["owner"], started["owner"]);
-    assert_eq!(failed["usage"]["total_tokens"], 48);
-    assert_eq!(failed["generation"]["terminal_ms"], 25);
-    assert_eq!(failed["error"]["kind"], "authentication");
-    assert!(failed["error"].get("message").is_none());
-    assert!(failed["error"].get("provider_code").is_none());
-    assert_eq!(audit[3]["event"]["outcome"], "failed");
-
-    let generations = records(&files, &conversation, "generations");
-    assert_eq!(generations.len(), 1);
-    assert_eq!(generations[0]["request_id"], serde_json::json!(request_id));
-    assert_eq!(generations[0]["owner"], started["owner"]);
-    assert_eq!(generations[0]["evidence"]["terminal_ms"], 25);
-    let all = files
-        .values()
-        .map(|bytes| String::from_utf8_lossy(bytes))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(!all.contains("AUX_PROVIDER_DIAGNOSTIC_SECRET"));
-    assert!(!all.contains("AUX_PROVIDER_CODE_SECRET"));
-    assert_eq!(
-        store
-            .load_auxiliary_call(&call_id, store.auxiliary_audit_cut().unwrap())
-            .unwrap()
-            .unwrap()
-            .outcome,
-        Some(crate::model::auxiliary::AuxiliaryCallOutcome::Failed)
-    );
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn archive_cut_before_auxiliary_settlement_does_not_leak_later_terminal() {
-    let (directory, _catalog, session, conversation, store, call_id, request_id) = {
-        let (directory, catalog, _) = open_catalog();
-        let (conversation, session, _) = append_history(&catalog, &[]);
-        let store = store_for(&catalog, &session, &conversation);
-        let (call_id, request_id) = start_auxiliary(
-            &store,
-            AuxiliaryAttribution::new("btw").unwrap(),
-            AuxiliaryAttribution::new("manual").unwrap(),
-        );
-        (
-            directory,
-            catalog,
-            session,
-            conversation,
-            store,
-            call_id,
-            request_id,
-        )
-    };
-    let before_settlement =
-        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
-            .unwrap();
-    settle_auxiliary(&store, call_id.clone(), request_id.clone(), true);
-    let old_files = decode(before_settlement).await;
-    let old_audit = records(&old_files, &conversation, "auxiliary_audit");
-    assert_eq!(
-        old_audit
-            .iter()
-            .map(|row| row["event"]["type"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["auxiliary_call_started", "model_request_started"]
-    );
-    assert_eq!(
-        records(&old_files, &conversation, "generations"),
-        [] as [serde_json::Value; 0]
-    );
-    let old_journal = records(&old_files, &conversation, "journal");
-    assert!(old_journal.iter().all(|row| {
-        !matches!(
-            row["event"]["type"].as_str(),
-            Some("model_request_completed" | "model_request_failed" | "auxiliary_call_settled")
-        )
-    }));
-
-    let fresh_files = decode(
-        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
-            .unwrap(),
-    )
-    .await;
-    let fresh_audit = records(&fresh_files, &conversation, "auxiliary_audit");
-    assert_eq!(fresh_audit.len(), 4);
-    assert_eq!(fresh_audit[2]["event"]["type"], "model_request_completed");
-    assert_eq!(
-        fresh_audit[2]["event"]["owner"]["call_id"],
-        serde_json::json!(call_id)
-    );
-    assert_eq!(fresh_audit[3]["event"]["outcome"], "completed");
-    assert_eq!(records(&fresh_files, &conversation, "generations").len(), 1);
-}
-
-#[tokio::test]
-async fn archive_exports_only_named_inherited_summary_generation_audit() {
-    let (directory, mut catalog, _) = open_catalog();
-    let (store, _) = super::artifact_lineage_tests::source(&catalog, false);
-    let (unrelated_call, unrelated_request) = start_auxiliary(
-        &store,
-        AuxiliaryAttribution::new("btw").unwrap(),
-        AuxiliaryAttribution::new("manual").unwrap(),
-    );
-    settle_auxiliary(
-        &store,
-        unrelated_call.clone(),
-        unrelated_request.clone(),
-        true,
-    );
-    let (call_id, request_id, through, source_cut) =
-        super::artifact_lineage_tests::historical_summary_audit_fixture(&store, true);
-    assert_eq!(source_cut.auxiliary_audits.len(), 1);
-    let clone = catalog
-        .prepare_clone_session(&state(), &source_cut)
-        .unwrap();
-    catalog
-        .publish_session(&clone, SessionNodeOrigin::New)
-        .unwrap();
-
-    let files = decode(
-        SessionArchiveProducer::prepare(
-            directory.path(),
-            &clone.session_id,
-            &CancellationToken::new(),
-        )
-        .unwrap(),
-    )
-    .await;
-    let manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
-    assert_eq!(manifest["schemas"]["auxiliary_audit"], 4);
-    assert_eq!(manifest["schemas"]["inherited_auxiliary_audit"], 4);
-    let inherited = records(&files, &clone.conversation_id, "inherited_auxiliary_audit");
-    assert_eq!(inherited.len(), 4);
-    assert!(inherited.iter().all(|record| {
-        record["call_id"] == serde_json::json!(call_id)
-            && record["through_journal"] == serde_json::json!(through)
-            && record["origin"]["type"] == "inherited"
-            && record["completeness"] == "complete_at_cut"
-            && record["omitted_after_cut"] == serde_json::json!([])
-            && record["source_conversation_id"] == serde_json::json!(store.conversation_id())
-    }));
-    assert!(
-        inherited
-            .iter()
-            .all(|record| record["call_id"] != serde_json::json!(unrelated_call))
-    );
-    assert_eq!(
-        records(&files, &clone.conversation_id, "auxiliary_audit"),
-        [] as [serde_json::Value; 0]
-    );
-    assert_eq!(
-        records(&files, &clone.conversation_id, "requests"),
-        [] as [serde_json::Value; 0]
-    );
-    let all = files
-        .values()
-        .map(|bytes| String::from_utf8_lossy(bytes))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(!all.contains("AUX_PROVIDER_DIAGNOSTIC_SECRET"));
-    assert!(!all.contains("AUX_PROVIDER_CODE_SECRET"));
-    let connection = rusqlite::Connection::open(
-        catalog.database_path(&clone.session_id, &clone.conversation_id),
-    )
-    .unwrap();
-    let mut statement = connection
-        .prepare("SELECT payload_json FROM inherited_auxiliary_audits")
-        .unwrap();
-    let payloads = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(payloads.len(), 1);
-    assert!(!payloads[0].contains("AUX_PROVIDER_DIAGNOSTIC_SECRET"));
-    assert!(!payloads[0].contains("AUX_PROVIDER_CODE_SECRET"));
-    assert!(
-        records(&files, &clone.conversation_id, "generations")
-            .iter()
-            .all(|row| row["request_id"] != serde_json::json!(request_id))
-    );
-}
-
-#[tokio::test]
-async fn archive_inherited_summary_cut_does_not_leak_later_settlement() {
-    let (directory, mut catalog, _) = open_catalog();
-    let (store, _) = super::artifact_lineage_tests::source(&catalog, false);
-    let (call_id, request_id, through, source_cut) =
-        super::artifact_lineage_tests::historical_summary_audit_fixture(&store, false);
-    assert_eq!(source_cut.auxiliary_audits[0].records.len(), 2);
-    let clone = catalog
-        .prepare_clone_session(&state(), &source_cut)
-        .unwrap();
-    catalog
-        .publish_session(&clone, SessionNodeOrigin::New)
-        .unwrap();
-    settle_auxiliary(&store, call_id.clone(), request_id.clone(), true);
-
-    let files = decode(
-        SessionArchiveProducer::prepare(
-            directory.path(),
-            &clone.session_id,
-            &CancellationToken::new(),
-        )
-        .unwrap(),
-    )
-    .await;
-    let inherited = records(&files, &clone.conversation_id, "inherited_auxiliary_audit");
-    assert_eq!(inherited.len(), 2);
-    assert!(inherited.iter().all(|record| {
-        record["call_id"] == serde_json::json!(call_id)
-            && record["through_journal"] == serde_json::json!(through)
-            && record["completeness"] == "open_at_cut"
-            && record["omitted_after_cut"]
-                == serde_json::json!(["later_call_settlement", "later_request_outcome"])
-    }));
-    assert_eq!(
-        inherited
-            .iter()
-            .map(|record| {
-                record["fact"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .next()
-                    .unwrap()
-                    .as_str()
-            })
-            .collect::<Vec<_>>(),
-        ["CallStarted", "RequestStarted"]
-    );
-    assert!(
-        records(&files, &clone.conversation_id, "generations")
-            .iter()
-            .all(|row| row["request_id"] != serde_json::json!(request_id))
-    );
-}
-
-#[test]
-fn archive_rejects_owner_index_disagreeing_with_auxiliary_start() {
-    let (directory, catalog, session, _conversation, store, _call_id, request_id) =
-        settled_auxiliary_fixture(true);
-    rusqlite::Connection::open(catalog.database_path(&session, store.conversation_id()))
-        .unwrap()
-        .execute(
-            "UPDATE request_owners SET auxiliary_ordinal=1 WHERE request_id=?1",
-            [request_id.as_str()],
-        )
-        .unwrap();
-    assert!(
-        store
-            .load_auxiliary_request(&request_id, store.auxiliary_audit_cut().unwrap())
-            .is_err()
-    );
-    assert_archive_rejects_corruption(directory.path(), &session);
-}
-
-#[test]
-fn archive_rejects_missing_auxiliary_call_settlement_index() {
-    let (directory, catalog, session, _conversation, store, call_id, _request_id) =
-        settled_auxiliary_fixture(true);
-    rusqlite::Connection::open(catalog.database_path(&session, store.conversation_id()))
-        .unwrap()
-        .execute(
-            "UPDATE auxiliary_calls SET settled_sequence=NULL,outcome=NULL WHERE call_id=?1",
-            [call_id.as_str()],
-        )
-        .unwrap();
-    assert!(
-        store
-            .load_auxiliary_call(&call_id, store.auxiliary_audit_cut().unwrap())
-            .is_err()
-    );
-    assert_archive_rejects_corruption(directory.path(), &session);
-}
-
-#[test]
-fn archive_rejects_missing_mandatory_auxiliary_audit_index() {
-    let (directory, catalog, session, _conversation, store, call_id, _request_id) =
-        settled_auxiliary_fixture(true);
-    rusqlite::Connection::open(catalog.database_path(&session, store.conversation_id()))
-        .unwrap()
-        .execute(
-            "DELETE FROM auxiliary_audit_facts WHERE sequence=(
-                SELECT started_sequence FROM auxiliary_calls WHERE call_id=?1
-             )",
-            [call_id.as_str()],
-        )
-        .unwrap();
-    assert!(
-        store
-            .read_auxiliary_audit(store.auxiliary_audit_cut().unwrap(), None, 32)
-            .is_err()
-    );
-    assert_archive_rejects_corruption(directory.path(), &session);
-}
-
-#[tokio::test]
-async fn archive_keeps_valid_auxiliary_audit_when_optional_request_source_is_absent() {
-    let (directory, catalog, session, conversation, store, _call_id, request_id) =
-        settled_auxiliary_fixture(true);
-    let status_id = MessageId::new("optional-source-status");
-    let mut snapshot = todo_status_start_snapshot(
-        store.load_head().unwrap().revision.next(),
-        status_id.clone(),
-        ContributionEmission {
-            key: "active_actionable".into(),
-            fingerprint: "optional-source".into(),
-        },
-    );
-    freeze_session_test_input(&store, &mut snapshot, &[todo_status(status_id.as_str())]);
-    rusqlite::Connection::open(catalog.database_path(&session, store.conversation_id()))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER omit_optional_request_source
-             BEFORE INSERT ON request_source_roots
-             BEGIN SELECT RAISE(FAIL,'optional request source absent'); END;",
-        )
-        .unwrap();
-    store
-        .commit_model_turn_start(&[todo_status(status_id.as_str())], &snapshot, Utc::now())
-        .unwrap();
-    let optional_rows: u64 =
-        rusqlite::Connection::open(catalog.database_path(&session, store.conversation_id()))
-            .unwrap()
-            .query_row("SELECT count(*) FROM request_source_roots", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-    assert_eq!(optional_rows, 0);
-    let files = decode(
-        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
-            .unwrap(),
-    )
-    .await;
-    let requests = records(&files, &conversation, "requests");
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests
-            .iter()
-            .all(|request| request["request_id"] != serde_json::json!(request_id))
-    );
-    let audit = records(&files, &conversation, "auxiliary_audit");
-    assert_eq!(audit.len(), 4);
-    assert_eq!(audit[3]["event"]["outcome"], "completed");
-}
-
 #[tokio::test]
 async fn archive_v6_contract_preserves_accepted_contributions_and_journal_vocabulary() {
     let (directory, catalog, _) = open_catalog();
@@ -710,10 +240,7 @@ async fn archive_v6_contract_preserves_accepted_contributions_and_journal_vocabu
     assert_eq!(
         manifest["schemas"],
         serde_json::json!({
-            "journal": 7, "messages": 1, "surface": 1, "requests": 5, "projections":2,
-            "generations": 2, "auxiliary_audit": 4, "inherited_auxiliary_audit": 4,
-            "publication_audits": 1,
-            "inherited_responses": 2, "inherited_turns": 2,
+            "messages": 1, "surface": 1, "requests": 5, "projections":2,
         })
     );
     let requests = records(&files, &conversation, "requests");
@@ -727,37 +254,11 @@ async fn archive_v6_contract_preserves_accepted_contributions_and_journal_vocabu
         serde_json::json!(snapshot.contributions)
     );
     assert!(requests[0].get("agent_status").is_none());
-    let journal = records(&files, &conversation, "journal");
-    let started = journal
-        .iter()
-        .find(|row| row["event"]["type"] == "model_request_started")
-        .expect("request start remains in the archive journal");
     assert_eq!(
-        started["event"]["owner"],
-        serde_json::json!({"type": "agent", "identity": snapshot.identity})
+        requests[0]["identity"],
+        serde_json::json!(snapshot.identity)
     );
-    assert!(
-        journal
-            .iter()
-            .all(|row| row["event"]["type"] != "agent_status_emitted")
-    );
-    let emissions: Vec<_> = journal
-        .iter()
-        .filter(|row| row["event"]["type"] == "context_contribution_emitted")
-        .collect();
-    assert_eq!(emissions.len(), 1);
-    let event = &emissions[0]["event"];
-    let contribution = &snapshot.contributions[0];
-    assert_eq!(event["request_id"], serde_json::json!(snapshot.request_id));
-    assert_eq!(
-        event["message_id"],
-        serde_json::json!(contribution.message_id)
-    );
-    assert_eq!(event["producer"], serde_json::json!(contribution.producer));
-    assert_eq!(
-        event["emission"],
-        serde_json::json!(contribution.emissions[0])
-    );
+    assert!(!files.contains_key(&format!("sessions/{conversation}/journal.jsonl")));
 }
 
 #[tokio::test]
@@ -825,8 +326,7 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
         .append_canonical(&user("after", "EXCLUDED_AFTER_CUT"))
         .unwrap();
     let later = super::deletion_tests::child(directory.path(), &store, 2, false);
-    let child_path =
-        crate::runtime::subagent::child_conversation_store_path(directory.path(), &session, &child);
+    let child_path = crate::runtime::subagent::session_store_path(directory.path(), &session);
     let child_store = SqliteConversationStore::open(child.clone(), &child_path).unwrap();
     child_store
         .append_canonical(&user("child-later", "CHILD_AFTER_CUT"))
@@ -861,7 +361,7 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
         }),
     };
     store.append_event(later_terminal).unwrap();
-    for database in [catalog.database_path(&session, &conversation), child_path] {
+    for database in [catalog.database_path(&session), child_path] {
         let checkpoint = rusqlite::Connection::open(database).unwrap();
         checkpoint.busy_timeout(std::time::Duration::ZERO).unwrap();
         let result: (i64, i64, i64) = checkpoint
@@ -876,20 +376,15 @@ async fn archive_cut_excludes_live_writes_and_later_descendants() {
     let manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
     assert_eq!(manifest["format"], "rustx-session-archive/v11");
     assert_eq!(manifest["conversations"].as_array().unwrap().len(), 2);
-    assert!(files.contains_key(&format!("sessions/{child}/journal.jsonl")));
-    assert!(!files.contains_key(&format!("sessions/{later}/journal.jsonl")));
+    assert!(files.contains_key(&format!("sessions/{child}/messages.jsonl")));
+    assert!(!files.contains_key(&format!("sessions/{later}/messages.jsonl")));
     assert_eq!(records(&files, &conversation, "messages").len(), 2);
     assert_eq!(records(&files, &conversation, "surface").len(), 2);
     assert_eq!(
         records(&files, &conversation, "requests")[0]["request_id"],
         serde_json::json!(snapshot.request_id)
     );
-    assert_eq!(
-        records(&files, &conversation, "generations")[0]["evidence"]["terminal_ms"],
-        5
-    );
     assert_eq!(records(&files, &conversation, "requests").len(), 1);
-    assert_eq!(records(&files, &conversation, "generations").len(), 1);
     assert_eq!(
         records(&files, &child, "messages"),
         [] as [serde_json::Value; 0]
@@ -915,11 +410,7 @@ async fn archive_streams_deduplicated_large_artifact_and_rejects_missing_bytes()
     let (directory, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
-    let root = catalog
-        .database_path(&session, &conversation)
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let root = ArtifactStore::session_root(&catalog.database_path(&session));
     let artifacts = ArtifactStore::new(conversation.clone(), &root).unwrap();
     let id = artifacts.create_artifact().unwrap();
     let mut writer = artifacts.open_writer(&id).unwrap();
@@ -1011,9 +502,7 @@ fn archive_missing_required_child_and_cancellation_fail_preparation() {
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(directory.path(), &store, 1, false);
-    let path =
-        crate::runtime::subagent::child_conversation_store_path(directory.path(), &session, &child);
-    fs::remove_file(path).unwrap();
+    fs::remove_dir_all(catalog.allocation_path(&session, &child)).unwrap();
     assert!(
         SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
             .is_err()
@@ -1070,6 +559,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
     };
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("reasoning"),
             content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
                 origin: None,
@@ -1127,6 +617,7 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         .commit_model_turn_start(&[], &prior, Utc::now())
         .unwrap();
     let output = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: prior.provisional_message_id.clone(),
         content: vec![AssistantContentBlock::Reasoning(ReasoningBlock {
             origin: None,
@@ -1246,81 +737,18 @@ async fn archive_request_projection_excludes_infrastructure_and_preserves_author
         request["request_id"],
         serde_json::json!(snapshot.request_id)
     );
-    let failure = records(&files, &conversation, "journal")
-        .into_iter()
-        .find(|v| v["event"]["type"] == "model_request_failed")
-        .unwrap();
-    assert_eq!(failure["event"]["error"]["kind"], "authentication");
-    assert!(failure["event"]["error"].get("message").is_none());
+    for secret in [
+        "ARCHIVE_PROVIDER_DIAGNOSTIC_SECRET",
+        "ARCHIVE_PROVIDER_CODE_SECRET",
+    ] {
+        assert!(!all.contains(secret), "leaked {secret}");
+    }
 }
 
-#[tokio::test]
-async fn archive_preserves_native_inherited_response_provenance_without_execution() {
-    use crate::durable::response::{CompletedResponseProvenance, ResponseOrigin};
-    use crate::message::types::{AssistantContentBlock, AssistantMessageBlock};
-    let (directory, mut catalog, _) = open_catalog();
-    let (conversation, session, node) = append_history(
-        &catalog,
-        &[
-            user("input", "authored"),
-            MessageBlock::Assistant(AssistantMessageBlock {
-                id: MessageId::new("answer"),
-                content: vec![AssistantContentBlock::Text(TextBlock {
-                    text: "inherited answer".into(),
-                })],
-            }),
-        ],
-    );
-    let store = store_for(&catalog, &session, &conversation);
-    let revision = store.load_head().unwrap().revision;
-    let mut source = lineage_at(&store, &conversation, revision);
-    let origin = ResponseOrigin {
-        conversation_id: conversation,
-        attempt_id: crate::runtime::identity::AttemptId::new("source-attempt"),
-        closing_message_id: MessageId::new("answer"),
-    };
-    source.completed_responses = vec![CompletedResponseProvenance {
-        process_message_ids: vec![MessageId::new("answer")],
-        closing_message_id: MessageId::new("answer"),
-        origin: origin.clone(),
-        completed_at: Utc::now(),
-        retry_message_id: Some(MessageId::new("input")),
-        usage: None,
-        timing: None,
-        models: Vec::new(),
-    }];
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
-    catalog
-        .publish_session(
-            &cloned,
-            SessionNodeOrigin::Clone {
-                source_session: session,
-                source_node: node,
-                source_surface_revision: revision,
-            },
-        )
-        .unwrap();
-    let cut = SessionArchiveProducer::prepare(
-        directory.path(),
-        &cloned.session_id,
-        &CancellationToken::new(),
-    )
-    .unwrap();
-    let files = decode(cut).await;
-    let responses = records(&files, &cloned.conversation_id, "inherited_responses");
-    assert_eq!(responses.len(), 1);
-    assert_eq!(responses[0]["origin"], serde_json::json!(origin));
-    assert_eq!(
-        records(&files, &cloned.conversation_id, "journal"),
-        [] as [serde_json::Value; 0]
-    );
-    assert_eq!(
-        records(&files, &cloned.conversation_id, "requests"),
-        [] as [serde_json::Value; 0]
-    );
-}
-
-fn claim_child(parent: &SqliteConversationStore, child: &ConversationId) {
+fn claim_child(
+    parent: &SqliteConversationStore,
+    child: &ConversationId,
+) -> Result<(), crate::durable::ConversationStoreError> {
     use crate::runtime::identity::{AgentId, SubagentId};
     let subagent = SubagentId::for_conversation(parent.conversation_id(), 1);
     let (event, authority) = crate::local_runtime::session::tests::deletion_tests::admit_agent(
@@ -1345,7 +773,7 @@ fn claim_child(parent: &SqliteConversationStore, child: &ConversationId) {
             Utc::now(),
         ),
     );
-    parent.append_agent_admission(event, &authority).unwrap();
+    parent.append_agent_admission(event, &authority).map(|_| ())
 }
 
 fn assert_ownership_rejected_before_archive_capture(root: &std::path::Path, session: &SessionId) {
@@ -1369,22 +797,15 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(root.path(), &store, 1, false);
-    let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let other = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let other = catalog.prepare_session(&state(), &[]).unwrap();
     catalog
         .publish_session(&other, SessionNodeOrigin::New)
         .unwrap();
     let other_store = store_for(&catalog, &other.session_id, &other.conversation_id);
-    claim_child(&other_store, &child);
-    // Deliberately materialize both invalid private allocations. Neither export
-    // may appear successful merely because its local child bytes exist.
-    let foreign_path = crate::runtime::subagent::child_conversation_store_path(
-        root.path(),
-        &other.session_id,
-        &child,
-    );
-    fs::create_dir_all(foreign_path.parent().unwrap()).unwrap();
-    SqliteConversationStore::open(child.clone(), &foreign_path)
+    claim_child(&other_store, &child).unwrap();
+    let foreign_path = catalog.allocation_path(&other.session_id, &child);
+    fs::create_dir_all(&foreign_path).unwrap();
+    SqliteConversationStore::open(child.clone(), &catalog.database_path(&other.session_id))
         .unwrap()
         .initialize(&[])
         .unwrap();
@@ -1392,7 +813,7 @@ fn archive_global_ownership_rejects_same_child_across_sessions_before_cut() {
         assert_ownership_rejected_before_archive_capture(root.path(), selected);
     }
     // Ambiguity still wins if traversal sees an unavailable allocation first.
-    fs::remove_file(foreign_path).unwrap();
+    fs::remove_dir_all(foreign_path).unwrap();
     for selected in [&session, &other.session_id] {
         assert_ownership_rejected_before_archive_capture(root.path(), selected);
     }
@@ -1408,21 +829,23 @@ fn archive_global_ownership_rejects_two_parents_and_cycles_before_cut() {
     let first_store = store_for(&catalog, &session, &first);
     let second_store = store_for(&catalog, &session, &second);
     let shared = super::deletion_tests::child(root.path(), &first_store, 1, false);
-    claim_child(&second_store, &shared);
-    assert_ownership_rejected_before_archive_capture(root.path(), &session);
+    assert!(claim_child(&second_store, &shared).is_err());
+    assert!(
+        SessionArchiveProducer::prepare(root.path(), &session, &CancellationToken::new()).is_ok()
+    );
 
     let (root, catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
     let store = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(root.path(), &store, 1, false);
-    claim_child(&store_for(&catalog, &session, &child), &conversation);
+    claim_child(&store_for(&catalog, &session, &child), &conversation).unwrap();
     assert_ownership_rejected_before_archive_capture(root.path(), &session);
 }
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // Real durable events across every Journal status carrier.
 async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history_is_exact() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
     use crate::tools::invocation::NativeInvocationFact;
     use crate::tools::types::{ToolInvocationId, ToolResultContent};
@@ -1499,7 +922,6 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
                 .append_event(RuntimeEventEnvelope {
                     tool_occurrence: None,
                     observation: None,
-                    schema_version: EVENT_SCHEMA_VERSION,
                     event_id: EventId::new(format!("{family}-{kind}")),
                     sequence: 0,
                     conversation_id: conversation.clone(),
@@ -1528,41 +950,14 @@ async fn archive_tool_status_diagnostics_are_excluded_but_canonical_tool_history
         "canonical content and failure feedback remain exact"
     );
     assert_eq!(messages[2]["result"]["content"][0]["text"], authored);
-    let mut statuses = Vec::new();
-    for envelope in records(&files, &conversation, "journal") {
-        let event = &envelope["event"];
-        let status = match event["type"].as_str().unwrap() {
-            "native_tool_invocation" => &event["fact"]["status"],
-            "workflow_failed" => {
-                assert_eq!(event["run_id"], serde_json::json!(node.block.run));
-                assert!(event.get("diagnostic").is_none());
-                &event["status"]
-            }
-            "tool_execution_completed" => {
-                assert_eq!(event["result"]["content"][0]["text"], authored);
-                assert_eq!(event["result"]["duration_ms"], 42);
-                assert_eq!(event["result"]["exit_code"], 7);
-                &event["result"]["status"]
-            }
-            _ => continue,
-        };
-        assert_eq!(
-            status["diagnostic_unavailable"],
-            "executor diagnostic excluded"
-        );
-        statuses.push(status["type"].as_str().unwrap().to_owned());
-    }
-    for kind in ["failed", "denied", "outcome_unknown"] {
-        assert_eq!(statuses.iter().filter(|s| s.as_str() == kind).count(), 3);
-    }
+    assert!(!files.contains_key(&format!("sessions/{conversation}/journal.jsonl")));
 }
 
 #[tokio::test]
 async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() {
-    use crate::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+    use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::EventId;
     use crate::tools::types::ManagedOutputContinuation as Continuation;
-    use serde_json::json;
 
     let locator = std::path::PathBuf::from("/home/user/project/tool-output/result.txt");
     let partial_diagnostic = "AUTHORED_OR_CANONICAL_MANAGED_OUTPUT_DETAIL";
@@ -1597,7 +992,6 @@ async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() 
             .append_event(RuntimeEventEnvelope {
                 tool_occurrence: None,
                 observation: None,
-                schema_version: EVENT_SCHEMA_VERSION,
                 event_id: EventId::new(format!("managed-output-{index}")),
                 sequence: 0,
                 conversation_id: conversation.clone(),
@@ -1626,40 +1020,22 @@ async fn archive_managed_output_projects_journal_but_preserves_canonical_tool() 
         messages[2]["result"]["managed_output"]["diagnostic"],
         partial_diagnostic
     );
-    let journal = records(&files, &conversation, "journal");
-    // The Partial diagnostic intentionally survives in canonical history, so
-    // exclusion is asserted only against the Journal authority.
-    let encoded = serde_json::to_string(&journal).unwrap();
-    assert!(!encoded.contains(partial_diagnostic));
-    assert!(!encoded.contains(unavailable_diagnostic));
-    let projected: Vec<_> = journal
-        .iter()
-        .filter(|record| record["event"]["type"] == "tool_execution_completed")
-        .map(|record| record["event"]["result"]["managed_output"].clone())
-        .collect();
-    assert_eq!(
-        projected,
-        vec![
-            json!({"type":"complete","locator":locator}),
-            json!({"type":"partial","locator":locator,
-            "diagnostic_unavailable":"output-storage diagnostic excluded"}),
-            json!({"type":"unavailable",
-            "diagnostic_unavailable":"output-storage diagnostic excluded"}),
-        ]
-    );
+    // The Partial diagnostic intentionally survives in canonical history; the
+    // archive no longer exports a Journal authority that could leak it.
+    assert!(!files.contains_key(&format!("sessions/{conversation}/journal.jsonl")));
 }
 
 #[tokio::test]
 async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
     let (directory, mut catalog, _) = open_catalog();
-    let (conversation, session, node) = append_history(&catalog, &[user("input", "authored")]);
+    let (conversation, session, _) = append_history(&catalog, &[user("input", "authored")]);
     let parent = store_for(&catalog, &session, &conversation);
     let child = super::deletion_tests::child(directory.path(), &parent, 1, false);
     let agent = crate::runtime::identity::AgentId::new(format!("agent-{child}"));
-    let database = catalog.database_path(&session, &conversation);
+    let database = catalog.database_path(&session);
     let private = rusqlite::Connection::open(database).unwrap();
     private.execute(
-        "UPDATE agent_authorities SET authority_json=replace(authority_json, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY')",
+        "UPDATE document_revisions SET content=replace(content, 'fixture', 'ARCHIVE_PRIVATE_AUTHORITY_CANARY') WHERE kind='authority'",
         [],
     ).unwrap();
     assert_eq!(
@@ -1679,21 +1055,13 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
             !String::from_utf8_lossy(bytes).contains("ARCHIVE_PRIVATE_AUTHORITY_CANARY"),
             "private authority leaked in {name}"
         );
-        assert!(!name.contains("agent_authorities"));
+        assert!(!name.contains("authority"));
     }
-    let source = lineage_at(&parent, &conversation, parent.load_head().unwrap().revision);
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let fork = prepare_archive_fixture_fork(&catalog, &parent);
     catalog
-        .publish_session(
-            &cloned,
-            SessionNodeOrigin::Clone {
-                source_session: session,
-                source_node: node,
-                source_surface_revision: source.surface_revision,
-            },
-        )
+        .publish_session(&fork, SessionNodeOrigin::New)
         .unwrap();
-    let copied = store_for(&catalog, &cloned.session_id, &cloned.conversation_id);
+    let copied = store_for(&catalog, &fork.session_id, &fork.conversation_id);
     assert!(
         copied.load_agent_authority(&agent).is_err(),
         "history copy grants no executable child authority"
@@ -1702,6 +1070,23 @@ async fn private_agent_authority_never_enters_archive_or_lineage_copy() {
         copied.read_events(None, 256).unwrap().events,
         [] as [crate::events::types::RuntimeEventEnvelope; 0]
     );
+}
+
+fn prepare_archive_fixture_fork(
+    catalog: &SessionCatalog,
+    store: &SqliteConversationStore,
+) -> PreparedLineage {
+    let boundary = MessageId::new("archive-fork-boundary");
+    store
+        .append_canonical(&user(boundary.as_str(), "fork boundary"))
+        .unwrap();
+    let cut = store
+        .read_lineage_cut(store.load_head().unwrap().revision)
+        .unwrap();
+    catalog
+        .prepare_fork_session(&state(), &cut, &boundary, super::super::LineageSide::Before)
+        .unwrap()
+        .0
 }
 
 #[tokio::test]
@@ -1720,7 +1105,7 @@ async fn inherited_turn_archive(member: bool) {
     use crate::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use crate::runtime::identity::{AttemptId, EventId};
     let (directory, mut catalog, _) = open_catalog();
-    let (conversation, session, node) = append_history(&catalog, &[user("input", "input")]);
+    let (conversation, session, _) = append_history(&catalog, &[user("input", "input")]);
     let store = store_for(&catalog, &session, &conversation);
     let origin = ConversationTurnId {
         conversation_id: conversation.clone(),
@@ -1733,7 +1118,6 @@ async fn inherited_turn_archive(member: bool) {
     let event = |kind, timestamp| RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: 1,
         event_id: EventId::new(format!(
             "archive-turn-{}",
             store.presentation_frontier().unwrap() + 1
@@ -1757,6 +1141,7 @@ async fn inherited_turn_archive(member: bool) {
         store
             .append_canonical_with_event(
                 &MessageBlock::Assistant(AssistantMessageBlock {
+                    aborted: false,
                     id: MessageId::new("retained"),
                     content: vec![AssistantContentBlock::Text(TextBlock {
                         text: "retained at the cut".into(),
@@ -1764,6 +1149,7 @@ async fn inherited_turn_archive(member: bool) {
                 }),
                 event(
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: MessageId::new("retained"),
                     },
                     started_at,
@@ -1780,25 +1166,14 @@ async fn inherited_turn_archive(member: bool) {
             ))
             .unwrap();
     }
-    let revision = store.load_head().unwrap().revision;
-    let source = store.read_lineage_cut(revision).unwrap();
-    assert_eq!(source.turns.len(), 1);
     let expected_outcome = if member {
         InheritedTurnOutcome::IncompleteAtCut
     } else {
         InheritedTurnOutcome::TimedOut
     };
-    assert_eq!(source.turns[0].outcome, expected_outcome);
-    let mut prepared = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let mut prepared = prepare_archive_fixture_fork(&catalog, &store);
     catalog
-        .publish_session(
-            &prepared,
-            SessionNodeOrigin::Clone {
-                source_session: session,
-                source_node: node,
-                source_surface_revision: revision,
-            },
-        )
+        .publish_session(&prepared, SessionNodeOrigin::New)
         .unwrap();
     // Destination exists before the source terminal commit. No timing race or sleep.
     if member {
@@ -1811,7 +1186,11 @@ async fn inherited_turn_archive(member: bool) {
             ))
             .unwrap();
         assert_eq!(
-            store.read_lineage_cut(revision).unwrap().turns[0].outcome,
+            store
+                .read_lineage_cut(store.load_head().unwrap().revision)
+                .unwrap()
+                .turns[0]
+                .outcome,
             InheritedTurnOutcome::TimedOut
         );
     }
@@ -1819,7 +1198,7 @@ async fn inherited_turn_archive(member: bool) {
     let source_events = store.read_events(None, 64).unwrap().events;
     for copy in 0..2 {
         // Opening the persisted destination proves provenance survives reopen.
-        let destination = SqliteConversationStore::open_existing(
+        let destination = SqliteConversationStore::open(
             prepared.conversation_id.clone(),
             &prepared.database_path,
         )
@@ -1854,31 +1233,33 @@ async fn inherited_turn_archive(member: bool) {
         )
         .unwrap();
         let files = decode(cut).await;
-        let turns = records(&files, &prepared.conversation_id, "inherited_turns");
-        assert_eq!(turns, vec![serde_json::json!(turn)]);
-        assert_eq!(turns[0]["id"], serde_json::json!(origin));
-        assert!(turns[0].get("terminal_event_id").is_none());
         for name in [
             "journal",
-            "requests",
             "generations",
             "auxiliary_audit",
-            "inherited_auxiliary_audit",
             "inherited_responses",
+            "inherited_turns",
         ] {
             assert!(
-                records(&files, &prepared.conversation_id, name).is_empty(),
+                !files.contains_key(&format!(
+                    "sessions/{}/{name}.jsonl",
+                    prepared.conversation_id
+                )),
                 "{name}"
             );
         }
+        // Request inspection stays in the archive; a lineage destination owns
+        // no request of its own, so its stream is present and empty.
+        assert_eq!(
+            records(&files, &prepared.conversation_id, "requests"),
+            [] as [serde_json::Value; 0]
+        );
         let manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
-        assert_eq!(manifest["schemas"]["auxiliary_audit"], 4);
-        assert_eq!(manifest["schemas"]["inherited_auxiliary_audit"], 4);
-        assert_eq!(manifest["schemas"]["inherited_turns"], 2);
-        assert_eq!(manifest["conversations"][0]["frontiers"]["bootstrap"], 1);
+        assert!(manifest["schemas"].get("auxiliary_audit").is_none());
+        assert!(manifest["schemas"].get("inherited_turns").is_none());
         assert!(
             manifest["conversations"][0]["frontiers"]
-                .get("inherited_responses")
+                .get("bootstrap")
                 .is_none()
         );
         assert_eq!(manifest["artifacts"], serde_json::json!([]));
@@ -1896,16 +1277,9 @@ async fn inherited_turn_archive(member: bool) {
             [] as [crate::model::snapshot::RequestSnapshot; 0]
         );
         if copy == 0 {
-            let next = catalog.prepare_clone_session(&state(), &frozen).unwrap();
+            let next = prepare_archive_fixture_fork(&catalog, &destination);
             catalog
-                .publish_session(
-                    &next,
-                    SessionNodeOrigin::Clone {
-                        source_session: prepared.session_id,
-                        source_node: prepared.node_id,
-                        source_surface_revision: frozen.surface_revision,
-                    },
-                )
+                .publish_session(&next, SessionNodeOrigin::New)
                 .unwrap();
             prepared = next;
         }
@@ -1922,6 +1296,7 @@ async fn lossy_archive_reports_missing_old_encrypted_input_without_invalidating_
         append_history(&catalog, &[user("old-user", "historical input")]);
     let store = store_for(&catalog, &session, &conversation);
     store.append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("old-native"),
         content: vec![AssistantContentBlock::Reasoning(crate::message::types::ReasoningBlock {
             origin: None,
@@ -2013,120 +1388,4 @@ async fn lossy_archive_reports_missing_old_encrypted_input_without_invalidating_
         store.reconstruct_model_request(&old.request_id).unwrap(),
         exact
     );
-}
-
-#[tokio::test]
-async fn archive_preserves_consumer_defined_auxiliary_attribution() {
-    use crate::model::auxiliary::{AuxiliaryBusinessSource, AuxiliaryInputEvidence};
-    let (directory, catalog, _) = open_catalog();
-    let (conversation, session, _) = append_history(&catalog, &[]);
-    let store = store_for(&catalog, &session, &conversation);
-    let start = AuxiliaryCallStart {
-        call_id: AuxiliaryCallId::generate(),
-        purpose: AuxiliaryAttribution::new("translation").unwrap(),
-        trigger: AuxiliaryAttribution::new("document_revision").unwrap(),
-        business_source: AuxiliaryBusinessSource::Business {
-            namespace: AuxiliaryAttribution::new("document.translation").unwrap(),
-            reference: AuxiliaryAttribution::new("document-42:revision-7").unwrap(),
-        },
-        input: AuxiliaryInputEvidence::Temporary,
-        semantic_input_fingerprint: auxiliary_fingerprint('a'),
-        invocation_fingerprint: auxiliary_fingerprint('b'),
-        selected_message_ids: Vec::new(),
-    };
-    store
-        .commit_auxiliary_call_start(&start, Utc::now())
-        .unwrap();
-    let files = decode(
-        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
-            .unwrap(),
-    )
-    .await;
-    let audit = records(&files, &conversation, "auxiliary_audit");
-    assert_eq!(audit.len(), 1);
-    assert_eq!(audit[0]["event"]["purpose"], "translation");
-    assert_eq!(audit[0]["event"]["trigger"], "document_revision");
-    assert_eq!(
-        audit[0]["event"]["business_source"],
-        serde_json::json!({
-            "kind": "business", "namespace": "document.translation",
-            "reference": "document-42:revision-7",
-        })
-    );
-    assert_eq!(
-        records(&files, &conversation, "requests"),
-        [] as [serde_json::Value; 0]
-    );
-}
-
-#[tokio::test]
-async fn archive_streams_more_summary_dependencies_than_one_materialization_budget() {
-    let (directory, catalog, _) = open_catalog();
-    let (conversation, session, _) = append_history(&catalog, &[]);
-    let (store, _) = super::artifact_lineage_tests::source(&catalog, false);
-    let (before_growth, before_cut) = store.archive_frontiers().unwrap();
-    // 350 * four facts * 12 KiB exceeds the old cumulative 16 MiB limit.
-    for index in 0..350 {
-        super::artifact_lineage_tests::link_summary_generation(&store, &format!("summary-{index}"));
-    }
-    store.archive_validate(&before_growth, &before_cut).unwrap();
-    let archive =
-        SessionArchiveProducer::prepare(directory.path(), &session, &CancellationToken::new())
-            .unwrap();
-    let files = decode(archive).await;
-    let audit = records(&files, &conversation, "auxiliary_audit");
-    assert_eq!(audit.len(), 350 * 4);
-    assert_eq!(
-        records(&files, &conversation, "projections").len(),
-        usize::try_from(before_growth.projections).unwrap() + 350
-    );
-    let calls: std::collections::BTreeSet<_> = audit
-        .iter()
-        .filter(|row| row["event"]["type"] == "auxiliary_call_started")
-        .map(|row| row["event"]["call_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(calls.len(), 350);
-}
-
-#[test]
-fn archive_summary_validation_uses_captured_cut_and_rejects_visible_corruption() {
-    let (_directory, catalog, _) = open_catalog();
-    let (_, session, _) = append_history(&catalog, &[]);
-    let (store, _) = super::artifact_lineage_tests::source(&catalog, false);
-    let (first, _, _) =
-        super::artifact_lineage_tests::link_summary_generation(&store, "before-cut");
-    let (frontiers, cut) = store.archive_frontiers().unwrap();
-    let (later, _, _) = super::artifact_lineage_tests::link_summary_generation(&store, "after-cut");
-    let (current_frontiers, current_cut) = store.archive_frontiers().unwrap();
-    assert!(current_cut.projection_activation > cut.projection_activation);
-    assert!(current_cut.journal > cut.journal);
-    store.archive_validate(&frontiers, &cut).unwrap();
-    store
-        .archive_validate(&current_frontiers, &current_cut)
-        .unwrap();
-
-    let connection =
-        rusqlite::Connection::open(catalog.database_path(&session, store.conversation_id()))
-            .unwrap();
-    // A missing mandatory record after capture cannot poison the older view.
-    connection
-        .execute(
-            "DELETE FROM auxiliary_audit_facts WHERE call_id=?1",
-            [later.as_str()],
-        )
-        .unwrap();
-    store.archive_validate(&frontiers, &cut).unwrap();
-    assert!(
-        store
-            .archive_validate(&current_frontiers, &current_cut)
-            .is_err()
-    );
-    // The same corruption within the captured dependency must still be refused.
-    connection
-        .execute(
-            "DELETE FROM auxiliary_audit_facts WHERE call_id=?1",
-            [first.as_str()],
-        )
-        .unwrap();
-    assert!(store.archive_validate(&frontiers, &cut).is_err());
 }

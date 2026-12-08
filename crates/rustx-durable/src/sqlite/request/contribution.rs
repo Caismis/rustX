@@ -1,21 +1,19 @@
-//! Contribution emissions, the latest-emission head, and pending carryover.
+//! Contribution emissions and pending carryover.
 
 use crate::model::snapshot::RequestSnapshot;
 use crate::sqlite::canonical::ledger::load_message_tx;
 use crate::sqlite::journal::find_event_by_id;
 use crate::sqlite::request::snapshot::read_request_snapshot_tx;
 use crate::sqlite::statements::FixedStatements;
-use crate::sqlite::{decode, nonnegative, seq_to_i64, sequence_from_i64, storage};
+use crate::sqlite::{decode, nonnegative, storage};
 use crate::{ContributionEmissionRecord, ConversationStoreError};
-use chrono::{DateTime, Utc};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
-use rustx_publication::PublicationAudit;
 use rustx_types::events::types::{
     RuntimeEvent, RuntimeEventEnvelope, contribution_emission_event_id,
 };
 use rustx_types::message::types::{ContributionEmission, MessageBlock};
-use rustx_types::runtime::identity::{MessageId, PublicationStreamId, RequestId};
+use rustx_types::runtime::identity::MessageId;
 use std::collections::BTreeSet;
 
 pub fn validate_contribution_emission_shape(
@@ -313,7 +311,7 @@ pub fn verify_contribution_start_tx(
                 request_id,
                 message_id,
                 emission: committed,
-                logical_step_origin,
+                ..
             } = &event.event
             else {
                 return Err(ConversationStoreError::InvalidReference(
@@ -334,24 +332,6 @@ pub fn verify_contribution_start_tx(
                     "contribution receipt disagrees with startup".to_owned(),
                 ));
             }
-            let head = read_contribution_head_tx(transaction, producer, &emission.key)?
-                .ok_or_else(|| {
-                    ConversationStoreError::InvalidReference(
-                        "contribution receipt has no durable head".to_owned(),
-                    )
-                })?;
-            if head.event_sequence < sequence
-                || (head.event_sequence == sequence
-                    && (head.fingerprint != emission.fingerprint
-                        || head.canonical_message_id != *message_id
-                        || head.request_id != *request_id
-                        || head.logical_step_origin != *logical_step_origin
-                        || head.emitted_at != event.timestamp))
-            {
-                return Err(ConversationStoreError::InvalidReference(
-                    "contribution head disagrees with receipt".to_owned(),
-                ));
-            }
             events.push(event);
         }
     }
@@ -363,7 +343,7 @@ pub fn read_logical_step_progress_tx(
 ) -> Result<u64, ConversationStoreError> {
     let value: i64 = transaction
         .query_row_cached(
-            "SELECT logical_step_sequence FROM rustx_store WHERE id=1",
+            "SELECT (record->>'$.step_seq') FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -376,178 +356,45 @@ pub fn read_logical_step_progress_tx(
     nonnegative(value, "Todo progress sequence")
 }
 
-pub struct ContributionHeadRow {
-    pub producer: String,
-    pub key: String,
-    pub fingerprint: String,
-    pub emitted_at: String,
-    pub request_id: String,
-    pub message_id: String,
-    pub logical_step_origin: i64,
-    pub event_sequence: i64,
-}
-
-pub fn read_contribution_head_row(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<ContributionHeadRow> {
-    Ok(ContributionHeadRow {
-        producer: row.get(0)?,
-        key: row.get(1)?,
-        fingerprint: row.get(2)?,
-        emitted_at: row.get(3)?,
-        request_id: row.get(4)?,
-        message_id: row.get(5)?,
-        logical_step_origin: row.get(6)?,
-        event_sequence: row.get(7)?,
-    })
-}
-
-pub fn head_record_from_row(
-    row: ContributionHeadRow,
-) -> Result<ContributionEmissionRecord, ConversationStoreError> {
-    let emitted_at = DateTime::parse_from_rfc3339(&row.emitted_at)
-        .map_err(|error| {
-            ConversationStoreError::InvalidReference(format!(
-                "invalid Agent Status head timestamp {:?}: {error}",
-                row.emitted_at
-            ))
-        })?
-        .with_timezone(&Utc);
-    Ok(ContributionEmissionRecord {
-        producer: decode(&row.producer, "contribution producer")?,
-        key: row.key,
-        fingerprint: row.fingerprint,
-        emitted_at,
-        request_id: RequestId::new(row.request_id),
-        canonical_message_id: MessageId::new(row.message_id),
-        logical_step_origin: nonnegative(
-            row.logical_step_origin,
-            "Agent Status logical-step origin",
-        )?,
-        event_sequence: sequence_from_i64(row.event_sequence)?,
-    })
-}
-
 pub fn read_contribution_head(
     connection: &Connection,
     producer: &rustx_types::runtime::identity::ContextContributorIdentity,
     key: &str,
 ) -> Result<Option<ContributionEmissionRecord>, ConversationStoreError> {
-    connection
+    let json: Option<String> = connection
         .query_row_cached(
-            "SELECT producer,semantic_key,fingerprint,emitted_at,request_id,message_id,logical_step_origin,event_sequence
-             FROM contribution_emission_heads
-             WHERE producer=?1 AND semantic_key=?2",
+            "SELECT event_json FROM conversation_entries
+             WHERE event_kind='context_contribution_emitted'
+               AND json_extract(event_json,'$.event.producer')=?1
+               AND json_extract(event_json,'$.event.emission.key')=?2
+             ORDER BY wire_sequence DESC LIMIT 1",
             params![producer.durable_key(), key],
-            read_contribution_head_row,
+            |row| row.get(0),
         )
         .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("Agent Status head lookup: {error}")))?
-        .map(head_record_from_row)
-        .transpose()
-}
-
-pub fn read_contribution_head_tx(
-    transaction: &Transaction<'_>,
-    producer: &rustx_types::runtime::identity::ContextContributorIdentity,
-    key: &str,
-) -> Result<Option<ContributionEmissionRecord>, ConversationStoreError> {
-    transaction
-        .query_row_cached(
-            "SELECT producer,semantic_key,fingerprint,emitted_at,request_id,message_id,logical_step_origin,event_sequence
-             FROM contribution_emission_heads
-             WHERE producer=?1 AND semantic_key=?2",
-            params![producer.durable_key(), key],
-            read_contribution_head_row,
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error,format!("Agent Status head lookup: {error}")))?
-        .map(head_record_from_row)
-        .transpose()
-}
-
-pub fn upsert_contribution_head_tx(
-    transaction: &Transaction<'_>,
-    event: &RuntimeEventEnvelope,
-) -> Result<(), ConversationStoreError> {
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let Some(json) = json else { return Ok(None) };
+    let envelope: RuntimeEventEnvelope = decode(&json, "contribution emission")?;
     let RuntimeEvent::ContextContributionEmitted {
         producer,
         request_id,
         message_id,
         emission,
         logical_step_origin,
-    } = &event.event
+    } = envelope.event
     else {
-        return Err(ConversationStoreError::InvalidReference(
-            "latest-emission head update requires an contribution emission fact".to_owned(),
-        ));
+        return Err(storage("unexpected contribution event kind"));
     };
-    let existing = read_contribution_head_tx(transaction, producer, &emission.key)?;
-    if let Some(existing) = existing {
-        if existing.event_sequence > event.sequence {
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "Agent Status head for {}:{} is newer than event {}",
-                producer.durable_key(),
-                emission.key,
-                event.sequence
-            )));
-        }
-        if existing.event_sequence == event.sequence {
-            if existing.fingerprint == emission.fingerprint
-                && existing.request_id == *request_id
-                && existing.canonical_message_id == *message_id
-                && existing.logical_step_origin == *logical_step_origin
-                && existing.emitted_at == event.timestamp
-            {
-                return Ok(());
-            }
-            return Err(ConversationStoreError::InvalidReference(
-                "Agent Status latest-emission head conflicts at one event sequence".to_owned(),
-            ));
-        }
-        if existing.logical_step_origin > *logical_step_origin {
-            return Err(ConversationStoreError::InvalidReference(
-                "Agent Status latest-emission head regresses the committed logical-step origin"
-                    .to_owned(),
-            ));
-        }
-        transaction
-            .execute(
-                "UPDATE contribution_emission_heads
-                 SET fingerprint=?1,emitted_at=?2,request_id=?3,message_id=?4,logical_step_origin=?5,event_sequence=?6
-                 WHERE producer=?7 AND semantic_key=?8",
-                params![
-                    emission.fingerprint,
-                    event.timestamp.to_rfc3339(),
-                    request_id.as_str(),
-                    message_id.as_str(),
-                    seq_to_i64(*logical_step_origin)?,
-                    seq_to_i64(event.sequence)?,
-                    producer.durable_key(),
-                    emission.key,
-                ],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("update Agent Status head: {error}")))?;
-    } else {
-        transaction
-            .execute(
-                "INSERT INTO contribution_emission_heads
-                 (producer,semantic_key,fingerprint,emitted_at,request_id,message_id,logical_step_origin,event_sequence)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![
-                    producer.durable_key(),
-                    emission.key,
-                    emission.fingerprint,
-                    event.timestamp.to_rfc3339(),
-                    request_id.as_str(),
-                    message_id.as_str(),
-                    seq_to_i64(*logical_step_origin)?,
-                    seq_to_i64(event.sequence)?,
-                ],
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error,format!("insert Agent Status head: {error}")))?;
-    }
-    Ok(())
+    Ok(Some(ContributionEmissionRecord {
+        producer,
+        key: emission.key,
+        fingerprint: emission.fingerprint,
+        emitted_at: envelope.timestamp,
+        request_id,
+        canonical_message_id: message_id,
+        logical_step_origin,
+        event_sequence: envelope.sequence,
+    }))
 }
 
 pub fn validate_carryover_snapshot(
@@ -575,87 +422,4 @@ pub fn validate_carryover_snapshot(
             snapshot.request_id
         ))),
     }
-}
-
-pub fn consume_pending_carryover_tx(
-    transaction: &Transaction<'_>,
-    snapshot: &RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
-    let Some(source) = snapshot.unresolved_output_carryover_source.as_ref() else {
-        return Ok(());
-    };
-    if snapshot.identity.retry_number != 0 {
-        return Ok(());
-    }
-    let pending: Option<String> = transaction
-        .query_row_cached(
-            "SELECT pending_unresolved_output_stream_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("pending carryover consume probe: {error}"))
-        })?;
-    if pending.as_deref() != Some(source.as_str()) {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request {} attempted to consume pending carryover {}, but the durable pending source is {:?}",
-            snapshot.request_id, source, pending
-        )));
-    }
-    transaction
-        .execute(
-            "UPDATE rustx_store SET pending_unresolved_output_stream_id=NULL WHERE id=1",
-            [],
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("consume pending carryover: {error}"))
-        })?;
-    Ok(())
-}
-
-pub fn validate_pending_carryover_source_tx(
-    transaction: &Transaction<'_>,
-    event: &RuntimeEventEnvelope,
-    source: Option<&PublicationStreamId>,
-) -> Result<(), ConversationStoreError> {
-    let Some(source) = source else {
-        return Ok(());
-    };
-    let Some(attempt_id) = event.attempt_id.as_ref() else {
-        return Err(ConversationStoreError::InvalidReference(
-            "pending carryover requires an attempt-scoped terminal event".to_owned(),
-        ));
-    };
-    let Some(audit_json): Option<String> = transaction
-        .query_row(
-            "SELECT audit_json FROM publication_audits WHERE stream_id=?1",
-            [source.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("pending carryover audit probe: {error}"))
-        })?
-    else {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "pending carryover source {source} has no durable Publication Audit"
-        )));
-    };
-    let audit: PublicationAudit = decode(&audit_json, "pending carryover audit")?;
-    if audit.stream_id != *source || audit.attempt_id != *attempt_id {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "pending carryover source {source} does not belong to terminal attempt {attempt_id}"
-        )));
-    }
-    if !matches!(
-        audit.kind,
-        rustx_publication::PublicationAuditKind::Incomplete
-            | rustx_publication::PublicationAuditKind::Unaccepted
-    ) || rustx_publication::render_unresolved_output_carryover(&audit).is_none()
-    {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "pending carryover source {source} is not a meaningful unresolved Publication Audit"
-        )));
-    }
-    Ok(())
 }

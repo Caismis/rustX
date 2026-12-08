@@ -428,7 +428,6 @@ async fn scheduler85_total_deadline_settles_scheduled_review_without_an_attempt(
 }
 
 async fn reopened_workflow(claim_before_reopen: bool) {
-    use crate::durable::ScheduledWorkflowStore;
     bounded(async {
         let mut f = Fixture::with_session_count(None, 1).await;
         f.install_scheduled_workflow("Before interruption");
@@ -478,7 +477,7 @@ async fn reopened_workflow(claim_before_reopen: bool) {
                 std::sync::Arc::new(
                     crate::runtime::local_storage::ConversationAccess::existing_for_controller(
                         controller.clone(),
-                        access.database_path.parent().unwrap(),
+                        &access.allocation_path,
                     )
                     .unwrap(),
                 ),

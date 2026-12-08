@@ -194,6 +194,7 @@ mod tests {
             },
             input: None,
             output: None,
+            definition: None,
             input_preview: None,
             output_preview: None,
             input_omitted: false,

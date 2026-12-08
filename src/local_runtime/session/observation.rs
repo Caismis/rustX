@@ -24,7 +24,7 @@ pub struct SessionNodeObservation {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionNodeOriginObservation {
     New,
-    Clone {
+    ProjectionFork {
         source_session: SessionId,
         source_node: SessionNodeId,
         source_surface_revision: SurfaceRevision,
@@ -105,6 +105,7 @@ pub struct SessionMessageVersionsPage {
 pub(crate) struct MessageVersionCut {
     pub(crate) source_node: SessionNodeId,
     pub(crate) source_position: u64,
+    pub(crate) source_retained: u64,
     pub(crate) source_message: MessageId,
     pub(crate) side: LineageSide,
     pub(crate) ordinal: u64,
@@ -112,7 +113,7 @@ pub(crate) struct MessageVersionCut {
 
 impl MessageVersionCut {
     pub(crate) fn retained_through(&self) -> u64 {
-        self.source_position - u64::from(self.side == LineageSide::Before)
+        self.source_retained
     }
 }
 
@@ -131,6 +132,7 @@ impl SessionCatalog {
                     source_node,
                     source_message,
                     source_locator: CanonicalContentLocator::ByLedgerPosition { position },
+                    source_retained,
                     side,
                     ..
                 } = &node.origin
@@ -146,6 +148,7 @@ impl SessionCatalog {
                         MessageVersionCut {
                             source_node: source_node.clone(),
                             source_position: *position,
+                            source_retained: *source_retained,
                             source_message: source_message.clone(),
                             side: *side,
                             ordinal: node.ordinal,
@@ -179,11 +182,11 @@ impl SessionCatalog {
         let node = self.observation_node(session_id, node_id)?;
         let origin = match &node.origin {
             SessionNodeOrigin::New => SessionNodeOriginObservation::New,
-            SessionNodeOrigin::Clone {
+            SessionNodeOrigin::ProjectionFork {
                 source_session,
                 source_node,
                 source_surface_revision,
-            } => SessionNodeOriginObservation::Clone {
+            } => SessionNodeOriginObservation::ProjectionFork {
                 source_session: source_session.clone(),
                 source_node: source_node.clone(),
                 source_surface_revision: *source_surface_revision,
@@ -333,6 +336,7 @@ mod tests {
                     conversation_id,
                     origin: SessionNodeOrigin::Fork {
                         source_journal_through: 0,
+                        source_retained: index,
                         source_session: session_id.clone(),
                         source_node: source_node.clone(),
                         source_surface_revision: SurfaceRevision::INITIAL,

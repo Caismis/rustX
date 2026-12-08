@@ -1054,7 +1054,7 @@ mod tests {
         };
         rusqlite::Connection::open(&path)
             .unwrap()
-            .execute("DELETE FROM events", [])
+            .execute("DELETE FROM entries", [])
             .unwrap();
         let disabled_store = Arc::new(SqliteConversationStore::open(id, &path).unwrap());
         assert_eq!(disabled_store.load_goal().unwrap(), Some(original.clone()));

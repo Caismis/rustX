@@ -5,8 +5,13 @@ use crate::observation::{
 };
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::RuntimeEventEnvelope;
-mod inline;
+pub(super) mod inline;
 mod storage;
+pub fn event_digest(json: &str) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(json.as_bytes()).into()
+}
+
 pub fn encode_witness(value: &ObservationEventWitness) -> Result<Vec<u8>, ConversationStoreError> {
     storage::encode(value)
 }
@@ -14,11 +19,6 @@ pub type Captured = super::append_facts::Captured<ObservationEventWitness>;
 pub struct Prepared {
     pub available: bool,
     pub witness: Option<Captured>,
-}
-const KIND: &str = "oj";
-const TABLE: &str = "state_observation_fields";
-fn key(sequence: u64) -> String {
-    format!("journal/{sequence}")
 }
 fn paths(selected: Option<&[&str]>) -> Vec<Vec<String>> {
     selected
@@ -173,19 +173,24 @@ fn semantic_preview(value: serde_json::Value) -> (serde_json::Value, bool) {
     trim(value, &mut 0)
 }
 
-fn result_position(
+fn canonical_ledger_position(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
+    pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    let (rustx_types::events::types::RuntimeEvent::ToolMessageCommitted { message_id, .. }
-    | rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted { message_id }) =
-        &event.event
+    use rustx_types::events::types::RuntimeEvent;
+
+    if let Some(message) = pending.and_then(|pending| pending.message) {
+        return Ok(Some(message.ordinal));
+    }
+    let (RuntimeEvent::ToolMessageCommitted { message_id, .. }
+    | RuntimeEvent::AssistantMessageCommitted { message_id, .. }) = &event.event
     else {
         return Ok(None);
     };
     connection
         .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
             [message_id.as_str()],
             |row| row.get(0),
         )
@@ -357,25 +362,15 @@ fn mandatory_capture(
     let event_kind = native_kind(&event.event);
     let mut value = serde_json::json!({"type":event_kind});
     terminal_fields(connection, event, &mut value, execution, pending.is_some())?;
-    let occupancy =
-        super::observation_occupancy::witness_with_pending(connection, event, pending.is_some())?;
+    let occupancy = super::observation_occupancy::witness(connection, event)?;
     let missing = matches!(
         event.event,
         rustx_types::events::types::RuntimeEvent::CompactionCompleted { .. }
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
         occupancy,
-        native_direct: false,
-        trace_total: if let Some(pending) = pending {
-            pending_trace_total(connection, event, pending)?
-        } else {
-            super::optional_display_value(super::observation_statistics::trace_total(
-                connection,
-                event.sequence,
-            ))?
-        },
-        // The committing row starts unavailable. Its final marker is ORed
-        // into this witness by the reader after all auxiliary writes finish.
+        trace_total: trace_total(connection, event, pending)?,
+        // The reader includes the committing row's final availability marker.
         source_unavailable: missing,
         transcript_cursor: pending.and_then(|pending| pending.transcript_cursor),
         sequence: event.sequence,
@@ -398,7 +393,7 @@ fn mandatory_capture(
         timestamp: event.timestamp,
         event_kind: event_kind.to_owned(),
         tool_occurrence: event.tool_occurrence.clone(),
-        result_ledger_position: result_position(connection, event)?,
+        canonical_ledger_position: canonical_ledger_position(connection, event, pending)?,
         value,
         fields: Vec::new(),
         deferred: true,
@@ -420,7 +415,7 @@ fn mandatory_witness(
 ) -> Result<(bool, Captured), ConversationStoreError> {
     let (available, witness) = mandatory_capture(connection, event, execution, None)?;
     connection
-        .prepare_cached("UPDATE events SET observation_witness=?2 WHERE sequence=?1")
+        .prepare_cached("UPDATE entries SET observation_witness=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1")
         .and_then(|mut statement| statement.execute(params![event.sequence, witness.bytes]))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     Ok((available, witness))
@@ -431,20 +426,13 @@ fn mandatory_witness(
 pub fn index_optional(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    native_json: &[u8],
     execution: Option<&super::observation_execution::Captured>,
 ) -> Result<Prepared, ConversationStoreError> {
     if let Some((available, witness)) = super::optional_display_layout(connection, || {
         #[cfg(any(test, feature = "test-hooks"))]
         let _probe =
             super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationFields);
-        index_with_paths(
-            connection,
-            event,
-            selected_paths(&event.event),
-            Some(native_json),
-            execution,
-        )
+        index_with_paths(connection, event, selected_paths(&event.event), execution)
     })? {
         return Ok(Prepared {
             available,
@@ -471,7 +459,7 @@ pub fn attach_transcript(
 ) -> Result<(), ConversationStoreError> {
     let bytes: Option<Vec<u8>> = connection
         .query_row_cached(
-            "SELECT observation_witness FROM events WHERE sequence=?1 AND length(observation_witness)<=49152",
+            "SELECT observation_witness FROM conversation_entries WHERE wire_sequence=?1 AND length(observation_witness)<=49152",
             [sequence],
             |row| row.get(0),
         )
@@ -483,7 +471,7 @@ pub fn attach_transcript(
     let updated = storage::attach(&mut witness, cursor)?;
     let rows = connection
         .execute_cached(
-            "UPDATE events SET observation_witness=?1 WHERE sequence=?2 AND observation_witness=?3",
+            "UPDATE entries SET observation_witness=?1 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?2 AND observation_witness=?3",
             params![updated, sequence, bytes],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -493,118 +481,68 @@ pub fn attach_transcript(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn index(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<bool, ConversationStoreError> {
-    let native_json = serde_json::to_vec(event).map_err(|error| storage(error.to_string()))?;
-    index_with_paths(
-        connection,
-        event,
-        selected_paths(&event.event),
-        Some(&native_json),
-        None,
-    )
-    .map(|(available, _)| available)
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn index_legacy(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<bool, ConversationStoreError> {
-    index_with_paths(connection, event, None, None, None).map(|(available, _)| available)
-}
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn index_segmented_for_test(
-    connection: &Connection,
-    event: &RuntimeEventEnvelope,
-) -> Result<bool, ConversationStoreError> {
-    index_with_paths(connection, event, selected_paths(&event.event), None, None)
-        .map(|(available, _)| available)
-}
 pub struct SourceCapture {
     pub available: bool,
-    pub inline_source: Option<Vec<u8>>,
     pub witness: Captured,
 }
-fn pending_trace_total(
+fn trace_total(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    pending: &super::append_facts::PendingEvent<'_>,
+    pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    if pending.statistics.map_or_else(
-        || super::observation_statistics::is_trace_anchor(&event.event),
-        |statistics| statistics.trace_anchor,
-    ) {
-        Ok(pending
-            .statistics
-            .and_then(|statistics| statistics.trace_total))
-    } else {
-        super::optional_display_value(super::observation_statistics::trace_total(
-            connection,
-            event.sequence.saturating_sub(1),
-        ))
+    if let Some(pending) = pending {
+        return Ok(Some(pending.trace_total));
     }
+    super::optional_display_value(super::observation_statistics::trace_total(
+        connection,
+        event.sequence,
+    ))
 }
 
 pub fn prepare_pending(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
-    native_json: &[u8],
     pending: &super::append_facts::PendingEvent<'_>,
 ) -> Result<Option<SourceCapture>, ConversationStoreError> {
-    let captured = super::optional_display_layout(connection, || {
-        #[cfg(any(test, feature = "test-hooks"))]
-        let _probe =
-            super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationFields);
-        capture_with_paths(
-            connection,
-            event,
-            selected_paths(&event.event),
-            Some(native_json),
-            pending.execution,
-            Some(pending),
-        )
-    })?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    let probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationFields);
+    let captured = super::optional_display_value(capture_with_paths(
+        connection,
+        event,
+        selected_paths(&event.event),
+        pending.execution,
+        Some(pending),
+    ))?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    drop(probe);
     if captured.is_some() {
         return Ok(captured);
     }
-    super::optional_display_layout(connection, || {
-        let (_, witness) = mandatory_capture(connection, event, pending.execution, Some(pending))?;
-        Ok(SourceCapture {
-            available: false,
-            inline_source: None,
-            witness,
-        })
-    })
+    super::optional_display_value(
+        mandatory_capture(connection, event, pending.execution, Some(pending)).map(
+            |(_, witness)| SourceCapture {
+                available: false,
+                witness,
+            },
+        ),
+    )
 }
 
 fn index_with_paths(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     selected: Option<&[&str]>,
-    native_json: Option<&[u8]>,
     execution: Option<&super::observation_execution::Captured>,
 ) -> Result<(bool, Captured), ConversationStoreError> {
-    let capture = capture_with_paths(connection, event, selected, native_json, execution, None)?;
+    let capture = capture_with_paths(connection, event, selected, execution, None)?;
     #[cfg(any(test, feature = "test-hooks"))]
     let _probe = super::start_probe::for_event(event, super::AuxiliaryStartProbe::ObservationJson);
-    if let Some(inline_source) = &capture.inline_source {
-        let rows = connection.prepare_cached("UPDATE events SET observation_source=?2,observation_witness=?3 WHERE sequence=?1 AND CAST(event_json AS BLOB)=?4")
-            .and_then(|mut statement| statement.execute(params![event.sequence, inline_source, capture.witness.bytes, native_json]))
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        if rows != 1 {
-            return Err(storage("native event bytes changed before source capture"));
-        }
-    } else {
-        connection
-            .prepare_cached("UPDATE events SET observation_witness=?2 WHERE sequence=?1")
-            .and_then(|mut statement| {
-                statement.execute(params![event.sequence, capture.witness.bytes])
-            })
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    }
+    connection
+        .execute_cached(
+            "UPDATE entries SET observation_witness=?2 WHERE conversation_id=rustx_conversation_row() AND wire_sequence=?1",
+            params![event.sequence, capture.witness.bytes],
+        )
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
     Ok((capture.available, capture.witness))
 }
 
@@ -653,19 +591,11 @@ fn capture_with_paths(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     selected: Option<&[&str]>,
-    native_json: Option<&[u8]>,
     execution: Option<&super::observation_execution::Captured>,
     pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<SourceCapture, ConversationStoreError> {
-    let id = key(event.sequence);
-    let mut inline_source =
-        native_json.and_then(|native| inline::capture_native(&event.event, native));
     let mut fields = Vec::new();
-    let direct = inline_source
-        .as_ref()
-        .map(|_| direct_value(event, selected))
-        .transpose()?
-        .flatten();
+    let direct = direct_value(event, selected)?;
     let value = if let Some(value) = direct {
         #[cfg(any(test, feature = "test-hooks"))]
         CAPTURE_WORK.with(|work| {
@@ -680,33 +610,7 @@ fn capture_with_paths(
             work.set((sources + 1, direct));
         });
         let source = crate::read_layout::SeekableObservationSource::new(event).map_err(storage)?;
-        let inline = if let Some(native) = native_json
-            && (inline_source.is_some()
-                || source
-                    .read(&[], 0, 1)
-                    .map_err(|error| storage(error.to_string()))?
-                    .readable_end
-                    <= inline::MAX_BYTES as u64)
-        {
-            let source = inline::Source::new(source)?;
-            if inline_source.is_none() {
-                inline_source = inline::capture_overlay(native, &source.bytes()?)?;
-            }
-            if inline_source.is_some() {
-                Some(source)
-            } else {
-                super::observation_request::index_state_source(connection, KIND, &id, &source.0)?;
-                None
-            }
-        } else {
-            super::observation_request::index_state_source(connection, KIND, &id, &source)?;
-            None
-        };
-        let source = EventFields {
-            connection,
-            id: &id,
-            inline: inline.as_ref(),
-        };
+        let source = inline::Source::new(source)?;
         let mut value = serde_json::Map::new();
         if selected.is_none() {
             indexed_root_previews(&source, &mut value, &mut fields)?;
@@ -732,23 +636,14 @@ fn capture_with_paths(
         .as_object()
         .cloned()
         .ok_or_else(|| storage("native witness semantic header unavailable"))?;
-    let occupancy =
-        super::observation_occupancy::witness_with_pending(connection, event, pending.is_some())?;
+    let occupancy = super::observation_occupancy::witness(connection, event)?;
     let missing = matches!(
         event.event,
         rustx_types::events::types::RuntimeEvent::CompactionCompleted { .. }
     ) && occupancy.is_none();
     let witness = ObservationEventWitness {
         occupancy,
-        native_direct: false,
-        trace_total: if let Some(pending) = pending {
-            pending_trace_total(connection, event, pending)?
-        } else {
-            super::optional_display_value(super::observation_statistics::trace_total(
-                connection,
-                event.sequence,
-            ))?
-        },
+        trace_total: trace_total(connection, event, pending)?,
         source_unavailable: missing,
         transcript_cursor: pending.and_then(|pending| pending.transcript_cursor),
         sequence: event.sequence,
@@ -771,7 +666,7 @@ fn capture_with_paths(
         timestamp: event.timestamp,
         event_kind,
         tool_occurrence: event.tool_occurrence.clone(),
-        result_ledger_position: result_position(connection, event)?,
+        canonical_ledger_position: canonical_ledger_position(connection, event, pending)?,
         value: serde_json::Value::Object(value),
         deferred: !fields.is_empty(),
         fields,
@@ -779,7 +674,6 @@ fn capture_with_paths(
     let bytes = encode_witness(&witness)?;
     Ok(SourceCapture {
         available: !missing,
-        inline_source,
         witness: Captured {
             bytes,
             value: witness,
@@ -787,28 +681,17 @@ fn capture_with_paths(
     })
 }
 
-fn readable(
+fn source_at(
     connection: &Connection,
     sequence: u64,
     through: u64,
-) -> Result<bool, ConversationStoreError> {
+) -> Result<inline::Source, ConversationStoreError> {
     if sequence == 0 || sequence > through {
         return Err(ConversationStoreError::InvalidReference(
             "event outside native read cut".into(),
         ));
     }
-    // Select the storage shape without even authorizing access to event_json.
-    // Large sources use independent bounded segments; CASE in a query naming
-    // event_json would still authorize that column while preparing the query.
-    connection
-        .query_row_cached(
-            "SELECT observation_source IS NOT NULL FROM events WHERE sequence=?1 AND observation_kind IS NOT NULL",
-            [sequence],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
-        .ok_or_else(|| ConversationStoreError::InvalidReference("native event source unavailable".into()))
+    inline::Source::load(connection, sequence)
 }
 pub fn kind(
     connection: &Connection,
@@ -822,7 +705,7 @@ pub fn kind(
     }
     let kind: Option<Option<String>> = connection
         .query_row_cached(
-            "SELECT observation_kind FROM events WHERE sequence=?1",
+            "SELECT observation_kind FROM conversation_entries WHERE wire_sequence=?1",
             [sequence],
             |row| row.get(0),
         )
@@ -841,6 +724,47 @@ pub fn witness(
 ) -> Result<Option<ObservationEventWitness>, ConversationStoreError> {
     witness_prepared(connection, sequence, through, None)
 }
+/// Journal playback may race the native receipt that installs referenced
+/// messages. Resolve dependencies from the immutable source rows on this read.
+pub(super) fn journal_witness(
+    connection: &Connection,
+    sequence: u64,
+    through: u64,
+) -> Result<Option<ObservationEventWitness>, ConversationStoreError> {
+    let Some(mut value) = witness(connection, sequence, through)? else {
+        return Ok(None);
+    };
+    if value.source_unavailable {
+        return Ok(Some(value));
+    }
+    let sql = match value.event_kind.as_str() {
+        "model_request_started"
+            if value.owner == Some(crate::observation::RequestOwnerKind::Agent) =>
+        {
+            "SELECT max(c.message_ordinal) FROM request_documents r
+             CROSS JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+             CROSS JOIN conversation_entries c ON c.message_id=ids.value
+             WHERE r.wire_sequence=?1"
+        }
+        "inbound_turn_adopted" => {
+            "SELECT max(c.message_ordinal) FROM conversation_entries e
+             CROSS JOIN json_each(e.event_json, '$.event.message_ids') ids
+             CROSS JOIN ledger_entries c ON c.message_id=ids.value
+             WHERE e.wire_sequence=?1"
+        }
+        "context_contribution_emitted" => {
+            "SELECT max(c.message_ordinal) FROM conversation_entries e
+             CROSS JOIN ledger_entries c ON c.message_id=e.event_message_id
+             WHERE e.wire_sequence=?1"
+        }
+        _ => return Ok(Some(value)),
+    };
+    value.canonical_ledger_position = connection
+        .query_row_cached(sql, [sequence], |row| row.get(0))
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    Ok(Some(value))
+}
+
 pub fn witness_prepared(
     connection: &Connection,
     sequence: u64,
@@ -852,18 +776,17 @@ pub fn witness_prepared(
             "event outside native read cut".into(),
         ));
     }
-    let row: Option<(Option<Vec<u8>>, bool, bool)> = connection
-        .prepare_cached("SELECT e.observation_witness,COALESCE((SELECT hi>=e.sequence FROM event_observation_direct WHERE lo<=e.sequence ORDER BY lo DESC LIMIT 1),0),(e.observation_readiness_missing AND e.sequence>(SELECT journal FROM observation_readiness_epoch WHERE id=1)) OR e.observation_unavailable FROM events e WHERE e.sequence=?1")
-        .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))
+    let row: Option<(Option<Vec<u8>>, bool)> = connection
+        .prepare_cached("SELECT e.observation_witness,e.observation_unavailable FROM entries e WHERE e.conversation_id=rustx_conversation_row() AND e.wire_sequence=?1")
+        .and_then(|mut statement| statement.query_row([sequence], |row| Ok((row.get(0)?, row.get(1)?))))
         .optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let Some((Some(bytes), direct, missing)) = row else {
+    let Some((Some(bytes), missing)) = row else {
         return Ok(None);
     };
-    decode_witness(&bytes, direct, missing, prepared).map(Some)
+    decode_witness(&bytes, missing, prepared).map(Some)
 }
 pub fn decode_witness(
     bytes: &[u8],
-    direct: bool,
     missing: bool,
     prepared: Option<&Captured>,
 ) -> Result<ObservationEventWitness, ConversationStoreError> {
@@ -871,7 +794,6 @@ pub fn decode_witness(
         Some(witness) => witness,
         None => storage::decode(bytes)?,
     };
-    witness.native_direct = direct;
     witness.source_unavailable |= missing;
     Ok(witness)
 }
@@ -884,10 +806,7 @@ pub fn page(
     offset: u64,
     limit: usize,
 ) -> Result<RequestObservationPage, ConversationStoreError> {
-    if readable(connection, sequence, through)? {
-        return inline::Source::load(connection, sequence)?.page(path, offset, limit);
-    }
-    super::observation_request::page_from(connection, TABLE, &key(sequence), path, offset, limit)
+    source_at(connection, sequence, through)?.page(path, offset, limit)
 }
 pub fn read(
     connection: &Connection,
@@ -897,18 +816,7 @@ pub fn read(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    if readable(connection, sequence, through)? {
-        return inline::Source::load(connection, sequence)?.read(path, offset, max_bytes);
-    }
-    super::observation_request::read_from(
-        connection,
-        KIND,
-        TABLE,
-        &key(sequence),
-        path,
-        offset,
-        max_bytes,
-    )
+    source_at(connection, sequence, through)?.read(path, offset, max_bytes)
 }
 
 #[allow(clippy::too_many_lines)] // Closed event identity mapping stays exhaustive in one place.
@@ -1026,7 +934,7 @@ fn identity_fields(
             value["tool_call_id"] = identity(tool_call_id.as_str());
             value["tool_id"] = identity(tool_id.as_str());
         }
-        Event::AssistantMessageCommitted { message_id }
+        Event::AssistantMessageCommitted { message_id, .. }
         | Event::ToolMessageCommitted { message_id, .. } => {
             value["message_id"] = identity(message_id.as_str());
         }
@@ -1057,39 +965,8 @@ fn identity_fields(
     Ok(())
 }
 
-struct EventFields<'a> {
-    connection: &'a Connection,
-    id: &'a str,
-    inline: Option<&'a inline::Source>,
-}
-impl EventFields<'_> {
-    fn field(&self, path: &[String]) -> Result<(u64, u64, u64, Vec<u8>), ConversationStoreError> {
-        match self.inline {
-            Some(source) => source.field(path),
-            None => super::observation_request::field_from(self.connection, TABLE, self.id, path),
-        }
-    }
-    fn page(
-        &self,
-        path: &[String],
-        offset: u64,
-        limit: usize,
-    ) -> Result<RequestObservationPage, ConversationStoreError> {
-        match self.inline {
-            Some(source) => source.page(path, offset, limit),
-            None => super::observation_request::page_from(
-                self.connection,
-                TABLE,
-                self.id,
-                path,
-                offset,
-                limit,
-            ),
-        }
-    }
-}
 fn indexed_root_previews(
-    source: &EventFields<'_>,
+    source: &inline::Source,
     value: &mut serde_json::Map<String, serde_json::Value>,
     fields: &mut Vec<ObservationEventField>,
 ) -> Result<(), ConversationStoreError> {
@@ -1100,9 +977,10 @@ fn indexed_root_previews(
     });
     let root = source.page(&["event".into()], 0, 32)?;
     for field in root.fields {
-        let Some(key) = field.key.as_ref().map(|key| key.preview.as_str()) else {
+        let Some(key) = field.path.last().filter(|key| !key.starts_with('@')) else {
             continue;
         };
+        let key = key.as_str();
         let (preview, trimmed) = semantic_preview(field.value);
         if field.deferred || trimmed {
             fields.push(ObservationEventField {
@@ -1122,7 +1000,7 @@ fn indexed_root_previews(
 }
 
 fn indexed_field_previews(
-    source: &EventFields<'_>,
+    source: &inline::Source,
     value: &mut serde_json::Map<String, serde_json::Value>,
     fields: &mut Vec<ObservationEventField>,
     selected: Option<&[&str]>,

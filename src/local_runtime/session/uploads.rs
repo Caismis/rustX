@@ -846,9 +846,6 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
         let document: super::CatalogDocument =
             serde_json::from_reader(File::open(&self.catalog).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        if document.schema_version != super::SESSION_CATALOG_SCHEMA_VERSION {
-            return Err("unsupported upload catalog".into());
-        }
         let session = document
             .sessions
             .values()
@@ -909,11 +906,20 @@ impl SessionCatalog {
                 detail: "cannot discard a published node".into(),
             });
         }
-        let database = self.database_path(&prepared.session_id, &prepared.conversation_id);
-        let directory = database.parent().expect("conversation parent");
+        let database = self
+            .product
+            .confined(&prepared.database_path)
+            .map_err(|error| SessionError::Catalog {
+                detail: error.to_string(),
+            })?;
+        crate::durable::SqliteConversationStore::retire_unowned_conversation(
+            &database,
+            &prepared.conversation_id,
+        )
+        .map_err(SessionError::Store)?;
         let directory = self
             .product
-            .confined(directory)
+            .confined(&prepared.allocation_path)
             .map_err(|e| SessionError::Catalog {
                 detail: e.to_string(),
             })?;

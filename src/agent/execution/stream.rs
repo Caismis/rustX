@@ -142,8 +142,18 @@ impl AgentExecution<'_> {
             let publication_wait: BoxFuture<'static, ()> = self
                 .publication
                 .as_ref()
-                .and_then(|publication| publication.coalescer.latency_wait())
-                .unwrap_or_else(|| Box::pin(pending::<()>()));
+                .and_then(|publication| {
+                    publication
+                        .coalescer
+                        .latency_deadline_millis()
+                        .into_iter()
+                        .chain(publication.persist_deadline)
+                        .min()
+                })
+                .map_or_else(
+                    || -> BoxFuture<'static, ()> { Box::pin(pending()) },
+                    |deadline| self.monotonic_clock.wait_until_millis(deadline),
+                );
             // The pending deadline is the liveness contract this request is
             // currently running against, together with the instant it is
             // violated. Taking both from one place is what makes an
@@ -168,7 +178,8 @@ impl AgentExecution<'_> {
                     }
                     // Timeout never uses or mutates AgentCancellation. If
                     // cancellation wins this cut, retain its provenance.
-                    return Err(self.cancelled_terminal());
+                    self.hold_interrupted_output();
+                    return Err(self.durable_failure_terminal_from_state().unwrap_or_else(|| self.cancelled_terminal()));
                 }
                 () = publication_wait => {
                     self.flush_publication();
@@ -235,7 +246,10 @@ impl AgentExecution<'_> {
                     if error.kind == ModelErrorKind::Cancelled
                         && self.cancellation.is_cancelled()
             ) {
-                return Err(self.cancelled_terminal());
+                self.hold_interrupted_output();
+                return Err(self
+                    .durable_failure_terminal_from_state()
+                    .unwrap_or_else(|| self.cancelled_terminal()));
             }
             if matches!(&item, ModelStreamItem::Progress(_)) && !stream_started {
                 return Err(Terminal::Failed {
@@ -254,7 +268,17 @@ impl AgentExecution<'_> {
                 // Observed before generation-integrity and budget evaluation
                 // so that a generation discarded as degenerate still reports
                 // when the provider actually started producing output.
+                let first = timing.first_output_ms().is_none();
                 timing.observe(event, observed_at_ms);
+                if first
+                    && let (Some(millis), Some(observer), Some(request)) = (
+                        timing.first_output_ms(),
+                        self.observer,
+                        self.last_request_id.as_ref(),
+                    )
+                {
+                    observer.observe_first_output(request, millis);
+                }
             }
             // Generation integrity and generation budget are evaluated here,
             // *before* the item reaches assembly or publication: a delta that
@@ -406,13 +430,26 @@ impl AgentExecution<'_> {
         // returns. No late adapter terminal can re-enter the loop and create
         // a second outcome for this RequestId.
         let generation = self.settle_generation_evidence();
-        self.emit(RuntimeEvent::ModelRequestFailed {
+        let failure = RuntimeEvent::ModelRequestFailed {
             owner,
             request_id,
             error: error.clone(),
             usage,
             generation,
-        });
+        };
+        if error.generation.is_some() || error.kind == ModelErrorKind::MalformedToolProposal {
+            // Rejected generations cannot supply a retained partial from the coalescer.
+            self.emit(failure);
+        } else {
+            self.hold_interrupted_output();
+            if let Some(terminal) = self.durable_failure_terminal_from_state() {
+                return Err(terminal);
+            }
+            self.settle_interrupted_output(Some(self.event_envelope(failure)))
+                .map_err(|error| Terminal::Failed {
+                    failure: AttemptFailure::Runtime { error },
+                })?;
+        }
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
         }

@@ -5,7 +5,7 @@ import { turnRail, turnRailRange } from '../src/app/agent/turn-rail-items';
 import { TurnNavigator } from '../src/app/agent/TurnNavigator';
 import { Server } from './fixture';
 import { installTurnNavigatorObserver } from './turn-navigator-fixture';
-import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v85';
+import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v88';
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals(); });
 const turnsRequests = () => server.requests.filter(row => row.request.method === 'session/turns');
@@ -34,7 +34,7 @@ async function thousandTurns(total = 1000) {
   server.handlers.set('session/turns', request => {
     if (request.method !== 'session/turns') throw new Error('outline method');
     const offset = request.params.offset ?? Math.floor((total - 1) / 64) * 64;
-    return { type: 'conversation_turns', page: { cut: { conversation_id: 'conversation-A', journal: '1', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset, total:String(total),
+    return { type: 'conversation_turns', page: { cut: { conversation_id: 'conversation-A', through: '1', journal: '1', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset, total:String(total),
       turns: Array.from({ length: Math.min(64, total - offset) }, (_, i) => native(offset + i + 1, offset + i + 1 === 999 ? '' : undefined)) } };
   });
   const navigate = navigationIntent();
@@ -59,7 +59,7 @@ it('hover loads inherited previews without navigating, then clicks the destinati
   server.handlers.set('session/turns', request => {
     if (request.method !== 'session/turns') throw new Error('outline method');
     const offset = request.params.offset ?? 960;
-    return { type: 'conversation_turns', page: { cut: { conversation_id: 'conversation-A', journal: '1', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset, total: "1000",
+    return { type: 'conversation_turns', page: { cut: { conversation_id: 'conversation-A', through: '1', journal: '1', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset, total: "1000",
       turns: Array.from({ length: 64 }, (_, i) => ({ ...native(offset + i + 1), id: { conversation_id: 'fork-source', attempt_id: `source-${offset+i+1}` } })) } };
   });
   fireEvent.pointerMove(ui.getByRole('button', { name: 'Load and jump to turn 960' }));
@@ -135,7 +135,7 @@ it('dragging previews the pointed turn and release navigates exactly once', asyn
 it('fewer than two native turns render no rail', async () => {
   installTurnNavigatorObserver();
   server = new Server(); await server.attached('A');
-  server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut: { conversation_id: 'conversation-A', journal: '1', transcript: '1', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset: 0, total: "1", turns: [native(1)] } }));
+  server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut: { conversation_id: 'conversation-A', through: '1', journal: '1', transcript: '1', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset: 0, total: "1", turns: [native(1)] } }));
   const ui = await act(async () => render(<TurnNavigator client={server.client} sessionId="A" onNavigate={() => {}}/>));
   expect(ui.queryByRole('navigation')).toBeNull();
 });
@@ -144,7 +144,7 @@ it('current native identity precedes location; the first durable process locatio
  installTurnNavigatorObserver();
  server=new Server();await server.attached('A');
  const id={conversation_id:'conversation-A',attempt_id:'live'};
- const cut={conversation_id:'conversation-A',journal:'10',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+ const cut={conversation_id:'conversation-A',through:'10', journal:'10',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
  let cursor:string|null=null;
  server.handlers.set('session/turns',()=>({type:'conversation_turns',page:{cut:{...cut,transcript:cursor??'0'},offset:0,total:"2",turns:[native(1),{id,ordinal:2,cursor,prompt:'Live prompt',response:''}]}}));
  const s=server.snapshots.get('A')!;
@@ -173,7 +173,7 @@ it('a loaded rail mark outside the transcript window reads its native window whi
  server=new Server();await server.attached('A');
  const old={id:{conversation_id:'conversation-A',attempt_id:'old'},ordinal:1,cursor:'1',prompt:'first',response:'answer'};
  const live={id:{conversation_id:'conversation-A',attempt_id:'live'},ordinal:2,cursor:'600',prompt:'current',response:''};
- const cut={conversation_id:'conversation-A',journal:'600',transcript:'600',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+ const cut={conversation_id:'conversation-A',through:'600', journal:'600',transcript:'600',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
  const owner={ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...live.id,control_cursor:'600',message_count:1,tool_call_count:0,outcome:'running' as const};
  const row=(cursor:string)=>({cursor,item:{type:'message' as const,message:{role:'assistant' as const,id:`m${cursor}`,content:[{type:'text' as const,text:`output ${cursor}`}]}},turn_process:owner});
  const s={...server.snapshots.get('A')!,attempt:{attempt_id:'live',phase:{type:'running' as const},turn:1},transcript:{entries:[row('600')],next_cursor:'600'}};
@@ -268,7 +268,7 @@ async function pagingRail(initial:number){
  server.handlers.set('session/turns',request=>{
   if(request.method!=='session/turns')throw new Error('outline method');
   const offset=request.params.offset??Math.floor((total-1)/64)*64;
-  return {type:'conversation_turns',page:{cut:{conversation_id:'conversation-A',journal:String(total),transcript:String(location??initial),mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'},offset,total:String(total),
+  return {type:'conversation_turns',page:{cut:{conversation_id:'conversation-A',through:String(total), journal:String(total),transcript:String(location??initial),mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'},offset,total:String(total),
    turns:Array.from({length:Math.min(64,total-offset)},(_,i)=>{const n=offset+i+1;return {id:{conversation_id:'conversation-A',attempt_id:`a${n}`},ordinal:n,cursor:n>initial && n!==location?null:String(n),prompt:`turn ${n}`,response:''};})}};
  });
  navigationIntent();
@@ -283,7 +283,7 @@ async function pagingRail(initial:number){
 it('observed unknown detached ownership suppresses the unrelated live fallback', async () => {
  installTurnNavigatorObserver();
  server=new Server();await server.attached('A');
- const id={conversation_id:'conversation-A',attempt_id:'live'},cut={conversation_id:'conversation-A',journal:'1',transcript:'1',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+ const id={conversation_id:'conversation-A',attempt_id:'live'},cut={conversation_id:'conversation-A',through:'1', journal:'1',transcript:'1',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
  const s=server.snapshots.get('A')!;
  server.snapshots.set('A',{...s,attempt:{attempt_id:'live',phase:{type:'running'},turn:1}});await server.client.refresh('A');
  const turn={id,ordinal:2,cursor:'1',prompt:'',response:''};
@@ -296,7 +296,7 @@ it('observed unknown detached ownership suppresses the unrelated live fallback',
 
 it('a million native ordinals retain only one page and arithmetic accessors; allocation follows the visible range', () => {
  const total=1_000_000,offset=499_968;
- const page={cut:{conversation_id:'conversation-A',journal:'1',transcript:String(total),mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'},offset,total:String(total),turns:Array.from({length:64},(_,i)=>native(offset+i+1))};
+ const page={cut:{conversation_id:'conversation-A',through:'1', journal:'1',transcript:String(total),mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'},offset,total:String(total),turns:Array.from({length:64},(_,i)=>native(offset+i+1))};
  let accesses=0;page.turns=new Proxy(page.turns,{get(target,key,receiver){if(typeof key==='string' && /^\d+$/.test(key))accesses++;return Reflect.get(target,key,receiver);}});
  const model=turnRail(page);
  expect(Object.keys(model)).toEqual(['count','item','indexOfKey','indexOfTurn']);

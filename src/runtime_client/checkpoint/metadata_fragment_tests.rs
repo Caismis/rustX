@@ -18,7 +18,6 @@ fn binding() -> ContentBinding {
                 block_index: crate::message::types::ContentBlockIndex::new(0),
             },
             representation: ContentRepresentation::Utf8Text,
-            version: 1,
             content_revision: 1,
             readable_end: 99,
         }
@@ -30,7 +29,6 @@ fn metadata() -> ProjectionMetadata {
     ProjectionMetadata {
         read_cut: CheckpointReadCut {
             canonical_foreground: None,
-            live_publication: None,
             conversation_id: binding().content_ref.conversation_id.clone(),
             activation_id: None,
             revision: 9,

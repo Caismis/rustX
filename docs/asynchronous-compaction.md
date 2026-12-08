@@ -37,7 +37,7 @@ root: either the conversation's original history or one exact opaque
 checkpoint. A prior authenticated summary represents its complete covered
 prefix. Its logical coordinate can advance across later summaries without
 comparing message counts from different projections. Different roots remain
-incomparable. Clone, Fork and artifact remapping start an owned opaque root;
+incomparable. A fork starts a destination-owned opaque root;
 imported coverage does not carry source installation authority.
 
 The validated ChunkPlan cursor mints an in-process complete-source witness
@@ -149,7 +149,7 @@ interruption without asserting that unresolved provider work never executed.
 Primary occupancy and separately attributed Auxiliary usage retain their
 measurement provenance; absent usage is unknown.
 
-The integrated contract uses App Server v82, Runtime Client v89, SQLite schema
+The integrated contract uses App Server v87, Runtime Client v92, SQLite schema
 116 and Child IPC v40.
 Web and TUI consume the same native facts; presentation owns no policy,
 retry decision or installation permission.

@@ -287,13 +287,22 @@ retention do not. Workflow bodies/effects/results use the same 30-day/200-row
 display retention, while compact start identities survive for deduplication. Ordinary pending
 Human/other-producer messages do not consume this Scheduler-specific quota.
 
+Schedule state has no tables of its own. Each definition is one `schedule`
+task (id = its zero-padded ordinal, `pending`/`waiting`/`terminal` by state,
+next or completion instant in `due_at`, the whole snapshot as its record); the
+ordinal and generation counters are one `schedule-control` document; committed
+commands are `done` submissions in the `schedule:<scope>` channel keyed by
+command id; a Workflow start is one `scheduled_start` task (the bounded head)
+plus one `scheduled-payload` document (contract, arguments, and the Return as an
+append); and each effect is one `scheduled_effect` task whose id is
+`<start>/<ordinal>/<node-key>`.
+
 Enabled schedules and nonterminal Workflow starts block Session deletion, even
 when the schedule definition no longer exists. Fresh deletion preflight includes the
 Scheduler generation in its revision; retirement and the counted commit permit
 establish the trigger-versus-delete winner. Already accepted ordinary inbound
-follows the existing confirmed Session deletion policy. Fork and clone copy
-history without copying schedule definitions, command receipts, or temporal
-control authority.
+follows the existing confirmed Session deletion policy. A fork copies history
+without schedule definitions, command receipts, or temporal control authority.
 
 ## Discovery, activation, and shutdown
 
@@ -352,14 +361,16 @@ flights, and preserves the host's final runtime inventory pass. A successful dra
 has zero driver, reader, commit, and writer owners. Durable schedules and accepted
 targets survive process shutdown. Client disconnection has no scheduling effect.
 
-## Validation and format gates
+## Validation and formats
 
 S4b and current-Human model authority extend the native inbound foundation and
 S4a preparation seam. The integration and resource results are recorded in
 [validation](issue-85-scheduler-validation.md) and
-[performance acceptance](issue-85-scheduler-performance.md). The current formats
-are SQLite 84, App Server 69, Runtime Client 81 and child IPC 37, with Session
-catalog 18 and Scheduled Workflow compiler contract 3. Older formats are refused without compatibility readers or migrations.
+[performance acceptance](issue-85-scheduler-performance.md). The SQLite store
+and the Session catalog carry no format version; the current wire and compiler
+formats are Scheduled Workflow compiler contract 3 together with the negotiated
+App Server, Runtime Client and child IPC versions. There are no compatibility
+readers or migrations.
 
 ## ScheduledExecutor ownership (Issue #606)
 

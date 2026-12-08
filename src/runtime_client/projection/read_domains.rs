@@ -15,8 +15,10 @@ use super::SnapshotCandidate;
 #[cfg(test)]
 use super::views::inbound_item_view;
 use super::{
-    ReadDomainCut, ReadDomainValues, ReadDomains, RuntimeClientEvent, RuntimeClientProjection,
+    LiveReadDomains, LiveReadError, ReadDomainCut, ReadDomainValues, ReadDomains,
+    RuntimeClientEvent, RuntimeClientProjection,
 };
+use crate::durable::ConversationStoreError;
 
 impl ReadDomainCut {
     /// The worker's live refresh. A read retired by a newer revision before it
@@ -25,18 +27,38 @@ impl ReadDomainCut {
         &self,
         store: &dyn crate::durable::ConversationStore,
         supersession: &super::ReadSupersession,
-    ) -> ReadDomains {
+    ) -> LiveReadDomains {
         let cut = self.source_cut.as_ref().ok_or_else(|| {
-            crate::durable::ConversationStoreError::InvalidReference(
+            LiveReadError::Store(ConversationStoreError::InvalidReference(
                 "native read-domain source cut unavailable".into(),
-            )
+            ))
         })?;
-        let head = store.observation_checkpoint_head(
-            cut,
-            self.through,
-            super::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS,
-            &|| supersession.retires(self),
-        )?;
+        let head = store
+            .observation_checkpoint_head(
+                cut,
+                self.through,
+                super::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS,
+                &|| supersession.retires(self),
+            )
+            .map_err(|error| {
+                // The pending transaction can commit before its receipt is
+                // delivered. If only that mutation invalidated this cut,
+                // let the receipt drive the next read instead of failing it.
+                if matches!(error, ConversationStoreError::ObservationCutExpired)
+                    && !supersession.retires(self)
+                    && let Ok(current) = store.observation_read_cut()
+                    && current.read.mutation_revision > cut.read.mutation_revision
+                {
+                    let mut advanced = cut.read.clone();
+                    advanced.mutation_revision = current.read.mutation_revision;
+                    if advanced.reconstructible_from(&current.read)
+                        && cut.inherited_through == current.inherited_through
+                    {
+                        return LiveReadError::AwaitPending(advanced.mutation_revision);
+                    }
+                }
+                LiveReadError::Store(error)
+            })?;
         Ok(ReadDomainValues {
             projection_head: head.projection_head,
             transcript: head.transcript,
@@ -214,6 +236,20 @@ impl RuntimeClientProjection {
     pub(crate) fn read_domain_cut(&self) -> Option<ReadDomainCut> {
         (self.read_domains_dirty && !self.exhausted && !self.native_source_pending())
             .then(|| self.read_domain_fence())
+    }
+
+    pub(crate) fn install_live_read_domains(&mut self, cut: &ReadDomainCut, read: LiveReadDomains) {
+        let domains = match read {
+            Ok(value) => Ok(value),
+            Err(LiveReadError::Store(error)) => Err(error),
+            Err(LiveReadError::AwaitPending(revision)) => {
+                if !self.exhausted && self.read_domain_fence() == *cut {
+                    self.await_pending_epoch(revision);
+                }
+                return;
+            }
+        };
+        self.install_read_domains(cut, domains, true);
     }
 
     /// Installation is the linearization point. A newer semantic cut retires

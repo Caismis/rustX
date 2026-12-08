@@ -117,8 +117,6 @@ export function renderRepairChange(change: ConfigRepairChange): string {
       const name = change.name == null ? "" : ` ${JSON.stringify(sanitizeField(change.name, false))}`;
       return `- agent.tools.builtin[${change.position}]${name} (${REMOVAL_REASONS[change.reason]})`;
     }
-    case "updated_schema_version":
-      return `~ schema_version ${change.from} → ${change.to}`;
   }
 }
 

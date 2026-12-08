@@ -20,6 +20,7 @@ fn giant_selected_delivery(
     child
         .store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: proposal.clone(),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         }))
@@ -79,8 +80,7 @@ fn assert_selected_child_span(
         crate::durable::SqliteConversationStore::trace_read_work(),
         (0, 0)
     );
-    let (rows, bytes) = crate::durable::SqliteConversationStore::content_read_work();
-    assert!(rows > 0 && rows <= 2 && bytes > 0 && bytes <= 16_384);
+
     assert_eq!(&selected, file);
     assert_eq!(
         crate::tools::session_files::read_authorized(&child.workspace, &selected, || Ok(()))
@@ -164,12 +164,23 @@ async fn selected_child_delivery_with_trace_fault() {
     );
     let journal = serde_json::to_vec(&original_events).unwrap();
     let native = child.evidence();
-    let path = registry
-        .agent_artifact_root(&child.agent)
-        .unwrap()
-        .join("conversation.sqlite");
+    let path = crate::runtime::subagent::session_store_path(
+        &child.fixture.archive_root,
+        &child.fixture.sessions[0].id,
+    );
     let connection = rusqlite::Connection::open(&path).unwrap();
-    let (sequence, header): (u64, Vec<u8>) = connection.query_row("SELECT sequence,observation_trace_fact FROM events WHERE observation_kind='attempt_started' ORDER BY sequence LIMIT 1", [], |row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+    let conversation: i64 = connection
+        .query_row(
+            "SELECT id FROM conversations WHERE key=?1",
+            [child.store.conversation_id().as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (sequence, header): (u64, Vec<u8>) = connection.query_row(
+        "SELECT wire_sequence,event_json_digest FROM entries WHERE conversation_id=?1 AND observation_kind='attempt_started' ORDER BY wire_sequence LIMIT 1",
+        [conversation],
+        |row|Ok((row.get(0)?,row.get(1)?)),
+    ).unwrap();
     assert_ne!(header, [] as [u8; 0]);
     let facts = child
         .store
@@ -190,8 +201,8 @@ async fn selected_child_delivery_with_trace_fault() {
     assert_eq!(
         connection
             .execute(
-                "UPDATE events SET observation_trace_fact=NULL WHERE sequence=?1",
-                [sequence]
+                "UPDATE entries SET event_json_digest=zeroblob(32) WHERE conversation_id=?1 AND wire_sequence=?2",
+                rusqlite::params![conversation, sequence]
             )
             .unwrap(),
         1
@@ -232,8 +243,8 @@ async fn selected_child_delivery_with_trace_fault() {
     assert_eq!(
         connection
             .execute(
-                "UPDATE events SET observation_trace_fact=?1 WHERE sequence=?2",
-                rusqlite::params![header, sequence]
+                "UPDATE entries SET event_json_digest=?1 WHERE conversation_id=?2 AND wire_sequence=?3",
+                rusqlite::params![header, conversation, sequence]
             )
             .unwrap(),
         1

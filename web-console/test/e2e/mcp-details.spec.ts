@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Request } from '../../../protocol/app-server/v85';
+import type { Request } from '../../../protocol/app-server/v88';
 import { choose, editMcpConnection, openResourceModule } from './shell-actions';
 
 const fixture = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/test/fixtures/settings.html?scenario=mcp-details`;
@@ -42,14 +42,13 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toBeChecked();
   const readNote = selection.getByRole('checkbox', { name: 'read_note', exact: true });
   await readNote.check();
-  await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
-  await surface.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(async () => (await nativeRequests(page)).flatMap(request =>
     request.method === 'configuration/sourceWrite' ? [request.params] : [])).toMatchObject([{
     target: { kind: 'user' },
     mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: ['previous_tool', 'read_note'] } },
   }]);
   await expect(readNote).toBeChecked();
+  await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
   await tools.click();
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect(await listRequests(page)).toHaveLength(1);

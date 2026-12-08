@@ -186,6 +186,7 @@ mod tests {
                                 }));
                             }
                             let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+                                aborted: false,
                                 id: assistant_id.clone(),
                                 content,
                             });

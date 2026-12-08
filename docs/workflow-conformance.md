@@ -1,6 +1,6 @@
 # Fixed Workflow product conformance
 
-See [canonical named Agent resources](subagent-resources.md) for schema 8
+See [canonical named Agent resources](subagent-resources.md) for
 Agent files, discovery/admission, bounded roots, source provenance, and frozen
 reload/child contracts.
 

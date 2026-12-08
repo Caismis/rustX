@@ -1,8 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use rustx_types::events::types::{
-    EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope, SubagentOwnershipKind,
-    SubagentTerminalState,
+    RuntimeEvent, RuntimeEventEnvelope, SubagentOwnershipKind, SubagentTerminalState,
 };
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{InboundKind, UserContentBlock, UserMessageBlock, UserSource};
@@ -69,7 +68,6 @@ pub fn ownership_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: subagent_ownership_event_id(subagent_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -206,7 +204,6 @@ pub fn admission_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: admission_event_id(activation_id, &phase),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -240,7 +237,6 @@ pub fn physical_settlement_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: physical_settlement_event_id(subagent_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -275,7 +271,6 @@ pub fn terminal_settlement(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: terminal_settlement_event_id(subagent_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -308,7 +303,6 @@ pub fn workflow_output_event(
     RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: workflow_output_event_id(subagent_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),
@@ -359,7 +353,6 @@ pub fn terminal_publication(
     let event = RuntimeEventEnvelope {
         tool_occurrence: None,
         observation: None,
-        schema_version: EVENT_SCHEMA_VERSION,
         event_id: terminal_event_id(subagent_id),
         sequence: 0,
         conversation_id: conversation_id.clone(),

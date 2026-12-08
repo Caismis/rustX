@@ -8,7 +8,7 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v85';
+import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v88';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
@@ -257,7 +257,7 @@ server.handlers.set('session/effectiveConfiguration', () => ({ type: 'effective_
     server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(server.cursor), event } });
   };
   deliver({ type: 'attempt_started', attempt_id: 'streamed-attempt' });
-  deliver({ type: 'assistant_message_started', attempt_id: 'streamed-attempt', message_id: 'streamed-message' });
+  deliver({ type: 'assistant_message_started', attempt_id: 'streamed-attempt', message_id: 'streamed-message', request_id: 'request' });
   for (let delta = 0; delta < deltas; delta++) {
     await new Promise(resolve => setTimeout(resolve));
     deliver(contentAdvance({attempt_id:'streamed-attempt',message_id:'streamed-message',block_index:0,kind:'text',delta:'x'}, delta, delta + 1));

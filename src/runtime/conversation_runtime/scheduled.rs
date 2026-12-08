@@ -91,7 +91,11 @@ impl RuntimeInner {
             return None;
         }
         let binding = self.tool_runtime.schedule().binding().cloned()?;
-        let pending = self.store.scheduled_workflow_pending(256).ok()?;
+        let pending = self
+            .tool_runtime
+            .sqlite_store()
+            .scheduled_workflow_pending(256)
+            .ok()?;
         // A recovered Claim owns the foreground retirement obligation before
         // any fresh Human or Accepted graph can acquire this conversation.
         let recovered = pending
@@ -110,7 +114,11 @@ impl RuntimeInner {
         if next.binding != binding {
             return None;
         }
-        let start = self.store.scheduled_workflow_get(&next.id).ok()??;
+        let start = self
+            .tool_runtime
+            .sqlite_store()
+            .scheduled_workflow_get(&next.id)
+            .ok()??;
         let resources = state.config.resources.clone();
         let model = state.config.model.config().clone();
         let approval = state.config.effective_approval_mode;
@@ -185,8 +193,12 @@ impl RuntimeInner {
         let claim = self
             .lifecycle
             .with_running_commit(|| {
-                self.store
-                    .scheduled_workflow_claim(id, contract, owner, self.clock.now())
+                self.tool_runtime.sqlite_store().scheduled_workflow_claim(
+                    id,
+                    contract,
+                    owner,
+                    self.clock.now(),
+                )
             })
             .map_err(|e| format!("scheduled Claim lifecycle: {e:?}"))?
             .map_err(|e| e.to_string())?;

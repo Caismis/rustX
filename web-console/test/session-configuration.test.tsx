@@ -3,7 +3,7 @@ import { applicationReceipt, contentAdvance } from './fixture';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SessionConfiguration } from '../src/app/SessionConfiguration';
-import type { ConfigurationApplication, RuntimeClientEvent } from '../../protocol/app-server/v85';
+import type { ConfigurationApplication, RuntimeClientEvent } from '../../protocol/app-server/v88';
 import { RpcFailure } from '../src/client/errors';
 import { cfg3Application } from './cfg3-data';
 import { cfg3Client, cfg3Session } from './cfg3-fixture';
@@ -133,7 +133,7 @@ it('C18 hundreds of streamed deltas never read Session configuration and never f
   const s = await session({ ...cfg3Application(), scope: 'A' });
   await screen.findByText(waiting);
   await act(async () => emit(s, { type: 'attempt_started', attempt_id: 'attempt' }));
-  await act(async () => emit(s, { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message' }));
+  await act(async () => emit(s, { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' }));
   for (let delta = 0; delta < 300; delta++) {
     await act(async () => emit(s, contentAdvance({ attempt_id: 'attempt', message_id: 'message', block_index: 0, kind: 'text', delta: 'x' }, delta, delta + 1)));
     expect(unavailableLine()).toBeNull();

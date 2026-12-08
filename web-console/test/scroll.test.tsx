@@ -4,7 +4,7 @@ import { TurnNavigator } from '../src/app/agent/TurnNavigator';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 import { turnAnchor } from '../src/client/transcript';
-import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v85';
+import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v88';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatViewport } from '../src/presentation/layout/ChatViewport';
@@ -240,7 +240,7 @@ for (const outcome of ['completed', 'timed_out'] as const) it(`native ${outcome}
   });
   const entries = [entry('1', 'A-start', a), entry('2', 'A-body', a), entry('3', 'B-start', b), entry('4', 'B-body', b)];
   server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
-    cut: { conversation_id: 'conversation-A', journal: '6', transcript: '4', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'},
+    cut: { conversation_id: 'conversation-A', through: '6', journal: '6', transcript: '4', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'},
     offset: 0, total: "2", turns: [a, b].map((turn, index) => ({ id:{conversation_id:turn.conversation_id,attempt_id:turn.attempt_id,attempt_id_source:turn.attempt_id_source}, ordinal: index + 1, cursor: turn.control_cursor, prompt: '', response: '' })),
   } }));
   let frame: FrameRequestCallback | undefined, height = 2000;
@@ -314,7 +314,7 @@ async function clippedReading(outcome: 'completed' | 'timed_out', later = true) 
     cursor, turn_process, item: { type: 'message', message: { role: 'assistant', id, content: [{ type: 'text', text: id }] } },
   });
   const entries = [row('100', 'A-prefix', a), row('101', 'A-body', a), ...(later ? [row('120', 'B-start', b), row('121', 'B-body', b)] : [])];
-  const cut = { conversation_id: 'conversation-A', journal: '130', transcript: '121', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
+  const cut = { conversation_id: 'conversation-A', through: '130', journal: '130', transcript: '121', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};
   const turns = [a, b].map((turn, index) => ({ id:{conversation_id:turn.conversation_id,attempt_id:turn.attempt_id,attempt_id_source:turn.attempt_id_source}, ordinal: index + 1, cursor: turn.control_cursor, prompt: '', response: '' }));
   server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: "2", turns } }));
   let frame: FrameRequestCallback | undefined, height = 2200;
@@ -405,7 +405,7 @@ it('an older page prepends above the reading position and clipped ownership come
     const older = v.server.client.loadEarlier('A'), read = await v.server.waitFor('session/transcript', 1);
     expect(read.params).toMatchObject({ limit: 32 }); expect(read.params).toHaveProperty('at', { type: 'older', before: '120', cut: null });
     await act(async () => {
-      v.server.socket.success(read, { type: 'transcript_window', window: { cut: { conversation_id: 'conversation-A', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: v.entries.slice(0, 2), next_cursor: null } } });
+      v.server.socket.success(read, { type: 'transcript_window', window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: v.entries.slice(0, 2), next_cursor: null } } });
       await older;
     });
     v.flush();

@@ -1,11 +1,9 @@
 //! Canonical ledger, surface, and transcript regressions of the SQLite store.
 
-use crate::sqlite::canonical::transcript::*;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
 use crate::{CanonicalStore, InboxStore, JournalStore, ObservationStore, ProjectionStore};
 use crate::{ConversationStoreError, InboundDraft};
-use rusqlite::Connection;
 use rustx_conversation::ConversationState;
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::{
@@ -32,6 +30,7 @@ fn snapshot_transcript_excludes_later_tool_results() {
         arguments: serde_json::json!({}),
     };
     let owner = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("a"),
         content: vec![
             AssistantContentBlock::Text(TextBlock {
@@ -65,7 +64,6 @@ fn snapshot_transcript_excludes_later_tool_results() {
             .get(),
         journal_through: 0,
         messages: vec![MessageId::new("a")],
-        publications: Vec::new(),
         pending: Vec::new(),
     };
     store
@@ -90,6 +88,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
         arguments: serde_json::json!({}),
     };
     let owner = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("a"),
         content: vec![
             AssistantContentBlock::Text(TextBlock {
@@ -156,6 +155,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
     );
     // Reusing one result MessageId for a second exact occurrence is also invalid.
     let second = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("b"),
         content: vec![AssistantContentBlock::ToolCall(ToolCall {
             id: valid.tool_call_id.clone(),
@@ -181,56 +181,26 @@ fn transcript_tool_reads_seek_occurrences_and_result_message_indexes() {
     let store = store();
     let connection = store.conn.lock().unwrap();
     let plan = connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {TRANSCRIPT_TOOLS_SQL}"))
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::tools::RESULT_POSITION
+        ))
         .unwrap()
-        .query_map(["assistant"], |row| row.get::<_, String>(3))
+        .query_map(rusqlite::params!["assistant", 0], |row| {
+            row.get::<_, String>(3)
+        })
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
         .join("\n");
     assert!(
-        plan.contains("SEARCH c USING INDEX sqlite_autoindex_canonical_tool_calls_2"),
-        "{plan}"
-    );
-    assert!(
-        plan.contains("SEARCH l USING INDEX sqlite_autoindex_message_ledger_1"),
+        plan.contains("SEARCH entries USING INDEX entries_tool_result_idx"),
         "{plan}"
     );
     assert!(
         !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
         "{plan}"
     );
-}
-
-#[test]
-fn transcript_tool_obsolete_schemas_are_refused_without_backfill() {
-    for obsolete in [38, 39] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("old.sqlite");
-        let id = ConversationId::new("conv_a2b8feb8-c105-7980-8a72-d8482750c3fc");
-        {
-            let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
-            store.conn.lock().unwrap().execute_batch(&format!("DROP TABLE canonical_tool_calls; UPDATE rustx_store SET schema_version={obsolete} WHERE id=1")).unwrap();
-        }
-        assert!(matches!(
-            SqliteConversationStore::open(id, &path),
-            Err(ConversationStoreError::SchemaVersionMismatch {
-                stored,
-                expected: SQLITE_SCHEMA_VERSION
-            }) if stored == obsolete
-        ));
-        let connection = Connection::open(path).unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE name='canonical_tool_calls'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
 }
 
 #[test]
@@ -244,6 +214,7 @@ fn transcript_tool_lineage_seed_keeps_retired_reused_call_occurrences() {
     };
     let assistant = |id| {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: vec![AssistantContentBlock::ToolCall(call.clone())],
         })
@@ -332,6 +303,7 @@ fn agent_transcript_tools_resolve_native_results_across_page_boundaries() {
     });
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant"),
             content: calls
                 .iter()
@@ -491,7 +463,7 @@ fn corrupt_surface_operation_reference_fails_closed() {
     let store = store();
     store.initialize(&[user_message("a", "A")]).unwrap();
     let connection = store.conn.lock().unwrap();
-    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE surface_ops SET ledger_position=999 WHERE revision=1; PRAGMA foreign_keys=ON").unwrap();
+    connection.execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','missing') WHERE position=1 AND kind='message'; PRAGMA foreign_keys=ON").unwrap();
     drop(connection);
     assert_eq!(store.load_head().unwrap().revision, SurfaceRevision::new(1));
     assert!(matches!(
@@ -564,11 +536,11 @@ fn t14_canonical_after_boundary_uses_original_ledger_and_selected_revision() {
     {
         let connection = store.lock().unwrap();
         connection
-            .execute_batch("DELETE FROM transcript_entries")
+            .execute_batch("UPDATE entries SET header_json=NULL")
             .unwrap();
         connection
             .execute(
-                "UPDATE message_ledger SET message_json='unreadable original body' WHERE position=?1",
+                "UPDATE entries SET record=json_set(record,'$.message','unreadable original body') WHERE message_ordinal=?1",
                 [closing.ledger_position],
             )
             .unwrap();
@@ -623,7 +595,7 @@ fn t14_t20_atomic_canonical_batch_owns_one_finite_shared_observation_proof() {
         (1, 73, 73)
     );
     assert_eq!(batch.read_cut.ledger_through, 73);
-    assert_eq!(batch.transcript_count, 73);
+    assert_eq!(batch.read_cut.transcript_total, 73);
     assert_eq!(batch.head.len(), 8);
     assert_eq!(batch.head.first().unwrap().ledger_position, Some(66));
     assert_eq!(batch.head.last().unwrap().ledger_position, Some(73));
@@ -692,7 +664,7 @@ fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT MAX(sequence) FROM events WHERE attempt_id='response-frontier-1'",
+            "SELECT MAX(wire_sequence) FROM entries WHERE attempt_id='response-frontier-1'",
             [],
             |row| row.get(0),
         )
@@ -735,12 +707,14 @@ fn lineage_prefix_cut_retains_the_last_turn_settlement_and_never_moves() {
 }
 
 #[test]
-fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
+fn lineage_prefix_cut_keeps_shared_adoption_whole() {
     let store = store();
     store.initialize(&[]).unwrap();
     store.accept_inbound(draft("batch one")).unwrap();
     let second = store.accept_inbound(draft("batch two")).unwrap();
     let attempt = response_start(&store, "batch");
+    let queued = store.observation_read_cut().unwrap();
+    assert_eq!(queued.read.pending_total, 2);
     let adopted = store
         .adopt_pending_batch(second.sequence, Some(attempt.clone()))
         .unwrap();
@@ -751,7 +725,7 @@ fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT MAX(sequence) FROM events WHERE attempt_id=?1",
+            "SELECT MAX(wire_sequence) FROM entries WHERE attempt_id=?1",
             [attempt.as_str()],
             |row| row.get(0),
         )
@@ -764,13 +738,60 @@ fn lineage_prefix_cut_resolves_every_adopted_batch_member_to_its_attempt() {
             "adopted batch member {position} must keep its shared Attempt"
         );
     }
+    let mut statement = connection
+        .prepare("SELECT position FROM entries WHERE message_ordinal IS NOT NULL ORDER BY position")
+        .unwrap();
+    let member_positions = statement
+        .query_map([], |row| row.get::<_, u64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    drop(statement);
     drop(connection);
-    let cut = store.observation_prefix_cut(1).unwrap();
-    assert_eq!(cut.ledger_through, 1);
-    assert!(
-        cut.read.journal >= adoption,
-        "shared adoption {adoption} stays inside the retained prefix"
+    for through in member_positions {
+        let cut = crate::reading::EntryReadCut {
+            conversation_id: store.conversation_id().clone(),
+            through,
+        };
+        assert!(matches!(
+            store.observation_entry_cut(&cut),
+            Err(ConversationStoreError::ObservationCutExpired)
+        ));
+    }
+    let queued = store
+        .observation_entry_cut(&queued.read.entry_cut())
+        .unwrap();
+    assert_eq!(queued.ledger_through, 0);
+    assert_eq!(queued.read.pending_total, 0);
+    let before = store.observation_prefix_cut(1).unwrap();
+    assert_eq!(before.ledger_through, 0);
+    assert!(before.read.journal < adoption);
+    let after = store.observation_prefix_cut(2).unwrap();
+    assert_eq!(after.ledger_through, 2);
+    assert!(after.read.journal >= adoption);
+    assert_eq!(
+        store
+            .observation_entry_cut(&after.read.entry_cut())
+            .unwrap()
+            .ledger_through,
+        2
     );
+    let interior = store.read_lineage_cut(SurfaceRevision::new(1)).unwrap();
+    assert_eq!(interior.canonical, [] as [MessageBlock; 0]);
+    let full = store.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    assert_eq!(full.whole_prefix(1), 0);
+    assert_eq!(full.whole_prefix(2), 2);
+
+    let inherited = crate::LineageSeed::replayed(full.canonical, full.surface_history)
+        .unwrap()
+        .with_adopted_batches(full.adopted_batches)
+        .unwrap();
+    let child = crate::sqlite::test_support::store();
+    child.initialize_lineage(&inherited).unwrap();
+    child.initialize(inherited.canonical()).unwrap();
+    assert_eq!(child.observation_prefix_cut(1).unwrap().ledger_through, 0);
+    let copied = child.read_lineage_cut(SurfaceRevision::new(2)).unwrap();
+    assert_eq!(copied.whole_prefix(1), 0);
 }
 
 #[test]
@@ -792,7 +813,7 @@ fn lineage_prefix_cut_unsettled_prefix_excludes_later_turn_pre_adoption_events()
         .lock()
         .unwrap()
         .query_row(
-            "SELECT sequence FROM events WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND event_kind='attempt_started'",
             [later_attempt.as_str()],
             |row| row.get(0),
         )
@@ -835,7 +856,7 @@ fn lineage_prefix_cut_through_a_prompt_keeps_its_own_turn_facts() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT sequence FROM events WHERE attempt_id=?1 AND event_kind='attempt_started'",
+            "SELECT wire_sequence FROM entries WHERE attempt_id=?1 AND event_kind='attempt_started'",
             [attempt.as_str()],
             |row| row.get(0),
         )
@@ -844,7 +865,7 @@ fn lineage_prefix_cut_through_a_prompt_keeps_its_own_turn_facts() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT journal_position FROM transcript_entries WHERE ledger_position=2",
+            "SELECT header_journal FROM entries WHERE message_ordinal=2",
             [],
             |row| row.get(0),
         )
@@ -878,7 +899,7 @@ fn lineage_prefix_cut_through_an_attempt_message_stops_before_its_later_message(
         .lock()
         .unwrap()
         .query_row(
-            "SELECT journal_position FROM transcript_entries WHERE ledger_position=3",
+            "SELECT header_journal FROM entries WHERE message_ordinal=3",
             [],
             |row| row.get(0),
         )
@@ -899,10 +920,13 @@ fn lineage_prefix_queries_use_indexed_seeks() {
     append_completed_turns(&store, 0, 1, false);
     let connection = store.lock().unwrap();
     for (sql, index) in [
-        (super::MESSAGE_FRONTIER_SQL, "transcript_entries_ledger_idx"),
-        (super::MESSAGE_ATTEMPT_SQL, "events_message_id_kind_idx"),
-        (super::ATTEMPT_FIRST_SQL, "events_attempt_kind_idx"),
-        (super::ATTEMPT_END_SQL, "events_attempt_kind_idx"),
+        (super::MESSAGE_FRONTIER_SQL, "entries_message_ordinal"),
+        (
+            super::MESSAGE_ATTEMPT_SQL,
+            "entries_journal_message_id_kind_idx",
+        ),
+        (super::ATTEMPT_FIRST_SQL, "entries_journal_attempt_kind_idx"),
+        (super::ATTEMPT_END_SQL, "entries_journal_attempt_kind_idx"),
     ] {
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -917,7 +941,7 @@ fn lineage_prefix_queries_use_indexed_seeks() {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(
-            plan.iter().all(|detail| !detail.contains("SCAN events")),
+            plan.iter().all(|detail| !detail.contains("SCAN entries")),
             "{sql}: {plan:?}"
         );
         assert!(

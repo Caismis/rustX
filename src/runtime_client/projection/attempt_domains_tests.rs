@@ -12,6 +12,7 @@ fn attempt_domains_detach_only_the_updated_block_and_keep_issued_cuts() {
     let state = projection.snapshot.attempt.as_mut().unwrap();
     state.foreground = vec![tool].into();
     state.in_flight = Some(InFlightAssistantMessage {
+        request_id: None,
         message_id: MessageId::new("stream"),
         blocks: (0..3)
             .map(|index| InFlightBlock::Text {
@@ -70,6 +71,7 @@ fn attempt_view_borrows_warm_blocks_and_tools_without_changing_public_wire() {
     )]
     .into();
     state.in_flight = Some(InFlightAssistantMessage {
+        request_id: None,
         message_id: MessageId::new("stream"),
         blocks: vec![InFlightBlock::Reasoning {
             block_index: ContentBlockIndex::new(0),
@@ -122,6 +124,7 @@ fn borrowed_attempt_keeps_budget_rejection_frontiers_and_old_owner_after_mutatio
     let mut projection = projection();
     projection.ensure_attempt(&attempt());
     projection.snapshot.attempt.as_mut().unwrap().in_flight = Some(InFlightAssistantMessage {
+        request_id: None,
         message_id: MessageId::new("stream"),
         blocks: vec![InFlightBlock::Text {
             block_index: ContentBlockIndex::new(0),

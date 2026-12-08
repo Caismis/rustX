@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { CheckpointReadCut, CheckpointPage, CheckpointValueChunk, RuntimeClientDeliveryItem } from '../../protocol/app-server/v85';
+import type { CheckpointReadCut, CheckpointPage, CheckpointValueChunk, RuntimeClientDeliveryItem } from '../../protocol/app-server/v88';
 import { checkpointReadCutKey, observationReadCutKey } from '../../protocol/app-server/content-identity';
 import { domainOriginalValue } from '../../protocol/app-server/domain-observation';
 import { readTraceSelectedWindow } from '../../protocol/app-server/trace-field';
@@ -13,9 +13,9 @@ const cut: CheckpointReadCut = {
   domain_revisions: { z: '7', a: '1' }, collection_cuts: { z: { generation: '2', total: 4 }, a: { generation: '3', total: 1 } },
 };
 const wire: CheckpointReadCut = {
-  canonical_foreground: null, live_publication: null, collection_cuts: { a: { total: 1, generation: '3' }, z: { total: 4, generation: '2' } },
+  canonical_foreground: null, collection_cuts: { a: { total: 1, generation: '3' }, z: { total: 4, generation: '2' } },
   domain_revisions: { a: '1', z: '7' }, source_cut: { inherited_through: '0', surface_revision: '0', transcript_total: '0', ledger_through: '0',
-    read: { pending_total: '0', pending_through: '0', transcript_total: '0', surface_revision: '0', ledger_through: '0', mutation_revision: '0', transcript: '0', journal: '0', conversation_id: 'conversation-A' } },
+    read: { pending_total: '0', pending_through: '0', transcript_total: '0', surface_revision: '0', ledger_through: '0', mutation_revision: '0', transcript: '0', journal: '0', through: '0', conversation_id: 'conversation-A' } },
   through: '0', revision: '0', activation_id: 'activation-A', conversation_id: 'conversation-A',
 };
 it.each(['domain', 'trace', 'delivery_page', 'delivery_metadata'] as const)('%s accepts reordered native evidence and rejects changed ownership', async reader => {
@@ -50,8 +50,6 @@ it('changes to the native owner, frontier or collection generation remain fenced
     { ...cut, collection_cuts: { ...cut.collection_cuts, a: { generation: '4', total: 1 } } },
     { ...cut, collection_cuts: { ...cut.collection_cuts, a: { generation: '3', total: 2 } } },
     { ...cut, canonical_foreground: { locator: { type: 'by_message_id' as const, message_id: 'message-A' }, total: 1 } },
-    { ...cut, live_publication: { source: { type: 'live_publication_prefix' as const, component: 'payload' as const, block_index: 0,
-      stream_id: 's', message_id: 'm', attempt_id: 'a', turn_id: 't', publication_request_id: 'r' }, revision: 1, block_total: 1, tool_total: 0 } },
   ]) expect(checkpointReadCutKey(changed)).not.toBe(checkpointReadCutKey(cut));
 });
 it('a native collection accepts semantically identical wire cuts across pages and rejects an owner change', async () => {

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness rule layout adapted to native task mutations; see PROVENANCE.md. */
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import type { ScheduleHeader, ScheduleSnapshot, ScheduleMutation } from '../../../../protocol/app-server/v85';
+import type { ScheduleHeader, ScheduleSnapshot, ScheduleMutation } from '../../../../protocol/app-server/v88';
 import { useLocale } from '../../locale/react';
 import { Button } from '../../presentation/primitives/Button';
 import { TaskChangeError, taskRef, type SchedulerModel } from './model';
@@ -74,18 +74,18 @@ export function TaskRule({ value, record, model, connected, reload }: {
   const instant = record.state === 'enabled' && record.next_due_utc ? displayInstant(record.next_due_utc, locale) : undefined;
   return <>
     <header className={taskManagerCss.detailHeader}>
-      {finished ? <h2 className={taskManagerCss.readonlyName}>{value.title}</h2> : <TextInput className={taskManagerCss.editName} aria-label={t('detail.name')} value={draft.title} disabled={disabled} maxLength={240} onChange={event => editor.edit({ ...draft, title: event.target.value })}/>}
+      {finished ? <h2 className={taskManagerCss.readonlyName}>{value.title}</h2> : <TextInput className={taskManagerCss.editName} aria-label={t('detail.name')} value={draft.title} disabled={disabled} maxLength={240} onChange={event => editor.edit({ title: event.target.value })}/>}
     </header>
     {record.state === 'disabled' && <p className={taskManagerCss.detailNotice} role="status">{t('task.paused-note')}</p>}
     {instant && <div className={taskManagerCss.nextRun}><span>{t('detail.nextRun')}</span><span>{instant.absolute} <span className={taskManagerCss.nextRunRelative}>({instant.relative})</span></span></div>}
     <div className={taskManagerCss.ruleCard}>
       <label className={schedCss.instructionLabel} htmlFor={'task-content-' + record.id.ordinal}>{t(value.target.type === 'workflow' ? 'content.arguments' : 'content.label')}</label>
-      {finished ? <pre className={taskManagerCss.readonlyPrompt}>{readOnlyArguments ? t('content.unsafe-saved') : draft.content}</pre> : <Textarea id={'task-content-' + record.id.ordinal} className={taskManagerCss.instruction} value={readOnlyArguments ? '' : draft.content} disabled={disabled || readOnlyArguments} spellCheck={value.target.type !== 'workflow'} onChange={event => editor.edit({ ...draft, content: event.target.value })}/>}
+      {finished ? <pre className={taskManagerCss.readonlyPrompt}>{readOnlyArguments ? t('content.unsafe-saved') : draft.content}</pre> : <Textarea id={'task-content-' + record.id.ordinal} className={taskManagerCss.instruction} value={readOnlyArguments ? '' : draft.content} disabled={disabled || readOnlyArguments} spellCheck={value.target.type !== 'workflow'} onChange={event => editor.edit({ content: event.target.value })}/>}
     </div>
     {readOnlyArguments && !finished && <p className={taskManagerCss.detailNotice} role="status">{t('content.unsafe-saved')}</p>}
     {record.target.type === 'workflow' && <p className={taskManagerCss.detailNotice}>{t('target.workflow-name', { name: record.target.workflow_id })}</p>}
     {record.target.type === 'workflow' && <p className={taskManagerCss.detailNotice}>{t('content.workflow-version')}</p>}
-    <TimingEditor value={draft.timing} change={timing => editor.edit({ ...draft, timing })} disabled={disabled} t={t} locale={locale}/>
+    <TimingEditor value={draft.timing} change={timing => editor.edit({ timing })} disabled={disabled} t={t} locale={locale}/>
     {record.last_failure && <p className={taskManagerCss.detailNotice} role="alert">{t('task.failure')}</p>}
     {savedRefreshError && <p role="status" className={taskManagerCss.detailNotice}>{t('edit.saved-refresh')}</p>}
     {incoming && <section className={taskManagerCss.saveFailure} role="alert">

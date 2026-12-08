@@ -715,8 +715,7 @@ configuration/sourcesRead ──▶ SourceSettings.user_repair / workspace_repai
   completion path, as for every other navigation decision.
 - Advanced → Auto Repair renders the receipt from the target's own
   authoritative read: status, change count, field paths, Tool names with
-  reasons, the schema version update, revisions and whether a private backup
-  exists. A failed repair keeps the native diagnostic beside the existing
+  reasons, revisions and whether a private backup exists. A failed repair keeps the native diagnostic beside the existing
   Repair malformed source editor; it never claims the configuration is applied,
   which Application observation reports.
 

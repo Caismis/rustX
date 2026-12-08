@@ -121,6 +121,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
         .messages
         .push(ModelInputMessage::Canonical(MessageBlock::Assistant(
             AssistantMessageBlock {
+                aborted: false,
                 id: assistant_id.clone(),
                 content: calls
                     .iter()

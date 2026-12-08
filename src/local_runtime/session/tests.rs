@@ -27,13 +27,17 @@ fn fixture_source_locator(
     store: &dyn crate::durable::ConversationStore,
     id: &str,
 ) -> crate::observation::content::CanonicalContentLocator {
-    let position = store
+    let position = fixture_source_position(store, id);
+    crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+}
+
+fn fixture_source_position(store: &dyn crate::durable::ConversationStore, id: &str) -> u64 {
+    store
         .message_header(&crate::runtime::identity::MessageId::new(id))
         .unwrap()
         .unwrap()
         .ledger_position
-        .unwrap();
-    crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position }
+        .unwrap()
 }
 
 use crate::context::assembly::ContextGeneration;
@@ -263,6 +267,7 @@ fn source_history() -> Vec<MessageBlock> {
     vec![
         user("source-user-a", "A"),
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("source-assistant"),
             content: vec![
                 AssistantContentBlock::Text(TextBlock {
@@ -337,7 +342,7 @@ fn append_history(
         .id
         .clone();
     let (node, _) = catalog.lineage(&session_id, None).expect("root lineage");
-    let path = catalog.database_path(&session_id, &node.conversation_id);
+    let path = catalog.database_path(&session_id);
     let store =
         SqliteConversationStore::open(node.conversation_id.clone(), &path).expect("root store");
     for message in history {
@@ -353,11 +358,8 @@ fn store_for(
     session_id: &crate::local_runtime::SessionId,
     conversation_id: &ConversationId,
 ) -> SqliteConversationStore {
-    SqliteConversationStore::open(
-        conversation_id.clone(),
-        &catalog.database_path(session_id, conversation_id),
-    )
-    .expect("conversation store")
+    SqliteConversationStore::open(conversation_id.clone(), &catalog.database_path(session_id))
+        .expect("conversation store")
 }
 
 /// Native lineage authority: structural Surface/history at R and temporal

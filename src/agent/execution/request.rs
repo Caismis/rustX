@@ -1,15 +1,15 @@
 //! Preparation of one actual model request: Context Assembly admission,
-//! pre-step policy, carryover and media freezing, staging, fit validation,
+//! pre-step policy, media freezing, staging, fit validation,
 //! and the frozen Request Snapshot and provider-neutral request. Nothing in
 //! this module commits; the prepared turn becomes durable only through the
 //! start arbitration in the sibling `start` module.
 
+use super::AgentExecution;
 #[cfg(test)]
 use super::attribution;
 use super::compaction::{CompactionInput, CompactionNeed};
 use super::start::RequestObservationIdentity;
 use super::terminal::Terminal;
-use super::{AgentExecution, DurableFailureKind};
 use crate::agent::lifecycle::{PreStepBatch, PreStepDecision};
 use crate::context::error::{ContextError, ContextErrorKind};
 use crate::context::projection::ContextProjection;
@@ -21,12 +21,9 @@ use crate::context::{
 use crate::conversation::PreparedCanonicalCommit;
 use crate::events::types::AttemptFailure;
 use crate::message::types::MessageBlock;
+use crate::model::ModelInputMessage;
 use crate::model::snapshot::{RequestIdentity, RequestSnapshot};
 use crate::model::types::ModelRequest;
-use crate::model::{
-    CarryoverDetailLevel, ModelInputMessage, RenderedUnresolvedOutputCarryover,
-    RequestOnlyInsertionAnchor,
-};
 use crate::runtime::identity::{MessageId, ToolId, TurnId};
 use crate::runtime::types::RuntimeError;
 use std::sync::Arc;
@@ -92,7 +89,6 @@ pub(super) struct StagedModelTurn {
     identity: RequestIdentity,
     request_id: crate::runtime::identity::RequestId,
     history_cut: crate::durable::projection::RequestHistoryCut,
-    carryover: Option<RenderedUnresolvedOutputCarryover>,
     tool_associations: crate::model::occurrence::FrozenToolAssociations,
     /// The exact provider-neutral request of the staged projection.
     request: ModelRequest,
@@ -102,48 +98,6 @@ pub(super) struct StagedModelTurn {
     retire_continuation: bool,
     /// The deterministic estimate of the exact mixed request input.
     estimated_input: u64,
-}
-
-/// Process-local frozen semantics of the one carryover source admitted by a
-/// logical primary step. The source and full bounded projection are captured
-/// once; actual retries only reuse or monotonically degrade this value.
-#[derive(Clone)]
-pub(super) struct FrozenCarryover {
-    pub(super) full: RenderedUnresolvedOutputCarryover,
-    pub(super) level: CarryoverDetailLevel,
-    pub(super) anchor: Option<RequestOnlyInsertionAnchor>,
-}
-
-impl FrozenCarryover {
-    pub(super) fn admitted(&self) -> Option<RenderedUnresolvedOutputCarryover> {
-        match self.level {
-            CarryoverDetailLevel::Omitted => None,
-            level => Some(self.full.degraded(level)),
-        }
-    }
-
-    pub(super) fn fallbacks(&self) -> Vec<crate::context::engine::CompactionCarryover> {
-        let mut next = self.clone();
-        let mut fallbacks = Vec::new();
-        while next.degrade() {
-            fallbacks.push(crate::context::engine::CompactionCarryover {
-                level: next.level,
-                value: next.admitted(),
-            });
-        }
-        fallbacks
-    }
-
-    pub(super) fn degrade(&mut self) -> bool {
-        let next = match self.level {
-            CarryoverDetailLevel::Full => CarryoverDetailLevel::Reduced,
-            CarryoverDetailLevel::Reduced => CarryoverDetailLevel::MetadataOnly,
-            CarryoverDetailLevel::MetadataOnly => CarryoverDetailLevel::Omitted,
-            CarryoverDetailLevel::Omitted => return false,
-        };
-        self.level = next;
-        true
-    }
 }
 
 fn staged_context_failure(error: &crate::conversation::ConversationError) -> Terminal {
@@ -222,7 +176,6 @@ impl AgentExecution<'_> {
             )));
         }
         self.logical_step.deferred_compaction = None;
-        self.freeze_pending_carryover()?;
         // The pending fresh inbound turn's canonical consistency is an
         // Agent Loop contract, checked before and independently of the
         // launch's native Agent Extension composition (Issue #256): an
@@ -234,17 +187,17 @@ impl AgentExecution<'_> {
         // Initial delegated input retains its canonical source. Only a new
         // Human Message may replace an already-established task thereafter.
         if self.permission_task.is_none() {
-            self.permission_task =
-                self.pending_fresh_inbound
-                    .as_ref()
-                    .and_then(|fresh| {
-                        fresh.message_ids().iter().rev().find_map(|id| {
-                            self.conversation.ledger().get(id).and_then(
-                                crate::runtime::permission::PermissionTaskEvidence::canonical,
-                            )
+            self.permission_task = self
+                .pending_fresh_inbound
+                .as_ref()
+                .and_then(|fresh| {
+                    fresh.message_ids().iter().rev().find_map(|id| {
+                        self.preparation_message(id).and_then(|message| {
+                            crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
                         })
                     })
-                    .map(Arc::new);
+                })
+                .map(Arc::new);
         }
         // Native inbound sequence order is retained by FreshInboundTurn.
         // The most recent Human Message replaces the current request's unused
@@ -252,7 +205,7 @@ impl AgentExecution<'_> {
         // ordinary steps and Runtime input do not end the Human request.
         if let Some(origin) = self.pending_fresh_inbound.as_ref().and_then(|fresh| {
             fresh.message_ids().iter().rev().find_map(|id| {
-                match self.conversation.ledger().get(id) {
+                match self.preparation_message(id).as_deref() {
                     Some(MessageBlock::User(user))
                         if user.source == crate::message::UserSource::Human
                             && user.kind == crate::message::InboundKind::Message =>
@@ -271,9 +224,9 @@ impl AgentExecution<'_> {
                 attempt_id,
             } = &origin
             {
-                if let Some(message) = self.conversation.ledger().get(message_id) {
+                if let Some(message) = self.preparation_message(message_id) {
                     self.permission_task =
-                        crate::runtime::permission::PermissionTaskEvidence::canonical(message)
+                        crate::runtime::permission::PermissionTaskEvidence::canonical(&message)
                             .map(Arc::new);
                 }
                 *self
@@ -326,7 +279,7 @@ impl AgentExecution<'_> {
                 attempt_id: &self.request.attempt_id,
                 conversation_id: &self.request.conversation_id,
                 turn: self.turn,
-                surface_revision: self.conversation.revision(),
+                surface_revision: self.preparation_surface_revision(),
                 context: &accepted,
             };
             policy.evaluate(&batch).await
@@ -399,21 +352,6 @@ impl AgentExecution<'_> {
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
         }
-        // A carryover is auxiliary continuity data. Degrade it first if that
-        // alone lets the complete request pass the hard admission limit.
-        while staged.estimated_input > hard_input_limit
-            && staged.projection.estimated_input.input_tokens <= hard_input_limit
-        {
-            if !self
-                .logical_step
-                .frozen_carryover
-                .as_mut()
-                .is_some_and(FrozenCarryover::degrade)
-            {
-                break;
-            }
-            staged = self.stage_model_turn(request_ordinal, &staged_context)?;
-        }
         let mut mandatory = staged.estimated_input > hard_input_limit
             || staged.projection.estimated_input.input_tokens > hard_input_limit;
         if mandatory {
@@ -443,8 +381,8 @@ impl AgentExecution<'_> {
             Err(error) => return Err(Self::context_failure_terminal(&error)),
         };
         // Price the complete frozen request as well as the projection's
-        // potentially provider-anchored measurement. Request-only carryover
-        // and protocol feedback are part of this actual input.
+        // potentially provider-anchored measurement. Protocol feedback is
+        // part of this actual input.
         let proactive_limit = self
             .context_runtime
             .engine
@@ -495,34 +433,16 @@ impl AgentExecution<'_> {
                 staged = self.stage_model_turn(request_ordinal, &staged_context)?;
             }
         }
-        // Carryover is auxiliary continuity context. If the canonical
-        // projection is runnable, reduce only this request-only value until
-        // the exact mixed request is runnable, without bypassing hard admission.
-        while staged.estimated_input > hard_input_limit {
-            let canonical_fits = staged.projection.estimated_input.input_tokens <= hard_input_limit;
-            let Some(carryover) = self.logical_step.frozen_carryover.as_mut() else {
-                if canonical_fits {
-                    return Err(Self::context_failure_terminal(&ContextError::new(
-                        ContextErrorKind::CannotFit,
-                        "the staged model turn exceeds the admissible input limit",
-                    )));
-                }
-                return Err(Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::CannotFit,
-                    "the staged model turn still exceeds the admissible input limit after compaction",
-                )));
+        if staged.estimated_input > hard_input_limit {
+            let message = if staged.projection.estimated_input.input_tokens <= hard_input_limit {
+                "the staged model turn exceeds the admissible input limit"
+            } else {
+                "the staged model turn still exceeds the admissible input limit after compaction"
             };
-            if !carryover.degrade() {
-                return Err(Self::context_failure_terminal(&ContextError::new(
-                    ContextErrorKind::CannotFit,
-                    if canonical_fits {
-                        "request-only carryover exhausted its fit degradation ladder"
-                    } else {
-                        "the staged model turn still exceeds the admissible input limit after compaction"
-                    },
-                )));
-            }
-            staged = self.stage_model_turn(request_ordinal, &staged_context)?;
+            return Err(Self::context_failure_terminal(&ContextError::new(
+                ContextErrorKind::CannotFit,
+                message,
+            )));
         }
         if staged.projection.estimated_input.input_tokens > hard_input_limit {
             return Err(Self::context_failure_terminal(&ContextError::new(
@@ -531,109 +451,6 @@ impl AgentExecution<'_> {
             )));
         }
         self.finalize_model_turn(&staged_context, staged)
-    }
-
-    /// Freezes the pending source identity's bounded Publication Audit once
-    /// for this logical step. The audit is the sole body authority; the
-    /// process-local copy is only the immutable value later frozen into each
-    /// request snapshot of this step.
-    fn freeze_pending_carryover(&mut self) -> Result<(), Terminal> {
-        let source = self
-            .store
-            .load_pending_unresolved_output_stream_id()
-            .map_err(|error| {
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(format!(
-                    "pending unresolved-output carryover could not be loaded: {error}"
-                ));
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: format!(
-                                "pending unresolved-output carryover could not be loaded: {error}"
-                            ),
-                        },
-                    },
-                }
-            })?;
-        let Some(source) = source else {
-            return Ok(());
-        };
-        let audit = self
-            .store
-            .load_publication_audit(&source)
-            .map_err(|error| {
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(format!(
-                    "pending unresolved-output carryover audit could not be loaded: {error}"
-                ));
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: format!(
-                                "pending unresolved-output carryover audit could not be loaded: {error}"
-                            ),
-                        },
-                    },
-                }
-            })?
-            .ok_or_else(|| {
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(format!(
-                    "pending unresolved-output carryover source {source} has no Publication Audit"
-                ));
-                Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: format!(
-                                "pending unresolved-output carryover source {source} has no Publication Audit"
-                            ),
-                        },
-                    },
-                }
-            })?;
-        let Some(full) = crate::publication::render_unresolved_output_carryover(&audit) else {
-            self.durable_failure_kind = Some(DurableFailureKind::Publication);
-            let message = format!(
-                "pending unresolved-output carryover source {source} has no meaningful renderable audit content"
-            );
-            self.durable_failure = Some(message.clone());
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime {
-                    error: RuntimeError::DurableStore { message },
-                },
-            });
-        };
-        if full.source_stream_id != source {
-            let message = format!(
-                "pending unresolved-output carryover source {source} disagrees with its audit identity {}",
-                full.source_stream_id
-            );
-            self.durable_failure_kind = Some(DurableFailureKind::Publication);
-            self.durable_failure = Some(message.clone());
-            return Err(Terminal::Failed {
-                failure: AttemptFailure::Runtime {
-                    error: RuntimeError::DurableStore { message },
-                },
-            });
-        }
-        self.logical_step.frozen_carryover =
-            Some(FrozenCarryover {
-                full,
-                level: CarryoverDetailLevel::Full,
-                // The fixed native anchor is known before dynamic context is
-                // staged. Fresh inbound is the only eligible message-relative
-                // anchor; a continuation always places carryover after the
-                // existing canonical projection and before newly admitted
-                // request context.
-                anchor: Some(self.pending_fresh_inbound.as_ref().map_or(
-                    RequestOnlyInsertionAnchor::AfterCanonical,
-                    |fresh| {
-                        RequestOnlyInsertionAnchor::BeforeMessage(fresh.message_ids()[0].clone())
-                    },
-                )),
-            });
-        Ok(())
     }
 
     /// Validates the pending fresh inbound turn against canonical history.
@@ -670,30 +487,19 @@ impl AgentExecution<'_> {
         &mut self,
         staged_context: &[MessageBlock],
     ) -> Result<(), Terminal> {
-        let history = self.store.projected_history().map_err(|error| {
+        let history = self.preparation_history().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
                 ContextErrorKind::MalformedHistory,
                 error.to_string(),
             ))
         })?;
-        let anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|c| c.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
         let (complete, _) = rustx_types::model::selected_input::assemble_selected_model_input(
             &self.request.conversation_id,
             &history.messages,
             &history.input_manifest,
             staged_context,
-            carryover.as_ref(),
-            anchor,
+            None,
+            None,
         )
         .map_err(|e| {
             Self::context_failure_terminal(&ContextError::new(
@@ -729,31 +535,20 @@ impl AgentExecution<'_> {
         retry_number: u32,
         staged_context: &[MessageBlock],
     ) -> Result<StagedModelTurn, Terminal> {
-        let history = self.store.projected_history().map_err(|error| {
+        let history = self.preparation_history().map_err(|error| {
             Self::context_failure_terminal(&ContextError::new(
                 ContextErrorKind::MalformedHistory,
                 error.to_string(),
             ))
         })?;
         let active = &history.messages;
-        let carryover_anchor = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .and_then(|carryover| carryover.anchor.as_ref());
-        let carryover = self
-            .logical_step
-            .frozen_carryover
-            .as_ref()
-            .filter(|_| carryover_anchor.is_some())
-            .and_then(FrozenCarryover::admitted);
         let sections = self
             .logical_step
             .accepted_context
             .as_ref()
             .map_or(&[][..], |accepted| accepted.system_sections.as_slice());
         let effective_system_prompt = render_effective_system_prompt(sections);
-        let mut revision = self.conversation.revision();
+        let mut revision = self.preparation_surface_revision();
         for _ in staged_context {
             revision = revision.next();
         }
@@ -782,8 +577,8 @@ impl AgentExecution<'_> {
                 active,
                 &history.input_manifest,
                 staged_context,
-                carryover.as_ref(),
-                carryover_anchor,
+                None,
+                None,
             )
             .map_err(|error| {
                 Self::context_failure_terminal(&ContextError::new(
@@ -857,7 +652,6 @@ impl AgentExecution<'_> {
             identity,
             request_id,
             history_cut: history.cut,
-            carryover,
             tool_associations,
             request,
             input_manifest,
@@ -896,7 +690,7 @@ impl AgentExecution<'_> {
             ))
         })?;
         // The single mandatory adapter-owned semantic admission boundary follows
-        // all compaction/carryover/media transformations, before freeze and start.
+        // all compaction and media transformations, before freeze and start.
         // Ordinary retries bypass finalization and reuse this validated input.
         #[cfg(feature = "issue-387-profile")]
         let adapter_preflight_profile = crate::model::adapter::profile::NativeScope::new(
@@ -937,6 +731,8 @@ impl AgentExecution<'_> {
         })?;
         debug_assert_eq!(snapshot.request_id, staged.request_id);
         debug_assert_eq!(snapshot.permission_mode, self.permission_reminder.mode);
+        snapshot.provider_id = Some(primary.provider().clone());
+        snapshot.max_retries = Some(super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP);
         snapshot.permission_task_message = self
             .permission_task
             .as_deref()
@@ -944,14 +740,6 @@ impl AgentExecution<'_> {
             .cloned();
         snapshot.history_cut = staged.history_cut;
         snapshot.tool_associations = staged.tool_associations;
-        if let Some(frozen) = &self.logical_step.frozen_carryover {
-            snapshot.unresolved_output_carryover_source =
-                Some(frozen.full.source_stream_id.clone());
-            snapshot.unresolved_output_carryover = staged.carryover;
-            snapshot
-                .unresolved_output_carryover_anchor
-                .clone_from(&frozen.anchor);
-        }
         // Recovery retains the first start's accepted Context receipts.
         snapshot.contributions = self
             .logical_step
@@ -999,6 +787,52 @@ impl AgentExecution<'_> {
         })
     }
 
+    pub(super) fn staged_inbound_blocks(&self) -> impl Iterator<Item = MessageBlock> + '_ {
+        self.staged_inbound
+            .iter()
+            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .map(|item| crate::durable::canonical_block(item.message()))
+    }
+
+    fn preparation_message(&self, id: &MessageId) -> Option<std::borrow::Cow<'_, MessageBlock>> {
+        self.conversation
+            .ledger()
+            .get(id)
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| {
+                self.staged_inbound_blocks()
+                    .find(|block| block.id() == id)
+                    .map(std::borrow::Cow::Owned)
+            })
+    }
+
+    fn preparation_surface_revision(&self) -> crate::conversation::SurfaceRevision {
+        self.staged_inbound
+            .iter()
+            .flat_map(crate::runtime::inbound::InboundBatch::items)
+            .fold(self.conversation.revision(), |revision, _| revision.next())
+    }
+
+    fn preparation_history(
+        &self,
+    ) -> Result<
+        crate::durable::projection::HistoricalModelInput,
+        crate::durable::ConversationStoreError,
+    > {
+        let mut history = self.store.projected_history()?;
+        if self.staged_inbound.is_some() {
+            for block in self.staged_inbound_blocks() {
+                history.input_manifest = history.input_manifest.append(
+                    &self.request.conversation_id,
+                    &ModelInputMessage::Canonical(block),
+                );
+                history.cut.ledger.0 += 1;
+            }
+            history.messages = history.input_manifest.messages();
+        }
+        Ok(history)
+    }
+
     fn claimed_model_input(
         &self,
         ids: &[MessageId],
@@ -1008,7 +842,7 @@ impl AgentExecution<'_> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let history = self.store.projected_history()?;
+        let history = self.preparation_history()?;
         let mut selected = Vec::with_capacity(ids.len());
         for message in history
             .messages
@@ -1039,8 +873,15 @@ impl AgentExecution<'_> {
                     error.to_string(),
                 ))
             })?;
+        let mut surface = self.conversation.freeze_active_surface();
+        surface.revision = self.preparation_surface_revision();
+        for block in self.staged_inbound_blocks() {
+            surface
+                .messages
+                .append(Arc::new(ModelInputMessage::Canonical(block)));
+        }
         Ok(ContributorInputSnapshot {
-            surface: self.conversation.freeze_active_surface(),
+            surface,
             opportunities: ContributionOpportunities {
                 fresh_inbound: self.pending_fresh_inbound.as_ref().map(|fresh| {
                     FreshInboundOpportunity {
@@ -1059,7 +900,7 @@ impl AgentExecution<'_> {
             attempt_id: self.request.attempt_id.clone(),
             conversation_id: self.request.conversation_id.clone(),
             turn: self.turn,
-            surface_revision: self.conversation.revision(),
+            surface_revision: self.preparation_surface_revision(),
             claimed_inbound,
             workspace_root: self.capability.snapshot().workspace_root().to_path_buf(),
             capability_revision: self.capability.snapshot().revision(),

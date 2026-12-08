@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::ConversationStoreError;
 use crate::auxiliary::{
@@ -15,7 +15,7 @@ use crate::auxiliary::{
 };
 use crate::context_resources::ResourceLimits;
 use crate::model::snapshot::ModelRequestOwner;
-use rustx_types::events::types::{EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::model::auxiliary::{
     AUXILIARY_AUDIT_PAGE_LIMIT_MAX, AUXILIARY_AUDIT_RECORD_ENCODED_MAX,
     AUXILIARY_CALL_START_ENCODED_MAX, AUXILIARY_INPUT_MESSAGE_REF_LIMIT_MAX,
@@ -39,52 +39,45 @@ use super::{
     SqliteConversationStore, decode, journal_prefix, seq_to_i64, sequence_from_i64, storage,
 };
 
-mod audit;
 mod authority;
 mod commit;
 mod confirm;
 mod index;
 mod read;
-mod retry;
-mod rows;
+pub(super) mod retry;
+pub(super) mod rows;
 mod schema;
-mod title;
+pub(super) mod title;
 mod validation;
 
-use audit::{
-    AUXILIARY_CALL_REQUESTS_SQL, audit_fact_bytes, audit_record_bytes, audit_total_at_connection,
-    call_audit_at_tx, has_call_journal_fact_through_tx, has_call_journal_fact_tx,
-    has_call_settlement_journal_tx, has_request_journal_fact_through_tx,
+use commit::settlement_ids;
+pub(super) use read::call_audit_at_tx;
+use read::{
+    audit_fact_bytes, audit_record_bytes, has_call_journal_fact_tx, has_call_settlement_journal_tx,
     has_request_terminal_journal_tx, request_audit_at_tx,
 };
-use authority::validate_call_start_authority_tx;
-use commit::settlement_ids;
-use index::insert_audit_fact_tx;
 use rows::{
-    AuditFactRow, RequestRow, audit_fact_row, call_has_requests_query, call_row_query, call_row_tx,
-    event_at_connection, next_request_ordinal_tx, open_request_query, open_request_tx,
-    owner_row_query, owner_row_tx, request_row_query, request_row_tx, request_snapshot_exists,
-    request_snapshot_started_sequence, require_audit_fact, validate_audit_fact_event,
+    RequestRow, audit_fact_row, call_row_query, call_row_tx, event_at_connection,
+    next_request_ordinal_tx, open_request_query, owner_row_query, owner_row_tx, request_row_query,
+    request_row_tx, request_snapshot_exists, request_snapshot_started_sequence, require_audit_fact,
     validate_owner_row_tx, validate_request_terminal_for_row,
 };
 use schema::AUXILIARY_SEQUENCE_ENCODING_DIGITS_MAX;
 use validation::{
     bounded_encoded_len, call_outcome_for_terminal, call_start_matches, call_started_event_id,
-    outcome_name, request_start_matches, request_started_event_id, same_terminal_envelope,
-    terminal_kind, validate_call_start_input, validate_request_evidence,
-    validate_request_start_coordinates, validate_request_start_input, validate_settlement_pair,
-    validate_terminal_envelope_shape,
+    request_start_matches, request_started_event_id, same_terminal_envelope, terminal_kind,
+    validate_call_start_input, validate_request_evidence, validate_request_start_coordinates,
+    validate_request_start_input, validate_settlement_pair, validate_terminal_envelope_shape,
 };
 
-#[cfg(any(test, feature = "test-hooks"))]
-#[cfg(any(test, feature = "test-hooks"))]
-pub use audit::install_after_request_row_read_hook;
 pub use authority::{
     validate_call_event_tx, validate_request_start_event_tx, validate_request_terminal_event_tx,
 };
-pub use index::{index_event_tx, insert_owner_tx, load_request_owner_tx};
+pub use index::{index_event_tx, load_request_owner_tx};
+#[cfg(any(test, feature = "test-hooks"))]
+pub use read::install_after_request_row_read_hook;
 pub use retry::validate_retry_event_tx;
-pub use schema::{create_schema, verify_schema};
+pub use schema::create_schema;
 
 impl crate::AuxiliaryStore for SqliteConversationStore {
     fn commit_auxiliary_call_start(

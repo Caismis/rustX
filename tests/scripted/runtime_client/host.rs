@@ -187,8 +187,7 @@ async fn foreground_tools_project_with_stable_identities() {
     .await;
     controller.await.expect("controller");
 
-    // The client-visible settlement order is the canonical model-call
-    // order even though B completed physically first.
+    // Each executor completion becomes visible in its own commit.
     let settled_calls: Vec<&str> = events
         .iter()
         .flat_map(|event| event.event.facts())
@@ -202,7 +201,7 @@ async fn foreground_tools_project_with_stable_identities() {
             _ => None,
         })
         .collect();
-    assert_eq!(settled_calls, vec!["call-a", "call-b"]);
+    assert_eq!(settled_calls, vec!["call-b", "call-a"]);
     let started_calls: Vec<&str> = events
         .iter()
         .flat_map(|event| event.event.facts())

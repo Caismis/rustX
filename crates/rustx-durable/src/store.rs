@@ -11,7 +11,7 @@
 //! JournalStore      Event Journal, Agent authority          (store::journal)
 //! PublicationStore  durable publication plane               (store::publication)
 //! ProjectionStore   Context projection, compaction, lineage (store::projection)
-//! ObservationStore  bounded observation reads, readiness    (store::observation)
+//! ObservationStore  bounded observation reads               (store::observation)
 //! AuxiliaryStore    auxiliary Call/request ownership, audit (store::auxiliary)
 //! ```
 //!
@@ -28,8 +28,6 @@ pub mod observation;
 pub mod projection;
 pub mod publication;
 pub mod request;
-pub mod schedule;
-pub mod scheduled_workflow;
 
 use rustx_types::runtime::identity::{ConversationId, MessageId, RequestId};
 
@@ -76,16 +74,6 @@ pub enum ConversationStoreError {
     /// inferred from the current Ledger: neither a shorter prefix nor an
     /// empty replacement of a non-empty bootstrap is accepted.
     InitialHistoryMismatch,
-    /// The database was created by an incompatible development schema.
-    SchemaVersionMismatch {
-        /// The schema version found in the database.
-        stored: i64,
-        /// The only schema version this build accepts.
-        expected: i64,
-    },
-    /// The database advertises the current version but does not have the
-    /// complete schema shape required by that version.
-    IncompatibleSchema(String),
     /// A durable reference points at a fact that is not present.
     InvalidReference(String),
     /// A valid competing activation replaced the expected Projection Head.
@@ -151,13 +139,6 @@ impl core::fmt::Display for ConversationStoreError {
                 f,
                 "the re-supplied initial canonical messages do not equal the durable bootstrap initial-history identity"
             ),
-            Self::SchemaVersionMismatch { stored, expected } => write!(
-                f,
-                "incompatible durable schema version {stored}; this build requires {expected}"
-            ),
-            Self::IncompatibleSchema(detail) => {
-                write!(f, "incompatible durable schema shape: {detail}")
-            }
             Self::InvalidReference(message) => write!(f, "invalid durable reference: {message}"),
             Self::ProjectionHeadChanged => write!(f, "the expected projection head was replaced"),
             Self::InvalidContentRange => write!(f, "invalid content byte range"),
@@ -200,8 +181,6 @@ pub trait ConversationStore:
     + ProjectionStore
     + ObservationStore
     + AuxiliaryStore
-    + schedule::ScheduleStore
-    + scheduled_workflow::ScheduledWorkflowStore
 {
     /// The conversation this store is the durable authority of.
     fn conversation_id(&self) -> &ConversationId;

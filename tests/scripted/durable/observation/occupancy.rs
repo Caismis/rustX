@@ -471,9 +471,9 @@ fn occupancy_lookup_skips_output_only_history_before_the_bounded_limit() {
 #[test]
 fn latest_primary_occupancy_requires_an_exact_mandatory_owner_row() {
     for corruption in [
-        "DELETE FROM request_owners WHERE request_id=?1",
-        "UPDATE request_owners SET request_id='foreign-request' WHERE request_id=?1",
-        "UPDATE request_owners SET terminal_kind='failed' WHERE request_id=?1",
+        "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
+        "UPDATE documents SET key_value='foreign-request' WHERE kind='request' AND scope_kind='conversation' AND owner_id=rustx_conversation_row() AND key_value=?1",
+        "UPDATE document_revisions SET position=position+1000 WHERE kind='request' AND key=?1",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -598,9 +598,9 @@ fn occupancy_compaction_lookup_work_is_bounded_across_history_growth() {
                     .lock()
                     .unwrap()
                     .prepare(
-                        "SELECT sequence FROM events INDEXED BY events_context_reading_idx
+                        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_context_reading_idx
                  WHERE event_kind='compaction_completed'
-                   AND sequence<=?1 ORDER BY sequence DESC LIMIT 1"
+                   AND wire_sequence<=?1 ORDER BY wire_sequence DESC LIMIT 1"
                     )
                     .is_err()
             );

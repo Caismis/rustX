@@ -3,7 +3,6 @@ use crate::sqlite::observation_codec as codec;
 
 type Record = (
     Option<crate::observation::OccupancyObservation>,
-    bool,
     Option<u64>,
     bool,
     u64,
@@ -27,7 +26,6 @@ type Record = (
 fn fields(value: &ObservationEventWitness) -> impl serde::Serialize + '_ {
     (
         &value.occupancy,
-        value.native_direct,
         value.trace_total,
         value.source_unavailable,
         value.sequence,
@@ -38,7 +36,7 @@ fn fields(value: &ObservationEventWitness) -> impl serde::Serialize + '_ {
         &value.timestamp,
         (&value.event_kind, &value.owner, &value.auxiliary_call_id),
         &value.tool_occurrence,
-        value.result_ledger_position,
+        value.canonical_ledger_position,
         &value.value,
         &value.fields,
         value.deferred,
@@ -63,7 +61,6 @@ pub fn attach(
 pub fn decode(bytes: &[u8]) -> Result<ObservationEventWitness, ConversationStoreError> {
     let (
         occupancy,
-        native_direct,
         trace_total,
         source_unavailable,
         sequence,
@@ -74,14 +71,13 @@ pub fn decode(bytes: &[u8]) -> Result<ObservationEventWitness, ConversationStore
         timestamp,
         (event_kind, owner, auxiliary_call_id),
         tool_occurrence,
-        result_ledger_position,
+        canonical_ledger_position,
         value,
         fields,
         deferred,
     ): Record = codec::decode(bytes)?;
     let witness = ObservationEventWitness {
         occupancy,
-        native_direct,
         trace_total,
         source_unavailable,
         sequence,
@@ -94,7 +90,7 @@ pub fn decode(bytes: &[u8]) -> Result<ObservationEventWitness, ConversationStore
         timestamp,
         event_kind,
         tool_occurrence,
-        result_ledger_position,
+        canonical_ledger_position,
         value,
         fields,
         deferred,

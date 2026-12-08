@@ -1,6 +1,6 @@
 import { createContext, useContext, useCallback, useRef, type ReactNode } from 'react';
-import type { AttachmentTarget, CheckpointReadCut, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v85';
-import { messageSource } from '../../../../protocol/app-server/content-identity';
+import type { AttachmentTarget, CheckpointReadCut, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v88';
+import { entryReadCut, messageSource } from '../../../../protocol/app-server/content-identity';
 import type { AppServerClient } from '../../client/app-server';
 
 type Source = { client: AppServerClient; cut: () => CheckpointReadCut | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
@@ -41,7 +41,7 @@ export function useContentSource() {
     const captured = latest.current;
     if (!captured || !captured.owned()) throw Error('Content source is unavailable.');
     if ('target' in captured) return captured.client.reads.readContent(captured.target, captured.agentId, content_ref, offset, current);
-    if (captured.historyCut) return (await captured.client.request({ method: 'session/historyContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut: captured.historyCut, content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
+    if (captured.historyCut) return (await captured.client.request({ method: 'session/historyContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut: entryReadCut(captured.historyCut), content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
     const cut = captured.cut();
     if (!cut) throw Error('Content source is unavailable.');
     return (await captured.client.request({ method: 'session/traceContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut, content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
@@ -49,12 +49,11 @@ export function useContentSource() {
   return { source, read, presentation };
 }
 
-export function messageContentBinding(source: Pick<Presentation, 'content' | 'messages' | 'transcript' | 'history'> | undefined, id: string, index: number, publicationStream?: string) {
+export function messageContentBinding(source: Pick<Presentation, 'content' | 'messages' | 'transcript' | 'history'> | undefined, id: string, index: number) {
   return source?.content?.find(binding => {
     if (binding.content_ref.representation !== 'utf8_text') return false;
     const reference = messageSource(binding.content_ref.source);
     if (reference?.component !== 'payload' || reference.block_index !== index) return false;
-    if (publicationStream !== undefined && (reference.type !== 'durable_transcript_audit' || reference.stream_id !== publicationStream)) return false;
     if ('message_id' in reference) return reference.message_id === id;
     if (reference.type === 'canonical_message_block' && reference.locator.type === 'by_message_id') return reference.locator.message_id === id;
     const path = binding.path;

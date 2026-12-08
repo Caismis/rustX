@@ -11,7 +11,7 @@ use crate::tools::executor::ToolExecutionContext;
 use crate::tools::types::ToolResultContent;
 
 #[tokio::test]
-async fn resource_blob_model_references_follow_real_clone_and_fork_remapping() {
+async fn resource_blob_model_references_follow_real_fork_remapping() {
     verify_resource_lineage("fixture://ten-blobs");
     verify_resource_lineage("fixture://ten-blobs-spilled");
 }
@@ -19,8 +19,11 @@ async fn resource_blob_model_references_follow_real_clone_and_fork_remapping() {
 fn verify_resource_lineage(uri: &str) {
     let (root, mut catalog, _) = open_catalog();
     let (conversation, session, _) = append_history(&catalog, &[]);
-    let database = catalog.database_path(&session, &conversation);
-    let artifacts = ArtifactStore::new(conversation.clone(), database.parent().unwrap()).unwrap();
+    let artifacts = ArtifactStore::new(
+        conversation.clone(),
+        ArtifactStore::session_root(&catalog.database_path(&session)),
+    )
+    .unwrap();
     let fixture = common::native_fixture();
     let progress = common::NoopProgress;
     let context = ToolExecutionContext::new(
@@ -57,7 +60,6 @@ fn verify_resource_lineage(uri: &str) {
         &conversation,
         source_store.load_head().unwrap().revision,
     );
-    let clone = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (fork, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -66,27 +68,19 @@ fn verify_resource_lineage(uri: &str) {
             LineageSide::Before,
         )
         .unwrap();
-    for destination in [&clone, &fork] {
-        catalog
-            .publish_session(destination, SessionNodeOrigin::New)
-            .unwrap();
-    }
+    catalog
+        .publish_session(&fork, SessionNodeOrigin::New)
+        .unwrap();
     drop(catalog);
     let reopened = reopen_catalog(root.path());
-    for destination in [&clone, &fork] {
-        let copied = store_for(
-            &reopened,
-            &destination.session_id,
-            &destination.conversation_id,
-        )
+    let copied = store_for(&reopened, &fork.session_id, &fork.conversation_id)
         .load_canonical()
         .unwrap();
-        let MessageBlock::Tool(tool) = &copied[2] else {
-            panic!()
-        };
-        verify_copied_references(&tool.result, destination);
-        assert_resource_descriptors(&tool.result);
-    }
+    let MessageBlock::Tool(tool) = &copied[2] else {
+        panic!()
+    };
+    verify_copied_references(&tool.result, &fork);
+    assert_resource_descriptors(&tool.result);
 }
 
 fn verify_copied_references(result: &ToolExecutionResult, destination: &PreparedLineage) {
@@ -95,7 +89,7 @@ fn verify_copied_references(result: &ToolExecutionResult, destination: &Prepared
     assert_eq!(result.artifacts[9].artifact_id.as_str(), "artifact_2");
     let owner = ArtifactStore::new(
         destination.conversation_id.clone(),
-        destination.database_path.parent().unwrap(),
+        ArtifactStore::session_root(&destination.database_path),
     )
     .unwrap();
     let projection = result.model_facing_projection().as_text();

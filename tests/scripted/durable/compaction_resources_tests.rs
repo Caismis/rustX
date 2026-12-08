@@ -8,7 +8,6 @@ mod tests {
     use crate::durable::{ConversationStore, SqliteConversationStore};
     use rustx_identity::ConversationId;
     use rustx_identity::MessageId;
-    use rustx_types::events::types::EVENT_SCHEMA_VERSION;
     use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
     use rustx_types::message::types::MessageBlock;
     use rustx_types::message::types::{
@@ -27,7 +26,6 @@ mod tests {
         RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id: EventId::new(id),
             sequence: 0,
             conversation_id: store.conversation_id().clone(),
@@ -41,6 +39,7 @@ mod tests {
     fn detached_trajectory_reads_physical_occurrence_and_lifecycle_only_as_of_cut() {
         let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
         let message = MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new("assistant"),
             content: vec![AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("wire"),
@@ -56,6 +55,7 @@ mod tests {
                     &store,
                     "commit",
                     RuntimeEvent::AssistantMessageCommitted {
+                        aborted: false,
                         message_id: message.id().clone(),
                     },
                 ),

@@ -79,19 +79,13 @@ fn batch_with_summary(
                     encoded_bytes: field.encoded_bytes,
                 })
         });
-    // Readiness is independently recoverable by its native epoch owner; both
-    // indexed flags fence the initial receipt without conflating their repair.
-    let source_unavailable = range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_observation_unavailable_idx WHERE sequence>=?1 AND sequence<=?2 AND observation_unavailable=1) OR EXISTS(SELECT 1 FROM events INDEXED BY events_observation_readiness_missing_idx WHERE sequence>=?1 AND sequence<=?2 AND observation_readiness_missing=1 AND sequence>(SELECT journal FROM observation_readiness_epoch WHERE id=1))",super::params![first,last],|row|row.get(0)).unwrap_or(true));
+    let source_unavailable = match (range, &transition) {
+        (Some((first, last)), NativeObservationTransition::Single(witness))
+            if first == last && first == witness.sequence => witness.source_unavailable,
+        _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
+    };
     let read_cut = super::observation::cut(connection, conversation).ok()?;
-    let predecessor = range.map_or(read_cut.read.journal, |(first, _)| first.saturating_sub(1));
     Some(Arc::new(NativeObservationBatch {
-        ready_before: super::observation_readiness::frontier(connection, 0, predecessor).ok(),
-        ready_t_through: super::observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.read.transcript,
-        )
-        .ok(),
         trace_total: trace_total.or_else(|| {
             super::observation_statistics::trace_total(connection, read_cut.read.journal).ok()
         }),
@@ -139,17 +133,61 @@ pub fn single_prepared(
     execution: Option<&super::observation_execution::Captured>,
     trace_total: Option<u64>,
 ) -> Option<Arc<NativeObservationBatch>> {
-    let mut evidence =
-        stored_events(connection, &[(event, witness)], Some(event.sequence))?.into_iter();
-    let evidence = evidence.next()?;
-    let transition = NativeObservationTransition::Single(evidence.witness);
-    let summary = terminal_witness(&transition)
-        .and(evidence.execution.as_deref())
-        .and_then(|bytes| super::observation_execution::decode_summary(bytes, execution).ok());
+    let witness = stored_events(connection, &[(event, witness)])?.pop()?;
+    single_witness(
+        connection,
+        conversation,
+        event.sequence,
+        witness,
+        execution,
+        trace_total,
+    )
+}
+
+/// The prepared append proved that no trigger could change the inserted bytes.
+pub fn single_inserted(
+    connection: &Connection,
+    conversation: &ConversationId,
+    capture: &super::observation_event::Captured,
+    unavailable: bool,
+    execution: Option<&super::observation_execution::Captured>,
+    trace_total: u64,
+) -> Option<Arc<NativeObservationBatch>> {
+    let witness =
+        super::observation_event::decode_witness(&capture.bytes, unavailable, Some(capture))
+            .ok()?;
+    single_witness(
+        connection,
+        conversation,
+        witness.sequence,
+        witness,
+        execution,
+        Some(trace_total),
+    )
+}
+
+fn single_witness(
+    connection: &Connection,
+    conversation: &ConversationId,
+    sequence: u64,
+    witness: ObservationEventWitness,
+    execution: Option<&super::observation_execution::Captured>,
+    trace_total: Option<u64>,
+) -> Option<Arc<NativeObservationBatch>> {
+    let transition = NativeObservationTransition::Single(witness);
+    let summary = terminal_witness(&transition).and_then(|witness| {
+        super::observation_execution::summary_at_sequence_prepared(
+            connection,
+            witness.sequence,
+            execution,
+        )
+        .ok()
+        .flatten()
+    });
     batch_with_summary(
         connection,
         conversation,
-        Some((event.sequence, event.sequence)),
+        Some((sequence, sequence)),
         None,
         transition,
         summary,
@@ -164,38 +202,30 @@ type WitnessRequest<'a> = (
     &'a RuntimeEventEnvelope,
     Option<&'a super::observation_event::Captured>,
 );
-struct StoredEvent {
-    witness: ObservationEventWitness,
-    execution: Option<Vec<u8>>,
-}
 fn witness_request((event, facts): PreparedEvent<'_>) -> WitnessRequest<'_> {
     (event, facts.and_then(|facts| facts.witness.as_ref()))
 }
 
-/// The native family has at most four fixed members. Read each final stored
-/// witness and the selected terminal execution in one query; a malformed
-/// execution cell stays independently absent, as in the ordinary batch reader.
+/// Read the witnesses for the at most four facts in one native transaction.
 fn stored_events(
     connection: &Connection,
     inputs: &[WitnessRequest<'_>],
-    execution_sequence: Option<u64>,
-) -> Option<Vec<StoredEvent>> {
+) -> Option<Vec<ObservationEventWitness>> {
     if inputs.is_empty() || inputs.len() > 4 {
         return None;
     }
     let sequence: [Option<u64>; 4] =
         std::array::from_fn(|index| inputs.get(index).map(|(event, _)| event.sequence));
-    let mut statement = connection.prepare_cached("SELECT e.sequence,e.observation_witness,COALESCE((SELECT hi>=e.sequence FROM event_observation_direct WHERE lo<=e.sequence ORDER BY lo DESC LIMIT 1),0),(e.observation_readiness_missing AND e.sequence>(SELECT journal FROM observation_readiness_epoch WHERE id=1)) OR e.observation_unavailable,CASE WHEN e.sequence=?5 THEN e.observation_execution END FROM events e WHERE e.sequence IN(?1,?2,?3,?4)").ok()?;
+    let mut statement = connection.prepare_cached("SELECT e.wire_sequence,e.observation_witness,e.observation_unavailable FROM conversation_entries e WHERE e.wire_sequence IN(?1,?2,?3,?4)").ok()?;
     let mut rows = statement
         .query(super::params![
             sequence[0],
             sequence[1],
             sequence[2],
             sequence[3],
-            execution_sequence
         ])
         .ok()?;
-    let mut evidence: Vec<Option<StoredEvent>> =
+    let mut evidence: Vec<Option<ObservationEventWitness>> =
         std::iter::repeat_with(|| None).take(inputs.len()).collect();
     while let Some(row) = rows.next().ok()? {
         let sequence: u64 = row.get(0).ok()?;
@@ -203,15 +233,10 @@ fn stored_events(
             .iter()
             .position(|(event, _)| event.sequence == sequence)?;
         let bytes: Vec<u8> = row.get(1).ok()?;
-        let direct = row.get(2).ok()?;
-        let missing = row.get(3).ok()?;
+        let missing = row.get(2).ok()?;
         let witness =
-            super::observation_event::decode_witness(&bytes, direct, missing, inputs[index].1)
-                .ok()?;
-        evidence[index] = Some(StoredEvent {
-            witness,
-            execution: row.get::<_, Option<Vec<u8>>>(4).ok().flatten(),
-        });
+            super::observation_event::decode_witness(&bytes, missing, inputs[index].1).ok()?;
+        evidence[index] = Some(witness);
     }
     evidence.into_iter().collect()
 }
@@ -240,7 +265,6 @@ pub fn attempt_first_turn(
     let mut evidence = stored_events(
         connection,
         &[witness_request(attempt), witness_request(turn)],
-        None,
     )?
     .into_iter();
     batch(
@@ -249,8 +273,8 @@ pub fn attempt_first_turn(
         Some((attempt.0.sequence, turn.0.sequence)),
         None,
         NativeObservationTransition::AttemptFirstTurn {
-            attempt: Box::new(evidence.next()?.witness),
-            turn: Box::new(evidence.next()?.witness),
+            attempt: Box::new(evidence.next()?),
+            turn: Box::new(evidence.next()?),
         },
     )
 }
@@ -289,33 +313,35 @@ pub fn model_turn_settlement(
         }
         None => (canonical.0.sequence, None),
     };
-    let execution_sequence =
-        matches!(boundary, Some(ModelTurnBoundaryEvents::Completed { .. })).then_some(last);
-    let mut evidence = stored_events(connection, &inputs, execution_sequence)?.into_iter();
-    let provider = Box::new(evidence.next()?.witness);
-    let canonical_witness = Box::new(evidence.next()?.witness);
+    let mut evidence = stored_events(connection, &inputs)?.into_iter();
+    let provider = Box::new(evidence.next()?);
+    let canonical_witness = Box::new(evidence.next()?);
     let mut summary = None;
     let boundary = match boundary {
         Some(ModelTurnBoundaryEvents::PendingHooks { .. }) => {
             Some(ModelTurnObservationBoundary::PendingHooks {
-                turn: Box::new(evidence.next()?.witness),
+                turn: Box::new(evidence.next()?),
             })
         }
         Some(ModelTurnBoundaryEvents::Completed { .. }) => {
-            let turn = Box::new(evidence.next()?.witness);
+            let turn = Box::new(evidence.next()?);
             let attempt = evidence.next()?;
-            summary = attempt.execution.as_deref().and_then(|bytes| {
-                super::observation_execution::decode_summary(bytes, execution).ok()
-            });
+            summary = super::observation_execution::summary_at_sequence_prepared(
+                connection,
+                attempt.sequence,
+                execution,
+            )
+            .ok()
+            .flatten();
             Some(ModelTurnObservationBoundary::Completed {
                 turn,
-                attempt: Box::new(attempt.witness),
+                attempt: Box::new(attempt),
             })
         }
         Some(ModelTurnBoundaryEvents::Adopted { canonical, .. }) => {
             Some(ModelTurnObservationBoundary::Adopted {
-                turn: Box::new(evidence.next()?.witness),
-                adoption: Box::new(evidence.next()?.witness),
+                turn: Box::new(evidence.next()?),
+                adoption: Box::new(evidence.next()?),
                 canonical,
             })
         }
@@ -498,7 +524,7 @@ pub fn tool_results(
         .flatten()?;
         let bytes: Vec<u8> = connection
             .query_row(
-                "SELECT header_json FROM transcript_entries WHERE ledger_position=?1",
+                "SELECT header_json FROM conversation_entries WHERE message_ordinal=?1",
                 [result_ledger_position],
                 |row| row.get(0),
             )
@@ -583,13 +609,6 @@ pub fn pending(
     }
     Some(Arc::new(crate::PendingObservationReceipt {
         native_release_sequence: None,
-        ready_through: super::observation_readiness::frontier(connection, 0, read_cut.journal).ok(),
-        ready_t_through: super::observation_readiness::transcript_frontier(
-            connection,
-            0,
-            read_cut.transcript,
-        )
-        .ok(),
         total: read_cut.pending_total,
         pending_through: read_cut.pending_through,
         read_cut,
@@ -614,10 +633,10 @@ pub fn status_sources(
     snapshot.contributions.iter().enumerate().filter_map(|(ordinal, contribution)| {
         if !snapshot.request_context_ids.contains(&contribution.message_id) { return None; }
         contribution.presentation.as_ref()?;
-        let position: u64 = connection.query_row_cached("SELECT position FROM message_ledger WHERE message_id=?1",[contribution.message_id.as_str()],|row|row.get(0)).ok()?;
+        let position: u64 = connection.query_row_cached("SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",[contribution.message_id.as_str()],|row|row.get(0)).ok()?;
         let locator = Locator::ByLedgerPosition {position};
         let reference = |locator: &Locator, component: Component, representation: Rep| crate::sqlite::content::descriptor(connection,conversation,&ContentSource::CanonicalMessageBlock {component,locator:locator.clone(),block_index:rustx_types::message::types::ContentBlockIndex::new(0)},representation).ok().flatten();
-        let target = contribution.opportunities.fresh_inbound.as_ref().and_then(|fresh| connection.query_row("SELECT m.position,t.position FROM message_ledger m LEFT JOIN transcript_entries t ON t.native_reference_kind='message' AND t.native_reference_id=m.message_id WHERE m.message_id=?1",[fresh.target_message_id.as_str()],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?))).ok());
+        let target = contribution.opportunities.fresh_inbound.as_ref().and_then(|fresh| connection.query_row("SELECT message_ordinal,CASE WHEN transcript_kind='message' THEN position END FROM conversation_entries WHERE message_id=?1",[fresh.target_message_id.as_str()],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,Option<u64>>(1)?))).ok());
         let target_locator=target.map(|(position,_)|Locator::ByLedgerPosition {position});
         Some(crate::StatusObservationSource {
             contribution_ordinal:ordinal as u64,

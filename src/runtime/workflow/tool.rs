@@ -1,8 +1,8 @@
 //! Fixed Tool input and result contracts; native invocation owns execution.
 use super::{
-    Deserialize, EVENT_SCHEMA_VERSION, RuntimeEvent, RuntimeEventEnvelope, Serialize, Utc, Value,
-    WorkflowNodeInstance, WorkflowRun, WorkflowRunError, WorkflowRuntime,
-    bound_workflow_diagnostic, execution, expressions, workflow_event_id,
+    Deserialize, RuntimeEvent, RuntimeEventEnvelope, Serialize, Utc, Value, WorkflowNodeInstance,
+    WorkflowRun, WorkflowRunError, WorkflowRuntime, bound_workflow_diagnostic, execution,
+    expressions, workflow_event_id,
 };
 use crate::capabilities::selection::ExactToolSelector;
 use crate::runtime::subagent::NativeExecutionContext;
@@ -417,7 +417,6 @@ impl WorkflowRuntime {
         let _ = self.event_store.append_event(RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: EVENT_SCHEMA_VERSION,
             event_id,
             sequence: 0,
             conversation_id: run.run_id.conversation_id.clone(),

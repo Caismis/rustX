@@ -78,7 +78,7 @@ both physical transports, internal Unix inspection, WebUI and TUI.
 | INV-07 | Final registration/publication validation, bounded candidate selection, one non-suspending physical acceptance attempt and finite acceptance-state commit share one synchronization boundary. |
 | INV-08 | Applied Cursor advances after complete parsing and successful contiguous fold. TransportAccepted and consumed/projected cursors cannot substitute for it. |
 | INV-09 | Model Inline, Checkpoint and ContentRead expose only the existing durably staged, release-authorized Publication frontier. Reads never flush, stage, release or execute. |
-| INV-10 | A ContentRef binds exact source identity, representation, version, revision and readable frontier. Replacement never redirects it to another source. |
+| INV-10 | A ContentRef binds exact source identity, representation, revision and readable frontier. Replacement never redirects it to another source. |
 | INV-11 | Display bounds defer materialization; canonical history and durable Publication Audit bytes retain their native order, identities and content. |
 | INV-12 | CanonicalMessageBlock, DurableTranscriptAudit and LivePublicationPrefix remain distinct. Provisional output, assembled proposals, canonical commitment, Audit and execution settlement remain separate facts. |
 | INV-13 | Unavailable, reconnecting, recovering and DurableOnly observation states do not invent Completed, Failed or Cancelled execution outcomes. |
@@ -109,15 +109,8 @@ the replay window and its consumers. The window retains a contiguous suffix of
 published cursors, allowing direct slot lookup. Each subscriber still advances
 its own cursor and must recover when its next position has been evicted.
 
-Native Journal readiness and direct-publication provenance index existing
-source facts; they create no second journal, client ACK registry or execution owner.
-Within a connection epoch, readiness retains only pending Journal and transcript
-positions. Releasing a native batch deletes its pending positions and unions its
-exact direct Journal runs in the same TEMP transaction. Direct ranges are
-disjoint and coalesced. A native deletion removes its position from the range;
-rollback restores the original range and holes. Independent opens start at the
-committed baseline with no direct claims. The publisher wakes readers only after
-the complete release commits.
+Journal and transcript rows become readable when their native SQLite transaction
+commits. Publication callbacks deliver the committed batch and its captured cut.
 
 A successful manual compaction command returns its own native
 `ManualCompactionOutcome`: generation, checkpoint identity, activation identity,
@@ -350,8 +343,7 @@ native workspace managers derive storage from their composed Conversation access
 ## Session ownership and local lifecycle exclusion (Issue #254)
 
 Session deletion cascades along durable ownership, never provenance. `/tree`
-nodes belong to the same Session; `/fork` and `/clone` materialize independent
-Sessions. Catalog membership and native typed child ownership commits establish
+nodes belong to the same Session. `/fork` creates an independent Session. Catalog membership and native typed child ownership commits establish
 the finite target. Agents and Workflows share the Session's frozen workspace
 binding and own no workspace resource, so deletion never removes, inspects or
 blocks on project files. Each child still owns its Conversation/private runtime
@@ -481,7 +473,7 @@ cannot cause repeated source reads while that boundary remains occupied.
 Title retains native business ownership through the separate Catalog commit.
 Manual names and deletion win; an already-visible generated title survives a
 committed-error response and publishes summary invalidation. Catalog publication
-changes neither model revision nor latest-Human activity. Clone/Fork copy saved
+changes neither model revision nor latest-Human activity. Forks copy saved
 labels independently of the historical cut and never copy execution or quota.
 
 Native auxiliary acquisition and waits follow this graph:
@@ -628,63 +620,15 @@ infallible hot-state installation or authoritative reload. File-backed SQLite
 uses WAL, `synchronous=NORMAL`, foreign keys, and the explicit bounded writer
 busy handler. Successful commits survive process death with a healthy OS and
 filesystem. Machine/OS failure can lose recent commits without a fixed loss window.
-Ordinary accepted P/U/C facts share one final commit; observed I/O failures never become success. Development
-schema `SQLITE_SCHEMA_VERSION` is the only accepted schema; incompatible
-development schemas fail explicitly at open and are not migrated. Version 36 records typed Session upload references and frozen
-request-time path projection. Version 35
-requires the fixed Event Journal Trace presentation indexes; both absent and
-redefined current-schema indexes are rejected. Version 34
-adds native revisioned Goal state and atomic Goal/inbound accounting. Version 32
-freezes Issue #258’s effective child `profile_digest`; version 33 originally established
-Issue #254’s rollback-journal management and local storage contract. Version 31
-freezes the Issue #242 typed Questionnaire interaction audit — canonical
-requester identity, typed answer specifications, and option-index answers — so
-a version-30 journal's obsolete choice-only Questionnaire payload is rejected
-at open rather than reinterpreted. Version 10
-froze the structured Questionnaire interaction audit vocabulary introduced by
-Issue #126. Version 11 froze the structured Agent Status generation
-descriptor introduced by Issue #131. Version 12 added the complete
-canonical-message-coupled Agent Status emission facts, bounded latest-emission
-heads, and the Todo-specific durable progress sequence. Schema 46
-replaces these with producer-scoped contribution receipts, generic logical-step
-progress, and typed accepted RequestSnapshot contributions; no old reader remains.
-Schema 48 additionally persists native turn-reading provenance and the reading
-mutation epoch. Schema 47 requires finite Workflow terminal physical proof;
-older stores are rejected without migration. Version 14 freezes
-the typed `ToolCancellationPhase` carried by canonical cancelled tool
-results. Version 15 adds the one-shot unresolved-output carryover pointer and
-the frozen request-only carryover/anchor fields in Request Snapshots. Version
-16 freezes typed compaction-summary metadata, version 17 freezes named-
-subagent ownership identity, and version 18 freezes subagent workspace
-snapshots and preserved-worktree handoffs. Version 19 freezes the native
-Workflow execution fact vocabulary. Version 20 replaces the conflated
-subagent workspace path with explicit logical-child scope and physical-
-worktree ownership facts. The development schemas through version 20 are
-rejected rather than decoded with missing or invented workspace authority.
-Version 21 freezes the first retained-workspace disposal protocol: durable
-intent, the typed `WorktreeRemoved` partial phase, and final `Disposed`
-settlement. Version 22 freezes the typed terminal resource disposition,
-including durable `PreservedUnresolved` ownership when terminal inspection
-cannot prove a complete handoff. Version 21 and every older development
-schema are rejected rather than decoded with missing or invented workspace
-authority. The review-only
-intermediate schema history was never a supported format.
-
-SQLite schema 118 is the only accepted store. It binds admission-captured Workflow
-run definition snapshots (`workflow_definition_snapshots`, `workflow_snapshot_chunks`,
-and `workflow_run_snapshots`) atomically to `WorkflowStarted` events, and adds the
-generated workflow-agent node index, without staging tables or mutable YAML fallbacks.
-Schema 85 bound request fingerprints to the native JSON Schema capability
-and the per-Call prepared response schema and strategy. These semantics also
-change fingerprints for text requests. Schema 84 also admits bounded native
-`WorkflowNodeWaiting` Journal facts and reserved Auxiliary Call identities, plus
-`WorkflowNodeInputRecorded` / `WorkflowNodeOutputRecorded` and their data-node kinds.
-Exact run/type/sequence and full-instance/type/sequence indexes bound Workflow
+Ordinary accepted P/U/C facts share one final commit; observed I/O failures never become success. The
+store carries no on-disk format version: opening an existing database creates any
+missing schema objects idempotently, and there is no migration framework, legacy
+reader or shape fingerprint. Durable Admission binds admission-captured Workflow
+run definition documents atomically to `WorkflowStarted` events at their journal positions.
+Request fingerprints bind the native JSON Schema capability and the per-Call prepared
+response schema and strategy; these semantics also change fingerprints for text
+requests. Exact run/type/sequence and full-instance/type/sequence indexes bound Workflow
 trace lookups to the selected run and visit, including absent I/O and terminals.
-Any store other than schema 118 fails with
-`SchemaVersionMismatch` at open, before historical reconstruction; no legacy
-fingerprint comparison, migration or compatibility reader is available.
-The Event envelope remains version 1; its framing did not change.
 
 The durable request-start invariant is strict: the provider adapter cannot be
 called until the Request Snapshot and exact `ModelRequestStarted` Event
@@ -5280,7 +5224,7 @@ coverage retains the active checkpoint, smaller coverage is superseded and
 incomparable coverage is refused. Installation preserves the exact current suffix
 and later appends, reprices the complete primary request and commits through
 current source/owner fences and Head CAS. Operation identity and admission
-generation fence all callbacks and progress. Clone/Fork/import does not transfer
+generation fence all callbacks and progress. Forking and importing never transfer
 native installation coverage authority.
 
 Asynchronous generation retains its original Auxiliary deadline, request/EOF
@@ -6709,7 +6653,8 @@ cross-owner preparation and rejected noncanonical output retain separate P/U/aud
 transitions; those cuts never authorize an unaccepted tool proposal. This is an
 intentional reduction in ordinary final crash cuts, authorized by the Pi Durable
 cost-model change. No exactly-once external execution or power-loss guarantee is
-introduced. Development schema 75 refuses older stores without conversion.
+introduced. The store carries no format version, so no older store is refused or
+converted.
 
 The store re-proves the exact chain at U and C. It decodes the named Request
 Snapshot and its durable `ModelRequestStarted` envelope, checks the stream's
@@ -6863,7 +6808,7 @@ proposals retain complete/incomplete, unaccepted, and not-executed status;
 oversized arguments are omitted whole. Runtime-authored framing escapes
 untrusted payload data and uses non-closable records. Carryover never enters
 `ModelBackedSummarizer`, whose input is structurally canonical-only, and it is
-never placed in `LineageSeed`; every clone, fork, or tree destination starts
+never placed in `LineageSeed`; every fork or tree destination starts
 with no pending carryover. No carryover event, TUI row, Runtime Client field,
 or provider continuation is introduced.
 
@@ -7007,7 +6952,7 @@ runtime supervision/quiescence contract.
   same recovery still permitting the continuation: consuming it there would
   durably erase recovery's own permission and strand the turn on the next death
   in the attempt-start window. Supplied
-  bootstrap history (a fork or clone seed, a tree node, a persona lineage)
+  bootstrap history (a fork, a tree node, a persona lineage)
   enters through `initialize`, never through adoption, and therefore never
   acquires an obligation. Continuation follows from the obligation and the
   indeterminacy of the external plane alone — never from the attempt class,
@@ -7040,8 +6985,7 @@ runtime supervision/quiescence contract.
   batch does not erase it; consumption of the obligation clears it. Recovery
   authenticates each pointer against its named row and, for `task`, against
   the canonical message provenance. Disagreement fails closed. Reopen folds
-  only rows after `through`. Schema 118 rejects every other store; the frontier
-  has no older-shape reader;
+  only rows after `through`. The frontier has no alternate-shape reader;
 
 - recovery runs after the tool-runtime ownership transfer and before the
   runtime object exists, so a rejected construction reconciles nothing and
@@ -7768,7 +7712,7 @@ An explicit `(L, A)` fork selects those historical semantics; a canonical messag
 cut excludes checkpoints whose actual activation Ledger lies beyond that cut.
 Later terminal facts cannot enter an earlier frozen execution read cut.
 
-> Copy/fork/clone-again remains closed over the historical boundaries the copy
+> Successive forks remain closed over the historical boundaries the copy
 > exposes, including two activations at one canonical frontier.
 
 Destination installation is distinct from source origin. Canonical message IDs,
@@ -7832,7 +7776,7 @@ search. Listing, pagination, and search therefore open zero conversation
 stores; the catalog is the only file read. A Session without a projection —
 no ordinary user message yet, or a first message with no renderable text —
 reads as `preview: None`, and listing never repairs the absence: derivation
-happens only at the first canonical commit, at clone/fork seed publication,
+happens only at the first canonical commit, at fork publication,
 or through the explicit repair seam at reopen/compose/recovery. The rendering
 contract is exact: text blocks only, whitespace-normalized to a single line,
 bounded at 120 *characters* including the ellipsis, counted in characters,
@@ -7961,11 +7905,9 @@ child authority; independent named profiles freeze at child admission.
 
 ## Native Trace semantic cut and history continuity (#306)
 
-- A SQLite commit receipt is staging, never Runtime Client publication. A
-  Trace-affecting receipt cannot advance the represented Journal frontier until
-  its native owner has installed state and published the exact receipt with its
-  semantic observation. An unpublished earlier receipt blocks later prefixes.
-- One host synchronization boundary folds each ready batch and captures native
+- Committed Journal facts are readable at their durable cut. Native callbacks
+  publish the display transition and its captured cut together.
+- One host synchronization boundary folds each committed batch and captures native
   state, cursor, durable Trace frontier and lifecycle repair evidence. No Trace
   query samples a later durable maximum for that snapshot.
 - Trace's browser history is one contiguous server-proven interval. No-overlap
@@ -8234,7 +8176,7 @@ This required observation change is carried by App Server v50 and Runtime Client
 
 ## PR #477 bounded activation header integrity
 
-Historical eligibility never parses activation JSON. SQLite schema 60 normalizes publication
+Historical eligibility never parses activation JSON. The store normalizes publication
 coordinates with bounded scalar reads and an independent checksum. Existing committed Journal
 completion facts anchor local activation selection; immutable installation prefix metadata
 anchors destination J0 visibility. Source Journal positions remain origin metadata.
@@ -8348,7 +8290,7 @@ when required by lineage/dependency closure; no stronger global audit is implied
   is borrowed only from fresh native root request scope; Runtime input preserves
   that scope without replenishing its lifetime eight-mutation budget.
 - Enabled schedules and nonterminal Workflow starts block Session deletion, and
-  schedule generation participates in delete-preview authority. Fork/clone do
+  schedule generation participates in delete-preview authority. Forks do
   not copy definitions, starts, receipts or temporal control authority.
 - Drain closes the final Scheduler commit gate and joins driver/read/storage/load
   ownership before reporting quiescence. See [Scheduler](scheduler.md).
@@ -8534,7 +8476,7 @@ confirmed `CallStarted`, without waiting for inference or retirement.
   The arena retains its marker; confirmed private slots can finish after marker
   unlink and process death. Final removal never re-resolves the public locator.
   Shared arena bindings contain no output index and remain outside the Session
-  cascade. Fork/clone history grants no source deletion authority and archives
+  cascade. Forked history grants no source deletion authority and archives
   omit auxiliary files. No global sweep, spill registry,
   reference counting, compatibility path, or full-output reconstruction exists.
 
@@ -8609,7 +8551,7 @@ visibility cannot prove owner release. Revision/incarnation fences prevent old
 reads or delayed notifications from replacing newer status, and transport loss or
 observation gaps display unavailability rather than fabricated idle. Bounded
 read repair never loads a cold runtime or repeats semantic work. See the
-[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v85-amendment).
+[status ownership matrix](app-server/shared-control.md#thread-runtime-status-v87-amendment).
 
 ## Workflow run snapshot identity, publication, and read authorization (Issue #552)
 
@@ -8618,12 +8560,10 @@ read repair never loads a cold runtime or repeats semantic work. See the
   and compile time. Executable `program_digest` remains strictly independent of
   `source_revision`, `has_source_presentation`, and `editor` layout coordinates.
 - **Single-transaction run start.** `JournalStore::publish_workflow_start` commits
-  `WorkflowStarted`, content-addressed `(workflow_id, program_digest, source_revision)`
-  definition chunks (<= 65,536 bytes per chunk, 16 MiB document bound), and
-  `workflow_run_snapshots` (`ON DELETE CASCADE` on `events(sequence)`) atomically;
-  ordinary `append_event` refuses `RuntimeEvent::WorkflowStarted` so starts cannot
-  bypass snapshot capture, any write failure rolls back all four tables cleanly, and
-  optional observability failures never alter execution outcomes.
+  `WorkflowStarted`, the content-addressed `workflow-definition` document (up to 16 MiB),
+  and the `workflow-run` document at the start event's journal position atomically.
+  Ordinary `append_event` refuses `RuntimeEvent::WorkflowStarted`. Any write failure rolls
+  back the transaction, and optional observability failures never alter execution outcomes.
 - **Cut- and conversation-authorized reads.** Live (`conversation/workflowRunSnapshot*`)
   and cold (`session/workflowRunSnapshot*`) snapshot reads enforce
   `run_id.conversation_id` equality, `ObservationReadCut` (`committed_sequence <=

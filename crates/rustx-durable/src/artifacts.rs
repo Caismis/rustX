@@ -1,4 +1,4 @@
-//! The conversation-owned development artifact store.
+//! The Session-owned artifact store.
 //!
 //! M5 implements the smallest conversation/runtime-owned artifact store
 //! used by Tool-generated semantic artifacts and their bounded App Server read
@@ -60,7 +60,7 @@ struct ArtifactStoreState {
     next: u64,
 }
 
-/// A conversation-owned artifact store.
+/// A handle to the artifact store with a Conversation's write identity.
 ///
 /// # Panics
 ///
@@ -138,7 +138,13 @@ impl ArtifactStore {
         })
     }
 
-    /// The conversation this store belongs to.
+    /// Location of the shared bytes for a Session database.
+    #[must_use]
+    pub fn session_root(database: &Path) -> PathBuf {
+        database.with_file_name("artifacts")
+    }
+
+    /// The conversation this handle attributes new artifacts to.
     #[must_use]
     pub fn conversation_id(&self) -> &ConversationId {
         &self.conversation_id
@@ -162,32 +168,46 @@ impl ArtifactStore {
     /// or [`ArtifactError::WriteFailed`] if the reservation cannot be persisted.
     pub fn create_artifact(&self) -> Result<ArtifactId, ArtifactError> {
         let mut state = self.state();
-        if state.next >= MAX_ARTIFACTS_PER_STORE {
-            return Err(ArtifactError::CapacityExhausted {
-                max_artifacts: MAX_ARTIFACTS_PER_STORE,
-            });
-        }
-        let next = state.next + 1;
-        let reservation = self.root.join(format!("artifact_{next}.reserved"));
-        let file = File::options()
-            .create_new(true)
-            .write(true)
-            .open(reservation)
-            .map_err(|error| {
-                // An already-existing reservation also consumes this identity.
-                // Never retry it as a fresh allocation within this runtime.
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
+        while state.next < MAX_ARTIFACTS_PER_STORE {
+            let next = state.next + 1;
+            let id = ArtifactId::new(format!("artifact_{next}"));
+            let file = File::options()
+                .create_new(true)
+                .write(true)
+                .open(self.root.join(format!("{id}.reserved")));
+            match file {
+                Ok(file) => {
+                    // Consume the identity even if a later durability barrier fails.
+                    state.next = next;
+                    let persist = || -> std::io::Result<()> {
+                        let mut owner = File::options()
+                            .create_new(true)
+                            .write(true)
+                            .open(self.root.join(format!("{id}.owner")))?;
+                        owner.write_all(self.conversation_id.as_str().as_bytes())?;
+                        owner.sync_all()?;
+                        file.sync_all()?;
+                        File::open(&self.root)?.sync_all()
+                    };
+                    persist().map_err(|_| {
+                        ArtifactError::WriteFailed("artifact reservation failed".into())
+                    })?;
+                    return Ok(id);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Another handle sharing the Session directory consumed this slot.
                     state.next = next;
                 }
-                ArtifactError::WriteFailed("artifact reservation failed".into())
-            })?;
-        // Creation consumes the slot in memory before either durability barrier.
-        // A subsequent sync failure must not allow this identity to be reused.
-        state.next = next;
-        file.sync_all()
-            .and_then(|()| File::open(&self.root)?.sync_all())
-            .map_err(|_| ArtifactError::WriteFailed("artifact reservation failed".into()))?;
-        Ok(ArtifactId::new(format!("artifact_{next}")))
+                Err(_) => {
+                    return Err(ArtifactError::WriteFailed(
+                        "artifact reservation failed".into(),
+                    ));
+                }
+            }
+        }
+        Err(ArtifactError::CapacityExhausted {
+            max_artifacts: MAX_ARTIFACTS_PER_STORE,
+        })
     }
 
     /// Opens a write handle for streaming bytes into an allocated artifact.
@@ -376,6 +396,30 @@ impl ArtifactStore {
     /// Missing, invalid, non-regular or oversized artifacts are refused.
     pub fn read_bounded(&self, id: &ArtifactId) -> Result<Vec<u8>, ArtifactError> {
         Self::read_bounded_from(&self.root, id)
+    }
+
+    /// Read bytes admitted for one agent through the agent-scoped endpoint.
+    pub fn read_owned_bounded_from(
+        root: &Path,
+        conversation: &ConversationId,
+        id: &ArtifactId,
+    ) -> Result<Vec<u8>, ArtifactError> {
+        validate_id(id)?;
+        let owner = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(root.join(format!("{id}.owner")));
+        let mut actual = Vec::new();
+        let expected = conversation.as_str().as_bytes();
+        owner
+            .and_then(|file| {
+                file.take(expected.len() as u64 + 1)
+                    .read_to_end(&mut actual)
+            })
+            .ok()
+            .filter(|_| actual == expected)
+            .ok_or_else(|| ArtifactError::RootUnavailable("artifact owner unavailable".into()))?;
+        Self::read_bounded_from(root, id)
     }
 
     /// Read existing conversation-owned bytes without creating a store.
@@ -830,13 +874,8 @@ mod tests {
         assert_eq!(store.state().next, 0);
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("artifact_1.reserved"), b"").unwrap();
-        assert!(store.create_artifact().is_err());
-        assert_eq!(
-            store.state().next,
-            1,
-            "an existing identity must not be reused"
-        );
         assert_eq!(store.create_artifact().unwrap().as_str(), "artifact_2");
+        assert_eq!(store.state().next, 2, "the existing slot stays reserved");
     }
 
     #[test]

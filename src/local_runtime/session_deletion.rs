@@ -4,7 +4,7 @@
 //! commits. Origin references and model-visible history are never traversed.
 //! The Session execution workspace is never a deletion resource: children and
 //! Workflows share it, so deletion neither inspects nor removes it.
-use crate::durable::{JournalStore, ScheduleStore};
+use crate::durable::JournalStore;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -99,8 +99,7 @@ fn check_native_ownership(
 ) -> std::io::Result<()> {
     let summary = store.schedule_summary().map_err(invalid)?;
     check()?;
-    let starts = crate::durable::ScheduledWorkflowStore::scheduled_workflow_pending(store, 256)
-        .map_err(invalid)?;
+    let starts = store.scheduled_workflow_pending(256).map_err(invalid)?;
     if summary.enabled > 0 || !starts.is_empty() {
         let ids = starts
             .iter()

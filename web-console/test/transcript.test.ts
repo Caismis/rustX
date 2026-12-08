@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v85';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
 import { Server, snapshot, readingWindow } from './fixture';
-import { prependTranscript, refreshTranscript, replaceTranscript, transcriptRepairs } from '../src/client/transcript';
+import { acceptOlderTranscriptPage, prependTranscript, refreshTranscript, replaceTranscript, transcriptCoverageComplete, transcriptRepairs } from '../src/client/transcript';
 const entry = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
 let server: Server;
 afterEach(() => server?.client.disconnect());
@@ -11,6 +11,13 @@ it('prepends overlapping pages exactly once and retains native numeric order', (
   expect(next.page.entries?.map(item => item.cursor)).toEqual(['9', '10', '11']);
   expect(prependTranscript(next, { entries: [entry(9), entry(10)], next_cursor: '9' })).toEqual(next);
   expect(prependTranscript(next, { entries: [] }).page.next_cursor).toBeUndefined();
+});
+it('uses a sparse native page and its terminal cursor as coverage', () => {
+  const live = replaceTranscript({ entries: [entry(91), entry(109)], next_cursor: '91' });
+  const earlier = acceptOlderTranscriptPage(live, [{ before: '91', page: { entries: [entry(12), entry(58)], next_cursor: null } }]);
+  expect(earlier.page.entries?.map(row => row.cursor)).toEqual(['12', '58', '91', '109']);
+  expect(earlier.page.next_cursor).toBeNull();
+  expect(transcriptCoverageComplete(earlier)).toBe(true);
 });
 it('ordinary live refresh retains provable overlap; a forward head slide retains loaded history', () => {
   const first = replaceTranscript({ entries: [entry(8), entry(9)], next_cursor: '8' });

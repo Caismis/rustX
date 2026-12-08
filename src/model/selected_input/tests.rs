@@ -327,12 +327,6 @@ fn certify(selected: &mut SelectedInputManifest) {
 fn seed_certificates(node: &InputNode) {
     node.digest.set([7; 32]).unwrap();
     assert_eq!(*node.budget.get_or_init(|| Ok((0, 0))), Ok((0, 0)));
-    *node.stored.lock().unwrap() = Some(StoredInputNode {
-        owner: 1,
-        epoch: 2,
-        id: 3,
-        digest: [7; 32],
-    });
     if let InputNodeKind::Branch { left, right } = &node.kind {
         seed_certificates(left);
         seed_certificates(right);
@@ -342,7 +336,6 @@ fn seed_certificates(node: &InputNode) {
 fn assert_changed_path_uncertified(node: &InputNode, index: usize) {
     assert!(node.digest.get().is_none());
     assert!(node.budget.get().is_none());
-    assert!(node.stored.lock().unwrap().is_none());
     assert!(node.actual.is_none());
     if let InputNodeKind::Branch { left, right } = &node.kind {
         if index < left.count {

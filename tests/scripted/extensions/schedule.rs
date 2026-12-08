@@ -85,7 +85,7 @@ async fn scheduler85_two_reminders_and_reused_provider_call_ids_have_distinct_na
         "{:?}",
         result.outcome
     );
-    let rows = tools.durable_store().schedule_list(0, 100).unwrap();
+    let rows = tools.sqlite_store().schedule_list(0, 100).unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].title, "Morning");
     assert_eq!(rows[1].title, "Evening");
@@ -123,10 +123,7 @@ async fn scheduler85_ninth_model_mutation_is_refused_without_renewing_the_reques
     )
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
-    assert_eq!(
-        tools.durable_store().schedule_list(0, 100).unwrap().len(),
-        8
-    );
+    assert_eq!(tools.sqlite_store().schedule_list(0, 100).unwrap().len(), 8);
     let results = statuses(&result);
     assert_eq!(results.len(), 9);
     assert_eq!(results[7]["receipt"]["request_budget"]["mutations_used"], 8);
@@ -208,7 +205,7 @@ async fn interleaving(source: UserSource, newer_human: bool) {
         "{:?}",
         result.outcome
     );
-    let rows = tools.durable_store().schedule_list(0, 100).unwrap();
+    let rows = tools.sqlite_store().schedule_list(0, 100).unwrap();
     if source == UserSource::Human || newer_human {
         assert_eq!(rows.len(), 1);
         let receipts = statuses(&result);
@@ -283,7 +280,7 @@ async fn scheduler85_historical_human_transcript_does_not_reopen_request_authori
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(
-        tools.durable_store().schedule_list(0, 100).unwrap(),
+        tools.sqlite_store().schedule_list(0, 100).unwrap(),
         [] as [crate::scheduler::ScheduleSnapshot; 0]
     );
     assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("live current Human request")))));
@@ -306,7 +303,7 @@ async fn scheduler85_fresh_human_text_without_native_root_binding_cannot_create_
     .await;
     assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
     assert_eq!(
-        tools.durable_store().schedule_list(0, 100).unwrap(),
+        tools.sqlite_store().schedule_list(0, 100).unwrap(),
         [] as [crate::scheduler::ScheduleSnapshot; 0]
     );
     assert!(result.messages().iter().any(|message|matches!(message,MessageBlock::Tool(tool) if matches!(&tool.result.status,rustx::tools::types::ToolExecutionStatus::Failed{error} if error.contains("native root Session binding")))));

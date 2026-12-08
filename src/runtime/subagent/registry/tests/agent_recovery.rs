@@ -457,13 +457,11 @@ async fn agent411_resume_reservation_recovery_requires_rollback_containment_proo
         );
         if proof != Some(true) {
             let spawn = &plane.registry.config.spawn;
-            let incarnation = crate::runtime::subagent::child_conversation_store_path(
+            let incarnation = crate::runtime::subagent::child_conversation_allocation_path(
                 spawn.product_root.root(),
                 &spawn.session_id,
                 &admitted.child_conversation_id,
             )
-            .parent()
-            .unwrap()
             .join("physical-settlement")
             .join(reserved.as_str());
             std::fs::create_dir_all(&incarnation).unwrap();
@@ -811,13 +809,11 @@ async fn published_initialization_error_retains_live_registry_obligation_until_e
     let spawn = &plane.registry.config.spawn;
     let child = ConversationId::generate();
     let activation = SubagentId::for_conversation(&plane.conversation_id, 1);
-    let path = super::super::super::child_conversation_store_path(
+    let path = super::super::super::child_conversation_allocation_path(
         spawn.product_root.root(),
         &spawn.session_id,
         &child,
     )
-    .parent()
-    .unwrap()
     .join("physical-settlement")
     .join(activation.as_str())
     .join("physical-settlement.json");
@@ -879,13 +875,11 @@ fn quiescent_child_incarnation(
     crate::runtime::subagent::physical_recovery::ChildPhysicalLease,
 ) {
     let spawn = &plane.registry.config.spawn;
-    let incarnation = crate::runtime::subagent::child_conversation_store_path(
+    let incarnation = crate::runtime::subagent::child_conversation_allocation_path(
         spawn.product_root.root(),
         &spawn.session_id,
         &admitted.child_conversation_id,
     )
-    .parent()
-    .unwrap()
     .join("physical-settlement")
     .join(admitted.subagent_id.as_str());
     std::fs::create_dir_all(&incarnation).unwrap();
@@ -1220,22 +1214,21 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
         .unwrap()
         .sequence;
     for (column, replacement) in [
-        ("sequence", "sequence + 1000000"),
+        ("wire_sequence", "wire_sequence + 1000000"),
         ("event_id", "'tampered-event'"),
-        ("schema_version", "2"),
-        ("conversation_id", "'tampered-conversation'"),
+        ("wire_conversation_id", "'tampered-conversation'"),
         ("attempt_id", "'tampered-attempt'"),
         ("turn_id", "'tampered-turn'"),
     ] {
         let original: rusqlite::types::Value = db
             .query_row(
-                &format!("SELECT {column} FROM events WHERE sequence = ?1"),
+                &format!("SELECT {column} FROM entries WHERE wire_sequence = ?1"),
                 [sequence],
                 |row| row.get(0),
             )
             .unwrap();
         db.execute(
-            &format!("UPDATE events SET {column} = {replacement} WHERE sequence = ?1"),
+            &format!("UPDATE entries SET {column} = {replacement} WHERE wire_sequence = ?1"),
             [sequence],
         )
         .unwrap();
@@ -1250,13 +1243,13 @@ async fn indexed_restoration_checks_selected_metadata_and_preserves_journal_orde
             matches!(new_error, ConversationStoreError::InvalidReference(_)),
             "{column}: {new_error:?}"
         );
-        let changed_sequence = if column == "sequence" {
+        let changed_sequence = if column == "wire_sequence" {
             sequence + 1_000_000
         } else {
             sequence
         };
         db.execute(
-            &format!("UPDATE events SET {column} = ?1 WHERE sequence = ?2"),
+            &format!("UPDATE entries SET {column} = ?1 WHERE wire_sequence = ?2"),
             rusqlite::params![original, changed_sequence],
         )
         .unwrap();

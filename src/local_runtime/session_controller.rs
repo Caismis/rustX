@@ -35,6 +35,7 @@ pub struct SessionAccess {
     pub settings_revision: u64,
     /// Identity-derived database path, valid while allocation access is retained.
     pub database_path: std::path::PathBuf,
+    pub allocation_path: std::path::PathBuf,
     pub allocation: Arc<ConversationAccess>,
 }
 
@@ -45,13 +46,14 @@ pub(crate) struct ScheduleReadPlan {
     pub(crate) node: SessionNodeId,
     pub(crate) conversation_id: crate::runtime::identity::ConversationId,
     pub(crate) database_path: std::path::PathBuf,
+    pub(crate) allocation_path: std::path::PathBuf,
     pub(crate) controller: Arc<ProductController>,
 }
 impl ScheduleReadPlan {
-    pub(crate) fn open(self) -> Result<SessionReadAccess, SessionError> {
+    pub(crate) fn open(self) -> Result<crate::durable::SqliteConversationStore, SessionError> {
         let allocation = ConversationAccess::existing_for_catalog_read(
             self.controller,
-            self.database_path.parent().expect("allocation"),
+            &self.allocation_path,
             || {
                 self.catalog
                     .blocking_lock()
@@ -62,11 +64,12 @@ impl ScheduleReadPlan {
         .map_err(|e| SessionError::Catalog {
             detail: e.to_string(),
         })?;
-        Ok(SessionReadAccess {
-            conversation_id: self.conversation_id,
-            database_path: self.database_path,
-            allocation: Arc::new(allocation),
-        })
+        crate::durable::SqliteConversationStore::open_existing(
+            self.conversation_id,
+            &self.database_path,
+        )
+        .map(|store| store.with_lifecycle(Arc::new(allocation)))
+        .map_err(SessionError::Store)
     }
 }
 
@@ -81,6 +84,7 @@ pub(crate) struct SessionReadAccess {
 #[derive(Debug, Clone)]
 pub(crate) struct SessionReadOrigin {
     pub(crate) source_journal_through: u64,
+    pub(crate) source_retained: u64,
     pub(crate) source_session: SessionId,
     pub(crate) source_node: SessionNodeId,
     pub(crate) source_surface_revision: crate::conversation::SurfaceRevision,

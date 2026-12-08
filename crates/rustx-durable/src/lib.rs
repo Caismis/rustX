@@ -96,14 +96,13 @@ pub mod process_death;
 pub mod projection;
 pub mod read_layout;
 pub mod reading;
+pub mod records;
 pub mod recovery;
 pub mod recovery_frontier;
 pub mod scheduler;
 pub mod sqlite;
 pub mod store;
 pub mod subagent_facts;
-pub use store::schedule::ScheduleStore;
-pub use store::scheduled_workflow::ScheduledWorkflowStore;
 pub mod trace;
 pub mod workflow;
 
@@ -131,7 +130,7 @@ pub use store::canonical::{
 pub use store::journal::{EventPage, JournalStore, PrivateAgentAuthority};
 pub use store::observation::ObservationStore;
 pub use store::projection::ProjectionStore;
-pub use store::publication::{PublicationAuditReceipt, PublicationAuditSummary, PublicationStore};
+pub use store::publication::{AbortedPublication, PublicationStore};
 pub use store::request::{
     ContributionEmissionLookup, ContributionEmissionRecord, ModelTurnStartCommit,
     ModelTurnStartCommitDisposition, RequestSnapshotPage, RequestStore, StatusObservationSource,
@@ -143,4 +142,5 @@ pub mod response_completed;
 
 pub use store::canonical::{
     CommittedModelTurn, CommittedModelTurnBoundary, ModelTurnBoundary, ModelTurnSettlement,
+    ToolCompletion, ToolRoundHandover,
 };

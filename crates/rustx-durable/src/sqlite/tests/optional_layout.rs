@@ -22,6 +22,13 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
         let store = Arc::new(store());
         let prior = user_message("prior", "already committed history");
         store.initialize(std::slice::from_ref(&prior)).unwrap();
+        if probe == AuxiliaryStartProbe::ObservationFields {
+            // A custom trigger selects native-first isolation. Prepared
+            // Assistant observation fields are built without a SQL statement.
+            store.lock().unwrap().execute_batch(
+                "CREATE TEMP TRIGGER isolated_layout_probe AFTER INSERT ON entries BEGIN SELECT 1; END;",
+            ).unwrap();
+        }
         let head = store.load_head().unwrap();
         let transcript = store.load_transcript_page(None, 32).unwrap();
         let surface = store.load_surface_history(head.revision).unwrap();
@@ -33,6 +40,7 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
             "new-assistant-commit",
             None,
             RuntimeEvent::AssistantMessageCommitted {
+                aborted: false,
                 message_id: message.id().clone(),
             },
         );
@@ -47,7 +55,7 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
         let task = std::thread::spawn(move || active.append_canonical_with_event(&candidate, fact));
         tokio::time::timeout(std::time::Duration::from_secs(10), entered)
             .await
-            .unwrap()
+            .unwrap_or_else(|_| panic!("{probe:?} did not reach its statement"))
             .unwrap();
         writer.cancel_auxiliary_writer();
         drop(release);
@@ -81,14 +89,14 @@ async fn cancelled_optional_canonical_event_keeps_ledger_surface_transcript_and_
 }
 
 #[test]
-fn optional_transcript_abort_cannot_commit_canonical_or_surface_metadata() {
+fn transcript_abort_cannot_commit_canonical_or_surface_metadata() {
     let store = store();
     let prior = user_message("prior", "committed");
     store.initialize(std::slice::from_ref(&prior)).unwrap();
     let head = store.load_head().unwrap();
     let transcript = store.load_transcript_page(None, 32).unwrap();
     store.lock().unwrap().execute_batch(
-        "CREATE TRIGGER abort_optional_transcript BEFORE INSERT ON transcript_observation_readiness WHEN NEW.position=2 BEGIN SELECT RAISE(ROLLBACK,'optional DML aborted the transaction'); END;"
+        "CREATE TRIGGER abort_optional_transcript BEFORE UPDATE OF header_json ON entries WHEN NEW.position=2 BEGIN SELECT RAISE(ROLLBACK,'optional DML aborted the transaction'); END;"
     ).unwrap();
     let message = assistant_message("next", "must not partially commit");
     assert!(matches!(
@@ -102,7 +110,7 @@ fn optional_transcript_abort_cannot_commit_canonical_or_surface_metadata() {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT next_transcript_position,retained_transcript_count FROM rustx_store WHERE id=1",
+            "SELECT position,transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

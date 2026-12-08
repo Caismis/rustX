@@ -11,7 +11,7 @@
 //! delivery report. Process-death R05 lives in `runtime::local_storage::tests`
 //! because it must fork the real test binary.
 
-use super::super::creation::conversation_database_path;
+use super::super::creation::conversation_allocation_path;
 use super::*;
 use crate::durable::CanonicalStore;
 use crate::durable::conversation_store_opens_on_this_thread;
@@ -23,6 +23,7 @@ use std::sync::Barrier;
 
 fn assistant(id: &str, value: &str) -> MessageBlock {
     MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new(id),
         content: vec![AssistantContentBlock::Text(TextBlock {
             text: value.to_owned(),
@@ -253,14 +254,11 @@ fn r03_concurrent_same_identity_has_one_winner() {
                 let conversation = &conversation;
                 scope.spawn(move || {
                     let session = SessionId::from_uuid(uuid(value)).unwrap();
-                    let allocation = conversation_database_path(
+                    let allocation = conversation_allocation_path(
                         &product.root().join("sessions"),
                         &session,
                         conversation,
-                    )
-                    .parent()
-                    .unwrap()
-                    .to_owned();
+                    );
                     barrier.wait();
                     product.reserve_conversation(conversation).and_then(|_| {
                         SessionCatalog::create_conversation_allocation(product, &allocation)
@@ -348,33 +346,6 @@ fn r09_marker_and_bytes_alone_never_claim_ownership() {
     assert!(allocation.join("conversation.sqlite").is_file());
 }
 
-/// R10: an unsupported old populated layout is rejected before allocation, at
-/// both the root and the ordinary controller entry point that child/subagent
-/// allocation shares. No fallback scan, no reinterpretation, no data deletion.
-#[test]
-fn r10_old_populated_layout_is_rejected_before_allocation() {
-    let directory = tempfile::tempdir().unwrap();
-    let session = SessionId::generate();
-    let conversation = ConversationId::generate();
-    let allocation = directory
-        .path()
-        .join("sessions")
-        .join(session.as_str())
-        .join("conversations")
-        .join(conversation.as_str());
-    std::fs::create_dir_all(&allocation).unwrap();
-    let durable = allocation.join("conversation.sqlite");
-    std::fs::write(&durable, b"old durable bytes").unwrap();
-    assert!(ProductRoot::existing(directory.path()).is_err());
-    assert!(ProductRoot::create(directory.path()).is_err());
-    assert!(
-        crate::local_runtime::session_controller::SessionController::open(directory.path())
-            .is_err()
-    );
-    assert_eq!(std::fs::read(&durable).unwrap(), b"old durable bytes");
-    assert!(!directory.path().join("conversation-reservations").exists());
-}
-
 /// R11: fresh supported root initialization and restart preserve consumed
 /// identities and reissue only genuinely fresh ones.
 #[test]
@@ -415,7 +386,6 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
     let store = store_for(&catalog, &session, &conversation);
     let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
 
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
     let (forked, _) = catalog
         .prepare_fork_session(
             &state(),
@@ -435,7 +405,7 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
         .unwrap();
     let fresh = catalog.prepare_session(&workspace_state(), &[]).unwrap();
 
-    for prepared in [&cloned, &forked, &branched, &fresh] {
+    for prepared in [&forked, &branched, &fresh] {
         assert!(
             marker(directory.path(), &prepared.conversation_id).is_file(),
             "allocation path did not reserve {}",
@@ -450,15 +420,14 @@ fn r08_all_allocation_paths_share_the_reservation_contract() {
         );
     }
     assert_eq!(branched.session_id, session);
-    assert_ne!(cloned.session_id, session);
     assert_ne!(forked.session_id, session);
 }
 
 /// R13: listing and searching still open zero conversation stores even after
 /// reservation markers and prepared allocations exist, and a prepared
-/// clone/fork publication carries its seed-derived preview.
+/// fork publication carries its seed-derived preview.
 #[test]
-fn r13_list_and_search_open_zero_stores_and_clone_keeps_preview() {
+fn r13_list_and_search_open_zero_stores_and_fork_keeps_preview() {
     let directory = tempfile::tempdir().unwrap();
     let controller = ProductController::acquire(directory.path()).unwrap();
     let mut catalog = SessionCatalog::empty(&controller).unwrap();
@@ -473,20 +442,20 @@ fn r13_list_and_search_open_zero_stores_and_clone_keeps_preview() {
     let (conversation, session, _) = append_history(&catalog, &history);
     let store = store_for(&catalog, &session, &conversation);
     let source = lineage_at(&store, &conversation, store.load_head().unwrap().revision);
-    let cloned = catalog.prepare_clone_session(&state(), &source).unwrap();
+    let (forked, _) = catalog
+        .prepare_fork_session(
+            &state(),
+            &source,
+            &MessageId::new("r13-assistant-a"),
+            LineageSide::After,
+        )
+        .unwrap();
     assert_eq!(
-        cloned.display_preview.as_deref(),
+        forked.display_preview.as_deref(),
         Some("the seed subject line")
     );
     catalog
-        .publish_session(
-            &cloned,
-            SessionNodeOrigin::Clone {
-                source_session: session.clone(),
-                source_node: root.node_id.clone(),
-                source_surface_revision: source.surface_revision,
-            },
-        )
+        .publish_session(&forked, SessionNodeOrigin::New)
         .unwrap();
 
     let opens_before = conversation_store_opens_on_this_thread();
@@ -590,7 +559,7 @@ fn r06_kill_after_preparation_before_publication_leaves_inert_orphan() {
         [] as [crate::local_runtime::session::SessionSummary; 0]
     );
     assert!(reopened.snapshot(&session).is_err());
-    let database = reopened.database_path(&session, &conversation);
+    let database = reopened.database_path(&session);
     assert!(
         database.is_file(),
         "prepared bytes must remain as inert residue"
@@ -617,7 +586,7 @@ fn r07_kill_after_publication_leaves_complete_valid_conversation() {
     assert_eq!(node.conversation_id, conversation);
     let store = SqliteConversationStore::open_existing(
         conversation.clone(),
-        &reopened.database_path(&session, &conversation),
+        &reopened.database_path(&session),
     )
     .unwrap();
     assert_eq!(

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v85';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { CompactionCheckpoint } from '../src/app/agent/CompactionCheckpoint';
 import { useCompactionHistory } from '../src/app/agent/useCompactionHistory';
@@ -9,21 +9,21 @@ import { projectionHead, readingWindow, Server, snapshot } from './fixture';
 
 afterEach(cleanup);
 const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { role: 'assistant', id: `message-${cursor}`, content: [{ type: 'text', text }] } } });
-const marker = (id: string, anchor: string, server: Server) => {
+const marker = (id: string, anchor: string) => {
   const head = { ...projectionHead(`Summary ${id}`), checkpoint_id: id, activation_id: id, transcript_anchor: anchor };
-  return { head, content: <CompactionCheckpoint head={head} client={server.client} sessionId="A"/> };
+  return { head, content: <CompactionCheckpoint head={head}/> };
 };
 const before = (a: Element, b: Element) => expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
 it('keeps each checkpoint after its original response tail through later replies and a second compaction', () => {
-  const server = new Server(), first = entry('10', 'First answer'), second = entry('20', 'Next answer');
+  const first = entry('10', 'First answer'), second = entry('20', 'Next answer');
   first.completed_response = { closing_locator: { type: 'by_message_id', message_id: 'message-10' }, retry_locator: { type: 'by_message_id', message_id: 'user' }, deferred_fields: [], closing_message_id: 'message-10', origin: { conversation_id: 'original', attempt_id: 'first' }, surface_revision: '2', retry_message_id: 'user', completed_at: '2026-10-20T00:00:00Z' };
-  const marks = [marker('1', '10', server)];
+  const marks = [marker('1', '10')];
   const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first] } }} compactions={marks}/>);
   const checkpoint = ui.container.querySelector('[data-compaction-checkpoint="1"]')!;
   before(ui.container.querySelector('[data-turn-tail]')!, checkpoint);
   fireEvent.click(ui.getByRole('button', { name: 'Context compacted · View compaction summary' }));
-  ui.rerender(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, second, entry('30', 'Latest answer')] } }} compactions={[...marks, marker('2', '20', server)]}/>);
+  ui.rerender(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, second, entry('30', 'Latest answer')] } }} compactions={[...marks, marker('2', '20')]}/>);
   expect(ui.container.querySelector('[data-compaction-checkpoint="1"]')).toBe(checkpoint);
   expect(ui.getByText('Summary 1')).toBeTruthy(); // No remount/collapse on new output.
   before(checkpoint, ui.getByText('Next answer'));
@@ -32,29 +32,28 @@ it('keeps each checkpoint after its original response tail through later replies
 });
 
 it('does not append out-of-window checkpoints or put gap markers beside unrelated messages', () => {
-  const server = new Server(), old = entry('10', 'Old answer'), live = entry('90', 'Live answer');
+  const old = entry('10', 'Old answer'), live = entry('90', 'Live answer');
   const history = installTranscriptWindow({ ...readingWindow({ entries: [old], next_cursor: '10' }), newer_cursor: '10' });
-  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [live], next_cursor: '90' } }} history={history} loadLater={vi.fn()} compactions={[marker('1', '5', server), marker('2', '10', server), marker('3', '50', server), marker('4', '90', server), marker('5', '95', server)]}/>);
+  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [live], next_cursor: '90' } }} history={history} loadLater={vi.fn()} compactions={[marker('1', '5'), marker('2', '10'), marker('3', '50'), marker('4', '90'), marker('5', '95')]}/>);
   expect([...ui.container.querySelectorAll('[data-compaction-checkpoint]')].map(el => el.getAttribute('data-compaction-checkpoint'))).toEqual(['2', '4']);
   before(ui.container.querySelector('[data-compaction-checkpoint="2"]')!, ui.container.querySelector('[data-chat-history-boundary]')!);
   before(ui.getByText('Live answer'), ui.container.querySelector('[data-compaction-checkpoint="4"]')!);
 });
 
 it('keeps inherited checkpoints before new branch messages and orders checkpoints sharing a position', () => {
-  const server = new Server();
-  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { inherited_through: '10', entries: [entry('10', 'Inherited answer'), entry('20', 'Branch answer')] } }} compactions={[marker('2', '10', server), marker('1', '10', server)]}/>);
+  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { inherited_through: '10', entries: [entry('10', 'Inherited answer'), entry('20', 'Branch answer')] } }} compactions={[marker('2', '10'), marker('1', '10')]}/>);
   expect([...ui.container.querySelectorAll('[data-compaction-checkpoint]')].map(el => el.getAttribute('data-compaction-checkpoint'))).toEqual(['1', '2']);
   before(ui.container.querySelector('[data-compaction-checkpoint="2"]')!, ui.getByText('Branch answer'));
 });
 
 it('splits process steps at an automatic checkpoint rather than collecting later reasoning above it', () => {
-  const server = new Server(), first = entry('10', ''), later = entry('20', '');
+  const first = entry('10', ''), later = entry('20', '');
   const process = { conversation_id: 'original', attempt_id: 'attempt', final_message_id_deferred: false, outcome: 'completed' as const, control_cursor: '10', tool_call_count: 0, message_count: 2 };
   for (const [row, text] of [[first, 'Before compression'], [later, 'After compression']] as const) {
     row.turn_process = process;
     if (row.item.type === 'message' && row.item.message.role === 'assistant') row.item.message.content = [{ type: 'reasoning', text }];
   }
-  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, later] } }} compactions={[marker('1', '10', server)]}/>);
+  const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, later] } }} compactions={[marker('1', '10')]}/>);
   const checkpoint = ui.container.querySelector('[data-compaction-checkpoint]')!;
   // Hidden process content still has the correct chronological DOM seat.
   before(ui.getByText('Before compression'), checkpoint);
@@ -64,7 +63,7 @@ it('splits process steps at an automatic checkpoint rather than collecting later
 it('reads one bounded native checkpoint page, navigates explicitly, and rejects replaced attachment reads', async () => {
   const server = new Server(); await server.attached('A');
   try {
-    const heads = Array.from({ length: 32 }, (_, i) => marker(String(i + 1), String((i + 1) * 10), server).head);
+    const heads = Array.from({ length: 32 }, (_, i) => marker(String(i + 1), String((i + 1) * 10)).head);
     const latest = heads.at(-1)!;
     server.snapshots.set('A', { ...snapshot(), context: { compaction_count: 32, compaction_in_progress: false, projection_head: latest } });
     await server.client.refresh('A');
@@ -91,7 +90,7 @@ it('reads one bounded native checkpoint page, navigates explicitly, and rejects 
 it('clears a projection history error and blocks navigation and duplicate retries while reading', async () => {
   const server = new Server(); await server.attached('A');
   try {
-    const latest = marker('20', '100', server).head;
+    const latest = marker('20', '100').head;
     await server.update('A', { ...snapshot(), context: { compaction_count: 20, compaction_in_progress: false, projection_head: latest } });
     let finish!: (page: { records: typeof latest[]; next_activation: null }) => void;
     const read = vi.spyOn(server.client, 'projections')

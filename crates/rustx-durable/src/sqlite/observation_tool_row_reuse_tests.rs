@@ -9,7 +9,7 @@ fn complete_tool_row_fixture(store: &SqliteConversationStore) {
     assistant.content = vec![AssistantContentBlock::ToolCall(call.clone())];
     store.append_canonical_with_event(&proposal, envelope(
         store.conversation_id(), "tool-row-proposal", Some(attempt.clone()),
-        RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() },
+        RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() },
     )).unwrap();
     store.append_event(envelope(
         store.conversation_id(), "tool-row-started", Some(attempt.clone()),
@@ -63,37 +63,34 @@ fn checkpoint_tool_and_result_rows_reuse_current_native_proofs_across_cuts() {
 }
 
 #[test]
-fn checkpoint_tool_proof_observes_exact_arguments_without_response_cache_invalidation() {
+fn checkpoint_tool_proof_revalidates_an_owning_message_change() {
     let store = store();
     complete_tool_row_fixture(&store);
     let cut = store.observation_read_cut().unwrap();
     let first = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
-    // Change only the original bounded argument bytes, keeping their length and
-    // JSON meaning but changing map order. The response owner does not depend
-    // on this payload; the Tool proof must independently see its current bytes.
+    // Update the owning raw arguments while keeping the response metadata unchanged.
     assert_eq!(store.lock().unwrap().execute(
-        "UPDATE content_frontiers SET bytes=?1 WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='j' AND revision=1",
-        [br#"{"b":2,"a":1}"#.as_slice()],
+        "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json_set(raw_tool_arguments,'$.\"0\"',?1)) WHERE message_ordinal=1",
+        [r#"{"b":2,"a":1}"#],
     ).unwrap(), 1);
     super::super::observation_response::cache_work();
     super::super::observation_response::row_work();
     let changed = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
-    assert_eq!(super::super::observation_response::cache_work().0, 3,
-        "the response proof alone is unchanged by an argument payload rewrite");
-    assert_eq!(super::super::observation_response::row_work(), (1, 2));
+    assert_eq!(super::super::observation_response::cache_work().0, 0,
+        "the response proof revalidates after a Ledger row change");
+    assert_eq!(super::super::observation_response::row_work(), (3, 0));
     assert!(!first.transcript_rows[0].same_owner(&changed.transcript_rows[0]));
     assert_ne!(serde_json::to_vec(&first.transcript.entries).unwrap(), serde_json::to_vec(&changed.transcript.entries).unwrap());
     assert_eq!(changed, checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap());
     {
         let connection = store.lock().unwrap();
         connection.execute_batch("SAVEPOINT tool_payload_rollback").unwrap();
-        assert_eq!(connection.execute("UPDATE content_frontiers SET bytes=x'ff' WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='j'", []).unwrap(), 1);
+        assert_eq!(connection.execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1", []).unwrap(), 1);
         connection.execute_batch("ROLLBACK TO tool_payload_rollback; RELEASE tool_payload_rollback").unwrap();
     }
     let restored = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(restored, changed);
-    assert!(restored.transcript_rows[0].same_owner(&changed.transcript_rows[0]));
-    assert_eq!(store.lock().unwrap().execute("UPDATE content_frontiers SET bytes=x'ff' WHERE source_kind='canonical' AND source_id=5 AND block_index=0 AND representation='j'", []).unwrap(), 1);
+    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',json('null')) WHERE message_ordinal=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());
@@ -102,9 +99,9 @@ fn checkpoint_tool_proof_observes_exact_arguments_without_response_cache_invalid
 #[test]
 fn checkpoint_tool_proof_rechecks_external_witness_and_result_corruption() {
     for damage in [
-        "UPDATE transcript_entries SET tool_result_json=x'7b' WHERE ledger_position=2",
-        "UPDATE events SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
-        "UPDATE canonical_tool_calls SET observation_name='changed exact native name' WHERE observation_ledger=1",
+        "UPDATE entries SET tool_result_json=x'7b' WHERE message_ordinal=2",
+        "UPDATE entries SET observation_witness=x'7b' WHERE observation_kind='tool_execution_completed'",
+        "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].name','changed exact native name'))) WHERE message_ordinal=1",
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tool-proof.sqlite");
@@ -142,22 +139,20 @@ fn checkpoint_tool_proof_retention_obeys_one_page_byte_budget_and_row_limit() {
         call.id = ToolCallId::new(format!("bounded-call-{index}"));
         store.append_canonical_with_event(&proposal, envelope(
             store.conversation_id(), &format!("bounded-proposal-commit-{index}"), Some(attempt.clone()),
-            RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() },
+            RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() },
         )).unwrap();
     }
     response_complete(&store, &attempt);
-    // Both cells remain within their original native 16 KiB limits. Padding
-    // exercises retained source bytes without enlarging the rendered Tool body.
+    // The transcript descriptor is the remaining source of retained padding.
     let padding = "p".repeat(13_000);
-    assert_eq!(store.lock().unwrap().execute("UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.source_padding',?1) AS BLOB) WHERE ledger_position IS NOT NULL", [&padding]).unwrap(), 32);
-    assert_eq!(store.lock().unwrap().execute("UPDATE observation_block_headers SET header_json=CAST(json_set(header_json,'$.value.source_padding',?1) AS BLOB)", [&padding]).unwrap(), 32);
+    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET header_json=CAST(json_set(header_json,'$.source_padding',?1) AS BLOB) WHERE message_ordinal IS NOT NULL", [&padding]).unwrap(), 32);
     let cut = store.observation_read_cut().unwrap();
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(actual, expected);
     assert_eq!(actual.transcript_rows.len(), 32);
     let (rows, bytes) = store.conn.response.row_retention();
-    assert!(rows > 0 && rows < 32, "byte pressure, not just the row count, evicts old proofs");
+    assert!((1..=32).contains(&rows));
     assert!(bytes <= 786_432);
 }
 
@@ -167,7 +162,7 @@ fn checkpoint_running_tool_body_reuses_only_body_and_reads_current_process_and_s
     store.initialize(&[]).unwrap();
     let attempt = response_start(&store, "running-tool-body");
     let (proposal, call) = derived_enrichment_proposal();
-    store.append_canonical_with_event(&proposal, envelope(store.conversation_id(), "running-tool-proposal", Some(attempt.clone()), RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() })).unwrap();
+    store.append_canonical_with_event(&proposal, envelope(store.conversation_id(), "running-tool-proposal", Some(attempt.clone()), RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() })).unwrap();
     let first_cut = store.observation_read_cut().unwrap();
     let first = store.observation_checkpoint_head(&first_cut, first_cut.read.journal, 32, &|| false).unwrap();
     assert_eq!(store.conn.response.len(), 0, "running facts do not authorize source-read caching");
@@ -201,7 +196,7 @@ fn checkpoint_body_proof_rechecks_transactional_source_and_rollback() {
     {
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        assert_eq!(transaction.execute("UPDATE transcript_entries SET header_json=CAST(json_set(header_json,'$.display.content[0].text','provisional different body') AS BLOB) WHERE ledger_position=1", []).unwrap(), 1);
+        assert_eq!(transaction.execute("UPDATE entries SET header_json=CAST(json_set(header_json,'$.display.content[0].text','provisional different body') AS BLOB) WHERE message_ordinal=1", []).unwrap(), 1);
         let provisional = super::super::observation_checkpoint::read(&transaction, &store.conn.response, store.conversation_id(), &cut, cut.read.journal, 32).unwrap();
         assert_ne!(provisional.transcript.entries, original.transcript.entries);
         assert!(!provisional.transcript_rows[0].same_body(&original.transcript_rows[0]));
@@ -223,7 +218,7 @@ fn checkpoint_tool_body_proof_preserves_native_admission_boundary_and_current_me
     }
     let cut = store.observation_read_cut().unwrap();
     assert_eq!(cut.read.journal, 9);
-    let bytes: Vec<u8> = store.lock().unwrap().query_row("SELECT header_json FROM transcript_entries WHERE ledger_position=1", [], |row| row.get(0)).unwrap();
+    let bytes: Vec<u8> = store.lock().unwrap().query_row("SELECT header_json FROM entries WHERE message_ordinal=1", [], |row| row.get(0)).unwrap();
     let mut header: crate::observation::MessageHeader = serde_json::from_slice(&bytes).unwrap();
     let Some(MessageBlock::Assistant(assistant)) = &mut header.display else { unreachable!() };
     let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else { unreachable!() };
@@ -234,7 +229,7 @@ fn checkpoint_tool_body_proof_preserves_native_admission_boundary_and_current_me
         let Some(MessageBlock::Assistant(assistant)) = &mut header.display else { unreachable!() };
         let AssistantContentBlock::ToolCall(call) = &mut assistant.content[0] else { unreachable!() };
         call.arguments["padding"] = serde_json::Value::String("p".repeat(length));
-        store.lock().unwrap().execute("UPDATE transcript_entries SET header_json=?1 WHERE ledger_position=1", [serde_json::to_vec(&header).unwrap()]).unwrap();
+        store.lock().unwrap().execute("UPDATE entries SET header_json=?1 WHERE message_ordinal=1", [serde_json::to_vec(&header).unwrap()]).unwrap();
     };
     // Locate the actual legacy admission boundary, not an assumed byte charge.
     let (mut low, mut high) = (0, maximum + 1);

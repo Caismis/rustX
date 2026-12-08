@@ -9,8 +9,8 @@ use super::{
     AuxiliaryFinishReason, AuxiliaryInputEvidence, AuxiliaryObservedProviderTerminal,
     AuxiliaryRequestAudit, AuxiliaryRequestEvidence, AuxiliaryRequestStart,
     AuxiliaryRequestTerminal, AuxiliaryUsageCompleteness, BTreeSet, ConversationId,
-    ConversationStoreError, EVENT_SCHEMA_VERSION, EventId, GenerationEvidence, ModelRequestOwner,
-    ModelUsage, RequestId, RuntimeEvent, RuntimeEventEnvelope, audit_record_bytes, storage,
+    ConversationStoreError, EventId, GenerationEvidence, ModelRequestOwner, ModelUsage, RequestId,
+    RuntimeEvent, RuntimeEventEnvelope, audit_record_bytes, storage,
 };
 
 #[derive(Default)]
@@ -183,6 +183,7 @@ pub fn validate_request_start_input(
         details: Some(rustx_types::model::types::UsageDetails {
             reasoning_tokens: Some(u64::MAX),
             cached_input_tokens: Some(u64::MAX),
+            cache_write_input_tokens: Some(u64::MAX),
         }),
     };
     let worst_case = AuxiliaryAuditRecord {
@@ -284,14 +285,6 @@ pub fn terminal_kind(event: &RuntimeEvent) -> Option<&'static str> {
     }
 }
 
-pub fn outcome_name(outcome: AuxiliaryCallOutcome) -> &'static str {
-    match outcome {
-        AuxiliaryCallOutcome::Completed => "completed",
-        AuxiliaryCallOutcome::Failed => "failed",
-        AuxiliaryCallOutcome::Cancelled => "cancelled",
-    }
-}
-
 pub fn call_outcome_for_terminal(event: &RuntimeEvent) -> Option<&[AuxiliaryCallOutcome]> {
     match event {
         RuntimeEvent::ModelRequestCompleted { .. } => Some(&[AuxiliaryCallOutcome::Completed]),
@@ -317,12 +310,6 @@ pub fn validate_terminal_envelope_shape(
     conversation_id: &ConversationId,
     require_unallocated_sequence: bool,
 ) -> Result<(), ConversationStoreError> {
-    if event.schema_version != EVENT_SCHEMA_VERSION {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "auxiliary terminal schema {} is not {}",
-            event.schema_version, EVENT_SCHEMA_VERSION
-        )));
-    }
     if event.conversation_id != *conversation_id {
         return Err(ConversationStoreError::ConversationIdMismatch {
             stored: conversation_id.clone(),
@@ -506,7 +493,6 @@ pub fn same_terminal_envelope(
     expected: &RuntimeEventEnvelope,
 ) -> bool {
     (expected.sequence == 0 || stored.sequence == expected.sequence)
-        && stored.schema_version == expected.schema_version
         && stored.event_id == expected.event_id
         && stored.conversation_id == expected.conversation_id
         && stored.attempt_id == expected.attempt_id

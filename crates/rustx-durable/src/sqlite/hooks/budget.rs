@@ -1,6 +1,9 @@
-//! One monotonic clock per writer and the persisted recovery clock origin.
-use super::{Error, sql};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+//! The durable clock origin of one hook phase.
+//!
+//! The budget lives in the occurrence task's record; this type is only the
+//! recovered clock's view of it.
+use super::Error;
+use rusqlite::{Connection, Transaction};
 
 #[derive(Debug)]
 pub(in crate::sqlite) struct HookClock {
@@ -21,55 +24,56 @@ impl HookClock {
     }
 }
 
+/// The persisted budget state of one occurrence.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Budget {
     pub(super) amount: u64,
-    started: i64,
-    spent: u64,
-    owner: String,
-    tick: u64,
-    offset: u64,
-    last_wall: i64,
+    pub(super) started: Option<i64>,
+    pub(super) spent: u64,
+    pub(super) owner: Option<String>,
+    pub(super) tick: u64,
+    pub(super) offset: u64,
+    pub(super) last_wall: Option<i64>,
 }
+
 impl Budget {
+    pub(super) fn new(amount: u64) -> Self {
+        Self {
+            amount,
+            started: None,
+            spent: 0,
+            owner: None,
+            tick: 0,
+            offset: 0,
+            last_wall: None,
+        }
+    }
+
+    /// The runnable clock of an occurrence whose budget has started.
     pub(super) fn read(conn: &Connection, key: &str) -> Result<Self, Error> {
-        conn.query_row(
-            "SELECT phase_budget_ms, budget_started_at_utc, spent_budget_ms,
-                 budget_clock_owner, budget_clock_tick, budget_clock_offset, last_wall_utc
-                 FROM hook_occurrences
-                 WHERE occurrence_key=?1 AND budget_started_at_utc IS NOT NULL",
-            [key],
-            |r| {
-                Ok(Self {
-                    amount: r.get(0)?,
-                    started: r.get(1)?,
-                    spent: r.get(2)?,
-                    owner: r.get(3)?,
-                    tick: r.get(4)?,
-                    offset: r.get(5)?,
-                    last_wall: r.get(6)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(sql)?
-        .ok_or_else(|| Error::InvalidReference("hook phase is not runnable".into()))
+        let budget = super::budget_of(conn, key)?;
+        if budget.started.is_none() {
+            return Err(Error::InvalidReference("hook phase is not runnable".into()));
+        }
+        Ok(budget)
     }
 
     fn elapsed(&self, clock: &HookClock, tick: u64, now: i64, monotonic: u64) -> u64 {
-        let elapsed = if self.owner == clock.owner {
+        let elapsed = if self.owner.as_deref() == Some(clock.owner.as_str()) {
             self.offset.saturating_add(tick.saturating_sub(self.tick))
-        } else if now < self.last_wall {
+        } else if now < self.last_wall.unwrap_or(i64::MIN) {
             self.amount
         } else {
-            now.checked_sub(self.started)
+            now.checked_sub(self.started.unwrap_or(now))
                 .and_then(|elapsed| u64::try_from(elapsed).ok())
                 .unwrap_or(self.amount)
         };
         elapsed.max(monotonic).max(self.spent).min(self.amount)
     }
 
+    /// Charge the elapsed time and store it back into the occurrence record.
     pub(super) fn charge(
-        &self,
+        mut self,
         tx: &Transaction<'_>,
         key: &str,
         clock: &HookClock,
@@ -78,16 +82,29 @@ impl Budget {
     ) -> Result<u64, Error> {
         let tick = clock.tick();
         let elapsed = self.elapsed(clock, tick, now, monotonic);
-        tx.execute(
-            "UPDATE hook_occurrences
-                 SET spent_budget_ms=?2, last_wall_utc=MAX(last_wall_utc, ?3),
-                 budget_clock_tick=CASE WHEN budget_clock_owner=?4 THEN budget_clock_tick ELSE ?5
-                 END, budget_clock_offset=CASE WHEN budget_clock_owner=?4 THEN
-                 budget_clock_offset ELSE ?2 END, budget_clock_owner=?4
-                 WHERE occurrence_key=?1",
-            params![key, elapsed, now, clock.owner, tick],
-        )
-        .map_err(sql)?;
+        self.spent = elapsed;
+        self.last_wall = Some(self.last_wall.map_or(now, |wall| wall.max(now)));
+        if self.owner.as_deref() != Some(clock.owner.as_str()) {
+            self.tick = tick;
+            self.offset = elapsed;
+        }
+        self.owner = Some(clock.owner.clone());
+        super::put_budget(tx, key, &self)?;
         Ok(self.amount - elapsed)
+    }
+
+    /// Start the clock of an occurrence that has not started yet.
+    pub(super) fn start(&mut self, now: i64, clock: &HookClock) {
+        self.started = Some(now);
+        self.owner = Some(clock.owner.clone());
+        self.tick = clock.tick();
+        self.last_wall = Some(now);
+    }
+
+    /// The lossless sortable due instant of a started budget.
+    pub(super) fn started_at(&self) -> Option<String> {
+        self.started
+            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            .map(crate::records::tasks::instant)
     }
 }

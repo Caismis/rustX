@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host.ts';
 import { fileResponse } from '../../src/workspaces/file-response';
@@ -34,11 +34,9 @@ test('real immutable Artifact crosses private binary derivation and rejects late
     const context = await fixture.workspaceHost.host.resolveWorkspace(catalog.workspaces[0].id, fixture.endpoint);
     const { session } = await remote.createSession(context);
     const conversation = session.active_conversation_id;
-    const files = readdirSync(join(fixture.directory, 'runtime'), { recursive: true }).map(String);
-    const database = files.find(path => path.includes(conversation) && path.endsWith('conversation.sqlite'));
-    expect(database).toBeDefined();
+    const database = join(fixture.directory, 'runtime', 'sessions', session.id, 'store.sqlite');
     const source = resolve('test/fixtures/documents/sample.docx'), original = readFileSync(source);
-    const id = execFileSync(resolve(dirname(process.env.RUSTX_BINARY ?? '../target/debug/rustx'), 'examples/document_artifact_fixture'), [conversation, dirname(join(fixture.directory, 'runtime', database!)), source], { encoding: 'utf8' }).trim();
+    const id = execFileSync(resolve(dirname(process.env.RUSTX_BINARY ?? '../target/debug/rustx'), 'examples/document_artifact_fixture'), [conversation, database, source], { encoding: 'utf8' }).trim();
     await remote.shutdown(); remote = undefined;
     const requests: any[] = [];
     const documentResponses = new Map<string, WorkspaceHostResponse>();

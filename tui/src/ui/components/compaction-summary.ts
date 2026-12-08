@@ -24,7 +24,7 @@ export class CompactionSummary extends Box {
       this.addChild(new Text(role.compactionText(`${label} · Summary unavailable`), 0, 0));
     } else if (expanded) {
       this.addChild(new Markdown(`**${label}**\n\n${sanitizeField(preview.text, true)}`, 0, 0, markdownTheme));
-      if (preview.truncated) this.addChild(new Text(role.meta(`Read full checkpoint: /context projection ${checkpointId}`), 0, 0));
+      if (preview.truncated) this.addChild(new Text(role.meta(`Summary truncated; /context history lists this checkpoint's record.`), 0, 0));
       this.addChild(new Text(role.meta(`Collapse with /expand compaction ${checkpointId}`), 0, 0));
     } else {
       this.addChild(new Text(role.compactionText(`${label} · Expand with /expand compaction ${checkpointId}`), 0, 0));

@@ -1,11 +1,11 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../protocol/app-server/v85';
+import type { RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../protocol/app-server/v88';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
 import { AgentReading } from '../src/client/agent-reading';
 import { extendTranscriptWindow, refreshTranscript, replaceTranscript } from '../src/client/transcript';
 import { Server, readingWindow, snapshot } from './fixture';
 const row = (n: number): RuntimeClientTranscriptEntry => ({ cursor: String(n), item: { type: 'message', message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text: `Message ${n}` }] } } });
-const descriptor = (n: number): RuntimeClientMessageDescriptor => ({ identity: `m${n}`, locator: { type: 'by_ledger_position', position: n }, role: 'assistant', kind: 'message', block_count: '33', tool_call_count: '0', tool_calls: [], collections: [{ domain: `messages.ledger:${n}.blocks`, revision: '1', loaded: '0', total: '33', next_offset: '0' }], content: [{ path: ['content','0','text'], deferred: true, content_ref: { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', locator: { type: 'by_ledger_position', position: n }, component: 'payload', block_index: 0 }, representation: 'utf8_text', version: 1, content_revision: 1, readable_end: 3 } }] });
+const descriptor = (n: number): RuntimeClientMessageDescriptor => ({ identity: `m${n}`, locator: { type: 'by_ledger_position', position: n }, role: 'assistant', kind: 'message', block_count: '33', tool_call_count: '0', tool_calls: [], collections: [{ domain: `messages.ledger:${n}.blocks`, revision: '1', loaded: '0', total: '33', next_offset: '0' }], content: [{ path: ['content','0','text'], deferred: true, content_ref: { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', locator: { type: 'by_ledger_position', position: n }, component: 'payload', block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: 3 } }] });
 const page = (n: number): RuntimeClientTranscriptPage => ({ entries: [row(n - 1)], deferred_entries: [{ offset: String(n), identity: `m${n}`, value: descriptor(n), content: descriptor(n).content, deferred: true }], collections: descriptor(n).collections, next_cursor: null });
 function check(page: RuntimeClientTranscriptPage, n: number) {
  const parsed = deferredToolDescriptors([], page, page.entries ?? [], false).find(item => item.identity === `m${n}`);
@@ -28,13 +28,11 @@ it.each(['initial','gesture','child'] as const)('%s history retains deferred pos
  else await server.client.loadEarlier('A');
  const history = () => mode === 'child' ? reader!.getSnapshot().history! : server!.client.getSnapshot().views.A.history!;
  expect(history().window).toBeUndefined(); expect(history().page.entries?.some(item => item.cursor === '69')).toBe(true); check(history().page,70); check(history().page,38);
- // The coverage walks issue one extra probe: positions 39..68 and 71..88
- // are real holes the fixture has no rows for. Only an explicit gesture
- // stays on the plain continuation.
- expect(pages).toBe(mode === 'gesture' ? 2 : 3);
+ // Native page boundaries prove coverage even when entry positions are sparse.
+ expect(pages).toBe(2);
  const next = { ...live, transcript: { entries: [row(90),row(91)], next_cursor: '90' } };
  if (reader) reader.observe(next); else await server.update('A', next);
- check(history().page,70); check(history().page,38); expect(pages).toBe(mode === 'gesture' ? 2 : 3);
+ check(history().page,70); check(history().page,38); expect(pages).toBe(2);
 });
 it('multi-page aggregation keeps each descriptor, native binding and frontier, and inline promotion replaces it', () => {
  let cache = replaceTranscript({ entries: [row(89)], next_cursor: '89' });

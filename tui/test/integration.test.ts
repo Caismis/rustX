@@ -29,9 +29,9 @@ import { materializeSource } from '../../protocol/app-server/source-observation.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync, renameSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, writeFileSync, renameSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 
@@ -62,17 +62,44 @@ import { defaultPreferences, compactionKey, withToggledCompaction } from '../src
 import { blockText } from './support/render.ts';
 
 /** The cargo target directory, overridable for a non-default layout. */
-const BINARY =
+const builtBinary =
   process.env.RUSTX_BINARY ??
   fileURLToPath(new URL("../../target/debug/rustx", import.meta.url));
 
-const SKIP = existsSync(BINARY)
+const SKIP = existsSync(builtBinary)
   ? (await ProviderEmulator.available())
     ? undefined
     : "uv is not installed; the shared provider emulator cannot run"
-  : `the rustx binary is not built at ${BINARY}; run \`cargo build --bins\``;
+  : `the rustx binary is not built at ${builtBinary}; run \`cargo build --bins\``;
 
 if (SKIP !== undefined && process.env.RUSTX_REQUIRE_PROVIDER_EMULATOR) throw new Error(SKIP);
+
+const BINARY = SKIP === undefined ? stageNativeBinary(builtBinary) : builtBinary;
+
+function stageNativeBinary(source: string): string {
+  const binary = realpathSync(source);
+  const directory = dirname(binary);
+  // Cargo can replace the executable while a live server still needs to
+  // spawn a child from its own path. Keep the server and its siblings linked
+  // at stable paths on the same filesystem until all children have stopped.
+  const staged = mkdtempSync(join(directory, "rustx-tui-test-"));
+  const cleanup = () => rmSync(staged, { recursive: true, force: true });
+  try {
+    const destination = join(staged, basename(binary));
+    linkSync(binary, destination);
+    const extension = process.platform === "win32" ? ".exe" : "";
+    for (const companion of ["rustx-execution-client", "bash-supervisor", "interactive-supervisor", "workflow-renderer"]) {
+      const name = `${companion}${extension}`;
+      const from = join(directory, name);
+      if (existsSync(from)) linkSync(from, join(staged, name));
+    }
+    after(cleanup);
+    return destination;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
 
 const CREDENTIAL_VARIABLE = "RUSTX_TUI_INTEGRATION_KEY";
 const CREDENTIAL_VALUE = "integration-secret";
@@ -1431,14 +1458,17 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
     session = await host.attach(id, node);
     const restored = await session.agentTranscriptPage(child.agent_id);
     assert.deepEqual(restored, terminal, "reattach reconstructs from native child authority");
-    const database = join(server.runtimeRoot, "sessions", session.sessionId, "conversations", child.child_conversation_id, "conversation.sqlite");
-    renameSync(database, `${database}.held`);
+    const sessionRoot = join(server.runtimeRoot, "sessions", session.sessionId);
+    const database = join(sessionRoot, "store.sqlite");
+    assert.ok(existsSync(database), "parent and child share the Session database");
+    const allocation = join(sessionRoot, "conversations", child.child_conversation_id);
+    renameSync(allocation, `${allocation}.held`);
     try {
       await assertInvalidTranscriptLimits(child.agent_id);
       await assertInvalidTranscriptLimits("unknown-child");
       await assert.rejects(session.agentTranscriptPage(child.agent_id), error => error instanceof Error && "kind" in error && error.kind === "agent_history_unavailable");
-      assert.equal(existsSync(database), false, "inspection never creates an empty history");
-    } finally { renameSync(`${database}.held`, database); }
+      assert.equal(existsSync(allocation), false, "inspection never recreates the child allocation");
+    } finally { renameSync(`${allocation}.held`, allocation); }
     assert.equal(sent.filter(method => method === "inbound/queue").length, 1);
     assert.equal(sent.filter(method => method === "server-reply").length, 2);
     for (const method of ["turn/steer", "agent/interrupt"]) assert.equal(sent.includes(method), false);

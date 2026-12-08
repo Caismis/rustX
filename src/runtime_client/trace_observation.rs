@@ -566,7 +566,6 @@ pub(crate) fn history_store_cut(
     let source = store.observation_read_cut()?;
     Ok(CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         conversation_id: store.conversation_id().clone(),
         activation_id: None,
@@ -695,9 +694,6 @@ pub(crate) fn history_value_read(
     }
     if domain == "trace.records" {
         return super::trace::header_read(store, cut, item_offset, path, range);
-    }
-    if super::projection_history::selection(domain).is_some() {
-        return super::projection_history::value_read(store, cut, domain, item_offset, path, range);
     }
     if crate::runtime_client::delivery::selection(domain).is_some() {
         return crate::runtime_client::delivery::value_read(

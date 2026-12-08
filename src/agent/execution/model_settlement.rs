@@ -8,6 +8,7 @@ impl AgentExecution<'_> {
     pub(super) fn commit_model_output(
         &mut self,
         block: MessageBlock,
+        start_tools: &[crate::runtime::identity::ToolCallId],
         pre_tool_hooks: Option<&crate::durable::hooks::HookOccurrence>,
         stop_hooks: Option<&crate::durable::hooks::HookOccurrence>,
     ) -> Result<Option<bool>, CanonicalCommitError> {
@@ -77,6 +78,7 @@ impl AgentExecution<'_> {
                 .take_terminal_frames();
             self.store
                 .settle_model_turn(ModelTurnSettlement {
+                    start_tools,
                     pre_tool_hooks,
                     stop_hooks,
                     start: &start,
@@ -106,6 +108,9 @@ impl AgentExecution<'_> {
         // transient frame receipts now would expose unreadable ContentRefs.
         self.install_observed_canonical(prepared, &committed.canonical_receipt);
         self.record_persisted_event(committed.canonical);
+        for event in committed.tool_intent {
+            self.record_persisted_event(event);
+        }
         self.publication = None;
         let Some(boundary) = committed.boundary else {
             return Ok(None);

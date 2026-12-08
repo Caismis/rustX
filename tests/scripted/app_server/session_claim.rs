@@ -125,7 +125,7 @@ async fn cold_loads_never_manufacture_a_projection_for_an_unrenderable_root_subj
             .unwrap();
             let artifacts = crate::tools::ArtifactStore::new(
                 session.active_conversation_id.clone(),
-                access.database_path.parent().unwrap(),
+                &access.allocation_path,
             )
             .unwrap();
             let mut png = Vec::new();

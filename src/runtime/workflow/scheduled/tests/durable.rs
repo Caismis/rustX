@@ -1,7 +1,7 @@
 //! The durable/native ownership seam, using real compilation and SQLite.
 #![allow(clippy::too_many_lines)] // Real SQLite interruption/proof fixtures keep each transaction scenario together.
 use super::*;
-use crate::durable::{InboxStore, JournalStore, ScheduleStore, ScheduledWorkflowStore};
+use crate::durable::{InboxStore, JournalStore};
 use crate::runtime::workflow::scheduled::lifecycle::*;
 use crate::scheduler::*;
 use chrono::{DateTime, Duration, Utc};

@@ -125,11 +125,6 @@ pub trait ProjectionStore: Send + Sync + 'static {
         after: rustx_types::context::checkpoint::ProjectionActivationId,
         limit: usize,
     ) -> Result<crate::projection::ProjectionTimelinePage, ConversationStoreError>;
-    fn projection_checkpoint_at_journal_cut(
-        &self,
-        through: u64,
-        id: &rustx_types::runtime::identity::CheckpointId,
-    ) -> Result<crate::projection::ProjectionCheckpoint, ConversationStoreError>;
     fn projection_owner(
         &self,
         attempt: Option<&rustx_types::runtime::identity::AttemptId>,

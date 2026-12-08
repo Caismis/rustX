@@ -108,6 +108,7 @@ mod tests {
 
     fn assistant_with_calls(id: &str, calls: Vec<ToolCall>) -> MessageBlock {
         MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
             id: MessageId::new(id),
             content: calls
                 .into_iter()
@@ -176,6 +177,7 @@ mod tests {
                 ],
             ),
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("a2"),
                 content: vec![AssistantContentBlock::Text(TextBlock {
                     text: "I edited /fake/prose.rs for you.".to_owned(),

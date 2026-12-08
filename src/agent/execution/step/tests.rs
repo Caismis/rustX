@@ -387,6 +387,7 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             generation: None,
         },
         RuntimeEvent::AssistantMessageCommitted {
+            aborted: false,
             message_id: MessageId::new("attempt-1-agent-1"),
         },
         RuntimeEvent::ToolCallRequested {
@@ -420,6 +421,7 @@ fn expected_trace(adopted: Option<&str>) -> Vec<crate::events::types::RuntimeEve
             tool_call_id: ToolCallId::new("call-1"),
         },
         RuntimeEvent::TurnCompleted,
+        RuntimeEvent::TurnStarted,
     ];
     if let Some(message_id) = adopted {
         events.push(RuntimeEvent::InboundTurnAdopted {
@@ -676,8 +678,8 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
             .iter()
             .filter(|event| matches!(event, crate::events::types::RuntimeEvent::TurnStarted))
             .count(),
-        1,
-        "exactly one TurnStarted total"
+        2,
+        "tool settlement durably handed over to the next turn"
     );
     assert_eq!(
         events

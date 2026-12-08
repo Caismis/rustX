@@ -124,18 +124,18 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: "lineage artifact source is not owned by this catalog".into(),
             })?;
-        let path = self.database_path(&session.id, &source.conversation_id);
-        let root = path.parent().expect("conversation directory");
+        let allocation = self.allocation_path(&session.id, &source.conversation_id);
+        let root = ArtifactStore::session_root(&self.database_path(&session.id));
         let access =
-            crate::runtime::local_storage::ConversationAccess::existing(&self.product, root)
+            crate::runtime::local_storage::ConversationAccess::existing(&self.product, &allocation)
                 .map_err(|e| SessionError::Io {
-                    path: root.into(),
+                    path: allocation,
                     detail: e.to_string(),
                 })?;
-        ArtifactStore::new(source.conversation_id.clone(), root)
+        ArtifactStore::new(source.conversation_id.clone(), &root)
             .map(|store| Some(store.with_lifecycle(Some(Arc::new(access)))))
             .map_err(|e| SessionError::Io {
-                path: root.into(),
+                path: root,
                 detail: e.to_string(),
             })
     }
@@ -218,6 +218,7 @@ pub(super) fn materialize(
                 // Message identities were remapped before materialization. Artifact IDs
                 // are content references, so copying them cannot change native ownership.
                 .with_turns(seed.turns().to_vec())?
+                .with_adopted_batches(seed.adopted_batches().to_vec())?
                 .with_projections(projections)?
                 .with_raw_tool_arguments(seed.raw_tool_arguments().to_vec())?,
         )

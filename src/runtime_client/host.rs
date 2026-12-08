@@ -62,7 +62,7 @@
 //! sources through the installed CPU publication sink. The runtime-owned
 //! observation fan-out retains
 //! `PendingObservations`
-//! for indexed journal readiness and finite disposable activity. Its bootstrap
+//! for committed journal events and finite disposable activity. Its bootstrap
 //! handshake runs over an inert runtime and captures every subsystem seam at
 //! one native cut. The initial seed publishes nothing and allocates no cursor.
 //! Ancillary Session observers read finite aggregate watches and retain no
@@ -267,11 +267,8 @@ pub(crate) struct ClientState {
 
 #[cfg(test)]
 impl ClientInner {
-    /// Test-only: waits until the projection has nothing left to publish
-    /// without new input — every observation folded, none awaiting its
-    /// source release, and the read domains installed. Public reads remain
-    /// pure; this barrier waits for the existing worker's publication before
-    /// the test chooses its baseline. Join preparation and publication in
+    /// Test-only: wait until every queued observation is folded and the read
+    /// domains are installed. Join preparation and publication in
     /// their existing lock order before checking raw state: an empty queue
     /// alone does not prove its drained observation has been installed.
     pub(crate) async fn projection_settled(&self) {
@@ -454,7 +451,7 @@ struct NativePublicationProjection {
 
 type ProjectionReadResult = (
     super::projection::ReadDomainCut,
-    Result<super::projection::ReadDomainValues, crate::durable::ConversationStoreError>,
+    super::projection::LiveReadDomains,
 );
 type ProjectionReadSlot = tokio::sync::Mutex<Option<tokio::task::JoinHandle<ProjectionReadResult>>>;
 
@@ -504,8 +501,6 @@ pub(crate) struct ClientInner {
     #[cfg(test)]
     publication_commit_hook: Mutex<Option<PublicationCommitHook>>,
     #[cfg(test)]
-    audit_commit_hook: Mutex<Option<AuditCommitHook>>,
-    #[cfg(test)]
     snapshot_read_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     #[cfg(test)]
     checkpoint_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -531,9 +526,6 @@ type ManualCompactionResponseGate = (
 #[cfg(test)]
 type ReadDomainHook =
     Box<dyn FnOnce() -> Result<(), crate::durable::ConversationStoreError> + Send>;
-
-#[cfg(test)]
-type AuditCommitHook = Box<dyn FnOnce(&ClientInner) + Send>;
 
 #[cfg(test)]
 type PublicationCommitHook = Box<dyn FnMut(&ClientInner, &[ConversationObservation], bool) + Send>;

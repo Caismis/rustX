@@ -1,5 +1,5 @@
 import { assign, enqueueActions, fromPromise, raise, setup, stateIn, type ActorRefFrom, type SnapshotFrom } from 'xstate';
-import type { ConfigurationApplication, Model, ProviderWrite, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v85';
+import type { ConfigurationApplication, Model, ProviderWrite, SourceMutation, SourceSettings } from '../../../../../protocol/app-server/v88';
 import { isOutcomeUncertain, RpcFailure } from '../../../client/errors';
 import type { ConnectionState } from '../../../client/contracts';
 import { WorkspaceHostError } from '../../../workspaces/host';
@@ -912,7 +912,7 @@ export const settingsTargetMachine = setup({
           invoke: {
             src: 'reconcileSource',
             input: ({ context }) => ({ port: context.port }),
-            onDone: { target: 'idle', actions: raise({ type: 'READ.FORCE' }) },
+            onDone: { target: 'idle', actions: ['demoteObservation', raise({ type: 'READ.FORCE' })] },
             onError: { target: 'idle', actions: assign({ maintenanceError: ({ event }) => String(event.error) }) },
           },
         },

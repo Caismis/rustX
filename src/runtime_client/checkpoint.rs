@@ -423,12 +423,6 @@ pub(crate) fn observation_metadata(
                 .flat_map(|header| &header.content)
                 .map(|binding| Arc::clone(&binding.content_ref))
                 .collect::<Vec<_>>(),
-            Observation::AuditSettled { receipt, .. } => receipt
-                .header
-                .content
-                .iter()
-                .map(|binding| Arc::clone(&binding.content_ref))
-                .collect::<Vec<_>>(),
             #[cfg(test)]
             Observation::Committed { block, .. } => message_metadata(store, block),
             _ => Vec::new(),
@@ -853,6 +847,7 @@ mod budget_tests {
                 .messages
                 .push(crate::message::types::MessageBlock::Assistant(
                     crate::message::types::AssistantMessageBlock {
+                        aborted: false,
                         id: crate::runtime::identity::MessageId::new(format!("message-{ordinal}")),
                         content: vec![crate::message::types::AssistantContentBlock::Text(
                             crate::message::content::TextBlock {

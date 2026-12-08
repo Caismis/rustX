@@ -1838,20 +1838,6 @@ pub(in crate::local_runtime) fn source_restrictions(
             "process policy belongs to the User scope; native application distinguishes live limits from restart bindings".into(),
         ));
     }
-    if let Some(version) = layer.schema_version
-        && version != super::super::config::CURRENT_RUNTIME_SCHEMA_VERSION
-    {
-        return Err(LaunchFailure::at(
-            Some(path.into()),
-            "schema_version",
-            "unsupported runtime schema version",
-            "use the current canonical authoring schema",
-            format!(
-                "unsupported runtime schema_version {version}; this runtime speaks {}",
-                super::super::config::CURRENT_RUNTIME_SCHEMA_VERSION
-            ),
-        ));
-    }
     Ok(())
 }
 

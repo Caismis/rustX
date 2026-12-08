@@ -12,6 +12,14 @@ impl AppServerConnection {
     /// Serve one admitted historical read.
     #[allow(clippy::too_many_lines)] // One arm per historical read.
     pub(super) async fn history(&self, method: Method) -> Result<MethodResult, RpcError> {
+        let query = if let Method::SessionTraceSearch { query, .. } = &method {
+            if query.len() > 1024 || query.trim().is_empty() {
+                return Err(domain(ErrorData::InvalidParams));
+            }
+            Some(query.clone())
+        } else {
+            None
+        };
         match method {
             Method::SessionMessageBoundary {
                 session_id,
@@ -81,13 +89,20 @@ impl AppServerConnection {
                 node_id,
                 before,
                 limit,
+            }
+            | Method::SessionTraceSearch {
+                session_id,
+                node_id,
+                before,
+                limit,
+                query: _,
             } => {
                 if limit == 0 || limit > crate::runtime_client::trace::TRACE_PAGE_LIMIT {
                     return Err(domain(ErrorData::InvalidParams));
                 }
                 let (conversation_id, page) = self
                     .sessions
-                    .read_lineage_trace(&session_id, node_id.as_ref(), before, limit)
+                    .read_lineage_trace(&session_id, node_id.as_ref(), before, limit, query)
                     .await
                     .map_err(session_error)?;
                 Ok(MethodResult::SessionTraceHistory {
@@ -288,13 +303,13 @@ impl AppServerConnection {
                 offset,
                 max_bytes,
             } => {
-                // The source is the exact native historical page cut, not an ACK
-                // or a new observation frontier. Reuse native cold/Live cut checks.
-                let cut = history_checkpoint_cut(cut);
+                let (node_id, cut) = self
+                    .entry_history_source(&session_id, node_id.as_ref(), cut)
+                    .await?;
                 return self
                     .history_content_read(
                         session_id,
-                        node_id,
+                        Some(node_id),
                         cut,
                         content_ref,
                         (offset, max_bytes),
@@ -316,9 +331,8 @@ impl AppServerConnection {
                 {
                     return Err(domain(ErrorData::InvalidParams));
                 }
-                let evidence = history_checkpoint_cut(cut);
-                let (node_id, _) = self
-                    .history_trace_cut(&session_id, node_id.as_ref(), Some(&evidence))
+                let (node_id, evidence) = self
+                    .entry_history_source(&session_id, node_id.as_ref(), cut)
                     .await?;
                 let (_, page) = self
                     .sessions
@@ -360,9 +374,8 @@ impl AppServerConnection {
                 {
                     return Err(domain(ErrorData::InvalidParams));
                 }
-                let evidence = history_checkpoint_cut(cut);
-                let (node_id, _) = self
-                    .history_trace_cut(&session_id, node_id.as_ref(), Some(&evidence))
+                let (node_id, evidence) = self
+                    .entry_history_source(&session_id, node_id.as_ref(), cut)
                     .await?;
                 let (_, chunk) = self
                     .sessions
@@ -453,6 +466,41 @@ impl AppServerConnection {
             // `Family::of` routes only historical reads here.
             _ => Err(domain(ErrorData::OperationFailed)),
         }
+    }
+
+    async fn entry_history_source(
+        &self,
+        session: &crate::local_runtime::session::SessionId,
+        node: Option<&crate::local_runtime::session::SessionNodeId>,
+        cut: crate::durable::reading::EntryReadCut,
+    ) -> Result<
+        (
+            crate::local_runtime::session::SessionNodeId,
+            crate::observation::cut::CheckpointReadCut,
+        ),
+        RpcError,
+    > {
+        let (node, upper) = self.history_trace_cut(session, node, None).await?;
+        let upper = upper
+            .map(|cut| {
+                cut.source_cut
+                    .ok_or_else(|| domain(ErrorData::ReadCutExpired))
+            })
+            .transpose()?;
+        let (_, source) = self
+            .sessions
+            .read_trace_observation(session, Some(&node), move |store| {
+                store
+                    .observation_entry_cut(&cut)
+                    .map_err(RuntimeClientError::observation_store_error)
+            })
+            .await
+            .map_err(session_error)?;
+        let source = source.map_err(client_error)?;
+        if upper.is_some_and(|upper| !source.read.reconstructible_from(&upper.read)) {
+            return Err(domain(ErrorData::ReadCutExpired));
+        }
+        Ok((node, history_checkpoint_cut(source)))
     }
 
     async fn history_content_read(
@@ -595,7 +643,6 @@ impl AppServerConnection {
         // ownership, data frontiers and bounds are revalidated at this head.
         let store_cut = crate::observation::cut::CheckpointReadCut {
             canonical_foreground: None,
-            live_publication: None,
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
             conversation_id: source_cut.read.conversation_id.clone(),
             activation_id: None,
@@ -719,7 +766,6 @@ fn history_checkpoint_cut(
 ) -> crate::observation::cut::CheckpointReadCut {
     crate::observation::cut::CheckpointReadCut {
         canonical_foreground: None,
-        live_publication: None,
         conversation_id: cut.read.conversation_id.clone(),
         activation_id: None,
         revision: 0,

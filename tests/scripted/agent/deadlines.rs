@@ -713,14 +713,6 @@ impl AgentExecutionObserver for OrderingObserver {
             .expect("ordering observer lock")
             .push("frame");
     }
-
-    fn observe_publication_settled(
-        &self,
-        _attempt_id: &AttemptId,
-        _audit: &rustx::publication::PublicationAudit,
-        _receipt: &rustx::durable::PublicationAuditReceipt,
-    ) {
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

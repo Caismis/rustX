@@ -32,10 +32,7 @@ pub struct ActualRequestToolAssociation {
 pub mod history;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use history::HISTORICAL_VISITS;
-pub use history::{
-    AssociationCoordinates, AssociationNode, AssociationRoot, StoredAssociation, WirePolicy,
-    native_origins,
-};
+pub use history::{AssociationCoordinates, WirePolicy, native_origins};
 pub use history::{HistoricalToolAssociation, ToolAssociationHistory};
 use std::sync::{Arc, OnceLock};
 

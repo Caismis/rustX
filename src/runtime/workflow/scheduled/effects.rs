@@ -2,13 +2,13 @@
 use super::lifecycle::{
     ClaimedScheduledWorkflow, ScheduledEffectKind, ScheduledEffectOwner, bounded_reason,
 };
-use crate::durable::ConversationStore;
+use crate::durable::SqliteConversationStore;
 use crate::runtime::workflow::{WorkflowNodeInstance, WorkflowNodeProgram, WorkflowRunError};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct ScheduledEffects {
-    store: Arc<dyn ConversationStore>,
+    store: Arc<SqliteConversationStore>,
     claim: ClaimedScheduledWorkflow,
     unproven: Mutex<BTreeMap<String, String>>,
 }
@@ -26,7 +26,10 @@ fn key(n: &WorkflowNodeInstance) -> String {
     serde_json::to_string(n).expect("native node identity")
 }
 impl ScheduledEffects {
-    pub(crate) fn new(store: Arc<dyn ConversationStore>, claim: ClaimedScheduledWorkflow) -> Self {
+    pub(crate) fn new(
+        store: Arc<SqliteConversationStore>,
+        claim: ClaimedScheduledWorkflow,
+    ) -> Self {
         Self {
             store,
             claim,

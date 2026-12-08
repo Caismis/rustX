@@ -281,15 +281,15 @@ was not edited; release tracking should link #411 and this current contract.
 
 ### Private admitted authority
 
-SQLite schema 49 stores the whole executable `DurableAgentAuthority` and its
-credential capture in the parent Conversation's private `agent_authorities`
-table. Admission atomically commits that private row and a public AgentId
+The store keeps the whole executable `DurableAgentAuthority` and its credential
+capture in the parent Conversation's private `authority` document, keyed by AgentId
+and write-once. Admission atomically commits that private document and a public AgentId
 reference. Event Journal ownership facts cannot serialize profiles, Tool
 environments, provider configuration, MCP arguments, headers or endpoints:
 the event type carries only the opaque reference and public execution facts.
 Recovery loads the private authority and captured credentials without reading
 current configuration or environment. Missing private state fails closed.
-Repeated activations reuse the same record; lineage copies omit it, archive
+Repeated activations reuse the same document; lineage copies omit it, archive
 exports do not read it, and deleting the owning Session removes its database.
 Existing local-store filesystem permissions protect these values.
 

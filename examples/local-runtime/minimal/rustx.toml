@@ -1,5 +1,3 @@
-schema_version = 14
-
 [agent.model]
 model = "example/demo-model"
 

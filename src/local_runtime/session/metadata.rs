@@ -129,9 +129,8 @@ impl SessionCatalog {
                 })?;
         let mut latest = None;
         for node in session.nodes.values() {
-            let path = self.database_path(id, &node.conversation_id);
             let store = self
-                .inspect_store(node.conversation_id.clone(), &path)
+                .inspect_store(id, node.conversation_id.clone())
                 .map_err(SessionError::Store)?;
             // Each timed Human message row carries the greatest timestamp
             // through its position, so the newest such row answers the
@@ -184,9 +183,8 @@ impl SessionCatalog {
             .ok_or_else(|| SessionError::Catalog {
                 detail: format!("Session {} has no root node", session.id),
             })?;
-        let path = self.database_path(&session.id, &root.conversation_id);
         let store = self
-            .inspect_store(root.conversation_id.clone(), &path)
+            .inspect_store(&session.id, root.conversation_id.clone())
             .map_err(SessionError::Store)?;
         let head = store.load_head().map_err(SessionError::Store)?;
         let page = store

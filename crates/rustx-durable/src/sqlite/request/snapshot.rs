@@ -1,11 +1,10 @@
 //! Immutable Request Snapshot storage, bounded reads, and identity validation.
 
-use super::validate_request_start_metadata;
+use super::{configuration, document, validate_request_start_metadata};
 use crate::ConversationStoreError;
 use crate::model::snapshot::RequestSnapshot;
 use crate::sqlite::canonical::ledger::load_message;
 use crate::sqlite::journal::validate_event_identity;
-use crate::sqlite::native_request;
 use crate::sqlite::publication::{
     read_publication_stream, require_publication_stream, validate_publication_generation,
 };
@@ -13,11 +12,10 @@ use crate::sqlite::request::contribution::validate_carryover_snapshot;
 use crate::sqlite::statements::FixedStatements;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::sqlite::storage;
-use crate::sqlite::{decode, manifest, seq_to_i64, sequence_from_i64, sqlite_error};
+use crate::sqlite::{decode, sequence_from_i64, sqlite_error};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Transaction, params};
 use rustx_publication::{PublicationStreamRecord, PublicationStreamStart};
-use rustx_types::events::types::EVENT_SCHEMA_VERSION;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::model::types::ModelRequest;
 use rustx_types::runtime::identity::AttemptId;
@@ -125,19 +123,19 @@ pub fn load_request_snapshot(
 fn load_snapshot_start(
     connection: &Connection,
     request_id: &RequestId,
-    started_sequence: Option<i64>,
+    started_position: Option<i64>,
 ) -> Result<(u64, String), ConversationStoreError> {
-    let started_sequence = started_sequence.ok_or_else(|| {
+    let started_position = started_position.ok_or_else(|| {
         ConversationStoreError::InvalidReference(format!(
             "request snapshot {request_id} has no durable start sequence"
         ))
     })?;
-    let sequence = sequence_from_i64(started_sequence)?;
-    let event_json: String = connection
+    let (sequence, event_json): (i64, String) = connection
         .query_row_cached(
-            "SELECT event_json FROM events WHERE sequence=?1",
-            [started_sequence],
-            |row| row.get(0),
+            "SELECT wire_sequence,event_json FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL
+             AND wire_conversation_id=rustx_conversation()",
+            [started_position],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|error| {
@@ -148,7 +146,7 @@ fn load_snapshot_start(
                 "request snapshot {request_id} start event is unavailable"
             ))
         })?;
-    Ok((sequence, event_json))
+    Ok((sequence_from_i64(sequence)?, event_json))
 }
 
 #[allow(clippy::too_many_lines)] // One bounded native request read verifies its complete stored identity.
@@ -158,38 +156,45 @@ pub fn load_request_snapshot_bounded(
     request_id: &RequestId,
     max_bytes: usize,
 ) -> Result<RequestSnapshot, ConversationStoreError> {
-    // The normalized [] cannot exceed the eventual flat input array. Enforce
-    // both metadata budgets in SQL before rusqlite allocates its String.
+    // Check the metadata budget before SQLite returns an owned JSON value.
     let metadata_limit = max_bytes.min(64 * 1024 * 1024);
     #[cfg(any(test, feature = "test-hooks"))]
     REQUEST_SNAPSHOT_READ_WORK.with(|work| {
         let (queries, bytes) = work.get();
         work.set((queries + 1, bytes));
     });
-    let size = native_request::MATERIALIZED_BYTES_SQL;
+    let size = configuration::MATERIALIZED_BYTES_SQL;
     let sql = format!(
-        "SELECT canonical_frontier,CASE WHEN ({size})<=?2 THEN snapshot_json END,started_sequence,CASE WHEN typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64 THEN manifest_digest ELSE '' END,coalesce(({size})>67108864,1) FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)"
+        "SELECT CASE WHEN ({size})<=?2 THEN snapshot_json END,position,
+                CASE WHEN typeof(digest)='text' AND octet_length(digest)=64 THEN digest ELSE '' END,
+                coalesce(({size})>67108864,1),
+                CASE WHEN typeof(input_digest)='text' AND octet_length(input_digest)=64
+                     THEN input_digest ELSE '' END
+          FROM (SELECT content->'$.snapshot' AS snapshot_json, position,
+                       content->>'$.manifest_digest' AS digest, content->>'$.input_digest' AS input_digest
+                FROM addressed_revisions WHERE kind='request' AND key=?1
+                  AND scope=rustx_conversation_row())"
     );
-    let (stored_canonical_frontier, json, started_sequence, digest, native_oversized): (
-        i64,
+    let (json, started_sequence, digest, native_oversized, input_digest): (
         Option<String>,
         Option<i64>,
         String,
         bool,
+        String,
     ) = connection
         .query_row(
             &sql,
             params![
                 request_id.as_str(),
                 metadata_limit,
-                native_request::NORMALIZATION_OVERHEAD
+                configuration::NORMALIZATION_OVERHEAD
             ],
             |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
-                    row.get(2)?,
-                    read_manifest_digest(row, 3)?,
+                    read_manifest_digest(row, 2)?,
+                    row.get(3)?,
                     row.get(4)?,
                 ))
             },
@@ -215,17 +220,17 @@ pub fn load_request_snapshot_bounded(
         let (queries, bytes) = work.get();
         work.set((queries, bytes + json.len()));
     });
-    let root = read_stored_snapshot_root(connection, request_id)?;
-    if stored_snapshot_digest(&json, root) != digest {
+    if input_digest.is_empty() || stored_snapshot_digest(&json, &input_digest) != digest {
         return Err(ConversationStoreError::InvalidReference(
             "frozen request manifest integrity mismatch".into(),
         ));
     }
     let (sequence, event_json) = load_snapshot_start(connection, request_id, started_sequence)?;
-    let (mut snapshot, metadata_bytes) = native_request::full(connection, &json, max_bytes)?;
+    let (mut snapshot, metadata_bytes) = configuration::full(connection, &json, max_bytes)?;
     // Replace the normalized two-byte input array with the flat selected input,
     // charging the fully reconstructed metadata, including shared configuration.
     let input_budget = max_bytes
+        .min(configuration::MAX_BYTES)
         .checked_sub(metadata_bytes.saturating_sub(2))
         .ok_or_else(|| {
             crate::context_resources::bound(
@@ -233,11 +238,6 @@ pub fn load_request_snapshot_bounded(
             )
         })?;
     validate_snapshot_identity(&snapshot)?;
-    if stored_canonical_frontier != seq_to_i64(snapshot.canonical_frontier.0)? {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} Surface column disagrees with its frozen snapshot"
-        )));
-    }
     if snapshot.request_id != *request_id {
         return Err(ConversationStoreError::InvalidReference(format!(
             "request snapshot row {request_id} contains a different RequestId"
@@ -260,7 +260,7 @@ pub fn load_request_snapshot_bounded(
             "normalized frozen request metadata contains selected input".into(),
         ));
     }
-    snapshot.input = manifest::load_bounded(connection, root, input_budget)?;
+    snapshot.input = document::load_input(connection, request_id, &input_digest, input_budget)?;
     Ok(snapshot)
 }
 
@@ -268,23 +268,23 @@ pub fn load_request_snapshot_bounded(
 // than optional observation headers. Two starts retain duplicate detection;
 // one winner per terminal kind retains earliest native sequence ordering.
 pub const REQUEST_START_PROBE_SQL: &str =
-    "SELECT sequence,event_id,schema_version,conversation_id,attempt_id,turn_id,event_json
-    FROM events INDEXED BY events_request_id_kind_idx
-    WHERE event_request_id=?1
+    "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json
+    FROM entries INDEXED BY entries_journal_request_id_kind_idx
+    WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
       AND event_kind='model_request_started'
-    ORDER BY sequence LIMIT 2";
+    ORDER BY wire_sequence LIMIT 2";
 
 pub const REQUEST_OUTCOME_PROBE_SQL: &str =
-    "SELECT event_json FROM events WHERE sequence=(SELECT min(sequence) FROM (
-    SELECT (SELECT sequence FROM events INDEXED BY events_request_id_kind_idx
-        WHERE event_request_id=?1
+    "SELECT event_json FROM conversation_entries WHERE wire_sequence=(SELECT min(wire_sequence) FROM (
+    SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
+        WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
           AND event_kind='model_request_completed'
-        ORDER BY sequence LIMIT 1) AS sequence
+        ORDER BY wire_sequence LIMIT 1) AS wire_sequence
     UNION ALL
-    SELECT (SELECT sequence FROM events INDEXED BY events_request_id_kind_idx
-        WHERE event_request_id=?1
+    SELECT (SELECT wire_sequence FROM entries INDEXED BY entries_journal_request_id_kind_idx
+        WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
           AND event_kind='model_request_failed'
-        ORDER BY sequence LIMIT 1)))";
+        ORDER BY wire_sequence LIMIT 1)))";
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -311,8 +311,8 @@ pub fn has_request_journal_fact_tx(
 
     transaction
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_request_id_kind_idx
-             WHERE event_request_id=?1 LIMIT 1)",
+            "SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_request_id_kind_idx
+             WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1 LIMIT 1)",
             [request_id.as_str()],
             |row| row.get(0),
         )
@@ -320,7 +320,7 @@ pub fn has_request_journal_fact_tx(
 }
 
 pub fn find_request_start_event(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     request_id: &RequestId,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -337,17 +337,16 @@ pub fn find_request_start_event(
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, String>(5)?,
             ))
         })
         .map_err(|error| sqlite_error(&error, format!("request-start event query: {error}")))?;
     let mut found = None;
     for row in rows {
-        let (sequence, event_id, schema_version, conversation_id, attempt_id, turn_id, json) =
+        let (sequence, event_id, conversation_id, attempt_id, turn_id, json) =
             row.map_err(|error| sqlite_error(&error, format!("request-start event row: {error}")))?;
         #[cfg(any(test, feature = "test-hooks"))]
         record_start_probe_work(&json);
@@ -370,8 +369,6 @@ pub fn find_request_start_event(
         }
         if event.sequence != sequence_from_i64(sequence)?
             || event.event_id.as_str() != event_id
-            || event.schema_version != EVENT_SCHEMA_VERSION
-            || i64::from(event.schema_version) != schema_version
             || event.conversation_id.as_str() != conversation_id
             || event.attempt_id.as_ref().map(AttemptId::as_str) != attempt_id.as_deref()
             || event.turn_id.as_ref().map(TurnId::as_str) != turn_id.as_deref()
@@ -391,7 +388,7 @@ pub fn find_request_start_event(
 /// checked against the frozen JSON so publication cannot trust a mismatched
 /// tuple assembled by a caller.
 /// Scalar request identity and configuration, with no selected-input hydration.
-/// Full request disclosure must explicitly load the separately bound native root.
+/// Full reads decode the selected input from its field in the request document.
 #[derive(Debug)]
 pub struct StoredRequestMetadata(pub Arc<RequestSnapshot>);
 
@@ -406,7 +403,7 @@ pub type RequestSnapshotRow = (StoredRequestMetadata, Option<u64>, Option<u64>);
 
 pub type StartedRequestRow = (StoredRequestMetadata, u64, Option<u64>);
 
-pub type StoredSnapshotRow = (i64, Option<String>, Option<i64>, Option<i64>, String);
+type StoredSnapshotRow = (Option<String>, Option<i64>, Option<i64>, String, String);
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -430,7 +427,7 @@ pub fn read_manifest_digest(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::
 }
 
 pub fn read_request_snapshot_with_validation(
-    validation: &mut native_request::Validation<'_, '_>,
+    validation: &mut configuration::Validation<'_, '_>,
     request_id: &RequestId,
 ) -> Result<Option<RequestSnapshotRow>, ConversationStoreError> {
     let transaction = validation.transaction();
@@ -441,15 +438,18 @@ pub fn read_request_snapshot_with_validation(
     });
     let row: Option<StoredSnapshotRow> = transaction
         .query_row_cached(
-            "SELECT canonical_frontier,CASE WHEN octet_length(snapshot_json)<=67109466 THEN snapshot_json END,started_sequence,completed_sequence,CASE WHEN typeof(manifest_digest)='text' AND octet_length(manifest_digest)=64 THEN manifest_digest ELSE '' END
-             FROM request_snapshots LEFT JOIN request_snapshot_payloads USING(started_sequence) WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+            "SELECT CASE WHEN octet_length(content->'$.snapshot')<=67125850 THEN content->'$.snapshot' END, started.wire_sequence,
+                    (SELECT wire_sequence FROM conversation_entries WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY wire_sequence LIMIT 1),
+                    CASE WHEN octet_length(content->>'$.manifest_digest')=64 THEN content->>'$.manifest_digest' ELSE '' END,
+                    CASE WHEN octet_length(content->>'$.input_digest')=64 THEN content->>'$.input_digest' ELSE '' END
+             FROM addressed_revisions d LEFT JOIN conversation_entries started ON started.position=d.position AND started.conversation_id=d.scope
+             WHERE d.kind='request' AND key=?1 AND scope=rustx_conversation_row()",
             [request_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, read_manifest_digest(row, 4)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_manifest_digest(row, 3)?, row.get(4)?)),
         )
         .optional()
         .map_err(|error| sqlite_error(&error, format!("request snapshot transaction lookup: {error}")))?;
-    let Some((stored_canonical_frontier, json, started_sequence, completed_sequence, digest)) = row
-    else {
+    let Some((json, started_sequence, completed_sequence, digest, input_digest)) = row else {
         return Ok(None);
     };
     let json = json.ok_or_else(|| {
@@ -462,8 +462,7 @@ pub fn read_request_snapshot_with_validation(
         let (queries, bytes) = work.get();
         work.set((queries, bytes + json.len()));
     });
-    let root = read_stored_snapshot_root(transaction, request_id)?;
-    if stored_snapshot_digest(&json, root) != digest {
+    if input_digest.is_empty() || stored_snapshot_digest(&json, &input_digest) != digest {
         return Err(ConversationStoreError::InvalidReference(
             "frozen request manifest integrity mismatch".into(),
         ));
@@ -480,11 +479,6 @@ pub fn read_request_snapshot_with_validation(
             "request snapshot row {request_id} contains a different RequestId"
         )));
     }
-    if stored_canonical_frontier != seq_to_i64(snapshot.canonical_frontier.0)? {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} Surface column disagrees with its frozen snapshot"
-        )));
-    }
     Ok(Some((
         StoredRequestMetadata(snapshot),
         started_sequence.map(sequence_from_i64).transpose()?,
@@ -497,13 +491,13 @@ pub fn read_request_snapshot_tx(
     request_id: &RequestId,
 ) -> Result<Option<RequestSnapshotRow>, ConversationStoreError> {
     read_request_snapshot_with_validation(
-        &mut native_request::Validation::new(transaction),
+        &mut configuration::Validation::new(transaction),
         request_id,
     )
 }
 
 pub fn require_started_request_with_validation(
-    validation: &mut native_request::Validation<'_, '_>,
+    validation: &mut configuration::Validation<'_, '_>,
     conversation_id: &ConversationId,
     request_id: &RequestId,
 ) -> Result<StartedRequestRow, ConversationStoreError> {
@@ -520,7 +514,7 @@ pub fn require_started_request_with_validation(
 /// needs no separate stream-opening transaction or recovery-only empty row.
 /// Existing streams must retain the exact generation supplied by their owner.
 pub fn ensure_publication_stream_tx(
-    requests: &mut native_request::Validation<'_, '_>,
+    requests: &mut configuration::Validation<'_, '_>,
     conversation_id: &ConversationId,
     start: &PublicationStreamStart,
 ) -> Result<PublicationStreamRecord, ConversationStoreError> {
@@ -537,10 +531,7 @@ pub fn ensure_publication_stream_tx(
     let (snapshot, _, _) =
         require_started_request_with_validation(requests, conversation_id, &start.request_id)?;
     validate_publication_generation(&snapshot, start)?;
-    transaction.execute_cached(
-        "INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,terminal_sequence,settlement) VALUES(?1,?2,?3,?4,?5,0,NULL,NULL)",
-        params![start.stream_id.as_str(), start.attempt_id.as_str(), start.turn_id.as_str(), start.request_id.as_str(), start.message_id.as_str()],
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,format!("admit publication stream: {error}")))?;
+    crate::sqlite::publication::document::create(transaction, conversation_id, start)?;
     let inserted = require_publication_stream(transaction, &start.stream_id)?;
     if inserted.start != *start
         || inserted.terminal_sequence.is_some()
@@ -562,7 +553,7 @@ pub fn require_started_request_tx(
     request_id: &RequestId,
 ) -> Result<StartedRequestRow, ConversationStoreError> {
     require_started_request_with_validation(
-        &mut native_request::Validation::new(transaction),
+        &mut configuration::Validation::new(transaction),
         conversation_id,
         request_id,
     )
@@ -639,7 +630,7 @@ pub fn validate_started_request_row_tx(
 /// and failure are terminal outcomes: a contradictory second outcome is never
 /// accepted, while only a successful outcome establishes P.
 pub fn find_request_outcome_event(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     request_id: &RequestId,
 ) -> Result<Option<RuntimeEventEnvelope>, ConversationStoreError> {
     let mut statement = transaction
@@ -692,65 +683,15 @@ pub fn validate_snapshot_identity(
     Ok(())
 }
 
-/// Binds normalized metadata to the exact immutable selected-input root.
-/// This is an internal storage integrity digest, not a replacement for the
-/// original flat provider-semantic or canonical-body SHA identities.
+/// Binds normalized metadata to the exact selected input in the same document.
 #[must_use]
-pub fn stored_snapshot_digest(json: &str, root: Option<manifest::NodeRef>) -> String {
+pub fn stored_snapshot_digest(json: &str, input_digest: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"rustx-normalized-request-v1\0");
+    digest.update(b"rustx-frozen-request\0");
     digest.update((json.len() as u64).to_le_bytes());
     digest.update(json.as_bytes());
-    if let Some(root) = root {
-        digest.update([1]);
-        digest.update(root.id.to_le_bytes());
-        digest.update(root.digest);
-        digest.update(root.count.to_le_bytes());
-        digest.update([root.height]);
-    } else {
-        digest.update([0]);
-    }
+    digest.update(input_digest.as_bytes());
     format!("{:x}", digest.finalize())
-}
-
-pub fn read_stored_snapshot_root(
-    connection: &Connection,
-    request: &RequestId,
-) -> Result<Option<manifest::NodeRef>, ConversationStoreError> {
-    type RootRow = (Option<u64>, Option<Vec<u8>>, u64, Option<u8>, bool);
-    let row: Option<RootRow> = connection.prepare_cached(
-        "SELECT r.input_root,CASE WHEN length(r.input_root_digest)=32 THEN r.input_root_digest END,r.input_count,n.height,r.input_root_digest IS NULL
-         FROM request_snapshots r LEFT JOIN native_input_nodes n ON n.id=r.input_root WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
-    ).map_err(|error| sqlite_error(&error, format!("request input root lookup: {error}")))?
-        .query_row([request.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
-        .optional().map_err(|error| sqlite_error(&error, format!("request input root row: {error}")))?;
-    let row = row.ok_or_else(|| ConversationStoreError::RequestNotFound(request.clone()))?;
-    match row {
-        (None, None, 0, None, true) => Ok(None),
-        (Some(id), Some(digest), count, Some(height), false)
-            if id > 0
-                && (1..=manifest::MAX_ITEMS).contains(&count)
-                && (1..=manifest::MAX_HEIGHT).contains(&height) =>
-        {
-            let root = manifest::NodeRef {
-                id,
-                digest: digest.try_into().map_err(|_| {
-                    ConversationStoreError::InvalidReference(
-                        "native request input root digest".into(),
-                    )
-                })?,
-                count,
-                height,
-            };
-            // One root and its direct children establish the finite native
-            // geometry. No selected leaf body is needed for scalar callers.
-            manifest::node(connection, &root)?;
-            Ok(Some(root))
-        }
-        _ => Err(ConversationStoreError::InvalidReference(
-            "native request input root has an invalid closed shape".into(),
-        )),
-    }
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -775,8 +716,7 @@ pub fn encode_snapshot(snapshot: &RequestSnapshot) -> Result<String, Conversatio
             Ok(())
         }
     }
-    // The selected sequence has its own immutable native root. Cloning this
-    // handle is O(1); metadata never serializes or copies historical leaves.
+    // Produce the logical metadata byte count with the selected input omitted.
     let mut metadata = snapshot.clone();
     metadata.input.clear();
     let mut writer = SnapshotBytes(Vec::new());

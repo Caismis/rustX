@@ -120,20 +120,20 @@ export class FakeTransport extends BaseTransport {
   readonly log = new RequestLog();
   readonly answered = new Set<AppServerRequestId>();
   readonly results = new Map<AppServerRequestId, MethodResult>();
-  readonly replies: import("../../../protocol/app-server/v85.ts").ClientReply[] = [];
+  readonly replies: import("../../../protocol/app-server/v88.ts").ClientReply[] = [];
   async nextPending(method:MethodName):Promise<ObservedRequest>{
     for(;;){const pending=this.log.matching(method).find(row=>!this.answered.has(row.id));if(pending)return pending;await this.log.awaitMethod(method,this.log.count(method)+1);}
   }
   #disposed = false;
-  #pendingInteractions:import('../../../protocol/app-server/v85.ts').RuntimeClientInteractionHeader[]=[];
-  publishInteraction(thread:string,interaction:import('../../../protocol/app-server/v85.ts').RuntimeClientInteractionHeader) {
+  #pendingInteractions:import('../../../protocol/app-server/v88.ts').RuntimeClientInteractionHeader[]=[];
+  publishInteraction(thread:string,interaction:import('../../../protocol/app-server/v88.ts').RuntimeClientInteractionHeader) {
     this.deliver({jsonrpc:'2.0',id:`callback:${interaction.interaction.conversation_id}:${interaction.interaction.interaction_id}`,method:'item/interaction/request',params:{threadId:thread,interaction}});
   }
   scriptedReply?: (request:ObservedRequest)=>MethodResult|undefined;
-  readonly #threadSnapshots = new Map<string, import('../../../protocol/app-server/v85.ts').Thread>();
+  readonly #threadSnapshots = new Map<string, import('../../../protocol/app-server/v88.ts').Thread>();
   /** Explicit server snapshot for lifecycle-only fixtures; status tests leave
    * this unstaged so they can control every response and notification. */
-  stageThread(thread: import('../../../protocol/app-server/v85.ts').Thread): void { this.#threadSnapshots.set(thread.id, thread); }
+  stageThread(thread: import('../../../protocol/app-server/v88.ts').Thread): void { this.#threadSnapshots.set(thread.id, thread); }
   #editors=new Map<string,import('../../src/protocol/app-server.ts').UserInputBlock[]>();
   editor(session:{id:string,active_node:string},content:import('../../src/protocol/app-server.ts').UserInputBlock[]|null|undefined) {
     if(content==null)return null;
@@ -157,7 +157,7 @@ export class FakeTransport extends BaseTransport {
 
   protected override writeMessage(message: unknown): Promise<void> {
     if (message && typeof message === 'object' && !('method' in message) && ('result' in message || 'error' in message)) {
-      this.replies.push(message as import('../../../protocol/app-server/v85.ts').ClientReply); return Promise.resolve();
+      this.replies.push(message as import('../../../protocol/app-server/v88.ts').ClientReply); return Promise.resolve();
     }
     const request=message as ObservedRequest;
     this.log.record(request);
@@ -174,7 +174,7 @@ export class FakeTransport extends BaseTransport {
       if(!block){this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block:null,upload:null,chunk:null}});return;}
       if(block.type==='upload'){this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block,upload:{session_id:block.session_id,batch_id:block.batch_id,token:block.token},chunk:null}});return;}
       const data=Buffer.from(block.text,'utf8'),end=Math.min(offset+max_bytes,data.length);
-      this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block,upload:null,chunk:{content_ref:{conversation_id:'conv_01900000-0000-7000-8000-000000000002',source:{type:'canonical_message_block',component:'payload',locator:{type:"by_message_id",message_id:'editor-fixture'},block_index},representation:'utf8_text',version:1,content_revision:1,readable_end:data.length},offset,data_base64:data.subarray(offset,end).toString('base64'),end_offset:end,readable_end:data.length,next_offset:end<data.length?end:null,complete:end===data.length}}});
+      this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block,upload:null,chunk:{content_ref:{conversation_id:'conv_01900000-0000-7000-8000-000000000002',source:{type:'canonical_message_block',component:'payload',locator:{type:"by_message_id",message_id:'editor-fixture'},block_index},representation:'utf8_text',content_revision:1,readable_end:data.length},offset,data_base64:data.subarray(offset,end).toString('base64'),end_offset:end,readable_end:data.length,next_offset:end<data.length?end:null,complete:end===data.length}}});
     });
     return Promise.resolve();
   }

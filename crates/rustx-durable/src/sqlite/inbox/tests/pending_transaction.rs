@@ -1,7 +1,5 @@
-//! Force both claim/mutation orders at the real file-backed `SQLite` writer.
-//! No mailbox exists here. A post-BEGIN probe parks the first transaction;
-//! `SQLite`'s busy callback proves the other connection attempted BEGIN and was
-//! denied the writer. Channels release the owner, then permit `SQLite` to retry.
+//! Force both claim/mutation orders through the real Session writer. A probe
+//! holds the first transaction while the second batch reaches the writer queue.
 
 use crate::sqlite::*;
 use crate::{CanonicalStore, InboxStore, JournalStore};
@@ -21,34 +19,8 @@ use crate::inbound::InboundSequence;
 use crate::PendingInboundItem;
 
 use crate::{PendingInboundRef, PendingMutationOutcome};
-use std::cell::RefCell;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ContenderProgress {
-    Busy,
-    Body,
-}
-
-pub struct BusyWait {
-    blocked: Sender<ContenderProgress>,
-    retry: Receiver<()>,
-}
-
-thread_local! {
-    // rusqlite accepts a function pointer, not a capturing busy callback.
-    // Each contender thread/connection owns its own one-shot handshake.
-    static BUSY_WAIT: RefCell<Option<BusyWait>> = const { RefCell::new(None) };
-}
-
-pub fn pending_writer_busy(_previous_calls: i32) -> bool {
-    BUSY_WAIT.with(|slot| {
-        let Some(wait) = slot.take() else {
-            return false; // Unexpected additional contention fails, never polls.
-        };
-        wait.blocked.send(ContenderProgress::Busy).is_ok() && wait.retry.recv().is_ok()
-    })
-}
+use std::sync::mpsc;
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub enum Operation {
@@ -104,39 +76,21 @@ pub fn force_writer_order(
     });
     let first_expected = expected.clone();
     let owner = std::thread::spawn(move || first_operation.run(&first, &first_expected, watermark));
-    owner_acquired.recv().unwrap(); // A owns the actual BEGIN IMMEDIATE writer.
+    let guard = Duration::from_secs(20);
+    owner_acquired.recv_timeout(guard).unwrap();
 
-    let (blocked, contender_progress) = mpsc::channel();
-    let entered = blocked.clone();
-    second_operation.probe(&second, move || {
-        entered.send(ContenderProgress::Body).unwrap();
-    });
-    let (retry, contender_retry) = mpsc::channel();
+    let (enqueued, queued) = mpsc::channel();
+    let (entered, body) = mpsc::channel();
+    second_operation.probe(&second, move || entered.send(()).unwrap());
     let contender = std::thread::spawn(move || {
-        BUSY_WAIT.set(Some(BusyWait {
-            blocked,
-            retry: contender_retry,
-        }));
-        second
-            .conn
-            .lock()
-            .unwrap()
-            .busy_handler(Some(pending_writer_busy))
-            .unwrap();
-        let result = second_operation.run(&second, &expected, watermark);
-        second.conn.lock().unwrap().busy_handler(None).unwrap();
-        result
+        writer::ENQUEUED.set(Some(Box::new(move || enqueued.send(()).unwrap())));
+        second_operation.run(&second, &expected, watermark)
     });
-
-    // This signal comes FROM SQLite on B's connection, not from a pre-BEGIN
-    // thread/barrier. B attempted the conflicting transaction while A owned it.
-    assert_eq!(contender_progress.recv().unwrap(), ContenderProgress::Busy);
-    assert_eq!(contender_progress.try_recv(), Err(TryRecvError::Empty));
+    queued.recv_timeout(guard).unwrap();
+    assert_eq!(body.try_recv(), Err(mpsc::TryRecvError::Empty));
     release.send(()).unwrap();
-    let first_outcome = owner.join().unwrap(); // A committed before B may retry.
-    assert_eq!(contender_progress.try_recv(), Err(TryRecvError::Empty));
-    retry.send(()).unwrap();
-    assert_eq!(contender_progress.recv().unwrap(), ContenderProgress::Body);
+    let first_outcome = owner.join().unwrap();
+    body.recv_timeout(guard).unwrap();
     (first_outcome, contender.join().unwrap())
 }
 

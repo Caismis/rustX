@@ -5,10 +5,11 @@ import { TaskDetail, TaskDeleteDialog } from '../src/app/scheduler/TaskDetail';
 import { App } from '../src/app/App';
 import { SessionTasks, TaskNavigationProvider } from '../src/app/scheduler/SessionTasks';
 import { schedulerModel, taskKey, taskRef } from '../src/app/scheduler/model';
+import { RpcFailure } from '../src/client/errors';
 import { CreatedTasks, createdReceipt } from '../src/app/scheduler/CreatedTasks';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { checkpoint, snapshot } from './fixture';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v85';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v88';
 import { timingDraft, timingValue, TimingInputError, type TimingDraft } from '../src/app/scheduler/timing';
 import { TimingEditor } from '../src/app/scheduler/TimingEditor';
 import type { TaskManagerKey } from '../src/app/scheduler/copy';
@@ -34,6 +35,24 @@ it('preserves known rows when a source is unavailable and converges on a native 
   await model.refresh(); expect(model.getSnapshot().records).toHaveLength(1); expect(model.getSnapshot().issue).toBe(true);
   f.server.handlers.set('schedule/catalog', () => ({ type: 'schedule_catalog', page: { entries: [], next: null, unavailable: [] } }));
   f.notify(); await waitFor(() => expect(model.getSnapshot().records).toHaveLength(0)); expect(model.getSnapshot().issue).toBe(false); stop();
+});
+it('refreshes a changed task from only its exact node scope', async () => {
+  const value = task(), newer = { ...value, revision: '9007199254740994' };
+  const f = await fixture([value]), model = schedulerModel(f.server.client), stop = model.watchAll();
+  await waitFor(() => expect(model.getSnapshot().records).toHaveLength(1));
+  f.server.handlers.set('schedule/list', request => {
+    if (request.method !== 'schedule/list') throw Error('list');
+    // Native ScheduleList denies unknown fields; the task identity belongs only to schedule/get.
+    if (Object.keys(request.params).some(key => !['session_id', 'node_id', 'after_ordinal', 'limit'].includes(key))) throw new RpcFailure({ code: -32602, message: 'Invalid params' });
+    return { type: 'schedules', schedules: [header(newer)], next_ordinal: null };
+  });
+  f.server.handlers.set('schedule/get', () => ({ type: 'schedule', schedule: newer }));
+  await act(async () => { await model.get(taskRef(value)); });
+  const list = f.server.requests.find(row => row.request.method === 'schedule/list');
+  expect(list?.request.params).toEqual({ session_id: 'A', node_id: nodeA, after_ordinal: '0', limit: 100 });
+  expect(model.getSnapshot().records[0].revision).toBe(newer.revision);
+  expect(model.getSnapshot().issue).toBe(false);
+  stop();
 });
 it('hides an empty header clock and opens a single enabled task in its original node', async () => {
   const f = await fixture([]), openTask = vi.fn();
@@ -364,9 +383,13 @@ it.each([
   value.target = { type: 'workflow', pinned: { version: 'old' }, arguments: { n: initial } };
   const f = await fixture([value]); detail(f.server, value);
   const input = await screen.findByLabelText('Workflow inputs') as HTMLTextAreaElement;
+  const editor = schedulerModel(f.server.client).editor(value);
   const authoredContent = JSON.stringify({ n: authored }, null, 2);
   fireEvent.change(input, { target: { value: authoredContent } });
+  expect(editor.getSnapshot().draft.content).toBe(authoredContent);
   if (editTitle) fireEvent.change(screen.getByRole('textbox', { name: 'Automation task name' }), { target: { value: 'My title' } });
+  expect(editor.getSnapshot().draft.content).toBe(authoredContent);
+  expect(editor.getSnapshot().contentEdited).toBe(true);
   const unsafeRevision = { ...value, revision: String(BigInt(value.revision) + 1n), target: { type: 'workflow' as const, pinned: { version: 'unsafe' }, arguments: { n: 912346 } } };
   f.rows.set(value.id.ordinal, unsafeRevision); f.server.held.add('schedule/get'); await act(async () => f.notify());
   const second = await f.server.waitFor('schedule/get', 2);
@@ -376,7 +399,6 @@ it.each([
   // summary: the conflict banner exists as soon as any newer revision is
   // observed, while the unrepresentable-arguments detail settles on its own
   // asynchronous chain.
-  const editor = schedulerModel(f.server.client).editor(value);
   await waitFor(() => expect(editor.getSnapshot().incoming?.unsafeArguments).toBe(true));
   fireEvent.click(await screen.findByRole('button', { name: 'Keep my edits' }));
   expect(input.disabled).toBe(true);
@@ -428,7 +450,7 @@ it.each([{ workflow: false, newer: false }, { workflow: true, newer: false }, { 
   await act(async () => { f.server.socket.close(); await f.server.connect(); });
   const model = schedulerModel(f.server.client), editor = model.editor(value);
   await waitFor(() => expect(editor.getSnapshot().error).toBe('uncertain'));
-  if (newer) act(() => editor.edit({ ...editor.getSnapshot().draft, title: 'Newer local intent' }));
+  if (newer) act(() => editor.edit({ title: 'Newer local intent' }));
   const recover = await screen.findByRole('button', { name: 'Retry previous change' });
   await waitFor(() => expect((recover as HTMLButtonElement).disabled).toBe(false));
   f.server.held.delete('schedule/command'); fireEvent.click(recover);

@@ -28,7 +28,7 @@ const LINEAGE_KINDS: &[&str] = &[
 pub static EXECUTION: LazyLock<String> = LazyLock::new(|| ordered(EXECUTION_KINDS));
 pub static LINEAGE: LazyLock<String> = LazyLock::new(|| ordered(LINEAGE_KINDS));
 
-fn ordered(kinds: &[&str]) -> String {
+pub(in crate::sqlite) fn ordered(kinds: &[&str]) -> String {
     // Only the closed literal kind lists above enter SQL. ?1 and ?2 are shared
     // by every branch, including nullable/mismatched native owner cases.
     let branches = kinds
@@ -36,17 +36,20 @@ fn ordered(kinds: &[&str]) -> String {
         .map(|kind| {
             format!(
                 concat!(
-                    "SELECT event_json,sequence FROM events INDEXED BY events_attempt_kind_idx \
-             WHERE attempt_key = ",
+                    "SELECT event_json,wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx \
+             WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
                     crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                    " AND sequence<=?2 \
-             AND event_kind='{kind}'"
+                    " AND wire_sequence<=?2 \
+             AND event_kind_key={kind}"
                 ),
-                kind = kind
+                kind = match crate::sqlite::event_kind_key::parameter(kind) {
+                    rusqlite::types::Value::Blob(code) => format!("x'00{:02x}'", code[1]),
+                    _ => format!("'{kind}'"),
+                }
             )
         })
         .collect::<Vec<_>>();
-    format!("{} ORDER BY sequence", branches.join(" UNION ALL "))
+    format!("{} ORDER BY wire_sequence", branches.join(" UNION ALL "))
 }
 
 #[cfg(test)]
@@ -87,11 +90,11 @@ mod tests {
             // decoder in exactly the same order instead of being filtered out.
             let json =
                 serde_json::json!({"event":{"type":kind},"attempt_id":"different"}).to_string();
-            connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json) VALUES(?1,?2,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time',?3,?4)", params![sequence, format!("event-{sequence}"), owner, json]).unwrap();
+            connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(?1,?2,rustx_conversation(),'time',?3,?4,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), owner, json]).unwrap();
         }
         for (sql, kinds) in [(&**EXECUTION, EXECUTION_KINDS), (&**LINEAGE, LINEAGE_KINDS)] {
             let oracle = format!(
-                "SELECT event_json,sequence FROM events NOT INDEXED WHERE attempt_id=?1 AND sequence<=?2 AND event_kind IN ('{}') ORDER BY sequence",
+                "SELECT event_json,wire_sequence FROM conversation_entries NOT INDEXED WHERE attempt_id=?1 AND wire_sequence<=?2 AND event_kind IN ('{}') ORDER BY wire_sequence",
                 kinds.join("','")
             );
             for through in 0..=37 {
@@ -102,7 +105,7 @@ mod tests {
                     );
                 }
             }
-            connection.execute("UPDATE events SET event_json=json_set(event_json,'$.event.type','attempt_failed') WHERE sequence=7", []).unwrap();
+            connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.event.type','attempt_failed') WHERE conversation_id=rustx_conversation_row() AND wire_sequence=7", []).unwrap();
             assert_eq!(
                 rows(&connection, sql, Some("selected"), 36),
                 rows(&connection, &oracle, Some("selected"), 36)
@@ -119,19 +122,19 @@ mod tests {
             assert!(
                 !connection
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='events_attempt_idx')",
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='entries_journal_attempt_idx')",
                         [],
                         |row| row.get::<_, bool>(0)
                     )
                     .unwrap()
             );
-            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json) SELECT x,'event-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','selected','{\"event\":{\"type\":\"unrelated\"}}' FROM n", [history]).unwrap();
+            connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) SELECT x,'event-'||x,rustx_conversation(),'time','selected','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM conversation_entries)+x,0,'test_journal',0 FROM n", [history]).unwrap();
             for (sequence, kind) in [
                 (history + 1, "assistant_message_committed"),
                 (history + 2, "attempt_completed"),
                 (history + 3, "assistant_message_committed"),
             ] {
-                connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json) VALUES(?1,?2,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','selected',?3)", params![sequence, format!("event-{sequence}"), serde_json::json!({"event":{"type":kind}}).to_string()]).unwrap();
+                connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(?1,?2,rustx_conversation(),'time','selected',?3,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)", params![sequence, format!("event-{sequence}"), serde_json::json!({"event":{"type":kind}}).to_string()]).unwrap();
             }
             let mut current_steps = Vec::new();
             for (sql, kinds) in [(&**EXECUTION, EXECUTION_KINDS), (&**LINEAGE, LINEAGE_KINDS)] {
@@ -146,10 +149,10 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     plan.iter()
-                        .filter(|line| line
-                            .contains("SEARCH events USING INDEX events_attempt_kind_idx")
-                            && line.contains("attempt_key=?")
-                            && line.contains("rowid<?"))
+                        .filter(|line| line.contains(
+                            "SEARCH entries USING INDEX entries_journal_attempt_kind_idx"
+                        ) && line.contains("attempt_key=?")
+                            && line.contains("wire_sequence<?"))
                         .count(),
                     kinds.len(),
                     "{plan:?}"

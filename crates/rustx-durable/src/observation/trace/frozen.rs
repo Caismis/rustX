@@ -1,6 +1,6 @@
 //! Immutable allowlisted Trace request source encoding at the native request commit.
 //! Reads later use indexed byte ranges; no observation read reconstructs the Surface.
-pub const REQUEST_FIELD_COUNT: u64 = 23;
+pub const REQUEST_FIELD_COUNT: u64 = 26;
 use super::{TraceRequestDetail, TraceRequestMessage, TraceRequestPredecessor, TraceText};
 use crate::model::snapshot::RequestSnapshot;
 use rustx_types::model::input::ModelInputMessage;
@@ -22,7 +22,6 @@ pub struct RequestInspection<'a, M> {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Capture {
-    #[cfg(any(test, feature = "test-hooks"))]
     Complete,
     Prefix,
     Stable,
@@ -112,6 +111,9 @@ impl<M: serde::Serialize> serde::Serialize for RequestInspection<'_, M> {
         value.serialize_field("usage", &None::<rustx_types::model::types::ModelUsage>)?;
         value.serialize_field("failure", &None::<super::TraceRequestFailure>)?;
         value.serialize_field("generation", &None::<super::TraceGeneration>)?;
+        value.serialize_field("provider_id", &snapshot.provider_id)?;
+        value.serialize_field("max_retries", &snapshot.max_retries)?;
+        value.serialize_field("retry_delay_ms", &snapshot.retry_delay_ms)?;
         value.end()
     }
 }
@@ -238,7 +240,6 @@ impl serde::Serialize for Contributions<'_> {
         sequence.end()
     }
 }
-#[cfg(any(test, feature = "test-hooks"))]
 pub fn request_detail<M>(snapshot: &RequestSnapshot, messages: M) -> RequestInspection<'_, M> {
     RequestInspection {
         snapshot,

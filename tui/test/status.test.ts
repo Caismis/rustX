@@ -136,7 +136,7 @@ describe("working status", () => {
       execution_settings: null,
       model: attemptModel("alpha/model-a"),
     });
-    push({ type: "assistant_message_started", attempt_id: "a1", message_id: "m1" });
+    push({ type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" });
     push(contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'reasoning',delta:"hmm"}, 0, 1));
     assert.equal(workingStatus(state), "Thinking…");
 

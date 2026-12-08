@@ -102,6 +102,7 @@ async fn child_model_inventory_contains_present_only_when_frozen_admission_selec
         name: present.name.clone(),
         definition: present,
     };
+    drop(core);
     let result = LocalConversationCore::compose_subagent_child(
         &spec(directory.path(), vec![forced], Vec::new(), Vec::new()),
         &dependencies(),
@@ -217,11 +218,7 @@ async fn child_binding_gates_historical_guidance_before_activation() {
 
     let dir = lab();
     let child_spec = spec(dir.path(), Vec::new(), Vec::new(), Vec::new());
-    let path = crate::runtime::subagent::child_conversation_store_path(
-        dir.path(),
-        &child_spec.session_id,
-        &child_spec.child_conversation_id,
-    );
+    let path = crate::runtime::subagent::session_store_path(dir.path(), &child_spec.session_id);
     let store = crate::durable::SqliteConversationStore::open(
         child_spec.child_conversation_id.clone(),
         &path,
@@ -343,13 +340,11 @@ async fn ext259_parent_and_concurrent_child_todo_lists_never_alias() {
         child_spec.subagent_id = SubagentId::new(format!("child-{index}"));
         child_spec.child_conversation_id = id.clone();
         std::fs::create_dir_all(
-            crate::runtime::subagent::child_conversation_store_path(
+            crate::runtime::subagent::child_conversation_allocation_path(
                 dir.path(),
                 &child_spec.session_id,
                 &id,
             )
-            .parent()
-            .unwrap()
             .join(&child_spec.incarnation),
         )
         .expect("child incarnation allocation");
@@ -537,8 +532,7 @@ async fn ext256_a_child_projects_only_its_frozen_extension_composition() {
     // enables the extension and configures it differently.
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
-        r#"schema_version = 14
-agent_id = "agent-host"
+        r#"agent_id = "agent-host"
 
 
 [agent]
@@ -634,6 +628,7 @@ enabled = true
         crate::runtime_client::settings::SettingsEvidence::FrozenChild
     );
 
+    drop(child);
     // A child frozen with no extension is not widened by the enabled
     // document beside it.
     let bare = LocalConversationCore::compose_subagent_child(
@@ -661,6 +656,7 @@ enabled = true
         "an absent frozen extension stays absent in the projection"
     );
 
+    drop(bare);
     // And the R1 decision survives its real cross-process encoding.
     let decoded = serde_json::from_slice::<crate::extensions::NativeAgentExtensions>(
         &serde_json::to_vec(&r1).expect("encode"),
@@ -699,8 +695,7 @@ async fn ext256_child_materialization_never_rereads_configuration_for_its_extens
     let dir = lab();
     std::fs::write(
         dir.path().join("workspace/rustx.toml"),
-        r#"schema_version = 14
-agent_id = "agent-host"
+        r#"agent_id = "agent-host"
 
 
 [agent]
@@ -741,6 +736,7 @@ enabled = true
         "a child frozen with no extension cannot acquire one from the \
              configuration document beside it"
     );
+    drop(empty);
 
     let frozen = serde_json::from_value::<crate::extensions::NativeAgentExtensionsDocument>(
         serde_json::json!({"agent_status": {"enabled": true, "time": {"timezone": "Asia/Shanghai"}}}),
@@ -880,6 +876,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
         "the runtime-owned handoff rule is composed for a normal child: {profile}"
     );
 
+    drop(normal);
     let mut workflow_spec = spec(dir.path(), vec![builtin("read")], Vec::new(), Vec::new());
     workflow_spec.terminal = crate::runtime::subagent::ipc::ChildTerminalMode::WorkflowOutput {
         output_schema: Some(serde_json::json!({"type": "object"})),
@@ -903,6 +900,7 @@ async fn the_final_report_rule_is_runtime_owned_and_terminal_mode_aware() {
             .is_some()
     );
 
+    drop(workflow);
     let mut text_spec = spec(dir.path(), vec![builtin("read")], Vec::new(), Vec::new());
     text_spec.terminal = crate::runtime::subagent::ipc::ChildTerminalMode::WorkflowOutput {
         output_schema: None,

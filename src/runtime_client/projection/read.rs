@@ -19,7 +19,6 @@ use super::{
 impl RuntimeClientProjection {
     pub(crate) fn set_inspection_frontier(&mut self, through: u64) {
         self.journal_through = through;
-        self.native_journal_highwater = through;
         self.read_through = through;
     }
 
@@ -93,6 +92,7 @@ impl RuntimeClientProjection {
             content_metadata: self.content_metadata.clone(),
             publication_start: self.publication_start.clone(),
             live_frontiers: self.live_frontiers.clone(),
+            live_revision: self.live_revision,
             live_block_total: self.live_block_total,
             live_tool_total: self.live_tool_total,
             canonical_foreground: self.canonical_foreground.clone(),
@@ -117,7 +117,6 @@ impl RuntimeClientProjection {
     pub(super) fn working_read_cut(&self) -> crate::observation::cut::CheckpointReadCut {
         crate::observation::cut::CheckpointReadCut {
             canonical_foreground: self.canonical_foreground.clone(),
-            live_publication: self.current_live_cut(),
             conversation_id: self.snapshot.conversation_id.clone(),
             activation_id: self.activation_id.clone(),
             revision: self.cursor.get(),
@@ -240,10 +239,6 @@ impl RuntimeClientProjection {
             &self.snapshot.conversation_id,
             &self.snapshot.transcript.entries,
         );
-        self.snapshot.publication_settlements = (store
-            .publication_settlement_head(&cut)
-            .map_err(RuntimeClientError::observation_store_error)?)
-        .into();
         let references = messages
             .headers
             .iter()
@@ -262,7 +257,6 @@ impl RuntimeClientProjection {
         {
             self.install_todo_head(&todos);
         }
-        self.transcript_prefix = cut.read.transcript;
         self.pending_mutation_revision = cut.read.mutation_revision;
         self.pending_observed_through = cut.read.pending_through;
         self.canonical_observed_through = cut.ledger_through;
@@ -272,63 +266,14 @@ impl RuntimeClientProjection {
     }
 
     pub(super) fn observe_transcript_position(&mut self, cursor: crate::durable::TranscriptCursor) {
-        self.observe_transcript_range(cursor.get(), cursor.get());
-    }
-
-    pub(super) fn observe_transcript_range(&mut self, first: u64, last: u64) {
-        if first > last || last <= self.transcript_prefix {
-            return;
-        }
-        if let Some(cut) = &mut self.source_cut {
-            if last > cut.read.transcript {
-                cut.transcript_total = cut
-                    .transcript_total
-                    .saturating_add(last - cut.read.transcript);
-            }
-            cut.read.transcript = cut.read.transcript.max(last);
-        }
-        if first <= self.transcript_prefix.saturating_add(1) {
-            self.transcript_prefix = self.transcript_prefix.max(last);
-        }
-    }
-
-    pub(super) fn observe_transcript_source_prefix(
-        &mut self,
-        prefix: u64,
-        proof: &crate::durable::observation::ObservationReadCut,
-    ) -> bool {
-        if prefix <= self.transcript_prefix || prefix > proof.read.transcript {
-            return false;
-        }
-        let Some(current) = &self.source_cut else {
-            return false;
-        };
-        if proof.read.conversation_id != self.snapshot.conversation_id
-            || proof.read.mutation_revision != self.pending_mutation_revision
-            || current.read.mutation_revision != proof.read.mutation_revision
-            || self.canonical_observed_through < proof.ledger_through
-            || self.journal_through < proof.read.journal
-            || current.surface_revision < proof.surface_revision
-            || current.read.transcript < prefix
+        let position = cursor.get();
+        if let Some(cut) = &mut self.source_cut
+            && position > cut.read.transcript
         {
-            return false;
-        }
-        self.transcript_prefix = prefix;
-        true
-    }
-
-    pub(super) fn observe_released_transcript_prefix(
-        &mut self,
-        ready: Option<u64>,
-        proof: &crate::durable::observation::ObservationReadCut,
-    ) {
-        match ready {
-            Some(prefix) => {
-                self.observe_transcript_source_prefix(prefix, proof);
-            }
-            None => self.mark_observation_unavailable(
-                "native transcript release prefix unavailable".into(),
-            ),
+            // Each observation supplies one visible row. Entry positions can
+            // skip facts and context messages outside the transcript.
+            cut.transcript_total = cut.transcript_total.saturating_add(1);
+            cut.read.transcript = position;
         }
     }
 
@@ -359,7 +304,6 @@ impl RuntimeClientProjection {
             self.mark_observation_unavailable("native pending display source unavailable".into());
             return;
         };
-        self.observe_released_journal_prefix(receipt.ready_through);
         if receipt.read_cut.mutation_revision < self.pending_mutation_revision
             || receipt.read_cut.pending_through < self.pending_observed_through
         {
@@ -374,16 +318,12 @@ impl RuntimeClientProjection {
         }
         self.pending_observed_through = receipt.read_cut.pending_through;
         self.install_pending_receipt_head(receipt);
-        self.native_journal_highwater = self.native_journal_highwater.max(receipt.read_cut.journal);
         if let Some(mut cut) = self.source_cut.clone() {
             cut.read.clone_from(&receipt.read_cut);
             cut.transcript_total = receipt.read_cut.transcript_total;
             cut.surface_revision = receipt.read_cut.surface_revision;
             cut.ledger_through = receipt.read_cut.ledger_through;
             self.record_native_cut(cut);
-        }
-        if let Some(cut) = self.source_cut.clone() {
-            self.observe_released_transcript_prefix(receipt.ready_t_through, &cut);
         }
         self.source_state.source_unavailable = self.source_cut.is_none();
         self.read_domains_dirty = true;
@@ -457,20 +397,19 @@ impl RuntimeClientProjection {
 
     pub(crate) fn publication_commit_scope(&mut self, active: bool, _complete: bool) {
         // Queue occupancy cannot establish or invalidate a native source cut.
-        // The frozen C/J/T receipts and their contiguous owner prefix do that.
         self.publication_state.publication_commit = active;
     }
 
     #[cfg(test)]
     pub(crate) fn source_prefix_debug(&self) -> String {
         format!(
-            "cursor={} J={}/{} L={} T={} M={} wait={:?} source={:?} published={:?} unavailable={} layout={} journal={} read_failure={:?} working_progress={}",
+            "cursor={} J={} L={} M={} receipt={}/{} wait={:?} source={:?} published={:?} unavailable={} layout={} journal={} read_failure={:?} working_progress={}",
             self.cursor.get(),
             self.journal_through,
-            self.native_journal_highwater,
             self.canonical_observed_through,
-            self.transcript_prefix,
             self.pending_mutation_revision,
+            self.publication_state.attempt_receipt_through,
+            self.publication_state.attempt_receipt_required,
             self.pending_epoch_wait,
             self.source_cut,
             self.published_seed.as_ref().map(|seed| &seed.read_cut),
@@ -521,8 +460,7 @@ impl RuntimeClientProjection {
         self.validate_source_prefix()
     }
 
-    /// Completion of this exact finite CPU receipt, independent of source
-    /// prefix readiness and external cursor publication.
+    /// Completion of this finite CPU receipt.
     pub(crate) fn native_receipt_installation(
         &self,
     ) -> crate::runtime::observation::NativeReceiptInstallation {
@@ -536,28 +474,15 @@ impl RuntimeClientProjection {
         }
     }
 
-    /// Native append captured this prefix from its publication-readiness
-    /// index. It includes intrinsically ready diagnostics, but stops at every
-    /// earlier owner or missing index row. It does not grant P byte access.
-    pub(super) fn observe_released_journal_prefix(&mut self, ready: Option<u64>) {
-        let Some(ready) = ready else {
-            self.mark_observation_unavailable("native source release prefix unavailable".into());
-            return;
-        };
-        self.journal_through = self.journal_through.max(ready);
-        self.read_through = self.journal_through;
-    }
-
     /// A delayed owner fact cannot roll back a newer native transaction cut.
     pub(super) fn record_native_cut(
         &mut self,
         cut: crate::durable::observation::ObservationReadCut,
     ) {
-        self.native_journal_highwater = self.native_journal_highwater.max(cut.read.journal);
+        self.journal_through = self.journal_through.max(cut.read.journal);
+        self.read_through = self.journal_through;
         self.native_canonical_highwater = self.native_canonical_highwater.max(cut.ledger_through);
-        if cut.read.mutation_revision > self.pending_mutation_revision {
-            self.pending_epoch_wait = Some(cut.read.mutation_revision);
-        }
+        self.await_pending_epoch(cut.read.mutation_revision);
         let advances = self.source_cut.as_ref().is_none_or(|previous| {
             cut.read.journal >= previous.read.journal
                 && cut.ledger_through >= previous.ledger_through
@@ -571,14 +496,21 @@ impl RuntimeClientProjection {
         }
     }
 
+    pub(super) fn await_pending_epoch(&mut self, revision: u64) {
+        if revision > self.pending_mutation_revision {
+            self.pending_epoch_wait =
+                Some(self.pending_epoch_wait.unwrap_or_default().max(revision));
+        }
+    }
+
     pub(super) fn native_source_pending(&self) -> bool {
-        self.journal_through < self.native_journal_highwater
-            || self.canonical_observed_through < self.native_canonical_highwater
+        self.canonical_observed_through < self.native_canonical_highwater
+            || self.publication_state.attempt_receipt_through
+                < self.publication_state.attempt_receipt_required
             || self.pending_epoch_wait.is_some()
             || self.source_cut.as_ref().is_some_and(|cut| {
                 cut.read.pending_through > self.pending_observed_through
                     || cut.ledger_through > self.canonical_observed_through
-                    || cut.read.transcript != self.transcript_prefix
             })
     }
 
@@ -586,15 +518,9 @@ impl RuntimeClientProjection {
         if self.native_source_pending() {
             return Err(RuntimeClientError::ReadCutExpired);
         }
-        if self.source_state.source_unavailable
-            || self.source_state.source_layout_failure
-            || self
-                .source_cut
-                .as_ref()
-                .is_some_and(|cut| cut.read.transcript != self.transcript_prefix)
-        {
+        if self.source_state.source_unavailable || self.source_state.source_layout_failure {
             return Err(RuntimeClientError::ObservationUnavailable {
-                message: "native transcript commit awaits its observation owner".into(),
+                message: "native observation source unavailable".into(),
             });
         }
         Ok(())
@@ -848,19 +774,39 @@ impl RuntimeClientProjection {
             .checkpoint_page(cut, domain, offset, limit)
     }
 
+    pub(crate) fn live_page_source(
+        &self,
+        cut: &crate::observation::cut::CheckpointReadCut,
+    ) -> Option<(crate::observation::content::ContentSource, u64)> {
+        let seed = self.checkpoint_seed();
+        let start = seed.publication_start.as_ref()?;
+        let revision = if seed.read_cut == *cut {
+            seed.live_revision
+        } else {
+            let (stream, revision) = self.live_page_revisions.get(&cut.revision)?;
+            if *stream != start.stream_id {
+                return None;
+            }
+            *revision
+        };
+        let source = crate::observation::content::ContentSource::LivePublicationPrefix {
+            component: crate::observation::content::PublicationContentComponent::Payload,
+            stream_id: start.stream_id.clone(),
+            message_id: start.message_id.clone(),
+            attempt_id: start.attempt_id.clone(),
+            turn_id: start.turn_id.clone(),
+            publication_request_id: start.request_id.clone(),
+            block_index: super::ContentBlockIndex::new(0),
+        };
+        Some((source, revision))
+    }
+
     pub(crate) fn validate_live_content_ref(
         &self,
         reference: &crate::observation::content::ContentRef,
     ) -> Result<(), RuntimeClientError> {
         use crate::observation::content::ContentSource;
-        let ContentSource::LivePublicationPrefix { .. } = &reference.source else {
-            return Ok(());
-        };
-        let Some(scope) = self.checkpoint_read_cut().live_publication else {
-            return Err(RuntimeClientError::ContentSourceUnavailable);
-        };
         let ContentSource::LivePublicationPrefix {
-            component,
             stream_id,
             message_id,
             attempt_id,
@@ -869,28 +815,20 @@ impl RuntimeClientProjection {
             ..
         } = &reference.source
         else {
-            unreachable!()
+            return Ok(());
         };
-        let ContentSource::LivePublicationPrefix {
-            stream_id: expected_stream,
-            message_id: expected_message,
-            attempt_id: expected_attempt,
-            turn_id: expected_turn,
-            publication_request_id: expected_request,
-            ..
-        } = &scope.source
-        else {
-            unreachable!()
-        };
-        let _ = component;
+        let seed = self.checkpoint_seed();
+        let start = seed
+            .publication_start
+            .as_ref()
+            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
         if reference.conversation_id != self.snapshot.conversation_id
-            || stream_id != expected_stream
-            || message_id != expected_message
-            || attempt_id != expected_attempt
-            || turn_id != expected_turn
-            || publication_request_id != expected_request
-            || reference.version != 1
-            || reference.content_revision > scope.revision
+            || *stream_id != start.stream_id
+            || *message_id != start.message_id
+            || *attempt_id != start.attempt_id
+            || *turn_id != start.turn_id
+            || *publication_request_id != start.request_id
+            || reference.content_revision > seed.live_revision
         {
             return Err(RuntimeClientError::ContentSourceUnavailable);
         }

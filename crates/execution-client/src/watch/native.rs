@@ -2,27 +2,139 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+type Handler =
+    std::sync::Arc<std::sync::Mutex<Box<dyn FnMut(notify::Result<notify::Event>) + Send>>>;
+
+#[cfg(target_os = "linux")]
+pub(super) struct SharedWatcher {
+    watcher: std::sync::Mutex<notify::RecommendedWatcher>,
+    registry: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Handler>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl SharedWatcher {
+    pub(super) fn new() -> io::Result<Self> {
+        let registry = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            PathBuf,
+            Handler,
+        >::new()));
+        let handlers = registry.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let handlers = handlers.lock().expect("shared watch registry");
+            let mut matched = std::collections::HashSet::new();
+            if let Ok(event) = &event {
+                for path in &event.paths {
+                    for prefix in handlers.keys() {
+                        if path.strip_prefix(prefix).is_ok() {
+                            matched.insert(prefix.clone());
+                        }
+                    }
+                }
+            }
+            let targets: Vec<_> = if matched.is_empty() {
+                handlers.values().cloned().collect()
+            } else {
+                matched
+                    .iter()
+                    .filter_map(|prefix| handlers.get(prefix).cloned())
+                    .collect()
+            };
+            match &event {
+                Ok(event) => {
+                    for handler in targets {
+                        let mut handler = handler.lock().expect("watch handler");
+                        handler(Ok(event.clone()));
+                    }
+                }
+                Err(_) => {
+                    for handler in targets {
+                        let mut handler = handler.lock().expect("watch handler");
+                        handler(Err(notify::Error::generic(
+                            "shared descriptor watch failed",
+                        )));
+                    }
+                }
+            }
+        })
+        .map_err(io::Error::other)?;
+        Ok(Self {
+            watcher: std::sync::Mutex::new(watcher),
+            registry,
+        })
+    }
+
+    fn watch(&self, descriptor_path: &Path, handler: Handler) -> io::Result<()> {
+        use notify::Watcher as _;
+        if self
+            .registry
+            .lock()
+            .expect("shared watch registry")
+            .contains_key(descriptor_path)
+        {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        self.registry
+            .lock()
+            .expect("shared watch registry")
+            .insert(descriptor_path.to_path_buf(), handler);
+        if let Err(error) = self
+            .watcher
+            .lock()
+            .expect("shared watcher")
+            .watch(descriptor_path, notify::RecursiveMode::NonRecursive)
+        {
+            self.registry
+                .lock()
+                .expect("shared watch registry")
+                .remove(descriptor_path);
+            return Err(io::Error::other(error));
+        }
+        Ok(())
+    }
+
+    fn unwatch(&self, descriptor_path: &Path) {
+        use notify::Watcher as _;
+        let result = self
+            .watcher
+            .lock()
+            .expect("shared watcher")
+            .unwatch(descriptor_path);
+        self.registry
+            .lock()
+            .expect("shared watch registry")
+            .remove(descriptor_path);
+        let _ = result;
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub(super) struct Watcher {
-    _watcher: notify::RecommendedWatcher,
+    shared: std::sync::Arc<SharedWatcher>,
+    descriptor_path: PathBuf,
+    #[allow(dead_code)] // retains the watched inode until the unwatch in Drop
+    source: File,
+}
+#[cfg(target_os = "linux")]
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.shared.unwatch(&self.descriptor_path);
+    }
 }
 #[cfg(target_os = "linux")]
 impl Watcher {
     pub(super) fn new(
+        shared: &std::sync::Arc<SharedWatcher>,
         source: File,
         authorized: PathBuf,
         mut handler: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
     ) -> io::Result<Self> {
-        use notify::Watcher as _;
         let descriptor_path = PathBuf::from(format!("/proc/self/fd/{}", source.as_raw_fd()));
         let prefix = descriptor_path.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                // notify drops its handle before its native event loop exits. Keep
-                // the source alive in that loop, alongside the callback admission.
-                let _source = &source;
+        let handler: Handler = std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+            move |event: notify::Result<notify::Event>| {
                 handler(event.map(|mut event| {
                     let mut invalid = false;
                     event.paths = event
@@ -42,12 +154,14 @@ impl Watcher {
                     }
                     event
                 }));
-            })
-            .map_err(io::Error::other)?;
-        watcher
-            .watch(&descriptor_path, notify::RecursiveMode::NonRecursive)
-            .map_err(io::Error::other)?;
-        Ok(Self { _watcher: watcher })
+            },
+        )));
+        shared.watch(&descriptor_path, handler)?;
+        Ok(Self {
+            shared: shared.clone(),
+            descriptor_path,
+            source,
+        })
     }
 }
 

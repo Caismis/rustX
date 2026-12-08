@@ -57,14 +57,6 @@ fn measure(tool: bool) -> (TurnWork, BTreeMap<(&'static str, String), PhaseWork>
         .iter()
         .map(|(name, cells)| cells - index_before.get(name).copied().unwrap_or_default())
         .sum();
-    if std::env::var_os("RUSTX_TURN_WORK").is_some() {
-        for (name, cells) in &index_after {
-            eprintln!(
-                "INDEX tool={tool} {name} entries={}",
-                cells - index_before.get(name).copied().unwrap_or_default()
-            );
-        }
-    }
     let mut work = TurnWork {
         wal_frames: wal.saturating_sub(WAL_HEADER) / WAL_FRAME,
         event_index_entries,
@@ -82,7 +74,7 @@ fn measure(tool: bool) -> (TurnWork, BTreeMap<(&'static str, String), PhaseWork>
 }
 
 fn event_index_cells(store: &super::SqliteConversationStore) -> BTreeMap<String, u64> {
-    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN(SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='events') GROUP BY name").unwrap()
+    store.lock().unwrap().prepare("SELECT name,sum(ncell) FROM dbstat WHERE name IN(SELECT name FROM sqlite_schema WHERE type='index' AND name GLOB 'entries_journal_*_idx') GROUP BY name").unwrap()
         .query_map([],|row|Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap()
 }
 
@@ -111,28 +103,64 @@ fn report(tool: bool, phases: &BTreeMap<(&'static str, String), PhaseWork>) {
 fn warmed_turn_write_work_is_fixed() {
     // Include the bounded occurrence seeks that distinguish a requested tool
     // from actual execution, alongside adoption and Workflow indexing.
-    // Adoption also moves the temporary pending header onto its canonical row.
     // Schema 115's sparse Compaction Call index adds eight VM steps per
     // native INSERT (six text / twelve tool). Keep the integrated baseline exact.
 
     // Attempt terminalization checks the Stop frontier and seeks tool-hook obligations
     // by Attempt. These two reads add 22 VM steps and no writes to a hook-free turn.
+    // Retiring tool hooks now seeks open `tasks` kind `hook_occurrence` rows and
+    // filters the frozen plan in SQL, so each turn pays three more VM steps than the
+    // dedicated Attempt index did. Commits, WAL frames and index entries are unchanged.
+    // Native Todo lookup and Compaction event indexing change the VM work
+    // without adding commits or event index entries for ordinary turns.
+    // Adoption membership and Tool associations need no derived SQL writes.
+    // Extracting auxiliary Call ownership from model request events adds
+    // four VM steps per native INSERT and leaves WAL frames unchanged.
+    // Queued submissions replace the inbox rows and temporary transcript
+    // headers, saving statements and WAL frames. Using the queued index
+    // also keeps the cost independent of previously adopted inputs.
+    // Tool transitions use canonical ownership and skip the proposal table's
+    // per-frame and per-transition statements.
+    // Removing the audit transcript path simplifies the remaining transcript reads.
+    // Canonical block headers are projected on read. Their removal saves WAL
+    // frames for both turns and trades a few Tool reads for fewer VM steps.
+    // Tool proposals read their original Assistant body. Explicit result
+    // ownership saves writes to the separate per-call index and its WAL pages.
+    // Surface entry positions replace the append-revision update. Until the
+    // Ledger bodies move into entries, the generic context index adds WAL frames.
+    // The store root records the open-call count so an attach at a settled
+    // boundary can skip replay of historical tool proposals.
+    // Whole-value reads remove content index writes and retain raw arguments on the message.
+    // Entries own message values and Surface revisions. Their record columns add JSON
+    // extraction work, and the combined rows change the pages written by this fixture.
+    // The inherited membership index adds a fixed check without writing index rows
+    // for ordinary turns, so validating a seed on attach can skip local messages.
+    // Deriving observation from Journal facts removes per-event index writes.
+    // Journal facts share entries. Fusing the row and observation writes and
+    // reserving both cursors together cuts SQL calls and WAL frames.
+    // A Session can hold multiple Conversations. Row and index lookups now
+    // address a Conversation explicitly, and document revisions use document IDs.
+    // The append reuses the trace total from the Journal tail, saving one seek.
+    // The writer's savepoints add calls and prepares. Admission reuses the
+    // reserved Journal tail and skips empty contribution lookups, so VM work falls.
+    // Request starts reuse the Journal and document keys. Removing unused
+    // indexes also saves WAL frames and skips Assistant index entries.
     let expected = [
         TurnWork {
-            calls: 619,
-            prepares: 18,
-            steps: 20_582,
+            calls: 244,
+            prepares: 37,
+            steps: 11_602,
             commits: 7,
-            wal_frames: 263,
-            event_index_entries: 58,
+            wal_frames: 141,
+            event_index_entries: 31,
         },
         TurnWork {
-            calls: 1394,
-            prepares: 38,
-            steps: 45_751,
+            calls: 617,
+            prepares: 71,
+            steps: 26_662,
             commits: 13,
-            wal_frames: 559,
-            event_index_entries: 112,
+            wal_frames: 316,
+            event_index_entries: 63,
         },
     ];
     let actual = [false, true].map(|tool| {

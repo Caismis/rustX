@@ -275,6 +275,8 @@ struct ObservationSourceState {
 struct NativePublicationState {
     installing_native_batch: bool,
     publication_commit: bool,
+    attempt_receipt_through: u64,
+    attempt_receipt_required: u64,
 }
 
 /// Preserve source order and the first matching output, including duplicates.
@@ -343,9 +345,7 @@ pub(crate) struct RuntimeClientProjection {
 
     seen_activations: std::collections::HashSet<crate::runtime::identity::SubagentId>,
     journal_through: u64,
-    /// Greatest installed native receipt; this never authorizes an earlier hole.
-    native_journal_highwater: u64,
-    /// Canonical dependency named by an installed native receipt, not permission to read it.
+    /// Highest canonical position required by a committed observation.
     native_canonical_highwater: u64,
     canonical_observed_through: u64,
     publication_state: NativePublicationState,
@@ -371,7 +371,6 @@ pub(crate) struct RuntimeClientProjection {
     content_metadata: ContentMetadata,
     prepared_publication_content: Vec<super::checkpoint::PreparedPublicationContent>,
     batch_events: Option<(Vec<RuntimeClientEvent>, usize, bool)>,
-    transcript_prefix: u64,
     #[cfg(test)]
     prepared_terminals: std::collections::BTreeMap<AttemptId, crate::durable::TranscriptCursor>,
     #[cfg(test)]
@@ -458,6 +457,7 @@ pub(crate) struct RuntimeClientProjection {
     replay: VecDeque<(RuntimeClientCursor, Arc<RuntimeClientEvent>)>,
     /// Scalar cut-to-cursor lookup, bounded by the same replay retention.
     replay_cut_cursors: HashMap<u64, RuntimeClientCursor>,
+    live_page_revisions: HashMap<u64, (crate::runtime::identity::PublicationStreamId, u64)>,
     /// Genuine constructor cut, retained only while replay after cursor zero is serviceable.
     initial_read_cut: Option<crate::observation::cut::CheckpointReadCut>,
     replay_sizes: VecDeque<usize>,
@@ -546,6 +546,7 @@ pub(crate) struct CheckpointSeed {
         ),
         crate::observation::content::ContentRef,
     >,
+    live_revision: u64,
     live_block_total: u64,
     live_tool_total: u64,
     canonical_foreground: Option<crate::observation::cut::CanonicalForegroundReadCut>,
@@ -668,6 +669,13 @@ pub(crate) struct ReadDomainValues {
 }
 
 type ReadDomains = Result<ReadDomainValues, crate::durable::ConversationStoreError>;
+pub(crate) type LiveReadDomains = Result<ReadDomainValues, LiveReadError>;
+
+#[derive(Debug)]
+pub(crate) enum LiveReadError {
+    AwaitPending(u64),
+    Store(crate::durable::ConversationStoreError),
+}
 
 /// Request-owned copy, independent of the live materializer's installation fence.
 #[cfg(test)]

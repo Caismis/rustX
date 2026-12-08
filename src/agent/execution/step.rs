@@ -5,12 +5,12 @@
 
 use super::recovery::SemanticGenerationRecovery;
 use super::recovery::{SemanticGenerationAnomaly, transient_retry_delay_ms};
-use super::request::{FrozenCarryover, FrozenLogicalInput};
+use super::request::FrozenLogicalInput;
 use super::stream::{ModelInvocation, StreamTerminal};
-use super::terminal::{Terminal, TerminalCarryoverDecision, TerminalCommitState};
+use super::terminal::{Terminal, TerminalCommitState};
 use super::{
-    AgentExecution, AgentExecutionResult, DurableFailureKind,
-    MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN, MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
+    AgentExecution, AgentExecutionResult, MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN,
+    MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
 };
 use crate::context::AcceptedContext;
 use crate::durable::observation::NativeObservationBatch;
@@ -23,13 +23,6 @@ use crate::model::snapshot::RequestIdentity;
 use crate::runtime::identity::MessageId;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::types::RuntimeError;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LogicalModelStepState {
-    NotStarted,
-    Unresolved,
-    CanonicalAccepted,
-}
 
 /// The working set of one logical primary step: everything that is reset
 /// together when the next logical step begins and reused by every actual
@@ -60,27 +53,15 @@ pub(super) struct LogicalStep {
     /// step. It is retained across every actual-request retry and discarded
     /// only when the next logical step begins.
     pub(super) accepted_context: Option<AcceptedContext>,
-    /// The one publication-audit carryover frozen for the current logical
-    /// primary step. It is never reloaded for a retry.
-    pub(super) frozen_carryover: Option<FrozenCarryover>,
     /// Latest authorized immutable semantic version of the current logical generation.
     pub(super) current_input: Option<Box<FrozenLogicalInput>>,
     /// The current logical generation's accepted Context identities, exactly once.
     pub(super) context_ids: Vec<MessageId>,
     /// The last request identity that durably crossed model start in the
-    /// current logical step. It is the input to the shared live/recovery
-    /// carryover selector.
+    /// current logical step. It identifies the owner of provider feedback.
     pub(super) last_started_request: Option<RequestIdentity>,
-    /// Whether the current logical step has started model execution without
-    /// reaching canonical Assistant acceptance yet.
-    pub(super) model_step: LogicalModelStepState,
-    /// A terminal cannot be recorded until publication evidence and the
-    /// carryover source-selection decision are durably ready.
+    /// A terminal can only be recorded after any active publication settles.
     pub(super) terminal_commit_state: TerminalCommitState,
-    /// The producer decision frozen after the current unresolved step's audit
-    /// settles. `Some(None)` is meaningful: the new unresolved step replaces
-    /// any older pending source with an explicit clear.
-    pub(super) terminal_carryover_decision: TerminalCarryoverDecision,
 }
 
 impl LogicalStep {
@@ -92,13 +73,10 @@ impl LogicalStep {
             deferred_compaction: None,
             semantic_recovery: SemanticGenerationRecovery::default(),
             accepted_context: None,
-            frozen_carryover: None,
             current_input: None,
             context_ids: Vec::new(),
             last_started_request: None,
-            model_step: LogicalModelStepState::NotStarted,
             terminal_commit_state: TerminalCommitState::Ready,
-            terminal_carryover_decision: TerminalCarryoverDecision::Undecided,
         }
     }
 }
@@ -111,7 +89,7 @@ pub(crate) struct SettledExecution<'a> {
 
 impl SettledExecution<'_> {
     pub(crate) fn publish(mut self) -> AgentExecutionResult {
-        self.execution.emit_terminal(&self.terminal);
+        let retained_inbox = self.execution.emit_terminal(&self.terminal);
         AgentExecutionResult {
             attempt_id: self.execution.request.attempt_id,
             outcome: self.terminal.outcome(),
@@ -121,6 +99,7 @@ impl SettledExecution<'_> {
             durable_failure_kind: self.execution.durable_failure_kind,
             permission_reminder_consumed: self.execution.permission_reminder.consumed_mode(),
             permission_task_message: self.execution.committed_permission_task_message,
+            retained_inbox,
         }
     }
 }
@@ -214,9 +193,12 @@ impl<'a> AgentExecution<'a> {
     }
 
     async fn run_owned(mut self) -> SettledExecution<'a> {
-        let mut pending_attempt = Some(self.event_envelope(RuntimeEvent::AttemptStarted {
-            attempt_id: self.request.attempt_id.clone(),
-        }));
+        let mut pending_attempt =
+            (!self.next_turn_started && self.staged_inbound.is_none()).then(|| {
+                self.event_envelope(RuntimeEvent::AttemptStarted {
+                    attempt_id: self.request.attempt_id.clone(),
+                })
+            });
         self.bind_permission_task();
         let mut terminal = if let Err(error) = self.state.start() {
             Terminal::Failed {
@@ -340,64 +322,17 @@ impl<'a> AgentExecution<'a> {
 
     /// Executes one turn and settles its publication stream exactly once.
     ///
-    /// This is the one mutual-exclusion point of the three publication
-    /// settlements. A turn that reached canonical acceptance already cleared
-    /// its stream through the compound C transition; every other exit —
-    /// cancellation, model failure, structural assembly rejection, preflight
-    /// rejection, a durable failure — leaves the stream open here and it
-    /// terminalizes as an audit. Canonical acceptance and audit
-    /// terminalization can therefore never both happen for one stream.
+    /// Canonical acceptance settles the stream in the compound commit.
+    /// Other exits retire any stream still open.
     async fn run_turn(&mut self, attempt: Option<RuntimeEventEnvelope>) -> Option<Terminal> {
         let terminal = Box::pin(self.run_turn_body(attempt)).await;
         if !self.publication_settlement_failed
-            && let Err(error) = self.settle_publication_audit()
+            && let Err(error) = self.abort_publication()
         {
             self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
             return Some(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
-        }
-        if terminal.is_some()
-            && matches!(
-                self.logical_step.model_step,
-                LogicalModelStepState::Unresolved
-            )
-        {
-            let Some(last_started_request) = self.logical_step.last_started_request.as_ref() else {
-                self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-                let message =
-                    "an unresolved logical model step has no durable last-started request";
-                self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                self.durable_failure = Some(message.to_owned());
-                return Some(Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::DurableStore {
-                            message: message.to_owned(),
-                        },
-                    },
-                });
-            };
-            match crate::publication::select_unresolved_output_source(last_started_request, |id| {
-                self.store.load_publication_audit(id)
-            }) {
-                Ok(source) => {
-                    self.logical_step.terminal_carryover_decision =
-                        TerminalCarryoverDecision::Replace(source);
-                }
-                Err(error) => {
-                    self.logical_step.terminal_commit_state = TerminalCommitState::Blocked;
-                    let message = format!(
-                        "unresolved-output carryover source selection failed before attempt terminal: {error}"
-                    );
-                    self.durable_failure_kind = Some(DurableFailureKind::Publication);
-                    self.durable_failure = Some(message.clone());
-                    return Some(Terminal::Failed {
-                        failure: AttemptFailure::Runtime {
-                            error: RuntimeError::DurableStore { message },
-                        },
-                    });
-                }
-            }
         }
         terminal
     }
@@ -412,7 +347,7 @@ impl<'a> AgentExecution<'a> {
         // post-compaction retry — consumes the one shared request ordinal
         // below. Retries never re-enter dynamic context admission.
         // The semantic corrective-generation budget, any unresolved corrective
-        // hint, the frozen carryover and input, and the terminal readiness of
+        // hint, the frozen input, and the terminal readiness of
         // the step that just ended are all replaced here, so none of them may
         // cross this boundary.
         self.logical_step = LogicalStep::begin(self.workflow_output_feedback.take());
@@ -432,7 +367,7 @@ impl<'a> AgentExecution<'a> {
                 }
                 Err(error) => self.record_event_failure(&error),
             }
-        } else {
+        } else if !std::mem::take(&mut self.next_turn_started) && self.staged_inbound.is_none() {
             self.emit(RuntimeEvent::TurnStarted);
         }
         if let Some(message) = self.durable_failure.clone() {
@@ -446,6 +381,7 @@ impl<'a> AgentExecution<'a> {
         let mut next_request_ordinal = 0_u32;
         let mut transient_retries = 0_u32;
         let mut overflow_retries = 0_u32;
+        let permission_task = self.permission_task.clone();
         let started = loop {
             let prepared = match self.prepare_model_turn(next_request_ordinal).await {
                 Ok(prepared) => prepared,
@@ -478,13 +414,31 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             match self.start_actual_model_request(prepared, &mut next_request_ordinal) {
-                Ok(started) => {
+                Ok(Some(started)) => {
                     if guard.is_some()
                         && let Some(boundary) = &mut self.stop_boundary
                     {
                         boundary.state = crate::durable::hooks::StopBoundaryState::Spent;
                     }
                     break started;
+                }
+                Ok(None) => {
+                    self.logical_step.accepted_context = None;
+                    self.permission_task.clone_from(&permission_task);
+                    *self
+                        .goal_creation_authorization
+                        .get_mut()
+                        .expect("Goal authorization") = None;
+                    *self
+                        .schedule_authorization
+                        .get_mut()
+                        .expect("Schedule authorization") = None;
+                    self.context_runtime.engine.clear_media();
+                    match self.refresh_staged_inbound() {
+                        Ok(true) => (),
+                        Ok(false) => return Some(self.cancelled_terminal()),
+                        Err(terminal) => return Some(terminal),
+                    }
                 }
                 Err(terminal) => return Some(terminal),
             }
@@ -613,7 +567,11 @@ impl<'a> AgentExecution<'a> {
                             return Some(terminal);
                         }
                         match self
-                            .retry_frozen_model_turn(retry_number, &mut next_request_ordinal)
+                            .retry_frozen_model_turn(
+                                retry_number,
+                                retry_delay_ms,
+                                &mut next_request_ordinal,
+                            )
                             .await
                         {
                             Ok(retry_invocation) => {
@@ -764,7 +722,6 @@ impl<'a> AgentExecution<'a> {
                 match workflow_output.submit(protocol_calls[0].arguments.clone()) {
                     crate::runtime::workflow::WorkflowOutputSubmission::Committed => {
                         self.retire_continuation();
-                        self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
                         self.logical_step.current_input = None;
                         if let Err(error) = self.state.tools_finished() {
                             return Some(Terminal::Failed {
@@ -841,6 +798,8 @@ impl<'a> AgentExecution<'a> {
         let hooks = self
             .freeze_tool_hooks(&assistant_message_id, &preflight)
             .await;
+        let mut slots = Self::tool_slots(turn_assembly.tool_calls, preflight);
+        let start_tools = self.admit_auto_tools(&mut slots, &hooks);
         let stop = if has_tool_calls {
             None
         } else {
@@ -850,6 +809,7 @@ impl<'a> AgentExecution<'a> {
         let boundary = match self.commit_assistant_message(
             &assistant_message_id,
             turn_assembly.content,
+            &start_tools,
             hooks.pre.as_ref(),
             stop.as_ref(),
         ) {
@@ -861,9 +821,6 @@ impl<'a> AgentExecution<'a> {
                 ));
             }
         };
-        // C succeeded: the logical model step is no longer unresolved, even
-        // if a later tool/result phase causes the attempt itself to fail.
-        self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
         self.compaction_control.accepted_step();
         let input = self.logical_step.current_input.take();
         self.continuation_source = if self.pending_continuation.is_some() {
@@ -908,10 +865,7 @@ impl<'a> AgentExecution<'a> {
         // order. Attempt cancellation can still settle the attempt as
         // cancelled after the structurally complete result batch is
         // committed; no next model turn starts after cancellation.
-        let settled = match self
-            .execute_tools(turn_assembly.tool_calls, occurrences, preflight, hooks)
-            .await
-        {
+        let settled = match self.execute_tools(slots, occurrences, hooks).await {
             Ok(settled) => settled,
             Err(error) => {
                 // Cancellation may win only over deferred Interaction failures
@@ -969,7 +923,6 @@ impl<'a> AgentExecution<'a> {
             2048,
         ));
         self.retire_continuation();
-        self.logical_step.model_step = LogicalModelStepState::CanonicalAccepted;
         self.logical_step.current_input = None;
         if had_tool_calls {
             let _ = self.state.tools_finished();
@@ -983,6 +936,34 @@ impl<'a> AgentExecution<'a> {
         self.pending_continuation = None;
         self.continuation_source = None;
         self.continuation_owner = None;
+    }
+
+    fn refresh_staged_inbound(&mut self) -> Result<bool, Terminal> {
+        let watermark = self
+            .staged_inbound
+            .as_ref()
+            .expect("stale staged input")
+            .watermark();
+        let current = self
+            .tool_runtime
+            .mailbox()
+            .select_pending_batch()
+            .map_err(|error| self.durable_failure_terminal("read changed pending input", &error))?;
+        let batch = self.staged_inbound.as_mut().expect("stale staged input");
+        batch.items = current
+            .into_iter()
+            .flat_map(|current| current.items)
+            .filter(|item| item.sequence() <= watermark)
+            .collect();
+        self.pending_fresh_inbound = FreshInboundTurn::new(
+            batch
+                .items()
+                .iter()
+                .map(|item| item.message().id.clone())
+                .collect(),
+        )
+        .ok();
+        Ok(self.pending_fresh_inbound.is_some())
     }
 
     pub(super) fn install_adopted_boundary(

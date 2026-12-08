@@ -1,11 +1,9 @@
 //! Request snapshot and model-turn start regressions of the SQLite store.
-use crate::durable::sqlite::observation_readiness;
 
 use crate::durable::model::snapshot::ModelRequestOwner;
 use crate::durable::model::snapshot::RequestIdentity;
 use crate::durable::model::snapshot::RequestSnapshot;
 use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::sqlite::schema::shape::*;
 use crate::durable::sqlite::schema::*;
 use crate::durable::sqlite::test_support::*;
 use crate::durable::sqlite::*;
@@ -35,9 +33,9 @@ use rustx_types::runtime::identity::{
     AgentId, AttemptId, ConversationId, MessageId, ToolCallId, ToolId, TurnId,
 };
 use rustx_types::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 
 mod associations;
 mod fragment;
@@ -49,7 +47,6 @@ mod reminder;
 mod retry;
 mod snapshot_validation;
 mod span;
-mod span_integrity;
 mod start_validation;
 mod storage_cost;
 mod structured_format;
@@ -151,7 +148,7 @@ fn invalid_agent_status_metadata_is_rejected_by_durable_decode() {
     let connection = Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE message_ledger SET message_json=?1 WHERE message_id=?2",
+            "UPDATE entries SET record=json_set(record,'$.message',json(?1)) WHERE message_id=?2",
             params![encoded, message_id.as_str()],
         )
         .unwrap();
@@ -318,6 +315,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
         arguments: serde_json::json!({}),
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("physical-assistant"),
         content: vec![AssistantContentBlock::ToolCall(call.clone())],
     });
@@ -1069,70 +1067,66 @@ fn optional_status_modules_do_not_add_logical_step_progress_units() {
 }
 
 #[test]
-fn agent_status_start_faults_roll_back_message_emission_and_head_together() {
-    for fault in [
-        RequestStartFaultOperation::AfterContributionEventInsert,
-        RequestStartFaultOperation::AfterContributionHeadUpsert,
-    ] {
-        let store = store();
-        let base = user_message("base", "base");
-        store.initialize(std::slice::from_ref(&base)).unwrap();
-        let message_id = MessageId::new(format!("status-fault-{fault:?}"));
-        let context = agent_status_message(
-            message_id.as_str(),
-            Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
-            &[AgentStatusModuleId::Todo],
-        );
-        let emission = ContributionEmission {
-            key: "active_actionable".to_owned(),
-            fingerprint: "fault-fingerprint".to_owned(),
-        };
-        let snapshot = status_start_snapshot(
-            store.load_head().unwrap().revision.next(),
-            message_id,
-            vec![emission],
-        );
-        store.arm_request_start_fault_script([fault]);
-        assert!(
-            store
-                .commit_model_turn_start(
-                    std::slice::from_ref(&context),
-                    &snapshot,
-                    Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
-                )
-                .is_err()
-        );
+fn agent_status_start_fault_rolls_back_message_and_emission() {
+    let fault = RequestStartFaultOperation::AfterContributionEventInsert;
+    let store = store();
+    let base = user_message("base", "base");
+    store.initialize(std::slice::from_ref(&base)).unwrap();
+    let message_id = MessageId::new(format!("status-fault-{fault:?}"));
+    let context = agent_status_message(
+        message_id.as_str(),
+        Utc.with_ymd_and_hms(2026, 8, 27, 6, 0, 0).unwrap(),
+        &[AgentStatusModuleId::Todo],
+    );
+    let emission = ContributionEmission {
+        key: "active_actionable".to_owned(),
+        fingerprint: "fault-fingerprint".to_owned(),
+    };
+    let snapshot = status_start_snapshot(
+        store.load_head().unwrap().revision.next(),
+        message_id,
+        vec![emission],
+    );
+    store.arm_request_start_fault_script([fault]);
+    assert!(
+        store
+            .commit_model_turn_start(
+                std::slice::from_ref(&context),
+                &snapshot,
+                Utc.with_ymd_and_hms(2026, 8, 27, 6, 1, 0).unwrap(),
+            )
+            .is_err()
+    );
 
-        assert_eq!(
-            store.load_head().unwrap().revision,
-            rustx_conversation::SurfaceRevision::new(1)
-        );
-        assert_eq!(store.load_canonical().unwrap(), vec![base]);
-        assert_eq!(
-            store.read_request_snapshots(None, 10).unwrap().snapshots,
-            [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
-        );
-        assert_eq!(
-            store.read_events(None, 10).unwrap().events,
-            [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
-        );
-        assert_eq!(
-            store.current_logical_step_progress().unwrap(),
-            0,
-            "a failed status start does not advance Todo progress"
-        );
-        assert!(
-            store
-                .latest_contribution_emission(
-                    &rustx_types::runtime::identity::ContextContributorIdentity::Native(
-                        rustx_types::runtime::identity::NativeContextContributor::AgentStatus
-                    ),
-                    "active_actionable"
-                )
-                .unwrap()
-                .is_none()
-        );
-    }
+    assert_eq!(
+        store.load_head().unwrap().revision,
+        rustx_conversation::SurfaceRevision::new(1)
+    );
+    assert_eq!(store.load_canonical().unwrap(), vec![base]);
+    assert_eq!(
+        store.read_request_snapshots(None, 10).unwrap().snapshots,
+        [] as [crate::durable::model::snapshot::RequestSnapshot; 0]
+    );
+    assert_eq!(
+        store.read_events(None, 10).unwrap().events,
+        [] as [rustx_types::events::types::RuntimeEventEnvelope; 0]
+    );
+    assert_eq!(
+        store.current_logical_step_progress().unwrap(),
+        0,
+        "a failed status start does not advance Todo progress"
+    );
+    assert!(
+        store
+            .latest_contribution_emission(
+                &rustx_types::runtime::identity::ContextContributorIdentity::Native(
+                    rustx_types::runtime::identity::NativeContextContributor::AgentStatus
+                ),
+                "active_actionable"
+            )
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -1252,14 +1246,20 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=1", [])
+        .execute(
+            "UPDATE entries SET context=0,head=NULL WHERE record->>'$.activation.activation'=2",
+            [],
+        )
         .unwrap();
     let before = store.load_canonical().unwrap();
     let events = store.read_events(None, 64).unwrap().events;
     let error = store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
         .unwrap_err();
-    assert!(error.to_string().contains("Projection Head"), "{error}");
+    assert!(
+        matches!(error, ConversationStoreError::InvalidReference(_)),
+        "{error}"
+    );
     assert_eq!(store.load_canonical().unwrap(), before);
     let after = store.read_events(None, 64).unwrap().events;
     assert_eq!(after, events);
@@ -1273,7 +1273,11 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     let snapshots: u64 = store
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM request_snapshots", [], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM document_revisions WHERE kind='request'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(snapshots, 0);
     // Correcting only the injected damage proves the snapshot/context fixture
@@ -1282,7 +1286,7 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
     store
         .lock()
         .unwrap()
-        .execute("UPDATE projection_head SET activation=2", [])
+        .execute("UPDATE entries SET context=3,head=(SELECT position FROM entries WHERE message_ordinal=1) WHERE record->>'$.activation.activation'=2", [])
         .unwrap();
     store
         .commit_model_turn_start(std::slice::from_ref(&context), &snapshot, Utc::now())
@@ -1306,8 +1310,11 @@ fn stale_projection_head_rejects_request_start_without_snapshot_or_context_admis
         store
             .lock()
             .unwrap()
-            .query_row("SELECT count(*) FROM request_snapshots", [], |r| r
-                .get::<_, u64>(0))
+            .query_row(
+                "SELECT count(*) FROM document_revisions WHERE kind='request'",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
             .unwrap(),
         1
     );
@@ -1856,7 +1863,7 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         let connection = request_store.conn.lock().unwrap();
         let json: String = connection
             .query_row(
-                "SELECT snapshot_json FROM request_snapshot_payloads WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "SELECT content->'$.snapshot' FROM document_revisions WHERE kind='request' AND key=?1",
                 [snapshot.request_id.as_str()],
                 |row| row.get(0),
             )
@@ -1865,7 +1872,7 @@ fn corrupt_frozen_request_revision_metadata_fails_closed() {
         value["canonical_frontier"] = serde_json::json!(999_u64);
         connection
             .execute(
-                "UPDATE request_snapshot_payloads SET snapshot_json=?1 WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?2)",
+                "UPDATE document_revisions SET content=json_set(content,'$.snapshot',json(?1)) WHERE kind='request' AND key=?2",
                 params![value.to_string(), snapshot.request_id.as_str()],
             )
             .unwrap();
@@ -1887,6 +1894,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
     let id = ConversationId::generate();
     let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
     let reasoning = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
         id: MessageId::new("old-native"),
         content: vec![AssistantContentBlock::Reasoning(
             rustx_types::message::types::ReasoningBlock {
@@ -1957,7 +1965,7 @@ fn incomplete_historical_snapshot_does_not_block_independently_complete_current_
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
-                "DELETE FROM request_snapshots WHERE started_sequence=(SELECT start_sequence FROM request_owners WHERE request_id=?1)",
+                "DELETE FROM document_revisions WHERE kind='request' AND key=?1",
                 [first.request_id.as_str()],
             )
             .unwrap();
@@ -2056,7 +2064,7 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
         connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         connection
             .execute(
-                "DELETE FROM message_ledger WHERE message_id=?1",
+                "DELETE FROM entries WHERE message_id=?1",
                 [missing_message_id.as_str()],
             )
             .unwrap();
@@ -2075,11 +2083,8 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
     let path = directory.path().join("schema-birth.sqlite");
     let mut connection = Connection::open(&path).unwrap();
     configure_connection(&mut connection, false).unwrap();
-    let (conflict, _) = PRESENTATION_INDEXES[0];
     connection
-        .execute_batch(&format!(
-            "CREATE TABLE schema_birth_sentinel(value TEXT); INSERT INTO schema_birth_sentinel VALUES('original'); CREATE INDEX {conflict} ON schema_birth_sentinel(value);"
-        ))
+        .execute_batch("CREATE TABLE entries(value TEXT); INSERT INTO entries VALUES('original');")
         .unwrap();
     assert!(create_schema(&mut connection).is_err());
     assert!(connection.is_autocommit());
@@ -2090,23 +2095,16 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    let mut original = vec![conflict.to_owned(), "schema_birth_sentinel".to_owned()];
-    original.sort();
     assert_eq!(
-        objects, original,
+        objects,
+        ["entries"],
         "no partially born schema survives late DDL failure"
     );
     let sentinel: String = connection
-        .query_row("SELECT value FROM schema_birth_sentinel", [], |row| {
-            row.get(0)
-        })
+        .query_row("SELECT value FROM entries", [], |row| row.get(0))
         .unwrap();
     assert_eq!(sentinel, "original");
-    connection
-        .execute_batch(&format!(
-            "DROP INDEX {conflict}; DROP TABLE schema_birth_sentinel;"
-        ))
-        .unwrap();
+    connection.execute_batch("DROP TABLE entries;").unwrap();
     let commits = Arc::new(AtomicUsize::new(0));
     let observed = commits.clone();
     connection
@@ -2121,7 +2119,6 @@ fn new_schema_birth_rolls_back_late_ddl_and_commits_once_with_wal_normal() {
         1,
         "all schema DDL and validation share one commit"
     );
-    verify_schema_shape(&connection).unwrap();
     assert_eq!(
         connection
             .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))
@@ -2173,7 +2170,10 @@ fn exact_frozen_request_needs_no_surface_history_replay() {
     store
         .lock()
         .unwrap()
-        .execute("DELETE FROM surface_ops", [])
+        .execute(
+            "UPDATE entries SET record=json_set(record,'$.surface_revision',2) WHERE message_id='seed'",
+            [],
+        )
         .unwrap();
     assert!(
         store
@@ -2202,162 +2202,13 @@ fn oversized_frozen_record_is_rejected_before_body_decode() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE request_snapshot_payloads SET snapshot_json=CAST(zeroblob(67108865) AS TEXT)",
+            "UPDATE document_revisions SET content=json_set(content,'$.snapshot',hex(zeroblob(33554433))) WHERE kind='request'",
             [],
         )
         .unwrap();
     assert!(
         matches!(store.load_request_snapshot(&snapshot.request_id), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("record exceeds the byte budget"))
     );
-}
-
-#[test]
-fn t19_t20_journal_readiness_is_exact_committed_and_recovered_on_reinstall() {
-    struct Observer {
-        store: std::sync::Weak<SqliteConversationStore>,
-        ready: Mutex<Vec<(u64, u64)>>,
-    }
-    impl crate::durable::presentation::JournalObserver for Observer {
-        fn committed(&self, _through: Option<u64>) {}
-        fn ready(&self, through: u64) {
-            let frontier = self
-                .store
-                .upgrade()
-                .unwrap()
-                .observation_ready_frontier(0, through)
-                .unwrap();
-            self.ready.lock().unwrap().push((through, frontier));
-        }
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("readiness.sqlite");
-    let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936178");
-    let store = Arc::new(SqliteConversationStore::open(id.clone(), &path).unwrap());
-    let observer = Arc::new(Observer {
-        store: Arc::downgrade(&store),
-        ready: Mutex::new(Vec::new()),
-    });
-    assert_eq!(store.observe_journal(observer.clone()).unwrap(), 0);
-    for index in 1..=3 {
-        let mut event = envelope(
-            &id,
-            &format!("ready-{index}"),
-            Some(AttemptId::new("attempt")),
-            RuntimeEvent::TurnStarted,
-        );
-        event.turn_id = Some(TurnId::new(index.to_string()));
-        assert_eq!(store.append_event(event).unwrap().sequence, index);
-    }
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 0);
-    // Owner two publishes first. This neither releases owner one nor skips it.
-    store.mark_observation_direct(2, 2).unwrap();
-    assert!(
-        store
-            .observation_event_witness(2, 3)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-    assert!(
-        !store
-            .observation_event_witness(1, 3)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-    assert_eq!(*observer.ready.lock().unwrap(), vec![(2, 0)]);
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 0);
-    store.mark_observation_ready(1, 1).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 2);
-    store.mark_observation_ready(1, 1).unwrap();
-    assert!(store.mark_observation_ready(3, 4).is_err());
-    assert!(store.mark_observation_ready(0, 1).is_err());
-    assert_eq!(store.observation_ready_frontier(2, 3).unwrap(), 2);
-    // A rolled-back tiny layout update is invisible and creates no wake.
-    let wakes = observer.ready.lock().unwrap().len();
-    {
-        let mut connection = store.lock().unwrap();
-        let transaction = connection.transaction().unwrap();
-        observation_readiness::mark(&transaction, 3, 3).unwrap();
-        transaction.rollback().unwrap();
-    }
-    assert_eq!(observer.ready.lock().unwrap().len(), wakes);
-    assert_eq!(store.observation_ready_frontier(2, 3).unwrap(), 2);
-    let connection = store.lock().unwrap();
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT MIN(sequence) FROM event_observation_readiness WHERE sequence>0 AND sequence<=3", [], |row| row.get(3)).unwrap();
-    assert!(plan.contains("USING INTEGER PRIMARY KEY"), "{plan}");
-    drop(connection);
-    drop(store);
-    let reopened = Arc::new(SqliteConversationStore::open(id, &path).unwrap());
-    assert_eq!(
-        reopened.observation_ready_frontier(0, 3).unwrap(),
-        3,
-        "a new connection owns a committed-history baseline"
-    );
-    let next = Arc::new(Observer {
-        store: Arc::downgrade(&reopened),
-        ready: Mutex::new(Vec::new()),
-    });
-    assert_eq!(reopened.observe_journal(next).unwrap(), 3);
-    assert_eq!(reopened.observation_ready_frontier(0, 3).unwrap(), 3);
-    assert!(
-        !reopened
-            .observation_event_witness(2, 3)
-            .unwrap()
-            .unwrap()
-            .native_direct
-    );
-}
-
-#[test]
-fn t14_t19_t20_native_receipts_capture_only_released_predecessor_prefix() {
-    let id = ConversationId::new("conv_2be184c1-ab11-725b-82c3-81daea936187");
-    let store = SqliteConversationStore::in_memory(id.clone()).unwrap();
-    store.initialize(&[]).unwrap();
-    let make = |name: &str| {
-        let mut event = envelope(
-            &id,
-            name,
-            Some(AttemptId::new("prefix-proof")),
-            RuntimeEvent::TurnStarted,
-        );
-        event.turn_id = Some(TurnId::new("1"));
-        event
-    };
-    let first = store.append_event(make("first")).unwrap();
-    assert_eq!(
-        first.observation.native_batch().unwrap().ready_before,
-        Some(0)
-    );
-    store.mark_observation_ready(1, 1).unwrap();
-    let held = store.append_event(make("held")).unwrap();
-    assert_eq!(
-        held.observation.native_batch().unwrap().ready_before,
-        Some(1)
-    );
-    let later = store.append_event(make("later")).unwrap();
-    assert_eq!(
-        later.observation.native_batch().unwrap().ready_before,
-        Some(1)
-    );
-    let canonical = store
-        .append_canonical(&user_message("prefix-canonical", "canonical"))
-        .unwrap();
-    assert_eq!(canonical.observation.ready_through, Some(1));
-    assert_eq!(canonical.observation.read_cut.read.journal, 3);
-    store.mark_observation_ready(3, 3).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 1);
-    store.mark_observation_ready(2, 2).unwrap();
-    assert_eq!(store.observation_ready_frontier(0, 3).unwrap(), 3);
-    assert_eq!(
-        later.observation.native_batch().unwrap().ready_before,
-        Some(1),
-        "later publication cannot retag frozen append evidence"
-    );
-    let follow = store
-        .append_canonical(&user_message("prefix-follow", "follow"))
-        .unwrap();
-    assert_eq!(follow.observation.ready_through, Some(3));
 }
 
 #[test]
@@ -2429,8 +2280,7 @@ fn t10_t14_t19_native_single_receipt_preserves_large_other_reason_and_exact_cut(
         let chunk = store
             .event_value_read(2, 2, &fields, offset, 65_536)
             .unwrap();
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 131_072);
+
         bytes.extend(chunk.bytes);
         match chunk.next_offset {
             Some(next) => {

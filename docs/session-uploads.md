@@ -92,8 +92,8 @@ request replay does not consult changing workspace state.
 
 ## Fork, branch and cleanup
 
-Same-Session branches reuse the registry and perform no file copies. Independent
-fork/clone scans exactly the prepared canonical Ledger cut plus the selected User
+Same-Session branches reuse the registry and perform no file copies. An independent
+fork scans exactly the prepared canonical Ledger cut plus the selected User
 message restored into the editor. It copies only those required current file bytes
 into destination-owned allocations, preserving batch/basename identities. Copies
 and durability barriers complete before the existing catalog publication boundary.
@@ -136,10 +136,11 @@ another Session's root.
 
 ## Protocol and schema boundaries
 
-App Server v85 is mandatory (`rustx.app-server.v85`). Session catalog schema 22
-retains native upload operation correlation and known pre-ready failures alongside
-each allocation, and adds the execution-ownership generation described in
-[the App Server contract](app-server-protocol.md). SQLite schema 118 owns the current durable store.
+App Server v87 is mandatory (`rustx.app-server.v87`). The Session catalog retains
+native upload operation correlation and known pre-ready failures alongside each
+allocation, and carries the execution-ownership generation described in
+[the App Server contract](app-server-protocol.md). The catalog and the durable
+store carry no format version.
 
 ### Control and data contract
 

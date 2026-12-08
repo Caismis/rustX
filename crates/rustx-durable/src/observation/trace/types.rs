@@ -339,6 +339,9 @@ pub enum TraceContextSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TraceContextPresentation {
+    /// This Context also has an original emission record in the captured cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub emitted: bool,
     pub message_id: Option<MessageId>,
     pub locator: crate::observation::content::CanonicalContentLocator,
     pub fields: Vec<TraceFieldSource>,
@@ -353,6 +356,44 @@ pub struct TraceContextPresentation {
     pub preview: Option<TracePreview>,
     pub attachments: Vec<TraceArtifact>,
     pub truncated: bool,
+}
+
+impl TraceContextPresentation {
+    pub fn from_canonical(
+        canonical: crate::trace::TraceCanonicalSummary,
+        producer: rustx_types::runtime::identity::ContextContributorIdentity,
+        emitted: bool,
+    ) -> Result<Self, crate::ConversationStoreError> {
+        let source = match canonical.source {
+            Some(rustx_types::message::types::UserSource::Runtime) => TraceContextSource::Runtime,
+            Some(rustx_types::message::types::UserSource::Extension { contributor }) => {
+                TraceContextSource::CertifiedExtension { contributor }
+            }
+            _ => {
+                return Err(crate::ConversationStoreError::Storage(String::from(
+                    "native accepted Context source differs",
+                )));
+            }
+        };
+        let context_kind = canonical.context_kind.ok_or_else(|| {
+            crate::ConversationStoreError::Storage(String::from(
+                "native accepted Context kind absent",
+            ))
+        })?;
+        let truncated = canonical.truncated || canonical.attachments.len() > 4;
+        Ok(Self {
+            emitted,
+            message_id: canonical.identity,
+            locator: canonical.locator,
+            fields: canonical.fields,
+            producer,
+            context_kind,
+            source,
+            preview: canonical.preview,
+            attachments: canonical.attachments.into_iter().take(4).collect(),
+            truncated,
+        })
+    }
 }
 
 /// Bounded request facts carried by a pageable summary row.
@@ -370,6 +411,12 @@ pub struct TraceRequestSummary {
     /// initial request; retry and recovery requests continue the sequence.
     /// It is read from the frozen snapshot, never inferred from timestamps.
     pub retry_number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<rustx_types::model::catalog::ProviderId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_delay_ms: Option<u64>,
     pub assistant_message_id: Option<MessageId>,
     pub assistant_message_id_source: Option<TraceFieldSource>,
     /// Historical model, from the request's own immutable snapshot.
@@ -467,6 +514,9 @@ pub struct TraceRecord {
     /// One-line content preview, so a ledger row carries meaning rather than
     /// an identity alone.
     pub preview: Option<TracePreview>,
+    /// Canonical Context delivered by this contribution emission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TraceContextPresentation>,
     pub request: Option<TraceRequestSummary>,
     pub tool: Option<TraceToolSummary>,
     pub compaction: Option<TraceCompaction>,
@@ -575,6 +625,9 @@ pub struct TraceRequestDetail {
     /// Frozen physical/request coordinates and provider correlation labels.
     pub tool_associations: Vec<crate::model::occurrence::ActualRequestToolAssociation>,
     pub tool_associations_truncated: bool,
+    pub provider_id: Option<rustx_types::model::catalog::ProviderId>,
+    pub max_retries: Option<u32>,
+    pub retry_delay_ms: Option<u64>,
     /// Typed historical context, never the current domain projection.
     pub contributions: Vec<TraceContributionMetadata>,
     pub request_id: RequestId,

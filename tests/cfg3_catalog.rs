@@ -853,7 +853,7 @@ async fn skill_prompt_requires_an_available_reader() {
 }
 
 #[tokio::test]
-async fn headless_composition_allocates_session_owned_uuid_conversation_database() {
+async fn headless_composition_binds_conversation_in_session_store() {
     use rustx::local_runtime::composition::{LocalConversationCore, LocalRuntimeDependencies};
     let root = tempfile::tempdir().unwrap();
     let (host, request) = sources(
@@ -891,13 +891,9 @@ async fn headless_composition_allocates_session_owned_uuid_conversation_database
         .capability()
         .conversation_id()
         .clone();
-    assert!(
-        session
-            .join("conversations")
-            .join(conversation.as_str())
-            .join("conversation.sqlite")
-            .is_file()
-    );
+    let store = session.join("store.sqlite");
+    rustx::durable::SqliteConversationStore::open_existing(conversation, &store)
+        .expect("the headless Conversation is already bound in the Session store");
     core.runtime().activate();
     core.shutdown().await.unwrap();
 }

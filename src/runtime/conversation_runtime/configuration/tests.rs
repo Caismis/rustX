@@ -283,7 +283,6 @@ fn configuration_change_fact_is_a_complete_transcript_row() {
         crate::events::types::RuntimeEventEnvelope {
             tool_occurrence: None,
             observation: None,
-            schema_version: crate::events::types::EVENT_SCHEMA_VERSION,
             event_id: crate::runtime::identity::EventId::new(""),
             sequence: 0,
             conversation_id: conversation.clone(),

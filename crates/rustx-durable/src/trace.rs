@@ -46,6 +46,7 @@ pub enum TraceFactKind {
     HookRunStarted,
     HookRunSettled,
     ConfigurationApplied,
+    ContextContributionEmitted,
     ToolCallRequested,
 }
 #[derive(Debug, Clone)]
@@ -124,6 +125,10 @@ pub enum TraceFactData {
         retry_number: Option<u32>,
         request_id: Option<rustx_types::runtime::identity::RequestId>,
         assistant_message_id: Option<rustx_types::runtime::identity::MessageId>,
+    },
+    ContextContribution {
+        ledger_position: Option<u64>,
+        producer: rustx_types::runtime::identity::ContextContributorIdentity,
     },
     AssistantCommit {
         ledger_position: u64,
@@ -211,6 +216,9 @@ pub struct RequestReadSummary {
     pub step_id: Option<rustx_types::runtime::identity::TurnId>,
     pub assistant_message_id: Option<rustx_types::runtime::identity::MessageId>,
     pub retry_number: u32,
+    pub provider_id: Option<rustx_types::model::catalog::ProviderId>,
+    pub max_retries: Option<u32>,
+    pub retry_delay_ms: Option<u64>,
     pub model: Option<String>,
     pub model_preview: TracePreview,
     pub context_window_tokens: u64,
@@ -230,6 +238,8 @@ pub struct TraceRequestPredecessorHeader {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TraceCanonicalSummary {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aborted: bool,
     pub source: Option<rustx_types::message::types::UserSource>,
     pub ordinary_input: bool,
     pub context_kind: Option<crate::observation::trace::TraceContextKind>,

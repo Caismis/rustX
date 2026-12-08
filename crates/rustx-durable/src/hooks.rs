@@ -70,20 +70,19 @@ pub enum HookRunState {
 }
 
 /// Hook effects owned by the same transaction as all canonical sibling results.
-#[derive(Clone, Copy)]
-pub enum ToolBatchHooks<'a> {
+pub enum ToolBatchHooks {
     None,
     Live {
-        pre: Option<&'a HookOccurrence>,
+        pre: Option<Box<HookOccurrence>>,
         /// Known gate decisions that acquired canonical effect in this batch.
-        gates: &'a [(HookFence, HookDisposition)],
+        gates: Vec<(HookFence, HookDisposition)>,
         /// Matched executor-started observers in canonical call order.
-        observations: Option<&'a HookOccurrence>,
+        observations: Option<Box<HookOccurrence>>,
         cancelled: bool,
         now: DateTime<Utc>,
     },
     /// The native recovery owner is abandoning the interrupted Attempt.
-    Repair(&'a AttemptId),
+    Repair(AttemptId),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

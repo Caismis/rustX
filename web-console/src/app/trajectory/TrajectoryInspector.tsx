@@ -28,7 +28,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v85';
+import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v88';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -67,8 +67,12 @@ const TAB_LABEL = {
 
 /** The Harness tab set for one selected item. */
 export function inspectorTabs(item: InspectableDisplayItem): TrajectoryFacet[] {
-  if (item.type === 'WorkflowNode') return ['overview', 'input', 'output', 'timing'];
-  if (item.type === 'SystemPromptCell') return item.record.request?.system_prompt.state === 'changed' || item.record.request?.tool_catalog === 'changed' ? ['diff', 'system-prompt', 'tools'] : ['system-prompt', 'tools'];
+  if (item.type === 'WorkflowNode') return item.workflowNode.definition
+    ? ['overview', 'input', 'output', 'schema', 'timing'] : ['overview', 'input', 'output', 'timing'];
+  if (item.type === 'SystemPromptCell') {
+    if (item.record.kind === 'configuration') return ['system-prompt'];
+    return item.record.request?.system_prompt.state === 'changed' || item.record.request?.tool_catalog === 'changed' ? ['diff', 'system-prompt', 'tools'] : ['system-prompt', 'tools'];
+  }
   if (item.type === 'RequestBoundary') return ['overview', 'options', 'usage', 'timing'];
   if (item.type === 'ContextRow') return ['overview', 'rendered', 'raw', 'source'];
   switch (item.record.kind) {
@@ -204,18 +208,21 @@ function NavLink({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 /** Disjoint token buckets, as Harness reports a request. */
-interface Usage { totalInput?: bigint; input?: bigint; cacheRead?: bigint; output?: bigint; reasoning?: bigint }
+interface Usage { totalInput?: bigint; input?: bigint; cacheRead?: bigint; cacheWrite?: bigint; output?: bigint; reasoning?: bigint }
 
 /** Native input tokens include the cached share; Harness shows both and the rest. */
 function usageOf(record: TraceRecord | undefined): Usage | undefined {
   const usage = record?.request?.usage;
   if (!usage) return undefined;
   const cached = usage.details?.cached_input_tokens == null ? undefined : BigInt(usage.details.cached_input_tokens);
+  const cacheWrite = usage.details?.cache_write_input_tokens == null ? undefined : BigInt(usage.details.cache_write_input_tokens);
+  const classifiedInput = (cached ?? 0n) + (cacheWrite ?? 0n);
   const reasoning = usage.details?.reasoning_tokens == null ? undefined : BigInt(usage.details.reasoning_tokens);
   return {
     totalInput: usage.input_tokens == null ? undefined : BigInt(usage.input_tokens),
-    input: usage.input_tokens == null || cached === undefined || cached > BigInt(usage.input_tokens) ? undefined : BigInt(usage.input_tokens) - cached,
-    ...(cached === undefined ? {} : { cacheRead: cached }),
+    input: usage.input_tokens == null || (cached === undefined && cacheWrite === undefined) || classifiedInput > BigInt(usage.input_tokens) ? undefined : BigInt(usage.input_tokens) - classifiedInput,
+    cacheRead: cached,
+    cacheWrite,
     output: usage.output_tokens == null ? undefined : BigInt(usage.output_tokens),
     ...(reasoning === undefined ? {} : { reasoning }),
   };
@@ -229,6 +236,7 @@ function UsageRows({ usage }: { usage: Usage | undefined }) {
   return <dl className={trajectoryCss.overview}>
     {totalInput !== undefined && <div><dt>{tx('trajectory:usage.input')}</dt><dd>{tokens(totalInput)}</dd></div>}
     {usage.cacheRead !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.cached')}</dt><dd>{tokens(usage.cacheRead)}</dd></div>}
+    {usage.cacheWrite !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.cache-write')}</dt><dd>{tokens(usage.cacheWrite)}</dd></div>}
     {usage.input !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.other')}</dt><dd>{tokens(usage.input)}</dd></div>}
     {usage.output !== undefined && <div><dt>{tx('trajectory:usage.output')}</dt><dd>{tokens(usage.output)}</dd></div>}
     {usage.reasoning !== undefined && <div className={trajectoryCss.requestTokenDetail}><dt>{tx('trajectory:usage.reasoning')}</dt><dd>{tokens(usage.reasoning)}</dd></div>}
@@ -247,11 +255,11 @@ function TokenRows({ usage }: { usage: Usage | undefined }) {
 }
 
 /** Harness's assistant timing panel, from the request's native generation evidence. */
-function RequestTiming({ request }: { request: TraceRecord }) {
+function RequestTiming({ request, firstOutput }: { request: TraceRecord; firstOutput?: TraceLiveInspection['first_output_ms'] }) {
   const tx = useTranslation();
   const generation = request.request?.generation;
   const total = wireCount(request.timing.duration_ms);
-  const ttft = wireCount(generation?.ttft_ms);
+  const ttft = wireCount(generation?.ttft_ms ?? firstOutput);
   const decoding = wireCount(generation?.generation_ms);
   const rate = generation?.output_tokens_per_second ?? undefined;
   const running = stateOf(request) === 'running';
@@ -580,11 +588,14 @@ function MessageSource({ source }: { source: unknown }) {
 
 /** Props for the Trajectory record inspector. */
 export interface TrajectoryInspectorProps {
+  partial?: InFlightAssistantMessage;
+  firstOutput?: TraceLiveInspection['first_output_ms'];
+  liveToolResult?: unknown;
   item: InspectableDisplayItem;
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  detailPage?:import('../../../../protocol/app-server/v85').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v88').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -614,7 +625,7 @@ export interface TrajectoryInspectorProps {
  * @param props - the selected item, its fetched detail and navigation.
  * @returns the details panel contents.
  */
-export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory }: TrajectoryInspectorProps) {
+export function TrajectoryInspector({ detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory }: TrajectoryInspectorProps) {
   const tx = useTranslation();
   const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
@@ -625,6 +636,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     if (item.type !== 'WorkflowNode' && record.has_detail && (stale || !detail && !detailPage) && !loading && !error) onLoadDetail(record.id);
   }, [item.type, record.id, record.has_detail, detail, detailPage,loading, stale, error, onLoadDetail]);
   const tabs = inspectorTabs(item);
+  if (item.type === 'RecordRow' && item.record.kind === 'tool' && liveToolResult != null) tabs.push('raw');
   const active = tabs.includes(facet) ? facet : tabs[0]!;
   const workflowNode = item.type === 'WorkflowNode' ? item.workflowNode : undefined;
   const nodeContent = useWorkflowNodeContent(item, active);
@@ -654,7 +666,9 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
         disabled={messageHistory.disabled} onSwitch={messageHistory.switchVersion}/></li>];
     }) : [];
   // An Assistant record's own request is the one that accepted its message.
-  const ownRequest = record.kind === 'assistant' ? records.find(candidate => traceRequestAccepts(candidate,record)) : undefined;
+  const ownRequest = record.kind === 'assistant' ? records.find(candidate => partial
+    ? candidate.request?.request_id === partial.request_id
+    : traceRequestAccepts(candidate, record)) : undefined;
   const assistantOf = (id: string) => [...executions].find(([, tools]) => tools.some(tool => tool.id === id))?.[0];
   const parentAssistant = record.kind === 'tool' ? assistantOf(record.id) : undefined;
   const requestAssistant = item.type === 'RequestBoundary' ? records.find(candidate => traceRequestAccepts(record,candidate)) : undefined;
@@ -670,7 +684,11 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     ? item.context_message_id!=null ? detail?.request?.messages.filter(message => message.message_id === item.context_message_id) : undefined
     : record.kind === 'compaction' ? undefined : detail?.messages;
   // A detail with no canonical message leaves the record's own preview as the content.
-  const blocks = (resolved?.blocks?.length ? resolved.blocks : undefined) ?? (messages?.length ? messages.flatMap(message => message.blocks) : undefined);
+  const partialBlocks = partial?.blocks?.map((block): TraceContentBlock => block.type === 'tool_call'
+    ? { type: block.type, call_id: block.call_id ?? String(block.block_index), tool_id: block.tool_id ?? '', name: block.name,
+      arguments: { value: parseJsonContainer(block.arguments) ?? block.arguments, truncated: false } }
+    : { type: block.type, text: { text: block.text, truncated: false } });
+  const blocks = partialBlocks ?? (resolved?.blocks?.length ? resolved.blocks : undefined) ?? (messages?.length ? messages.flatMap(message => message.blocks) : undefined);
   const fallback = item.type === 'ContextRow' ? item.context.preview?.text : messagesHead?.items.map(message => message.preview?.text ?? '').filter(Boolean).join('\n\n') || record.preview?.text;
   const acceptedCompactionPreview = inspection?.content.type === 'compaction' ? inspection.content.checkpoint?.summary_preview
     ?? (record.compaction?.outcome === 'committed' ? record.preview : undefined) : undefined;
@@ -692,7 +710,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
       if (!next) return {};
       if (!sum) return next;
       const add = (key: keyof Usage) => sum[key] === undefined || next[key] === undefined ? undefined : sum[key] + next[key];
-      return { totalInput: add('totalInput'), input: add('input'), cacheRead: add('cacheRead'), output: add('output'), reasoning: add('reasoning') };
+      return { totalInput: add('totalInput'), input: add('input'), cacheRead: add('cacheRead'), cacheWrite: add('cacheWrite'), output: add('output'), reasoning: add('reasoning') };
     }, undefined);
   })();
   const requestDetail = detail?.request ?? undefined;
@@ -702,6 +720,9 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     ...(requestDetail.profile ? { profile: requestDetail.profile } : {}),
     maxTokens: requestDetail.max_output_tokens,
     contextWindowTokens: requestDetail.context_window_tokens,
+    ...(requestDetail.provider_id == null ? {} : { provider: requestDetail.provider_id }),
+    ...(requestDetail.max_retries == null ? {} : { maxRetries: requestDetail.max_retries }),
+    ...(requestDetail.retry_delay_ms == null ? {} : { retryDelayMs: requestDetail.retry_delay_ms }),
     ...Object.fromEntries(requestDetail.options.map(option => [option.name, option.value.value])),
   } : undefined);
   const pending = record.has_detail && !detail && !resolved;
@@ -717,7 +738,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
   const requestNumber = requestNumbers.get(record.id);
   const content = (rendered: boolean, preview = false) => pending && (!fallback || !!detailError) && !blocks
     ? <DetailPending error={detailError} />
-    : <>{record.kind === 'compaction' && !blocks && record.preview?.truncated && <p>{tx('agent:context.summary-truncated')}</p>}<MessageContent blocks={blocks} fallback={fallback} artifacts={artifacts} rendered={rendered} preview={preview} thinkingExpanded={thinkingExpanded} onThinkingExpanded={setThinkingExpanded} onOpenCall={record.kind === 'compaction' || item.type === 'ContextRow' || item.type === 'RequestBoundary' ? undefined : openCall} /></>;
+    : <>{record.kind === 'compaction' && !blocks && record.preview?.truncated && <p>{tx('agent:context.summary-truncated')}</p>}<MessageContent blocks={blocks} fallback={fallback} artifacts={artifacts} rendered={rendered} preview={preview} thinkingExpanded={thinkingExpanded} onThinkingExpanded={setThinkingExpanded} onOpenCall={partial || record.kind === 'compaction' || item.type === 'ContextRow' || item.type === 'RequestBoundary' ? undefined : openCall} /></>;
   const tabLabel = (tab: TrajectoryFacet) => tab === 'input' && program ? tx('trajectory:code.source') : tab === 'raw' && record.kind === 'compaction' ? tx('trajectory:tab.raw-output') : tx(TAB_LABEL[tab]);
   const sectionLabel = isBetweenTurnsItem(item) ? tx('trajectory:section.between-turns') : location?.turn;
   const detailLocation = item.type === 'SystemPromptCell' ? item.label
@@ -757,7 +778,10 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
       return <>
         <dl className={`${trajectoryCss.overview} ${trajectoryCss.summaryScrollRegion}`} data-summary-scroll-region="">
           <div><dt>{tx('trajectory:details.status')}</dt><StatusValue state={state} /></div>
+          {record.request?.provider_id != null && <div><dt>{tx('trajectory:details.provider')}</dt><dd>{record.request.provider_id}</dd></div>}
           {record.request && <div><dt>{tx('trajectory:details.model')}</dt><dd>{record.request.model??tx('common:activity.loading')}</dd></div>}
+          {record.request?.max_retries != null && <div><dt>{tx('trajectory:details.transient-retry-limit')}</dt><dd>{record.request.max_retries}</dd></div>}
+          {record.request?.retry_delay_ms != null && <div><dt>{tx('trajectory:details.retry-delay')}</dt><dd>{formatDurationMillis(tx, wireCount(record.request.retry_delay_ms))}</dd></div>}
           <div><dt>{tx('trajectory:details.tool-calls')}</dt><dd>{records.filter(candidate => candidate.kind === 'tool' && sameTraceStep(candidate.location,record.location)).length}</dd></div>
           {failure && <div><dt>{tx('trajectory:details.error')}</dt><dd className={trajectoryCss.error}>{failure}</dd></div>}
           {requestAssistant && <div><dt>{tx('trajectory:details.result')}</dt><dd className={trajectoryCss.overviewParentLinks}><NavLink label={tx('trajectory:details.assistant-message')} onClick={() => onOpen(requestAssistant.id)} /></dd></div>}
@@ -767,7 +791,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
             {options ? <Json value={options} label={tx('trajectory:options.json')} preview /> : pending ? <DetailPending error={detailError} /> : <NoPayload>{tx('trajectory:options.not-recorded')}</NoPayload>}
           </OverviewSection>
           <OverviewSection label={tx('trajectory:tab.usage')} onOpen={() => onFacet('usage')}><UsageRows usage={usage} /></OverviewSection>
-          <OverviewSection label={tx('trajectory:tab.timing')} onOpen={() => onFacet('timing')}><RequestTiming request={record} /></OverviewSection>
+          <OverviewSection label={tx('trajectory:tab.timing')} onOpen={() => onFacet('timing')}><RequestTiming request={record} firstOutput={firstOutput} /></OverviewSection>
         </div>
       </>;
     }
@@ -817,7 +841,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
               <OverviewSection label={tx('trajectory:tab.schema')} onOpen={() => onFacet('schema')}>{schema(true)}</OverviewSection>
             </>
             : null}
-        {ownRequest && <OverviewSection label={tx('trajectory:timing.request')} onOpen={() => onOpen(ownRequest.id, 'timing')}><RequestTiming request={ownRequest} /></OverviewSection>}
+        {ownRequest && <OverviewSection label={tx('trajectory:timing.request')} onOpen={() => onOpen(ownRequest.id, 'timing')}><RequestTiming request={ownRequest} firstOutput={partial ? firstOutput : undefined} /></OverviewSection>}
         {!isInput && record.kind !== 'assistant' && <OverviewSection label={tx('trajectory:tab.timing')} onOpen={() => onFacet('timing')}><RecordTiming record={record} preview /></OverviewSection>}
       </div>
     </>;
@@ -827,6 +851,9 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
     if (workflowNode) {
       if (active === 'input') return nodeBody('input');
       if (active === 'output') return nodeBody('output');
+      if (active === 'schema') return !nodeContent?.values
+        ? <DetailPending error={nodeContent?.error}/>
+        : <Schema definition={nodeContent.values.definition as TraceToolDefinition}/>;
       if (active === 'timing') return <RecordTiming record={{ ...record, timing: workflowNode.timing }}/>;
       return <><dl className={trajectoryCss.overview}>
         {workflowNode.kind && <div><dt>{tx('trajectory:workflow.node-kind')}</dt><dd>{tx(`common:workflow.kind.${workflowNode.kind}`)}</dd></div>}
@@ -856,7 +883,8 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
           : <DetailPending error={detailError} />;
       }
       case 'rendered': return content(true);
-      case 'raw': return record.kind === 'compaction' && inspection?.content.type === 'compaction'
+      case 'raw': return liveToolResult != null ? <Json value={liveToolResult} label={tx('trajectory:tab.raw')} />
+        : partial ? <Json value={partial.blocks} label={tx('trajectory:tab.raw')} /> : record.kind === 'compaction' && inspection?.content.type === 'compaction'
         ? acceptedCompactionPreview ? <>{acceptedCompactionPreview.truncated && <p>{tx('agent:context.summary-truncated')}</p>}<pre>{acceptedCompactionPreview.text}</pre></>
           : <Json value={inspection.content} label={tx('trajectory:tab.raw')}/>
         : content(false);
@@ -871,7 +899,7 @@ export function TrajectoryInspector({ detailPage,detailReader,item, facet, onFac
         <section className={trajectoryCss.usageGroup}><h4 className={trajectoryCss.usageHeading}>{tx('trajectory:usage.this-request')}</h4><UsageRows usage={usage} /></section>
         <section className={trajectoryCss.usageGroup}><h4 className={trajectoryCss.usageHeading}>{tx('trajectory:usage.session-cumulative')}</h4><UsageRows usage={cumulative} /></section>
       </div>;
-      case 'timing': return item.type === 'RequestBoundary' ? <RequestTiming request={record} /> : <RecordTiming record={record} />;
+      case 'timing': return item.type === 'RequestBoundary' ? <RequestTiming request={record} firstOutput={firstOutput} /> : <RecordTiming record={record} />;
     }
   };
 

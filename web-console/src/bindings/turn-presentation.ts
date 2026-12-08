@@ -1,5 +1,5 @@
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import type { TurnProcessView, CompletedResponseView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v85';
+import type { TurnProcessView, CompletedResponseView, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v88';
 
 export type TurnNode =
   | { kind: 'process'; key: string; process: TurnProcessView }
@@ -9,7 +9,7 @@ export type TurnNode =
 /** Completion evidence, not Assistant placement, owns the tail. The native
  * closing cursor is its insertion boundary; origin identity survives paging
  * and lineage. No completion or usage is inferred from visible message rows. */
-export function turnPresentation(entries: readonly RuntimeClientTranscriptEntry[], conversationId?: string): TurnNode[] {
+export function turnPresentation(entries: readonly RuntimeClientTranscriptEntry[]): TurnNode[] {
   const nodes: TurnNode[] = [];
   const emitted = new Set<string>();
   for (const entry of entries) {
@@ -31,12 +31,7 @@ export function turnPresentation(entries: readonly RuntimeClientTranscriptEntry[
     if (process && process.outcome !== 'completed') controls.set(attemptOwnerKey(process), process);
   }
   for (const [key, process] of [...controls].sort((a, b) => BigInt(a[1].control_cursor) < BigInt(b[1].control_cursor) ? -1 : 1)) {
-    // A frozen publication is not a canonical Assistant message. Its explicit
-    // native Attempt identity still seats the process control above that output.
-    // Imported owners cannot borrow an audit from the current conversation.
-    const index = nodes.findIndex(node => node.kind === 'entry' && (BigInt(node.entry.cursor) >= BigInt(process.control_cursor)
-      || process.conversation_id === conversationId && process.attempt_id != null && node.entry.item.type === 'publication_audit'
-        && node.entry.item.audit.attempt_id === process.attempt_id));
+    const index = nodes.findIndex(node => node.kind === 'entry' && BigInt(node.entry.cursor) >= BigInt(process.control_cursor));
     const control: TurnNode = { kind: 'process', key, process };
     nodes.splice(index < 0 ? nodes.length : index, 0, control);
   }

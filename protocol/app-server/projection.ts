@@ -1,6 +1,6 @@
 /** Pure Runtime Client read-model fold. Routing/cursor continuity belongs to
  * the attachment owner. No I/O, providers, React, or execution authority. */
-import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v85.ts';
+import type { RuntimeClientSnapshot as Snapshot, RuntimeClientEvent as Event, InFlightBlock, ForegroundToolExecution, ContentRef, ContentBinding, CanonicalContentLocator, RuntimeClientCheckpoint, ProjectionMetadata, RuntimeClientCursor, SnapshotDelta, TranscriptDelta, BindingDelta, FrontierDelta, ToolDelta, DescriptorDelta, EntryDelta, RefDelta, ReadEvidenceDelta, ObservationCutDelta } from './v88.ts';
 import { canonicalLocatorKey, contentSourceKey, sameContentRef } from './content-identity.ts';
 
 const cuts = new WeakMap<Snapshot, ProjectionMetadata>();
@@ -159,7 +159,7 @@ const entryFields = {
 const applyEntry: ItemCodec = (base, edit) => applyObjectDelta(base, edit, entryFields, ['turn_process', 'completed_response']);
 
 const readEvidenceFields = {
-  journal: 'scalar', transcript: 'scalar', mutation_revision: 'scalar', ledger_through: 'scalar',
+  through: 'scalar', journal: 'scalar', transcript: 'scalar', mutation_revision: 'scalar', ledger_through: 'scalar',
   surface_revision: 'scalar', transcript_total: 'scalar', pending_through: 'scalar', pending_total: 'scalar',
 } satisfies Record<keyof ReadEvidenceDelta, FieldCodec>;
 const applyReadEvidence: ItemCodec = (base, edit) => applyObjectDelta(base, edit, readEvidenceFields);
@@ -183,7 +183,7 @@ const snapshotFields = {
   shutting_down:'scalar',effective_approval_mode:'scalar',durability_failure:'scalar',trace:'scalar',
   attempt:'scalar',inbound:'scalar',context:'scalar',capabilities:'scalar',resources:'scalar',
   model:'scalar',model_status:'scalar',todos:'scalar',goal:'scalar',
-  messages:'list',message_descriptors:'list',publication_settlements:'list',trace_updates:'list',
+  messages:'list',message_descriptors:'list',trace_updates:'list',
   pending_interactions:'list',jobs:'list',agents:'list',statuses:'list',transcript:'transcript',
 } satisfies Record<keyof SnapshotDelta, 'scalar'|'list'|'transcript'>;
 function applySnapshotDelta(base: Snapshot, edit: SnapshotDelta): Snapshot {
@@ -218,7 +218,6 @@ function applyReadCutDelta(base: ProjectionMetadata['read_cut'], edit: Extract<E
     if (edit.source_cut != null || base.source_cut == null) throw new Error('Invalid native source cut delta base.');
     next.source_cut = applyObservationCut(base.source_cut, edit.source_cut_patch) as NonNullable<typeof base.source_cut>;
   }
-  if (edit.live_publication != null) next.live_publication = edit.live_publication.value;
   if (edit.canonical_foreground != null) next.canonical_foreground = edit.canonical_foreground.value;
   if (edit.domain_revisions != null) next.domain_revisions = applyMapDelta(base.domain_revisions, edit.domain_revisions);
   if (edit.collection_cuts != null) next.collection_cuts = applyMapDelta(base.collection_cuts, edit.collection_cuts);
@@ -274,7 +273,7 @@ export function foldRuntimeEvent(state: Snapshot, event: Event): Snapshot {
     const source=event.content_ref.source;
     if(event.content_ref.conversation_id!==state.conversation_id||source.type!=='live_publication_prefix'
       ||source.component!=='payload'||source.attempt_id!==event.attempt_id||source.message_id!==event.message_id
-      ||source.block_index!==event.block_index||event.content_ref.version!==1
+      ||source.block_index!==event.block_index
       ||event.content_ref.representation!==(event.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text')) throw new Error('Content advancement source or representation mismatch.');
     const owners=contentBindings(state).filter(binding=>binding.content_ref.source.type==='live_publication_prefix'&&binding.content_ref.source.message_id===event.message_id);
     if(owners.some(binding=>{
@@ -320,12 +319,8 @@ export function foldRuntimeEvent(state: Snapshot, event: Event): Snapshot {
     if (event.type === 'attempt_settled') return source.attempt_id === event.attempt_id;
     if (event.type === 'message_committed') return source.message_id === event.message.id;
     if (event.type === 'message_descriptor_committed') return event.descriptor.identity === source.message_id;
-    if (event.type === 'assistant_publication_settled' || event.type === 'assistant_publication_deferred_settled') {
-      const audit = event.type === 'assistant_publication_settled' ? event.audit : event.settlement;
-      return audit.attempt_id === source.attempt_id && audit.message_id === source.message_id
-        && audit.stream_id === source.stream_id && audit.turn_id === source.turn_id
-        && audit.request_id === source.publication_request_id;
-    }
+    if (event.type === 'assistant_message_discarded') return source.attempt_id === event.attempt_id
+      && source.message_id === event.message_id && source.publication_request_id === event.request_id;
     return false;
   };
   const retained = [...metadata].filter(([, binding]) => !retired(binding));
@@ -370,7 +365,7 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
     case 'attempt_turn_updated': return withAttempt({ turn: event.turn });
     case 'attempt_usage_updated': return withAttempt({ last_usage: event.usage });
     case 'assistant_message_started':
-      return state.messages.some(message => message.id === event.message_id) ? state : withAttempt({ in_flight: { message_id: event.message_id, blocks: [] }, foreground: [] });
+      return state.messages.some(message => message.id === event.message_id) ? state : withAttempt({ in_flight: { message_id: event.message_id, request_id: event.request_id, blocks: [] }, foreground: [] });
     case 'tool_call_started': {
       if (!attempt?.in_flight || attempt.in_flight.message_id !== event.message_id) return state;
       const next = withBlocks(blocks => place(blocks, { type: 'tool_call', block_index: event.block_index, call_id: event.call.id??null, tool_id: event.call.tool_id??null, name: event.call.name, metadata_ref:event.call.metadata_ref, arguments: '' } as InFlightBlock, Number(event.position), block => String(block.block_index)));
@@ -403,28 +398,10 @@ function foldOrdinaryEvent(state: Snapshot, event: Exclude<Event, {type: 'projec
       // installs new window rows at a new cut.
       return { ...next, messages: upsert(state.messages.filter(message => message.id !== event.evicted_message_id), event.message, message => message.id) };
     }
-    case 'assistant_publication_settled':
-    case 'assistant_publication_deferred_settled': {
-      const audit = event.type === 'assistant_publication_settled' ? event.audit : event.settlement;
-      const next = {...state,publication_settlements:event.settlement_head};
-      if (!attempt?.in_flight || attempt.attempt_id !== event.attempt_id
-        || audit.attempt_id !== attempt.attempt_id || audit.message_id !== attempt.in_flight.message_id) return next;
-      // Opened already establishes the publication identity at H=0, before
-      // any payload binding exists. Retries may reuse the provisional Message.
-      const opened = cuts.get(state)?.read_cut.live_publication?.source;
-      if (opened?.type === 'live_publication_prefix' && opened.attempt_id === attempt.attempt_id
-        && opened.message_id === attempt.in_flight.message_id
-        && (opened.stream_id !== audit.stream_id || opened.turn_id !== audit.turn_id
-          || opened.publication_request_id !== audit.request_id)) return next;
-      const live = contentBindings(state).filter(binding => binding.content_ref.source.type === 'live_publication_prefix'
-        && binding.content_ref.source.message_id === attempt.in_flight!.message_id);
-      if (live.some(binding => {
-        const source = binding.content_ref.source;
-        return source.type === 'live_publication_prefix' && (source.stream_id !== audit.stream_id
-          || source.turn_id !== audit.turn_id || source.publication_request_id !== audit.request_id);
-      })) return next;
-      return {...next,attempt:{...attempt,in_flight:undefined}};
-    }
+    case 'assistant_message_discarded':
+      return attempt?.in_flight && attempt.attempt_id === event.attempt_id
+        && attempt.in_flight.message_id === event.message_id && attempt.in_flight.request_id === event.request_id
+        ? {...state,attempt:{...attempt,in_flight:undefined,foreground:(attempt.foreground ?? []).filter(tool => tool.message_id !== event.message_id)}} : state;
     // The native owner supplies a complete merged bounded head, including
     // rows exposed when another owner's pending request settles.
     case 'pending_head_changed': return {...state,pending_interactions:event.head};

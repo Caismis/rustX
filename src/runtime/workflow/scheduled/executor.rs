@@ -52,7 +52,7 @@ fn scheduled_failure_outcome(error: &WorkflowRunError) -> ScheduledWorkflowOutco
 /// because the executor is composed before `RuntimeInner` exists.
 pub(crate) struct ScheduledExecutorParts {
     pub(crate) lifecycle: ConversationLifecycle,
-    pub(crate) store: Arc<dyn crate::durable::ConversationStore>,
+    pub(crate) store: Arc<crate::durable::SqliteConversationStore>,
     pub(crate) mailbox: ConversationInboundMailbox,
     pub(crate) interaction: Arc<InteractionCoordinator>,
     pub(crate) subagents: Option<crate::runtime::subagent::SubagentRegistry>,
@@ -79,7 +79,7 @@ pub(crate) struct ScheduledExecutor {
     /// Per-start rejection backoff bookkeeping for scheduled admission.
     retries: Mutex<BTreeMap<ScheduledWorkflowStartId, u64>>,
     lifecycle: ConversationLifecycle,
-    store: Arc<dyn crate::durable::ConversationStore>,
+    store: Arc<crate::durable::SqliteConversationStore>,
     mailbox: ConversationInboundMailbox,
     interaction: Arc<InteractionCoordinator>,
     subagents: Option<crate::runtime::subagent::SubagentRegistry>,
@@ -520,6 +520,7 @@ impl ScheduledExecutor {
         // A panicking executor still leaves its required effect rows accountable.
         // Keep the native slot until the same proof reconciliation can retire it.
         let execute = std::panic::AssertUnwindSafe(workflow.run_scheduled(
+            self.store.clone(),
             claim,
             prepared,
             context,

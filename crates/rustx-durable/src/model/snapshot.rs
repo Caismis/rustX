@@ -67,6 +67,12 @@ pub struct RequestSnapshot {
     pub runtime_resource_revision: rustx_types::runtime::identity::RuntimeResourceRevision,
     /// The effective provider-neutral model invocation values.
     pub invocation: ModelInvocationConfig,
+    /// Provider binding selected for this request.
+    pub provider_id: Option<rustx_types::model::catalog::ProviderId>,
+    /// Transient retry limit for the logical step.
+    pub max_retries: Option<u32>,
+    /// Scheduled backoff before this actual request, when one was required.
+    pub retry_delay_ms: Option<u64>,
     /// The model context limit frozen for this request.
     pub context_window_tokens: u64,
     /// The selected Model Profile identity, when any.
@@ -368,6 +374,9 @@ impl RequestSnapshot {
             system_sections,
             runtime_resource_revision,
             invocation,
+            provider_id: None,
+            max_retries: None,
+            retry_delay_ms: None,
             context_window_tokens,
             profile,
             tool_definitions,

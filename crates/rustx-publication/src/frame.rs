@@ -5,12 +5,11 @@
 //! second canonical message representation and never a Tool Plane execution
 //! record.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use rustx_types::message::types::ContentBlockIndex;
 use rustx_types::runtime::identity::{
-    AttemptId, MessageId, PublicationStreamId, RequestId, ToolCallId, ToolId, TurnId,
+    AttemptId, MessageId, PublicationStreamId, RequestId, ToolCallId, TurnId,
 };
 use rustx_types::tools::types::{ToolCall, ToolCallStart};
 
@@ -34,7 +33,7 @@ pub struct PublicationFrameReceipt {
 ///
 /// Every suffix variant carries the **increment** rustX committed, not the
 /// accumulated block: the accumulated form is recovered by folding a stream's
-/// frames in sequence order (see [`consolidate_audit_content`]).
+/// frames in sequence order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PublicationPayload {
@@ -266,10 +265,8 @@ pub enum PublicationSettlement {
     /// Publication reached U and the Assistant reached C. The canonical
     /// Assistant is the long-term conversation authority.
     Canonical,
-    /// Publication reached U but C never occurred.
-    Unaccepted,
-    /// Publication never reached U.
-    Incomplete,
+    /// The generation closed without a canonical Assistant.
+    Aborted,
 }
 
 impl PublicationSettlement {
@@ -278,8 +275,7 @@ impl PublicationSettlement {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Canonical => "canonical",
-            Self::Unaccepted => "unaccepted",
-            Self::Incomplete => "incomplete",
+            Self::Aborted => "aborted",
         }
     }
 
@@ -288,128 +284,12 @@ impl PublicationSettlement {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "canonical" => Some(Self::Canonical),
-            "unaccepted" => Some(Self::Unaccepted),
-            "incomplete" => Some(Self::Incomplete),
+            "aborted" => Some(Self::Aborted),
             _ => None,
         }
     }
 }
 
-/// The audit settlement kinds — the two terminal settlements that are not
-/// canonical conversation acceptance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[derive(schemars::JsonSchema)]
-pub enum PublicationAuditKind {
-    /// Publication reached U, but the Assistant was never accepted.
-    Unaccepted,
-    /// Publication never reached its own durable terminal boundary.
-    Incomplete,
-}
-
-impl From<PublicationAuditKind> for PublicationSettlement {
-    fn from(kind: PublicationAuditKind) -> Self {
-        match kind {
-            PublicationAuditKind::Unaccepted => Self::Unaccepted,
-            PublicationAuditKind::Incomplete => Self::Incomplete,
-        }
-    }
-}
-
-/// One consolidated block of an immutable publication audit.
-///
-/// Consolidation is what keeps the audit bounded: a stream that staged ten
-/// thousand frames leaves one audit object whose size is the released output,
-/// never O(number-of-frames) permanent staging rows.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub enum PublicationAuditBlock {
-    /// The complete released text of one output block.
-    Text {
-        /// The output block.
-        block_index: ContentBlockIndex,
-        /// The released text.
-        text: String,
-    },
-    /// The complete released reasoning of one output block.
-    Reasoning {
-        /// The output block.
-        block_index: ContentBlockIndex,
-        /// The released reasoning text.
-        text: String,
-    },
-    /// The complete released refusal of one output block.
-    Refusal {
-        /// The output block.
-        block_index: ContentBlockIndex,
-        /// The released refusal text.
-        text: String,
-    },
-    /// A released **model tool-call proposal**.
-    ///
-    /// Its presence in an audit proves only that rustX committed the proposal
-    /// for release. It is never evidence that the call was authorized,
-    /// started, or executed.
-    ProposedToolCall {
-        /// The output block.
-        block_index: ContentBlockIndex,
-        /// The proposal identity.
-        call_id: ToolCallId,
-        /// The registry-facing tool identity the model named.
-        tool_id: ToolId,
-        /// The tool name the model named.
-        name: String,
-        /// The released raw argument text, exactly as far as it was released.
-        arguments: String,
-        /// Whether the proposal finished assembling before the stream ended.
-        /// A partial proposal can never have been executed.
-        complete: bool,
-    },
-}
-
-/// One bounded immutable audit of a settled non-canonical publication.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[derive(schemars::JsonSchema)]
-pub struct PublicationAudit {
-    /// The settled publication stream.
-    pub stream_id: PublicationStreamId,
-    /// The attempt that owned the stream.
-    pub attempt_id: AttemptId,
-    /// The turn that owned the stream.
-    pub turn_id: TurnId,
-    /// The provider request the stream published.
-    pub request_id: RequestId,
-    /// The provisional canonical identity the stream published under. No
-    /// canonical message exists under it.
-    pub message_id: MessageId,
-    /// Which of the two audit settlements this is.
-    pub kind: PublicationAuditKind,
-    /// The consolidated committed-for-release content, in block order.
-    pub content: Vec<PublicationAuditBlock>,
-    /// When the audit terminalized.
-    pub settled_at: DateTime<Utc>,
-}
-
-impl PublicationAudit {
-    /// The tool-call proposals released by this settled publication.
-    ///
-    /// Every returned identity is permanently forbidden from having a
-    /// dependent Tool Plane execution fact.
-    #[must_use]
-    pub fn proposed_call_ids(&self) -> Vec<ToolCallId> {
-        self.content
-            .iter()
-            .filter_map(|block| match block {
-                PublicationAuditBlock::ProposedToolCall { call_id, .. } => Some(call_id.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-/// The durable record of one publication stream, as recovery reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationStreamRecord {
     /// The frozen stream identity.
@@ -427,182 +307,12 @@ impl PublicationStreamRecord {
     pub const fn reached_publication_terminal(&self) -> bool {
         self.terminal_sequence.is_some()
     }
-
-    /// The audit kind an unsettled stream must terminalize as, derived
-    /// entirely from durable evidence.
-    ///
-    /// `U` present means the released output was complete but never accepted;
-    /// `U` absent means publication never reached its own terminal boundary,
-    /// regardless of whether the provider reached transport termination.
-    #[must_use]
-    pub const fn audit_kind(&self) -> PublicationAuditKind {
-        if self.reached_publication_terminal() {
-            PublicationAuditKind::Unaccepted
-        } else {
-            PublicationAuditKind::Incomplete
-        }
-    }
-}
-
-/// Folds a valid stream's staged frames, in sequence order, into the bounded
-/// immutable audit content. The durable store validates the proposal state
-/// machine before calling this fold; an orphan completion is ignored
-/// defensively rather than being promoted into an audit proposal.
-///
-/// The fold is pure and total: the same frames always produce the same audit,
-/// so a consolidation performed at settlement time and one performed by a
-/// later recovery are identical.
-#[must_use]
-pub fn consolidate_audit_content(frames: &[PublicationFrame]) -> Vec<PublicationAuditBlock> {
-    let mut blocks: Vec<PublicationAuditBlock> = Vec::new();
-    for frame in frames {
-        match &frame.payload {
-            PublicationPayload::TextSuffix {
-                block_index,
-                suffix,
-            } => {
-                push_text(&mut blocks, *block_index, suffix, TextKind::Text);
-            }
-            PublicationPayload::ReasoningSuffix {
-                block_index,
-                suffix,
-            } => {
-                push_text(&mut blocks, *block_index, suffix, TextKind::Reasoning);
-            }
-            PublicationPayload::RefusalSuffix {
-                block_index,
-                suffix,
-            } => {
-                push_text(&mut blocks, *block_index, suffix, TextKind::Refusal);
-            }
-            PublicationPayload::ProposedToolCallStarted { block_index, call } => {
-                blocks.push(PublicationAuditBlock::ProposedToolCall {
-                    block_index: *block_index,
-                    call_id: call.id.clone(),
-                    tool_id: call.tool_id.clone(),
-                    name: call.name.clone(),
-                    arguments: String::new(),
-                    complete: false,
-                });
-            }
-            PublicationPayload::ProposedToolCallArgumentsSuffix {
-                call_id, suffix, ..
-            } => {
-                if let Some(PublicationAuditBlock::ProposedToolCall { arguments, .. }) =
-                    proposal_mut(&mut blocks, call_id)
-                {
-                    arguments.push_str(suffix);
-                }
-            }
-            PublicationPayload::ProposedToolCallCompleted { call, .. } => {
-                if let Some(PublicationAuditBlock::ProposedToolCall {
-                    arguments,
-                    complete,
-                    ..
-                }) = proposal_mut(&mut blocks, &call.id)
-                {
-                    *complete = true;
-                    if arguments.is_empty() {
-                        *arguments = call.arguments.to_string();
-                    }
-                }
-            }
-            PublicationPayload::TerminalOnly => {}
-        }
-    }
-    blocks
-}
-
-/// The three textual audit block kinds.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TextKind {
-    Text,
-    Reasoning,
-    Refusal,
-}
-
-fn push_text(
-    blocks: &mut Vec<PublicationAuditBlock>,
-    block_index: ContentBlockIndex,
-    suffix: &str,
-    kind: TextKind,
-) {
-    for block in blocks.iter_mut() {
-        match (kind, block) {
-            (
-                TextKind::Text,
-                PublicationAuditBlock::Text {
-                    block_index: existing,
-                    text,
-                },
-            )
-            | (
-                TextKind::Reasoning,
-                PublicationAuditBlock::Reasoning {
-                    block_index: existing,
-                    text,
-                },
-            )
-            | (
-                TextKind::Refusal,
-                PublicationAuditBlock::Refusal {
-                    block_index: existing,
-                    text,
-                },
-            ) if *existing == block_index => {
-                text.push_str(suffix);
-                return;
-            }
-            _ => {}
-        }
-    }
-    blocks.push(match kind {
-        TextKind::Text => PublicationAuditBlock::Text {
-            block_index,
-            text: suffix.to_owned(),
-        },
-        TextKind::Reasoning => PublicationAuditBlock::Reasoning {
-            block_index,
-            text: suffix.to_owned(),
-        },
-        TextKind::Refusal => PublicationAuditBlock::Refusal {
-            block_index,
-            text: suffix.to_owned(),
-        },
-    });
-}
-
-fn proposal_mut<'a>(
-    blocks: &'a mut [PublicationAuditBlock],
-    call_id: &ToolCallId,
-) -> Option<&'a mut PublicationAuditBlock> {
-    blocks.iter_mut().find(|block| {
-        matches!(
-            block,
-            PublicationAuditBlock::ProposedToolCall { call_id: existing, .. } if existing == call_id
-        )
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PublicationAuditBlock, PublicationFrame, PublicationPayload, PublicationSettlement,
-        consolidate_audit_content,
-    };
+    use super::{PublicationPayload, PublicationSettlement};
     use rustx_types::message::types::ContentBlockIndex;
-    use rustx_types::runtime::identity::{MessageId, PublicationStreamId, ToolCallId, ToolId};
-    use rustx_types::tools::types::{ToolCall, ToolCallStart};
-
-    fn frame(sequence: u64, payload: PublicationPayload) -> PublicationFrame {
-        PublicationFrame {
-            stream_id: PublicationStreamId::new("stream-1"),
-            message_id: MessageId::new("message-1"),
-            sequence,
-            payload,
-        }
-    }
-
     /// Adjacent suffixes of the same target merge; a different target does
     /// not merge into the previous payload.
     #[test]
@@ -638,142 +348,12 @@ mod tests {
         assert!(rejected.is_some());
     }
 
-    /// Consolidation folds many frames into one bounded audit object that
-    /// keeps text, reasoning, refusal, and proposal identity distinct.
-    #[test]
-    fn consolidation_is_bounded_and_lossless_per_block() {
-        let frames = vec![
-            frame(
-                0,
-                PublicationPayload::ReasoningSuffix {
-                    block_index: ContentBlockIndex::new(0),
-                    suffix: "think".to_owned(),
-                },
-            ),
-            frame(
-                1,
-                PublicationPayload::TextSuffix {
-                    block_index: ContentBlockIndex::new(1),
-                    suffix: "hel".to_owned(),
-                },
-            ),
-            frame(
-                2,
-                PublicationPayload::TextSuffix {
-                    block_index: ContentBlockIndex::new(1),
-                    suffix: "lo".to_owned(),
-                },
-            ),
-            frame(
-                3,
-                PublicationPayload::ProposedToolCallStarted {
-                    block_index: ContentBlockIndex::new(2),
-                    call: ToolCallStart {
-                        id: ToolCallId::new("call-1"),
-                        tool_id: ToolId::new("tool-a"),
-                        name: "alpha".to_owned(),
-                    },
-                },
-            ),
-            frame(
-                4,
-                PublicationPayload::ProposedToolCallArgumentsSuffix {
-                    block_index: ContentBlockIndex::new(2),
-                    call_id: ToolCallId::new("call-1"),
-                    suffix: r#"{"x":"#.to_owned(),
-                },
-            ),
-        ];
-        let content = consolidate_audit_content(&frames);
-        assert_eq!(content.len(), 3);
-        assert!(matches!(
-            &content[0],
-            PublicationAuditBlock::Reasoning { text, .. } if text == "think"
-        ));
-        assert!(matches!(
-            &content[1],
-            PublicationAuditBlock::Text { text, .. } if text == "hello"
-        ));
-        assert!(matches!(
-            &content[2],
-            PublicationAuditBlock::ProposedToolCall { arguments, complete, .. }
-                if arguments == r#"{"x":"# && !complete
-        ));
-    }
-
-    /// A completed proposal marks the audit block complete without losing the
-    /// released argument text.
-    #[test]
-    fn completed_proposal_is_marked_complete() {
-        let frames = vec![
-            frame(
-                0,
-                PublicationPayload::ProposedToolCallStarted {
-                    block_index: ContentBlockIndex::new(0),
-                    call: ToolCallStart {
-                        id: ToolCallId::new("call-1"),
-                        tool_id: ToolId::new("tool-a"),
-                        name: "alpha".to_owned(),
-                    },
-                },
-            ),
-            frame(
-                1,
-                PublicationPayload::ProposedToolCallArgumentsSuffix {
-                    block_index: ContentBlockIndex::new(0),
-                    call_id: ToolCallId::new("call-1"),
-                    suffix: r#"{"x":1}"#.to_owned(),
-                },
-            ),
-            frame(
-                2,
-                PublicationPayload::ProposedToolCallCompleted {
-                    block_index: ContentBlockIndex::new(0),
-                    call: ToolCall {
-                        id: ToolCallId::new("call-1"),
-                        tool_id: ToolId::new("tool-a"),
-                        name: "alpha".to_owned(),
-                        arguments: serde_json::json!({"x": 1}),
-                    },
-                },
-            ),
-        ];
-        let content = consolidate_audit_content(&frames);
-        assert_eq!(content.len(), 1);
-        assert!(matches!(
-            &content[0],
-            PublicationAuditBlock::ProposedToolCall { arguments, complete, .. }
-                if arguments == r#"{"x":1}"# && *complete
-        ));
-    }
-
-    /// A pure fold cannot invent proposal ownership from an orphan completion.
-    /// The durable store rejects that frame before this function is reached,
-    /// and the defensive fold keeps the malformed payload out of an audit.
-    #[test]
-    fn orphan_completion_does_not_synthesize_an_audit_proposal() {
-        let content = consolidate_audit_content(&[frame(
-            0,
-            PublicationPayload::ProposedToolCallCompleted {
-                block_index: ContentBlockIndex::new(0),
-                call: ToolCall {
-                    id: ToolCallId::new("orphan"),
-                    tool_id: ToolId::new("tool-a"),
-                    name: "alpha".to_owned(),
-                    arguments: serde_json::json!({}),
-                },
-            },
-        )]);
-        assert_eq!(content, [] as [crate::frame::PublicationAuditBlock; 0]);
-    }
-
     /// The durable settlement form round-trips.
     #[test]
     fn settlement_round_trips_through_its_durable_form() {
         for settlement in [
             PublicationSettlement::Canonical,
-            PublicationSettlement::Unaccepted,
-            PublicationSettlement::Incomplete,
+            PublicationSettlement::Aborted,
         ] {
             assert_eq!(
                 PublicationSettlement::parse(settlement.as_str()),

@@ -5,7 +5,7 @@ use super::{
     AgentExecutionObserver, AgentStatusObservation, Arc, AttemptId, BackgroundExecutionSnapshot,
     BackgroundObserver, CapabilityObserver, CapabilitySnapshot, ConversationObservation,
     InboundObserver, InteractionObserver, InteractionOutcome, InteractionRef, MessageBlock,
-    PublicationAudit, PublicationFrame, PublicationStreamStart, RuntimeEvent, RuntimeInner, Weak,
+    PublicationFrame, PublicationStreamStart, RuntimeEvent, RuntimeInner, Weak,
 };
 use crate::durable::observation::NativeObservationBatch;
 
@@ -42,14 +42,11 @@ pub(crate) struct RuntimeObserver {
 
 impl RuntimeObserver {
     pub(super) fn publish_native_batch(
-        inner: &RuntimeInner,
         fanout: &crate::runtime::observation::ObservationFanout,
         receipt: &crate::durable::observation::NativeObservationBatch,
         journal_sequence: u64,
     ) {
-        // No member (including AttemptStarted in the first-turn family)
-        // releases its ready bit before the final callback installs the whole
-        // same-commit transition. Earlier callbacks remain read-only.
+        // The final callback installs the whole same-commit transition.
         if receipt
             .journal_range
             .is_some_and(|(_, last)| last != journal_sequence)
@@ -58,14 +55,6 @@ impl RuntimeObserver {
         }
         if !fanout.native_batch(receipt).is_installed() {
             fanout.source_failed();
-            return;
-        }
-        if inner.store.mark_native_observation_ready(receipt).is_err() {
-            fanout.source_failed();
-            return;
-        }
-        if let Some((_, last)) = receipt.journal_range {
-            fanout.source_ready(last);
         }
     }
 
@@ -100,37 +89,6 @@ impl RuntimeObserver {
             .and_then(|ephemeral| ephemeral.get::<NativeObservationBatch>());
         if !fanout.native_owner(observation, batch).is_installed() {
             fanout.source_failed();
-            return;
-        }
-        let Some(batch) = batch else {
-            fanout.source_failed();
-            return;
-        };
-        if let Some(canonical) = &batch.canonical
-            && inner
-                .store
-                .mark_canonical_transcript_ready(canonical.first_position, canonical.last_position)
-                .is_err()
-        {
-            fanout.source_failed();
-            return;
-        }
-        if let crate::durable::observation::NativeObservationTransition::Single(witness) =
-            &batch.transition
-            && let Some(cursor) = witness.transcript_cursor
-            && inner
-                .store
-                .mark_observation_transcript_ready(cursor.get())
-                .is_err()
-        {
-            fanout.source_failed();
-            return;
-        }
-        if let Some((first, last)) = batch.journal_range {
-            match inner.store.mark_observation_direct(first, last) {
-                Ok(()) => fanout.source_ready(last),
-                Err(_) => fanout.source_failed(),
-            }
         }
     }
 
@@ -159,18 +117,6 @@ impl crate::goal::GoalObserver for RuntimeObserver {
         };
         if !fanout.native_goal(receipt).is_installed() {
             fanout.source_failed();
-            return;
-        }
-        let Some(native) = &receipt.native else {
-            fanout.source_failed();
-            return;
-        };
-        if let Some((first, last)) = native.journal_range {
-            if inner.store.mark_observation_direct(first, last).is_ok() {
-                fanout.source_ready(last);
-            } else {
-                fanout.source_failed();
-            }
         }
     }
 }
@@ -187,13 +133,19 @@ impl AgentExecutionObserver for RuntimeObserver {
         if let Some(inner) = self.inner.upgrade()
             && let Some(fanout) = inner.pending.get()
         {
+            if matches!(
+                event,
+                RuntimeEvent::ModelRequestStarted { .. }
+                    | RuntimeEvent::ModelRequestCompleted { .. }
+                    | RuntimeEvent::ModelRequestFailed { .. }
+            ) {
+                fanout.trace_live.clear_request();
+            }
             fanout.observe_tool_execution(event, tool_occurrence);
             if let Some(receipt) = receipt {
-                Self::publish_native_batch(&inner, fanout, receipt, journal_sequence);
+                Self::publish_native_batch(fanout, receipt, journal_sequence);
             } else {
-                // Committed execution facts require their native receipt. A
-                // missing family receipt cannot release individual J/T rows:
-                // the complete same-commit display transition never installed.
+                // A missing receipt cannot supply the complete display transition.
                 fanout.source_failed();
             }
         }
@@ -207,7 +159,7 @@ impl AgentExecutionObserver for RuntimeObserver {
     ) {
         if receipt.observation.native_release_sequence.is_some() {
             // The final shared Journal receipt installs canonical content with
-            // its provider/turn/terminal facts, then releases their sources once.
+            // its provider, turn and terminal facts.
             return;
         }
         self.push(ConversationObservation::CanonicalCommitted {
@@ -246,6 +198,20 @@ impl AgentExecutionObserver for RuntimeObserver {
         }
     }
 
+    fn observe_first_output(&self, request: &crate::runtime::identity::RequestId, millis: u64) {
+        if let Some(inner) = self.inner.upgrade()
+            && let Some(fanout) = inner.pending.get()
+        {
+            fanout.trace_live.first_output(request, millis);
+        }
+    }
+
+    fn observe_publication_discarded(&self, start: &PublicationStreamStart) {
+        self.push(ConversationObservation::PublicationDiscarded {
+            start: start.clone(),
+        });
+    }
+
     fn observe_publication_opened(&self, attempt_id: &AttemptId, start: &PublicationStreamStart) {
         if let Some(inner) = self.inner.upgrade()
             && let Some(fanout) = inner.pending.get()
@@ -264,30 +230,6 @@ impl AgentExecutionObserver for RuntimeObserver {
             && let Some(fanout) = inner.pending.get()
         {
             fanout.publication_frame(attempt_id, frame, receipt);
-        }
-    }
-
-    fn observe_publication_settled(
-        &self,
-        attempt_id: &AttemptId,
-        _audit: &PublicationAudit,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        if let Some(inner) = self.inner.upgrade()
-            && let Some(fanout) = inner.pending.get()
-        {
-            fanout.native_audit(attempt_id, receipt);
-            // Physical source readiness follows CPU-only display publication.
-            // It is not a client ACK, nor release of unrelated Journal rows.
-            if inner
-                .store
-                .mark_observation_transcript_ready(receipt.transcript_cursor.get())
-                .is_err()
-            {
-                fanout.source_failed();
-            } else {
-                fanout.source_ready(receipt.read_cut.read.journal);
-            }
         }
     }
 
@@ -591,17 +533,16 @@ impl RuntimeInner {
                 || receipt.observation.journal_range.is_some())
         {
             // J-backed canonical writes belong to the same-commit native batch.
-            // Its callback installs C, pending and lifecycle facts together and
-            // releases their source readiness only after that complete CPU fold.
+            // Its callback installs C, pending and lifecycle facts together.
             return;
         }
-        if let Some(pending) = self.pending.get() {
-            match pending.push(&observation) {
-                Some(crate::runtime::observation::NativeReceiptInstallation::Unavailable) => {
-                    pending.source_failed();
-                }
-                _ => observation.publish_journal_source(self.store.as_ref(), pending),
-            }
+        if let Some(pending) = self.pending.get()
+            && matches!(
+                pending.push(&observation),
+                Some(crate::runtime::observation::NativeReceiptInstallation::Unavailable)
+            )
+        {
+            pending.source_failed();
         }
     }
 }

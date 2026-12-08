@@ -54,8 +54,8 @@ Detached executions, Subagents and Workflows retain their own native identities.
 Native Runtime Client version 52 and App Server version 26 retain this mandatory
 summary/detail vocabulary, including the shared predecessor and frozen Tool
 catalog classification added by #394. Required fields change the strict vocabulary;
-both negotiated versions advance, with no aliases or alternate decoder. SQLite schema 49 gates the persisted request terminal vocabulary including
-generation evidence. The Event Journal envelope framing is unchanged; this is
+both negotiated versions advance, with no aliases or alternate decoder. The store
+persists the request terminal vocabulary including generation evidence. This is
 request terminal event data, not a new Trace store.
 
 ## Selected finite inspection
@@ -469,9 +469,9 @@ bounded diagnostics, plus the exact recorded continuation locator when present.
 
 ## Durable schema contract
 
-SQLite schema **43** retains the indexed Trace presentation seeks. Older stores
-are rejected without migration. Reads use existing indexed Journal rows and
-immutable native joins, with no Trace persistence table.
+The store retains the indexed Trace presentation seeks and carries no format
+version. Reads use existing indexed Journal rows and immutable native joins, with
+no Trace persistence table.
 
 ## Truthful timing and bounds
 

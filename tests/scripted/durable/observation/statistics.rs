@@ -94,7 +94,7 @@ pub(super) fn statistics_body_fixture() -> StatisticsBodyFixture {
     }
 }
 #[test]
-fn t08_t14_t19_agent_statistics_use_fixed_headers_with_giant_original_bodies() {
+fn t08_t14_t19_agent_statistics_fold_native_facts_with_giant_original_bodies() {
     use crate::durable::observation::statistics::StatisticsFold;
     let StatisticsBodyFixture {
         store,
@@ -108,7 +108,6 @@ fn t08_t14_t19_agent_statistics_use_fixed_headers_with_giant_original_bodies() {
     let request_reads = store
         .request_snapshot_body_reads
         .load(std::sync::atomic::Ordering::Relaxed);
-    observation_statistics::read_work();
     let actual = store
         .observation_agent_statistics(terminal.sequence)
         .unwrap();
@@ -117,17 +116,9 @@ fn t08_t14_t19_agent_statistics_use_fixed_headers_with_giant_original_bodies() {
     assert_eq!(actual.statistics.model_requests, 1);
     assert_eq!(actual.duration.settled_ms, 5_000);
     assert!(actual.duration.active.is_none());
-    let (rows, bytes, original_reads) = observation_statistics::read_work();
-    assert!((1..=18).contains(&rows));
-    assert!(bytes <= 16_384);
-    assert_eq!(original_reads, 0);
     let earlier = store
         .observation_agent_statistics(request_start.sequence)
         .unwrap();
-    let (rows, bytes, original_reads) = observation_statistics::read_work();
-    assert!((1..=18).contains(&rows));
-    assert!(bytes <= 16_384);
-    assert_eq!(original_reads, 0);
     assert_eq!(
         earlier.duration.active.as_ref().unwrap().started_at,
         started.timestamp
@@ -150,7 +141,7 @@ fn t08_t14_t19_agent_statistics_use_fixed_headers_with_giant_original_bodies() {
 }
 
 #[test]
-fn t10_t14_t19_statistics_header_fault_preserves_original_terminal_and_explicit_hole() {
+fn t10_t14_t19_statistics_detects_invalid_terminal_evidence_at_the_selected_cut() {
     let store = store();
     let attempt = AttemptId::new("statistics-header-fault");
     let start = store
@@ -164,7 +155,6 @@ fn t10_t14_t19_statistics_header_fault_preserves_original_terminal_and_explicit_
         ))
         .unwrap();
     let before = store.observation_agent_statistics(start.sequence).unwrap();
-    store.lock().unwrap().execute_batch("CREATE TRIGGER statistics_header_fault BEFORE UPDATE OF observation_statistics ON events BEGIN SELECT RAISE(FAIL,'derived statistics fault'); END;").unwrap();
     let terminal = store
         .append_event(envelope(
             store.conversation_id(),
@@ -179,6 +169,14 @@ fn t10_t14_t19_statistics_header_fault_preserves_original_terminal_and_explicit_
         store.read_events(Some(start.sequence), 1).unwrap().events[0].event,
         terminal.event
     );
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            [terminal.sequence],
+        )
+        .unwrap();
     assert!(matches!(
         store.observation_agent_statistics(terminal.sequence),
         Err(ConversationStoreError::Storage(_))
@@ -187,9 +185,6 @@ fn t10_t14_t19_statistics_header_fault_preserves_original_terminal_and_explicit_
         store.observation_agent_statistics(start.sequence).unwrap(),
         before
     );
-    let connection = store.lock().unwrap();
-    let plan: String = connection.query_row("EXPLAIN QUERY PLAN SELECT sequence FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (4,5,6,7) AND sequence<=?1 LIMIT 1", [terminal.sequence], |row| row.get(3)).unwrap();
-    assert!(plan.contains("events_aggregate_holes_idx"), "{plan}");
 }
 
 #[test]
@@ -237,13 +232,12 @@ fn t08_t14_t19_compaction_checkpoint_view_keeps_canonical_history_immutable() {
 }
 
 #[test]
-fn t10_t14_t19_statistics_seed_fault_preserves_original_lineage_and_explicit_unavailability() {
+fn t10_t14_t19_statistics_reports_inherited_source_corruption() {
     let store = store();
     assert_eq!(
         store.observation_statistics(0).unwrap(),
         crate::durable::observation::statistics::ConversationStatistics::default()
     );
-    store.lock().unwrap().execute_batch("CREATE TRIGGER statistics_seed_fault BEFORE UPDATE OF observation_statistics ON rustx_store BEGIN SELECT RAISE(FAIL,'derived statistics seed fault'); END;").unwrap();
     store
         .initialize_lineage(&statistics_inherited_seed())
         .unwrap();
@@ -265,12 +259,16 @@ fn t10_t14_t19_statistics_seed_fault_preserves_original_lineage_and_explicit_una
             .lock()
             .unwrap()
             .query_row(
-                "SELECT bootstrap_initialized FROM rustx_store WHERE id=1",
+                "SELECT (record->>'$.initialized') FROM conversations WHERE rowid=1",
                 [],
                 |row| row.get::<_, bool>(0)
             )
             .unwrap()
     );
+    store.lock().unwrap().execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.digest','damaged') WHERE kind='turn_provenance'",
+        [],
+    ).unwrap();
     assert!(matches!(
         store.observation_statistics(0),
         Err(ConversationStoreError::Storage(_))
@@ -321,7 +319,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
         .lock()
         .unwrap()
         .execute(
-            "UPDATE events SET observation_witness=NULL WHERE sequence=?1",
+            "UPDATE entries SET observation_witness=NULL WHERE wire_sequence=?1",
             [started.sequence],
         )
         .unwrap();

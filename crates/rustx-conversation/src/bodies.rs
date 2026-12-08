@@ -132,6 +132,7 @@ mod tests {
         use rustx_types::tools::types::ToolCall;
         let message = |number: &str| {
             MessageBlock::Assistant(AssistantMessageBlock {
+                aborted: false,
                 id: MessageId::new("numeric-owner"),
                 content: vec![AssistantContentBlock::ToolCall(ToolCall {
                     id: ToolCallId::new("call"),

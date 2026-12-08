@@ -19,31 +19,9 @@ impl RuntimeClientProjection {
             return Vec::new();
         }
         let batch = receipt.observation;
-        self.observe_released_journal_prefix(batch.ready_through);
-        self.observe_released_transcript_prefix(batch.ready_t_through, &batch.read_cut);
         self.native_canonical_highwater = self
             .native_canonical_highwater
             .max(batch.read_cut.ledger_through);
-        if let (Some(first), Some(last)) = (batch.first_transcript, batch.last_transcript) {
-            if last
-                .get()
-                .checked_sub(first.get())
-                .and_then(|span| span.checked_add(1))
-                == Some(batch.transcript_count)
-            {
-                self.observe_transcript_range(first.get(), last.get());
-            } else {
-                // The receipt cannot authorize interleaved non-canonical T.
-                for header in &batch.head {
-                    if canonical_header_position(header).is_some_and(|position| {
-                        position >= batch.first_position && position <= batch.last_position
-                    }) && let Some(cursor) = header.transcript_cursor
-                    {
-                        self.observe_transcript_position(cursor);
-                    }
-                }
-            }
-        }
         let mut events = Vec::new();
         for header in &batch.head {
             if canonical_header_position(header).is_some_and(|position| {
@@ -59,8 +37,7 @@ impl RuntimeClientProjection {
             return events;
         }
         self.canonical_observed_through = batch.read_cut.ledger_through;
-        self.source_state.source_layout_failure =
-            batch.source_unavailable || batch.ready_through.is_none();
+        self.source_state.source_layout_failure = batch.source_unavailable;
         self.source_state.source_unavailable = self.source_state.source_layout_failure;
         if batch.source_unavailable {
             self.mark_observation_unavailable("native canonical display source unavailable".into());
@@ -252,7 +229,7 @@ impl RuntimeClientProjection {
         header: &crate::durable::observation::MessageHeader,
         events: &mut Vec<RuntimeClientEvent>,
     ) {
-        if header.role == "assistant" {
+        if header.kind == "assistant" {
             if let Some(locator) = header.locator.clone() {
                 self.canonical_foreground =
                     Some(crate::observation::cut::CanonicalForegroundReadCut {
@@ -323,129 +300,6 @@ impl RuntimeClientProjection {
                 }
             }
         }
-    }
-
-    pub(super) fn observe_audit_dependencies(
-        &mut self,
-        receipt: &crate::durable::PublicationAuditReceipt,
-    ) {
-        self.observe_released_journal_prefix(receipt.ready_through);
-        self.observe_released_transcript_prefix(receipt.ready_t_through, &receipt.read_cut);
-        self.native_journal_highwater = self
-            .native_journal_highwater
-            .max(receipt.read_cut.read.journal);
-        self.native_canonical_highwater = self
-            .native_canonical_highwater
-            .max(receipt.read_cut.ledger_through);
-    }
-
-    pub(super) fn fold_audit_receipt(
-        &mut self,
-        attempt_id: AttemptId,
-        receipt: crate::durable::PublicationAuditReceipt,
-    ) -> Vec<RuntimeClientEvent> {
-        // Only the captured audit T is this owner's new fact. An unrelated
-        // concurrent C/J/Pending transaction must retain its publication owner.
-        self.observe_audit_dependencies(&receipt);
-        // Preserve the actual captured tuple as a fenced candidate; its L/J/M/T
-        // requirements do not authorize reads before their native owners install.
-        self.record_native_cut(receipt.read_cut.clone());
-        let covered = self.source_cut.as_ref().is_some_and(|cut| {
-            self.journal_through >= receipt.read_cut.read.journal
-                && self.canonical_observed_through >= receipt.read_cut.ledger_through
-                && cut.ledger_through >= receipt.read_cut.ledger_through
-                && cut.surface_revision >= receipt.read_cut.surface_revision
-                && cut.read.mutation_revision >= receipt.read_cut.read.mutation_revision
-        });
-        if self.pending_mutation_revision < receipt.read_cut.read.mutation_revision {
-            self.pending_epoch_wait = Some(receipt.read_cut.read.mutation_revision);
-        }
-        self.observe_transcript_position(receipt.transcript_cursor);
-        if covered {
-            if let Some(cut) = &mut self.source_cut
-                && cut.read.transcript == receipt.read_cut.read.transcript
-            {
-                cut.transcript_total = receipt.read_cut.transcript_total;
-                cut.read.transcript_total = cut.transcript_total;
-            }
-            self.source_state.source_unavailable = false;
-        } else {
-            self.source_state.source_unavailable = true;
-        }
-        let summary = &receipt.summary;
-        let matches_live = self.publication_start.as_ref().is_some_and(|start| {
-            summary.stream_id.as_ref() == Some(&start.stream_id)
-                && summary.message_id.as_ref() == Some(&start.message_id)
-                && summary.attempt_id.as_ref() == Some(&start.attempt_id)
-                && summary.request_id.as_ref() == Some(&start.request_id)
-                && summary.turn_id.as_ref() == Some(&start.turn_id)
-                && start.attempt_id == attempt_id
-        });
-        let settlement_record =
-            crate::observation::transcript::RuntimeClientPublicationSettlementRecord {
-                settlement: receipt.summary.clone().into(),
-                transcript_cursor: receipt.transcript_cursor.into(),
-                read_cut: receipt.read_cut.clone(),
-            };
-        self.snapshot
-            .publication_settlements
-            .retain(|record| record.transcript_cursor != settlement_record.transcript_cursor);
-        self.snapshot
-            .publication_settlements
-            .push(settlement_record);
-        self.snapshot
-            .publication_settlements
-            .sort_by_key(|record| record.transcript_cursor);
-        let excess = self
-            .snapshot
-            .publication_settlements
-            .len()
-            .saturating_sub(crate::durable::observation::HEADER_PAGE_MAX);
-        self.snapshot.publication_settlements.drain(..excess);
-        if matches_live {
-            self.publication_start = None;
-            self.live_frontiers.clear();
-            if let Some(attempt) = self
-                .snapshot
-                .attempt
-                .as_mut()
-                .filter(|attempt| attempt.attempt_id.as_ref() == Some(&attempt_id))
-                && attempt
-                    .in_flight
-                    .as_ref()
-                    .is_some_and(|flight| summary.message_id.as_ref() == Some(&flight.message_id))
-            {
-                attempt.in_flight = shared_snapshot::CowDomain::default();
-            }
-        }
-        let audit = receipt.header.display.map(|entry| {
-            let crate::observation::transcript::RuntimeClientTranscriptItem::PublicationAudit {
-                audit,
-            } = entry.item
-            else {
-                unreachable!("native audit receipt source")
-            };
-            audit
-        });
-        if receipt.header.deferred || audit.is_none() {
-            return vec![RuntimeClientEvent::AssistantPublicationDeferredSettled {
-                attempt_id,
-                settlement: receipt.summary.into(),
-                settlement_head: self.snapshot.publication_settlements.owned(),
-                audit: audit.map(Box::new),
-                transcript_cursor: receipt.transcript_cursor.into(),
-                read_cut: receipt.read_cut,
-                content: receipt.header.content,
-                collections: receipt.header.collections,
-            }];
-        }
-        let audit = audit.expect("complete native audit header");
-        vec![RuntimeClientEvent::AssistantPublicationSettled {
-            attempt_id,
-            audit: Box::new(audit),
-            transcript_cursor: receipt.transcript_cursor.into(),
-            settlement_head: self.snapshot.publication_settlements.owned(),
-        }]
     }
 
     /// Appends one text/reasoning/refusal delta to the in-flight block.

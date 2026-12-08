@@ -1,4 +1,4 @@
-//! Rust authority for the App Server v85 envelope and method vocabulary.
+//! Rust authority for the App Server v88 envelope and method vocabulary.
 //!
 //! Request identities correlate responses on a connection. They carry no
 //! execution identity, persistence, or exactly-once guarantee.
@@ -12,7 +12,7 @@ use crate::runtime_client::types::{AttachmentId, RuntimeClientCursor};
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 85;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 88;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -393,13 +393,6 @@ pub enum Method {
         after: crate::context::checkpoint::ProjectionActivationId,
         limit: usize,
     },
-    #[serde(rename = "session/projectionDetail")]
-    ProjectionDetail {
-        target: AttachmentTarget,
-        checkpoint_id: crate::runtime::identity::CheckpointId,
-        offset: u32,
-        limit: usize,
-    },
     #[serde(rename = "session/trace")]
     Trace {
         target: AttachmentTarget,
@@ -408,6 +401,14 @@ pub enum Method {
         records: Vec<crate::observation::trace::TraceCursor>,
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
+    },
+    /// Wait for new transient inspection data on this runtime instance.
+    #[serde(rename = "session/traceLive")]
+    TraceLive {
+        target: AttachmentTarget,
+        request_id: Option<crate::runtime::identity::RequestId>,
+        tool: Option<crate::observation::tool::RuntimeClientToolOccurrence>,
+        after: Option<u64>,
     },
     /// Heavy inspection detail for one exact Trace record identity.
     ///
@@ -699,6 +700,14 @@ pub enum Method {
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
     },
+    #[serde(rename = "session/traceSearch")]
+    SessionTraceSearch {
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
+        query: String,
+        before: Option<crate::observation::trace::TraceCursor>,
+        limit: usize,
+    },
     #[serde(rename = "session/traceHistoryDetail")]
     SessionTraceHistoryDetail {
         session_id: SessionId,
@@ -771,7 +780,7 @@ pub enum Method {
     SessionHistoryContentRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::observation::ObservationReadCut,
+        cut: crate::durable::reading::EntryReadCut,
         content_ref: crate::observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -783,7 +792,7 @@ pub enum Method {
     SessionHistoryPage {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::observation::ObservationReadCut,
+        cut: crate::durable::reading::EntryReadCut,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -795,7 +804,7 @@ pub enum Method {
     SessionHistoryValueRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::durable::observation::ObservationReadCut,
+        cut: crate::durable::reading::EntryReadCut,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,
@@ -876,7 +885,7 @@ pub enum Method {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
         surface_revision: crate::conversation::SurfaceRevision,
-        boundary: Option<crate::observation::content::CanonicalContentLocator>,
+        boundary: crate::observation::content::CanonicalContentLocator,
         side: crate::local_runtime::session::LineageSide,
     },
     #[serde(rename = "session/branch")]
@@ -1349,8 +1358,8 @@ impl Method {
             | Self::SessionUploadStatus { .. }
             | Self::Trace { .. }
             | Self::Projections { .. }
-            | Self::ProjectionDetail { .. }
             | Self::TraceDetail { .. }
+            | Self::TraceLive { .. }
             | Self::TraceLocateTool { .. }
             | Self::TraceLocateWorkflow { .. }
             | Self::AgentTraceLocateWorkflow { .. }
@@ -1379,6 +1388,7 @@ impl Method {
             | Self::SessionRead { .. }
             | Self::SessionHistory { .. }
             | Self::SessionTraceHistory { .. }
+            | Self::SessionTraceSearch { .. }
             | Self::SessionTraceHistoryDetail { .. }
             | Self::SessionTracePage { .. }
             | Self::SessionTraceValueRead { .. }
@@ -1863,14 +1873,14 @@ pub enum MethodResult {
     Projections {
         page: crate::runtime_client::projection_history::ProjectionPage,
     },
-    ProjectionDetail {
-        detail: Box<crate::runtime_client::projection_history::ProjectionDetail>,
-    },
     Trace {
         page: crate::observation::trace::TracePage,
         /// Complete input prefix examined; resubmit any remaining interests.
         #[schemars(range(max = 128))]
         refreshed: usize,
+    },
+    TraceLive {
+        observation: crate::runtime_client::trace::live_inspection::TraceLiveInspection,
     },
     TraceToolLocation {
         location: Option<crate::runtime_client::trace::TraceToolLocation>,

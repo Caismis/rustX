@@ -39,8 +39,8 @@ filesystem and repository comparators. Build production client companions with
 `test-support/prepare_native_tests.py`, matching Cargo flags and emitted artifact
 identities for the exact checkout, target, profile and feature set.
 
-The integrated checkpoint inspection contract uses App Server v82, Runtime
-Client v89, SQLite schema 116 and Child IPC v40. Rust owns
+The integrated checkpoint inspection contract uses App Server v87, Runtime
+Client v92 and Child IPC v40. The store carries no format version. Rust owns
 schemas; regenerate the protocol pair and fixtures, typecheck all consumers,
 and verify generation drift against the Git index.
 

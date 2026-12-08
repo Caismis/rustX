@@ -21,8 +21,8 @@ fn append(connection: &Connection, sequence: &mut u64, instance: &WorkflowNodeIn
     // bypass unrelated append projections; ordinary Store/cut behavior is tested
     // in the parent module with the native append API.
     connection.execute(
-        "INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![event.sequence,event.event_id.as_str(),event.schema_version,event.conversation_id.as_str(),event.timestamp.to_rfc3339(),serde_json::to_string(&event).unwrap()],
+        "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,?4,?5,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
+        params![event.sequence,event.event_id.as_str(),event.conversation_id.as_str(),event.timestamp.to_rfc3339(),serde_json::to_string(&event).unwrap()],
     ).unwrap();
 }
 
@@ -93,12 +93,12 @@ fn work(connection: &Connection, sql: &str, values: &[rusqlite::types::Value], i
         .join("\n");
     assert!(
         plan.replace("USING COVERING INDEX", "USING INDEX")
-            .contains(&format!("SEARCH events USING INDEX {index}")),
+            .contains(&format!("SEARCH entries USING INDEX {index}")),
         "{plan}"
     );
     assert!(
-        (plan.contains("sequence>?") && plan.contains("sequence<?"))
-            || (plan.contains("rowid>?") && plan.contains("rowid<?")),
+        (plan.contains("wire_sequence>?") && plan.contains("wire_sequence<?"))
+            || (plan.contains("wire_sequence>?") && plan.contains("wire_sequence<?")),
         "{plan}"
     );
     assert!(
@@ -123,7 +123,7 @@ fn node_work(connection: &Connection, start: u64, through: u64, instance: &str) 
         connection,
         NODE_TERMINAL_SQL,
         &[number(start), number(through), instance.to_owned().into()],
-        "events_workflow_node_instance_kind_idx",
+        "entries_journal_workflow_node_instance_kind_idx",
     );
     for event in [
         "workflow_node_input_recorded",
@@ -138,7 +138,7 @@ fn node_work(connection: &Connection, start: u64, through: u64, instance: &str) 
                 number(through),
                 instance.to_owned().into(),
             ],
-            "events_workflow_node_instance_kind_idx",
+            "entries_journal_workflow_node_instance_kind_idx",
         );
     }
     for sql in [NODE_OWNERSHIP_SQL, NODE_ADMITTED_SQL] {
@@ -146,7 +146,7 @@ fn node_work(connection: &Connection, start: u64, through: u64, instance: &str) 
             connection,
             sql,
             &[number(start), number(through), instance.to_owned().into()],
-            "events_workflow_agent_node_idx",
+            "entries_journal_workflow_agent_node_idx",
         );
     }
     cost
@@ -275,7 +275,7 @@ fn absent_visit_facts_and_run_headers_ignore_unrelated_later_history() {
                     &connection,
                     sql,
                     &values,
-                    "events_workflow_node_run_kind_idx",
+                    "entries_journal_workflow_node_run_kind_idx",
                 ));
             }
             assert!(costs.iter().all(|cost| *cost < 200), "{costs:?}");
@@ -319,7 +319,7 @@ fn exact_run_locator_has_constant_index_work_across_unrelated_runs() {
             .unwrap();
         assert!(
             plan.replace("USING COVERING INDEX", "USING INDEX")
-                .contains("SEARCH events USING INDEX events_run_id_kind_idx"),
+                .contains("SEARCH entries USING INDEX entries_journal_run_id_kind_idx"),
             "{plan}"
         );
         assert!(
@@ -365,7 +365,7 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
         for (sql, idx_name, params_vec) in [
             (
                 RUN_END_SQL,
-                "events_run_id_kind_idx",
+                "entries_journal_run_id_kind_idx",
                 vec![
                     rusqlite::types::Value::from(target_run_json.clone()),
                     rusqlite::types::Value::from(1_i64),
@@ -374,7 +374,7 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
             ),
             (
                 NODE_VISIT_SQL,
-                "events_workflow_node_instance_kind_idx",
+                "entries_journal_workflow_node_instance_kind_idx",
                 vec![
                     rusqlite::types::Value::from(1_i64),
                     rusqlite::types::Value::from(i64::try_from(through).unwrap()),
@@ -391,7 +391,7 @@ fn exact_visit_lookup_has_constant_index_work_across_unrelated_runs() {
                 .unwrap();
             assert!(
                 plan.replace("USING COVERING INDEX", "USING INDEX")
-                    .contains(&format!("SEARCH events USING INDEX {idx_name}")),
+                    .contains(&format!("SEARCH entries USING INDEX {idx_name}")),
                 "{sql}: {plan}"
             );
             assert!(
@@ -439,14 +439,14 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
     let connection = owner.lock().unwrap();
     let table_sql: String = connection
         .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='events'",
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='entries'",
             [],
             |row| row.get(0),
         )
         .unwrap();
     assert!(
         table_sql.contains(
-            "event_workflow_agent_node GENERATED ALWAYS AS (COALESCE(json_extract(event_json,'$.event.origin.node_id'), json_extract(event_json,'$.event.node_id')))"
+            "event_workflow_agent_node ANY GENERATED ALWAYS AS (COALESCE(json_extract(event_json,'$.event.origin.node_id'), json_extract(event_json,'$.event.node_id')))"
         ),
         "{table_sql}"
     );
@@ -454,7 +454,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
     let insert = |sequence: i64, event_id: &str, event_json: &str| {
         connection
             .execute(
-                "INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) VALUES(?1,?2,1,?3,'2026-01-01T00:00:00Z',?4)",
+                "INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) VALUES(?1,?2,?3,'2026-01-01T00:00:00Z',?4,(SELECT coalesce(max(position),0) FROM conversation_entries)+?1,0,'test_journal',0)",
                 params![sequence, event_id, conversation, event_json],
             )
             .unwrap();
@@ -484,7 +484,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
     let cases = [
         (
             NODE_OWNERSHIP_SQL,
-            "events_workflow_agent_node_idx",
+            "entries_journal_workflow_agent_node_idx",
             vec![
                 rusqlite::types::Value::from(1_i64),
                 rusqlite::types::Value::from(9_i64),
@@ -493,7 +493,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
         ),
         (
             NODE_ADMITTED_SQL,
-            "events_workflow_agent_node_idx",
+            "entries_journal_workflow_agent_node_idx",
             vec![
                 rusqlite::types::Value::from(1_i64),
                 rusqlite::types::Value::from(9_i64),
@@ -502,7 +502,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
         ),
         (
             NODE_OWNERSHIP_BY_SUBAGENT_SQL,
-            "events_subagent_id_kind_idx",
+            "entries_journal_subagent_id_kind_idx",
             vec![
                 rusqlite::types::Value::Text("subagent".to_owned()),
                 rusqlite::types::Value::from(9_i64),
@@ -518,7 +518,7 @@ fn workflow_agent_node_queries_seek_generated_indexes() {
             .unwrap();
         assert!(
             plan.replace("USING COVERING INDEX", "USING INDEX")
-                .contains(&format!("SEARCH events USING INDEX {index}")),
+                .contains(&format!("SEARCH entries USING INDEX {index}")),
             "{sql}: {plan}"
         );
         assert!(

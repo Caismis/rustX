@@ -27,6 +27,7 @@ pub(super) struct AnchorFacts {
     pub message_id: Option<crate::runtime::identity::MessageId>,
     pub attachments: Vec<TraceArtifact>,
     pub tool: Option<TraceToolSummary>,
+    pub context: Option<crate::observation::trace::TraceContextPresentation>,
     pub request: Option<AnchorRequest>,
     pub compaction: Option<crate::observation::trace::types::TraceCompaction>,
     pub has_detail: bool,
@@ -67,6 +68,7 @@ impl AnchorFacts {
             message_id: None,
             attachments: Vec::new(),
             tool: None,
+            context: None,
             request: None,
             compaction: None,
             has_detail: false,
@@ -80,6 +82,9 @@ impl AnchorFacts {
         &mut self,
         summary: crate::durable::observation::TraceCanonicalSummary,
     ) {
+        if summary.aborted {
+            self.state = TraceState::Interrupted;
+        }
         self.preview = summary.preview;
         self.message_id = summary.identity;
         self.calls = summary.calls;
@@ -288,6 +293,30 @@ impl TraceProjection<'_> {
                     && let Some(next) = self.next_attempt(anchor.sequence)?
                 {
                     facts.location = next.location;
+                }
+                Vec::new()
+            }
+            D::ContextContribution {
+                ledger_position,
+                producer,
+            } => {
+                facts.kind = TraceKind::Context;
+                facts.state = TraceState::Completed;
+                if let Some(position) = ledger_position {
+                    let canonical = self
+                        .store
+                        .observation_trace_canonical_summary(self.cut()?, *position)?;
+                    let context =
+                        crate::observation::trace::TraceContextPresentation::from_canonical(
+                            canonical,
+                            producer.clone(),
+                            true,
+                        )?;
+                    facts.message_id.clone_from(&context.message_id);
+                    facts.preview.clone_from(&context.preview);
+                    facts.truncated = context.truncated;
+                    facts.has_detail = true;
+                    facts.context = Some(context);
                 }
                 Vec::new()
             }

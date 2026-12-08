@@ -59,21 +59,42 @@ pub struct RecoveryFrontier {
     /// The last folded Journal sequence; zero before the first fact.
     pub through: u64,
     /// The identity of the Journal row at `through`.
+    #[serde(default, rename = "event", skip_serializing_if = "Option::is_none")]
     pub through_event: Option<EventId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attempts: BTreeMap<AttemptId, FrontierAttempt>,
     /// Ordered by owning attempt, then call id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repairs: Vec<FrontierRepair>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub background: BTreeMap<ToolExecutionId, BackgroundEvidence>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub subagents: BTreeMap<SubagentId, SubagentEvidence>,
+    #[serde(
+        default,
+        rename = "attempt_ordinal",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub highest_attempt_ordinal: Option<u64>,
+    #[serde(default, rename = "subagent_ordinal", skip_serializing_if = "is_zero")]
     pub highest_subagent_ordinal: u64,
+    #[serde(default, rename = "saw_attempt", skip_serializing_if = "is_false")]
     pub saw_any_attempt: bool,
+    #[serde(
+        default,
+        rename = "unanswered",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub unanswered_adopted_turn: Option<(MessageId, Option<rustx_types::goal::GoalRef>)>,
+    #[serde(
+        default,
+        rename = "queued_goal",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub unadopted_goal_round: Option<(MessageId, rustx_types::goal::GoalRef)>,
-    /// Latest primary request and the Journal row that committed it.
-    /// Compact private keys keep settled frontiers in the store root page.
+    /// Journal row that started the latest primary request.
     #[serde(rename = "primary", skip_serializing_if = "Option::is_none")]
-    pub latest_primary_request: Option<PrimaryRequestPointer>,
+    pub latest_primary_request: Option<u64>,
     /// Exact unresolved adoption task. Latest Human wins; the first delegated
     /// input is kept only while no task has been selected. Notice-only batches
     /// do not erase it. Cleared only when the obligation is consumed.
@@ -81,14 +102,14 @@ pub struct RecoveryFrontier {
     pub continuation_task: Option<ContinuationTaskPointer>,
 }
 
-/// Exact request identity and the Journal row that committed its start.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PrimaryRequestPointer {
-    #[serde(rename = "id")]
-    pub request_id: RequestId,
-    #[serde(rename = "at")]
-    pub source_sequence: u64,
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde predicates receive a reference.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde predicates receive a reference.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Which canonical provenance established the current task winner.
@@ -427,10 +448,7 @@ impl RecoveryFrontier {
                 ..
             } => {
                 // Survives attempt settlement. Only a newer primary start replaces it.
-                self.latest_primary_request = Some(PrimaryRequestPointer {
-                    request_id: request_id.clone(),
-                    source_sequence: envelope.sequence,
-                });
+                self.latest_primary_request = Some(envelope.sequence);
                 // The adopted turn was carried to the provider. From here the
                 // external-outcome plane owns it: whether it is answered,
                 // indeterminate, or known-and-unsettled is the attempt
@@ -492,7 +510,10 @@ impl RecoveryFrontier {
                     };
                 }
             }
-            RuntimeEvent::AssistantMessageCommitted { message_id } => {
+            RuntimeEvent::AssistantMessageCommitted {
+                message_id,
+                aborted: false,
+            } => {
                 // The owning attempt of an unresolved Assistant is read from
                 // its native canonical attribution at recovery; the fold
                 // retains only the latest acceptance per open attempt.

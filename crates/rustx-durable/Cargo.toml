@@ -15,7 +15,7 @@ rustx-conversation = { path = "../rustx-conversation" }
 rustx-publication = { path = "../rustx-publication" }
 rustx-bounded-file = { path = "../rustx-bounded-file" }
 rustx-bounded-json = { path = "../rustx-bounded-json" }
-rusqlite = { version = "0.40.2", features = ["bundled", "hooks", "functions", "preupdate_hook", "fallible_uint", "trace"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "hooks", "functions", "preupdate_hook", "fallible_uint", "trace", "array"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 schemars = { version = "1", features = ["chrono04"] }

@@ -82,10 +82,12 @@ fn a_busy_store_writer_does_not_park_its_tokio_worker() {
 #[test]
 fn a_connection_wait_does_not_park_its_tokio_worker() {
     let owner = Arc::new(ConnectionOwner {
+        held_publication: Mutex::default(),
         hook_clock: crate::sqlite::hooks::HookClock::default(),
-        manifest: manifest::Owner::uninstalled(),
+        history_cache: history_cache::Owner::uninstalled(),
         append_validation: append_validation::Owner::uninstalled(),
         response: observation_response::Owner::uninstalled(),
+        request_read: Mutex::default(),
         event_guard: event_insert::Guard::uninstalled(),
         transaction_writes: Arc::new(AtomicBool::new(false)),
         available: Mutex::new(ConnectionSlot::new(Connection::open_in_memory().unwrap())),

@@ -86,13 +86,6 @@ pub enum ModelCatalogError {
         /// The parser detail.
         detail: String,
     },
-    /// The document declares a schema version this runtime does not speak.
-    UnsupportedSchemaVersion {
-        /// The version this runtime supports.
-        supported: u32,
-        /// The version found in the document.
-        found: u32,
-    },
     /// The catalog declares no provider.
     EmptyCatalog,
     /// A provider or model-profile identity is empty, contains whitespace,
@@ -228,10 +221,6 @@ impl fmt::Display for ModelCatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Syntax { detail } => write!(f, "malformed model catalog: {detail}"),
-            Self::UnsupportedSchemaVersion { supported, found } => write!(
-                f,
-                "unsupported model catalog schema_version {found}; this runtime speaks {supported}"
-            ),
             Self::EmptyCatalog => f.write_str("the model catalog declares no provider"),
             Self::InvalidIdentity { kind, value } => {
                 write!(f, "invalid {kind} identity {value:?}")
@@ -346,9 +335,6 @@ impl ModelCatalogError {
     pub fn classification(&self) -> (&'static str, &'static str) {
         match self {
             Self::Syntax { .. } => ("models", "malformed model catalog"),
-            Self::UnsupportedSchemaVersion { .. } => {
-                ("models", "unsupported model catalog schema version")
-            }
             Self::EmptyCatalog => (
                 "providers",
                 "the composed model catalog declares no Provider or no Model",

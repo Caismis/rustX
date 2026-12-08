@@ -40,7 +40,7 @@ fn checkpoint_head_keeps_one_wal_snapshot_across_concurrent_source_changes() {
             .lock()
             .unwrap()
             .execute(
-                "UPDATE events SET observation_members=NULL WHERE observation_members_required=1",
+                "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
                 [],
             )
             .unwrap();
@@ -98,10 +98,10 @@ fn checkpoint_head_preserves_cut_bound_and_source_error_order() {
         );
     }
     for damage in [
-        "UPDATE transcript_entries SET header_json=x'7b'",
-        "UPDATE events SET observation_members=NULL WHERE observation_members_required=1",
-        "UPDATE bootstrap_identity SET occupancy_observation=x'7b' WHERE id=1",
-        "UPDATE events SET observation_trace_required=1,observation_trace_total=NULL",
+        "UPDATE entries SET header_json=x'7b'",
+        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
+        "UPDATE entries SET event_json_digest=zeroblob(32) WHERE trace_anchor_total IS NOT NULL",
     ] {
         let damaged = super::store();
         damaged.initialize(&[]).unwrap();
@@ -159,7 +159,7 @@ fn checkpoint_head_keeps_projection_and_occupancy_at_the_same_historical_cut() {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET observation_header=x'7b'",
+            "UPDATE entries SET record=json_set(record,'$.observation_header','{') WHERE context=3",
             [],
         )
         .unwrap();
@@ -189,9 +189,8 @@ fn checkpoint_read_reuses_one_actual_native_head_for_response_and_statistics() {
     // cached statements. It is not an instrumentation counter beside the code.
     let queries = [
         super::super::reading::CUT_SQL,
-        "SELECT next_event_sequence,(SELECT COALESCE(MAX(position),0) FROM message_ledger),next_transcript_position FROM rustx_store WHERE id=1",
-        "SELECT next_event_sequence FROM rustx_store WHERE id=1",
-        "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_aggregate_holes_idx WHERE observation_aggregate_holes>0 AND observation_aggregate_holes IN (4,5,6,7) AND sequence>?1 AND sequence<=?2)",
+        "SELECT (record->>'$.event_seq'),(SELECT COALESCE(MAX(message_ordinal),0) FROM entries WHERE message_ordinal IS NOT NULL),COALESCE((SELECT max(position) FROM visible_transcript),0) FROM conversations WHERE rowid=1",
+        "SELECT (record->>'$.event_seq') FROM conversations WHERE rowid=1",
     ];
     {
         let connection = store.lock().unwrap();
@@ -203,7 +202,7 @@ fn checkpoint_read_reuses_one_actual_native_head_for_response_and_statistics() {
     assert_eq!(actual, expected);
     let connection = store.lock().unwrap();
     let counts: Vec<_> = queries.into_iter().map(|query| connection.prepare_cached(query).unwrap().get_status(rusqlite::StatementStatus::Run)).collect();
-    assert_eq!(counts, [1, 0, 0, 1], "one actual cut; neither redundant native-head query; statistics hole proof still executes");
+    assert_eq!(counts, [1, 0, 0], "one actual cut without redundant native-head queries");
 }
 
 #[test]
@@ -219,7 +218,7 @@ fn transaction_cut_proof_rejects_writes_and_savepoint_rollback_without_reusing_f
         if rollback {
             transaction.execute_batch("SAVEPOINT after_read_proof").unwrap();
         }
-        assert!(transaction.execute("UPDATE transcript_entries SET header_json=header_json", []).unwrap() > 0);
+        assert!(transaction.execute("UPDATE entries SET header_json=header_json", []).unwrap() > 0);
         if rollback {
             transaction.execute_batch("ROLLBACK TO after_read_proof; RELEASE after_read_proof").unwrap();
         }
@@ -235,10 +234,9 @@ fn transaction_cut_proof_rejects_writes_and_savepoint_rollback_without_reusing_f
 #[test]
 fn checkpoint_shared_cut_preserves_order_when_multiple_native_domains_are_corrupt() {
     for damage in [
-        "UPDATE transcript_entries SET header_json=x'7b'; UPDATE events SET observation_statistics=x'7b' WHERE observation_statistics IS NOT NULL",
-        "UPDATE events SET observation_members=NULL WHERE observation_members_required=1; UPDATE events SET observation_statistics=x'7b' WHERE observation_statistics IS NOT NULL",
-        "UPDATE events SET observation_statistics=x'7b' WHERE observation_statistics IS NOT NULL; UPDATE bootstrap_identity SET occupancy_observation=x'7b' WHERE id=1",
-        "UPDATE bootstrap_identity SET occupancy_observation=x'7b' WHERE id=1; UPDATE events SET observation_trace_required=1,observation_trace_total=NULL",
+        "UPDATE entries SET header_json=x'7b'; UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL; UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1",
+        "UPDATE conversations SET record=json_set(record,'$.seed.occupancy_json','{') WHERE rowid=1; UPDATE entries SET event_json_digest=zeroblob(32) WHERE trace_anchor_total IS NOT NULL",
     ] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -278,17 +276,17 @@ fn checkpoint_complete_rows_reuse_only_verified_body_and_response_owners() {
     // row merely because its response facts/cursor are unchanged.
     {
         let connection = store.lock().unwrap();
-        let bytes: Vec<u8> = connection.query_row("SELECT header_json FROM transcript_entries WHERE ledger_position=1", [], |row| row.get(0)).unwrap();
+        let bytes: Vec<u8> = connection.query_row("SELECT header_json FROM entries WHERE message_ordinal=1", [], |row| row.get(0)).unwrap();
         let mut header: crate::observation::MessageHeader = serde_json::from_slice(&bytes).unwrap();
         header.display = Some(user_message("prepared-native-user", "coherently changed user body"));
-        connection.execute("UPDATE transcript_entries SET header_json=?1 WHERE ledger_position=1", [serde_json::to_vec(&header).unwrap()]).unwrap();
+        connection.execute("UPDATE entries SET header_json=?1 WHERE message_ordinal=1", [serde_json::to_vec(&header).unwrap()]).unwrap();
     }
     let changed = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap();
     assert!(!original.transcript_rows[0].same_owner(&changed.transcript_rows[0]));
     assert_ne!(original.transcript_rows[0].value(), changed.transcript_rows[0].value());
     assert_eq!(changed, checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap());
     assert_eq!(original.transcript_rows[0].value(), *original.transcript.entries[0], "an old owner still discloses its original body");
-    store.lock().unwrap().execute("UPDATE transcript_entries SET header_json=x'7b' WHERE ledger_position=1", []).unwrap();
+    store.lock().unwrap().execute("UPDATE entries SET header_json=x'7b' WHERE message_ordinal=1", []).unwrap();
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());
@@ -309,7 +307,7 @@ fn checkpoint_tool_rows_share_cut_proof_but_keep_each_native_tool_validation() {
             store.conversation_id(),
             &format!("verified-tool-commit-{index}"),
             Some(attempt.clone()),
-            RuntimeEvent::AssistantMessageCommitted { message_id: proposal.id().clone() },
+            RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: proposal.id().clone() },
         )).unwrap();
     }
     response_complete(&store, &attempt);
@@ -333,10 +331,9 @@ fn checkpoint_tool_rows_share_cut_proof_but_keep_each_native_tool_validation() {
     assert_eq!(super::super::observation_response::row_work(), (0, 2));
     assert_eq!(super::super::observation::descriptor_work(), (0, 2), "message descriptor decoding is reused while each Tool page is still read and validated");
     assert_eq!(super::super::observation_tools::page_work(), 2, "proof retention reuses the mandatory native encodes, without another encoding pass");
-    // Transcript rows are visited newest first. Keep JSON syntax and the indexed
-    // kind valid, but make the second Tool's typed block invalid. The reader must
-    // reject that block instead of inheriting row one's proof.
-    assert_eq!(store.lock().unwrap().execute("UPDATE observation_block_headers SET header_json=CAST(json_set(header_json,'$.deferred','not-a-bool') AS BLOB) WHERE ledger_position=1", []).unwrap(), 1);
+    // The second Tool's canonical block is invalid. The reader must check
+    // its body independently instead of inheriting the first row's proof.
+    assert_eq!(store.lock().unwrap().execute("UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].type','invalid'))) WHERE message_ordinal=1", []).unwrap(), 1);
     let expected = checkpoint_head_oracle(&store, &cut, cut.read.journal, 32).unwrap_err();
     store.lock().unwrap().prepare_cached(query).unwrap().reset_status(rusqlite::StatementStatus::Run);
     let actual = store.observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false).unwrap_err();
@@ -440,7 +437,7 @@ fn checkpoint_descriptor_reuse_keeps_running_decoration_and_exact_current_bytes(
         .lock()
         .unwrap()
         .execute(
-            "UPDATE transcript_entries SET header_json=x'7b' WHERE ledger_position=1",
+            "UPDATE entries SET header_json=x'7b' WHERE message_ordinal=1",
             [],
         )
         .unwrap();

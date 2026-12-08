@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
-import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v85';
+import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
 import { Button } from '../../../presentation/primitives/Button';
 import { extensionEntries } from '../../resources/shared/inventory';
 import { SettingsNotice } from '../SettingsFeedback';

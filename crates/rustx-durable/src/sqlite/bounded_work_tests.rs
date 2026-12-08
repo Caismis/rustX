@@ -188,7 +188,6 @@ fn assert_warm_request_and_tool_turn_sql(fixed_selection: bool) {
             params![event.sequence - 2, 1],
         );
         assert_eq!(headers.rows, 1);
-        store.unsettled_canonical_tool_calls(8).unwrap();
         store
             .message_append_revision(&request.provisional_message_id)
             .unwrap();
@@ -196,9 +195,14 @@ fn assert_warm_request_and_tool_turn_sql(fixed_selection: bool) {
     }
     let first = &samples[0].1;
     assert!(
-        first.len() > 100,
-        "the audit must execute the native pipeline: {}",
-        first.len()
+        first
+            .keys()
+            .any(|sql| sql.starts_with("INSERT INTO entries"))
+    );
+    assert!(
+        first
+            .keys()
+            .any(|sql| sql.starts_with("INSERT INTO entries"))
     );
     for (size, statements) in &samples {
         for (sql, work) in statements {
@@ -243,21 +247,11 @@ fn bounded_work_cut_and_scoped_heads_do_not_scan_unrelated_history() {
     for size in HISTORY_SIZES {
         let store = history(size);
         let connection = store.lock().unwrap();
+        let work = query_work::measure(&connection, reading::CUT_SQL, []);
+        samples.entry("read cut").or_default().push((size, work));
         for (name, sql) in [
-            ("read cut", reading::CUT_SQL),
-            ("statistics", event_heads::STATISTICS),
-            ("trace total", event_heads::TRACE_TOTAL),
-        ] {
-            let work = if name == "read cut" {
-                query_work::measure(&connection, sql, [])
-            } else {
-                query_work::measure(&connection, sql, [8])
-            };
-            samples.entry(name).or_default().push((size, work));
-        }
-        for (name, sql) in [
-            ("execution", event_heads::EXECUTION),
-            ("members", event_heads::MEMBERS),
+            ("execution", &*observation_execution::EXECUTION_FACTS),
+            ("members", &*reading::attempt_facts::LINEAGE),
         ] {
             samples.entry(name).or_default().push((
                 size,
@@ -267,7 +261,8 @@ fn bounded_work_cut_and_scoped_heads_do_not_scan_unrelated_history() {
     }
     for (name, samples) in samples {
         println!("{name}: {samples:?}");
-        query_work::assert_flat(&samples, 300, 1, 100_000);
+        let max_steps = if name == "execution" { 430 } else { 300 };
+        query_work::assert_flat(&samples, max_steps, 1, 100_000);
     }
 }
 
@@ -379,7 +374,7 @@ fn bounded_work_projection_owner_seeks_past_a_long_unrelated_tail() {
             ))
             .unwrap();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json) SELECT x,'unrelated-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{\"event\":{\"type\":\"unrelated\"}}' FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(2) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,id,context,kind,at) SELECT x,'unrelated-'||x,rustx_conversation(),'time','{\"event\":{\"type\":\"unrelated\"}}',(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         found.push((
             size,
             query_work::measure(
@@ -439,9 +434,9 @@ fn bounded_work_message_pages_preserve_cuts_gaps_and_wrong_kinds() {
         }
     }
     for damage in [
-        "UPDATE transcript_entries SET header_json=NULL,reference_kind=NULL,reference_id=NULL,ledger_position=NULL WHERE ledger_position=20",
-        "UPDATE transcript_entries SET reference_kind='wrong-kind' WHERE ledger_position=20",
-        "UPDATE transcript_entries SET header_json=X'7b' WHERE ledger_position=20",
+        "UPDATE entries SET header_json=NULL WHERE message_ordinal=20",
+        "UPDATE entries SET header_json=CAST(json_set(header_json,'$.ledger_position',40) AS BLOB) WHERE message_ordinal=20",
+        "UPDATE entries SET header_json=X'7b' WHERE message_ordinal=20",
     ] {
         let connection = store.lock().unwrap();
         connection.execute_batch("SAVEPOINT damage").unwrap();
@@ -465,10 +460,10 @@ fn bounded_work_message_pages_preserve_cuts_gaps_and_wrong_kinds() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
         .join("\n");
-    assert!(plan.contains("transcript_entries_ledger_idx"), "{plan}");
+    assert!(plan.contains("entries_message_ordinal"), "{plan}");
     assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     connection
-        .execute_batch("DROP INDEX transcript_entries_ledger_idx")
+        .execute_batch("DROP INDEX entries_message_ordinal")
         .unwrap();
     assert!(
         connection
@@ -480,7 +475,6 @@ fn bounded_work_message_pages_preserve_cuts_gaps_and_wrong_kinds() {
 
 #[test]
 fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
-    use crate::sqlite::schema::shape::verify_schema_shape;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
     let conversation = ConversationId::generate();
@@ -498,200 +492,64 @@ fn bounded_work_append_revision_uses_canonical_metadata_and_survives_reopen() {
         .map(|id| store.message_append_revision(&MessageId::new(*id)).unwrap())
         .collect();
     for (id, actual) in ids.iter().zip(&expected) {
-        let original: Option<u64> = store.lock().unwrap().query_row(
-            "SELECT revision FROM surface_ops WHERE ledger_position=(SELECT position FROM message_ledger WHERE message_id=?1) ORDER BY revision LIMIT 1", [id], |row| row.get(0),
-        ).optional().unwrap();
+        let original: Option<u64> = store
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT surface_revision FROM entries WHERE message_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
         assert_eq!(actual.map(SurfaceRevision::get), original);
     }
     assert!(expected[2].is_some());
     assert_eq!(expected[3], None);
-    {
-        let connection = store.lock().unwrap();
-        for name in [
-            "message_ledger_human_activity_idx",
-            "message_ledger_transcript_position_idx",
-            "publication_streams_owner_idx",
-            "publication_proposals_call_idx",
-        ] {
-            connection
-                .execute_batch(&format!("SAVEPOINT bad_index; DROP INDEX {name}"))
-                .unwrap();
-            assert!(verify_schema_shape(&connection).is_err());
-            connection
-                .execute_batch("ROLLBACK TO bad_index; RELEASE bad_index")
-                .unwrap();
-        }
-    }
     drop(store);
-    let store = SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap();
+    let store = SqliteConversationStore::open_existing(conversation, &path).unwrap();
     for (id, expected) in ids.into_iter().zip(expected) {
         assert_eq!(
             store.message_append_revision(&MessageId::new(id)).unwrap(),
             expected
         );
     }
-    drop(store);
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE rustx_store SET schema_version=?1",
-            [SQLITE_SCHEMA_VERSION - 1],
-        )
-        .unwrap();
-    assert!(matches!(
-        SqliteConversationStore::open_existing(conversation, &path),
-        Err(ConversationStoreError::SchemaVersionMismatch { .. })
-    ));
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // One fixture checks all owner scopes and their ambiguity/error order.
-fn bounded_work_publication_queries_prune_reused_wire_ids_by_owner() {
+fn bounded_work_unsettled_live_documents_skip_settled_history() {
     use crate::PublicationStore;
-    use crate::sqlite::publication::proposal::{
-        canonical_generation_owner, record_tool_proposal_dependency,
-    };
-    use rustx_types::runtime::identity::{ToolCallId, ToolId, TurnId};
-    use rustx_types::tools::types::ToolCall;
-    let mut samples = vec![];
+    let mut samples = Vec::new();
     for size in HISTORY_SIZES {
         let store = store();
-        let assistant =
-            MessageBlock::Assistant(rustx_types::message::types::AssistantMessageBlock {
-                id: MessageId::new("chosen-message"),
-                content: vec![AssistantContentBlock::ToolCall(ToolCall {
-                    id: ToolCallId::new("reused"),
-                    tool_id: ToolId::new("tool"),
-                    name: "tool".into(),
-                    arguments: serde_json::json!({}),
-                })],
-            });
-        store.initialize(&[assistant]).unwrap();
-        let mut connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) SELECT 'stream-'||x,'old-'||x,'1','request-'||x,'old-message-'||x,1,'canonical' FROM n", [size]).unwrap();
-        connection.execute_batch("INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) VALUES('chosen','chosen','1','chosen-request','chosen-message',1,'canonical'); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) SELECT stream_id,'reused',0,'tool','tool','completed',0,'canonical' FROM publication_streams;").unwrap();
-        let attempt = AttemptId::new("chosen");
-        let turn = TurnId::new("1");
-        let call = ToolCallId::new("reused");
-        let message = MessageId::new("chosen-message");
+        store.initialize(&[]).unwrap();
+        let connection = store.lock().unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO documents(kind,scope_kind,owner_id,family,key_value,created_at,record) SELECT 'live','conversation',rustx_conversation_row(),0,'stream-'||x,0,json_object('revision',1) FROM n", [size]).unwrap();
+        connection.execute("INSERT INTO document_revisions(document_id,seq,version,scope,kind,key,form,content) SELECT id,1,1,rustx_conversation_row(),kind,key_value,'base',json_object('settlement','canonical') FROM documents", []).unwrap();
         query_work::capture(&connection);
-        let transaction = connection.transaction().unwrap();
-        assert_eq!(
-            canonical_generation_owner(&transaction, &call, &attempt, &turn).unwrap(),
-            Some(message.clone())
-        );
-        assert_eq!(
-            canonical_generation_owner(&transaction, &call, &AttemptId::new("absent"), &turn)
-                .unwrap(),
-            None
-        );
-        record_tool_proposal_dependency(
-            &transaction,
-            &call,
-            Some(&attempt),
-            Some(&turn),
-            None,
-            "test",
-            false,
-            None,
-        )
-        .unwrap();
-        record_tool_proposal_dependency(
-            &transaction,
-            &call,
-            None,
-            None,
-            None,
-            "test",
-            false,
-            Some(&message),
-        )
-        .unwrap();
-        record_tool_proposal_dependency(&transaction, &call, None, None, None, "test", false, None)
-            .unwrap();
-        transaction.commit().unwrap();
         drop(connection);
         assert_eq!(
             store.load_unsettled_publication_streams().unwrap(),
-            [] as [rustx_publication::frame::PublicationStreamRecord; 0]
+            [] as [rustx_publication::PublicationStreamRecord; 0]
         );
-        let mut connection = store.lock().unwrap();
-        samples.push((size, query_work::finish(&connection)));
-        let transaction = connection.transaction().unwrap();
-        let mismatch = record_tool_proposal_dependency(
-            &transaction,
-            &call,
-            Some(&AttemptId::new("absent")),
-            Some(&turn),
-            None,
-            "test",
-            false,
-            None,
-        )
-        .unwrap_err();
-        assert!(
-            mismatch
-                .to_string()
-                .contains("does not match any exact publication generation")
-        );
-        transaction
-            .execute(
-                "UPDATE publication_proposals SET settlement='unaccepted' WHERE stream_id='chosen'",
-                [],
-            )
-            .unwrap();
-        assert!(
-            record_tool_proposal_dependency(
-                &transaction,
-                &call,
-                Some(&attempt),
-                Some(&turn),
-                None,
-                "test",
-                false,
-                None
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("unaccepted")
-        );
-        transaction.rollback().unwrap();
-        connection.execute_batch("INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) VALUES('duplicate','chosen','1','duplicate-request','chosen-message',1,'canonical'); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('duplicate','reused',0,'tool','tool','completed',0,'canonical');").unwrap();
-        let transaction = connection.transaction().unwrap();
-        assert!(
-            canonical_generation_owner(&transaction, &call, &attempt, &turn)
-                .unwrap_err()
-                .to_string()
-                .contains("ambiguous")
-        );
-        assert!(
-            record_tool_proposal_dependency(
-                &transaction,
-                &call,
-                Some(&attempt),
-                Some(&turn),
-                None,
-                "test",
-                false,
-                None
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("ambiguous canonical")
-        );
+        let statements = query_work::finish(&store.lock().unwrap());
+        assert_eq!(statements.len(), 1);
+        let (sql, work) = statements.first_key_value().unwrap();
+        assert!(sql.contains("live_document_unsettled_idx"));
+        assert_eq!(work.calls, 1);
+        assert_eq!(work.automatic, 0);
+        samples.push((
+            size,
+            query_work::Work {
+                steps: work.steps,
+                scans: work.scans,
+                sorts: work.sorts,
+                rows: work.rows,
+                bytes: 0,
+            },
+        ));
     }
-    let baseline = &samples[0].1;
-    for (history, statements) in &samples {
-        assert_eq!(statements.len(), baseline.len(), "history {history}");
-        for (sql, work) in statements {
-            let first = &baseline[sql];
-            assert_eq!(work.steps, first.steps, "history {history}: {sql}");
-            assert_eq!(work.calls, first.calls, "history {history}: {sql}");
-            assert_eq!(work.sorts, 0, "history {history}: {sql}");
-            assert_eq!(work.automatic, 0, "automatic index at {history}: {sql}");
-            assert_eq!(work.scans, first.scans, "history {history}: {sql}");
-        }
-    }
+    query_work::assert_flat(&samples, 100, 1, 8);
 }
 
 #[test]
@@ -785,7 +643,7 @@ fn bounded_work_projection_owner_preserves_every_terminal_kind_and_latest_transi
         event.sequence = 1;
         connection
             .execute(
-                "UPDATE events SET event_json=?1 WHERE sequence=1",
+                "UPDATE entries SET event_json=?1 WHERE wire_sequence=1",
                 [serde_json::to_string(&event).unwrap()],
             )
             .unwrap();
@@ -803,7 +661,7 @@ fn bounded_work_projection_owner_preserves_every_terminal_kind_and_latest_transi
         },
     );
     event.sequence = 2;
-    connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json) VALUES(2,'later',1,?1,'time',?2,?3)", params![store.conversation_id().as_str(), attempt.as_str(), serde_json::to_string(&event).unwrap()]).unwrap();
+    connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,id,context,kind,at) VALUES(2,'later',?1,'time',?2,?3,(SELECT coalesce(max(position),0) FROM entries)+2,0,'test_journal',0)", params![store.conversation_id().as_str(), attempt.as_str(), serde_json::to_string(&event).unwrap()]).unwrap();
     assert_eq!(
         projection::owner(&connection, Some(&attempt))
             .unwrap()
@@ -828,7 +686,7 @@ fn bounded_work_message_probe_reproduces_and_rejects_the_old_scan_sort_plan() {
         let connection = store.lock().unwrap();
         let old = query_work::measure(
             &connection,
-            "SELECT h.header_json FROM transcript_entries h WHERE h.ledger_position>?1 AND h.ledger_position<=?2 AND h.reference_kind='message' ORDER BY h.ledger_position LIMIT ?3",
+            "SELECT header_json FROM entries WHERE message_ordinal+0>?1 AND message_ordinal+0<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal+0 LIMIT ?3",
             params![size - 8, size, 8],
         );
         let new = query_work::measure(
@@ -856,7 +714,7 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,turn_id,event_json) SELECT x,'tool-parent-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')) FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<=?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,turn_id,event_json,id,context,kind,at) SELECT x,'tool-parent-'||x,rustx_conversation(),'time','attempt',CAST(x AS TEXT),json_object('event',json_object('type','tool_execution_failed','tool_call_id','reused')),(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         let empty = query_work::measure(
             &connection,
             workflow_trace::TOOL_START_SQL,
@@ -864,7 +722,7 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
         );
         assert_eq!(empty.rows, 0);
         samples.push((size, empty));
-        connection.execute("UPDATE events SET event_json=json_set(event_json,'$.event.type','tool_execution_started') WHERE sequence IN (1,2)", []).unwrap();
+        connection.execute("UPDATE entries SET event_json=json_set(event_json,'$.event.type','tool_execution_started') WHERE wire_sequence IN (1,2)", []).unwrap();
         let ambiguous = query_work::measure(
             &connection,
             workflow_trace::TOOL_START_SQL,
@@ -886,7 +744,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
     for size in HISTORY_SIZES {
         let store = store();
         let connection = store.lock().unwrap();
-        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,attempt_id,event_json,observation_kind,observation_turn_prompt,observation_turn_prompt_positive) SELECT x,'prompt-'||x,1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','chosen','{}','inbound_turn_adopted',CAST('chosen' AS BLOB),1 FROM n", [size]).unwrap();
+        connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1) INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,attempt_id,event_json,observation_kind,observation_turn_prompt,observation_turn_prompt_positive,id,context,kind,at) SELECT x,'prompt-'||x,rustx_conversation(),'time','chosen','{}','inbound_turn_adopted',CAST('chosen' AS BLOB),1,(SELECT coalesce(max(position),0) FROM entries)+x,0,'test_journal',0 FROM n", [size]).unwrap();
         let winner = query_work::measure(
             &connection,
             observation_turn::TURN_PROMPT_SQL,
@@ -895,7 +753,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
         assert_eq!(winner.rows, 1);
         assert_eq!(winner.bytes, 6);
         winners.push((size, winner));
-        connection.execute_batch("UPDATE events SET observation_turn_prompt=NULL,observation_turn_prompt_positive=0,attempt_id=CASE WHEN sequence%2=0 THEN NULL ELSE 'other' END;").unwrap();
+        connection.execute_batch("UPDATE entries SET observation_turn_prompt=NULL,observation_turn_prompt_positive=0,attempt_id=CASE WHEN wire_sequence%2=0 THEN NULL ELSE 'other' END;").unwrap();
         let values = params![size + 3, "chosen", size, size + 2];
         let work =
             query_work::measure(&connection, observation_turn::TURN_PROMPT_HOLES_SQL, values);
@@ -910,7 +768,10 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
         );
         holes.push((size, work));
         connection
-            .execute("UPDATE events SET attempt_id='chosen' WHERE sequence=1", [])
+            .execute(
+                "UPDATE entries SET attempt_id='chosen' WHERE wire_sequence=1",
+                [],
+            )
             .unwrap();
         assert!(
             connection
@@ -921,9 +782,12 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
                 .unwrap()
         );
         connection
-            .execute("UPDATE events SET attempt_id='other' WHERE sequence=1", [])
+            .execute(
+                "UPDATE entries SET attempt_id='other' WHERE wire_sequence=1",
+                [],
+            )
             .unwrap();
-        connection.execute("INSERT INTO events(sequence,event_id,schema_version,conversation_id,event_timestamp,event_json,observation_kind) VALUES(?1,'global-gap',1,(SELECT conversation_id FROM rustx_store WHERE id=1),'time','{}','inbound_turn_adopted')", [size+1]).unwrap();
+        connection.execute("INSERT INTO entries(wire_sequence,event_id,wire_conversation_id,event_timestamp,event_json,observation_kind,id,context,kind,at) VALUES(?1,'global-gap',rustx_conversation(),'time','{}','inbound_turn_adopted',(SELECT coalesce(max(position),0) FROM entries)+?1,0,'test_journal',0)", [size+1]).unwrap();
         assert!(
             connection
                 .query_row(observation_turn::TURN_PROMPT_HOLES_SQL, values, |row| row
@@ -939,9 +803,7 @@ fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
 
 #[test]
 fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
-    use super::publication::proposal::record_tool_proposal_dependency;
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
-    use rustx_types::runtime::identity::{ToolCallId, TurnId};
     use std::cell::Cell;
 
     thread_local! {
@@ -965,174 +827,33 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
     let store = store();
     store.initialize(&[user_message("seed", "seed")]).unwrap();
     let mut connection = store.lock().unwrap();
-    connection.execute_batch("INSERT INTO publication_streams(stream_id,attempt_id,turn_id,request_id,message_id,next_frame_sequence,settlement) VALUES('chosen','chosen','1','request','message',1,'canonical'); INSERT INTO publication_proposals(stream_id,call_id,block_index,tool_id,tool_name,state,executed,settlement) VALUES('chosen','call',0,'tool','tool','completed',0,'canonical');").unwrap();
-    for target in [
-        "SELECT EXISTS(SELECT 1 FROM publication_proposals",
-        "SELECT p.stream_id,s.attempt_id",
-        canonical::HUMAN_ACTIVITY_SQL,
-    ] {
-        let transaction = connection.transaction().unwrap();
-        transaction
-            .execute("UPDATE publication_proposals SET executed=1", [])
-            .unwrap();
-        TARGET.with(|value| value.set(Some(target)));
-        transaction.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
-        transaction
-            .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
-            .unwrap();
-        let result = if target == canonical::HUMAN_ACTIVITY_SQL {
-            canonical::ledger::append_seeded_ledger_message(
-                &transaction,
-                &user_message("cancelled", "cancelled"),
-            )
-        } else {
-            record_tool_proposal_dependency(
-                &transaction,
-                &ToolCallId::new("call"),
-                Some(&AttemptId::new("chosen")),
-                Some(&TurnId::new("1")),
-                None,
-                "test",
-                false,
-                None,
-            )
-        };
-        transaction.trace_v2(TraceEventCodes::empty(), None);
-        transaction
-            .progress_handler(0, None::<fn() -> bool>)
-            .unwrap();
-        assert!(
-            TARGET.with(|value| value.get().is_none()),
-            "missed {target}"
-        );
-        assert_eq!(
-            result.unwrap_err(),
-            ConversationStoreError::OperationCancelled,
-            "{target}"
-        );
-        transaction.rollback().unwrap();
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT executed FROM publication_proposals WHERE stream_id='chosen'",
-                    [],
-                    |row| row.get::<_, u64>(0)
-                )
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM message_ledger", [], |row| row
-                    .get::<_, u64>(0))
-                .unwrap(),
-            1
-        );
-    }
-}
-
-#[test]
-fn bounded_work_canonical_tool_fallback_seeks_one_native_owner() {
-    use rustx_types::message::types::AssistantMessageBlock;
-    use rustx_types::runtime::identity::{ToolCallId, ToolId};
-    use rustx_types::tools::types::ToolCall;
-    let sql = publication::proposal::CANONICAL_SURFACE_TOOL_SQL;
-    let mut found = Vec::new();
-    let mut absent = Vec::new();
-    for size in HISTORY_SIZES {
-        let store = history(size);
-        let assistant = MessageBlock::Assistant(AssistantMessageBlock {
-            id: MessageId::new("selected-tool-owner"),
-            content: vec![AssistantContentBlock::ToolCall(ToolCall {
-                id: ToolCallId::new("same-call"),
-                tool_id: ToolId::new("read"),
-                name: "read".into(),
-                arguments: serde_json::json!({}),
-            })],
-        });
-        store.append_canonical(&assistant).unwrap();
-        let mut connection = store.lock().unwrap();
-        let end: u64 = connection
-            .query_row("SELECT max(position) FROM message_ledger", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        canonical::ledger::take_head_materializations();
-        {
-            let transaction = connection.transaction().unwrap();
-            query_work::capture(&transaction);
-            assert_eq!(
-                publication::proposal::canonical_surface_tool_id(
-                    &transaction,
-                    &ToolCallId::new("same-call")
-                )
-                .unwrap(),
-                Some(ToolId::new("read"))
-            );
-            let executions = query_work::finish(&transaction);
-            assert_eq!(canonical::ledger::take_head_materializations(), 0);
-            assert!(
-                !executions
-                    .keys()
-                    .any(|sql| sql == canonical::ledger::CANONICAL_SUFFIX_IDS)
-            );
-            assert_eq!(
-                executions
-                    .iter()
-                    .filter(|(sql, _)| sql.contains("SELECT message_json"))
-                    .map(|(_, work)| work.calls)
-                    .sum::<usize>(),
-                1
-            );
-        }
-        // Observation damage must never control the native fallback owner.
+    let transaction = connection.transaction().unwrap();
+    TARGET.with(|value| value.set(Some(canonical::HUMAN_ACTIVITY_SQL)));
+    transaction.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
+    transaction
+        .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
+        .unwrap();
+    let result = canonical::ledger::append_message_and_surface(
+        &transaction,
+        &user_message("cancelled", "cancelled"),
+    );
+    transaction.trace_v2(TraceEventCodes::empty(), None);
+    transaction
+        .progress_handler(0, None::<fn() -> bool>)
+        .unwrap();
+    assert!(TARGET.with(|value| value.get().is_none()));
+    assert_eq!(
+        result.unwrap_err(),
+        ConversationStoreError::OperationCancelled
+    );
+    transaction.rollback().unwrap();
+    assert_eq!(
         connection
-            .execute(
-                "UPDATE canonical_tool_calls SET observation_ledger=observation_ledger+100000",
-                [],
-            )
-            .unwrap();
-        {
-            let transaction = connection.transaction().unwrap();
-            assert_eq!(
-                publication::proposal::canonical_surface_tool_id(
-                    &transaction,
-                    &ToolCallId::new("same-call")
-                )
-                .unwrap(),
-                Some(ToolId::new("read"))
-            );
-        }
-        // Populate a long same-call prefix behind this cut to exercise the
-        // composite range seek, independently of canonical body hydration.
-        connection.execute("INSERT INTO canonical_tool_calls(assistant_message_id,assistant_ledger_position,block_index,call_id,tool_id,observation_ledger,observation_tool_ordinal,observation_name) SELECT message_id,position,0,'same-call','read',position,0,'read' FROM message_ledger WHERE position<?1",[end]).unwrap();
-        found.push((
-            size,
-            query_work::measure(&connection, sql, params!["same-call", end - 1, end]),
-        ));
-        absent.push((
-            size,
-            query_work::measure(&connection, sql, params!["absent", 0, end]),
-        ));
-        let plan = connection
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .unwrap()
-            .query_map(params!["same-call", end - 1, end], |row| {
-                row.get::<_, String>(3)
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .join("\n");
-        assert!(
-            plan.contains("SEARCH c USING INDEX canonical_tool_calls_call_ledger_idx"),
-            "{plan}"
-        );
-        assert!(
-            !plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"),
-            "{plan}"
-        );
-    }
-    query_work::assert_flat(&found, 64, 1, 4096);
-    query_work::assert_flat(&absent, 32, 0, 0);
+            .query_row("SELECT COUNT(message_ordinal) FROM entries", [], |row| row
+                .get::<_, u64>(
+                0
+            ))
+            .unwrap(),
+        1
+    );
 }

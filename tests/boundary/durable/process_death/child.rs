@@ -26,6 +26,7 @@ use super::super::super::support::fake::{
 use super::super::super::support::model::{FixtureModel, ScriptedAdapterFactory, fixture_registry};
 use crate::conversation::SurfaceRevision;
 use crate::events::types::RuntimeEvent;
+use crate::local_runtime::session_display_projection::publication_test_support;
 use crate::message::content::TextBlock;
 use crate::message::types::{ContentBlockIndex, UserContentBlock};
 use crate::model::error::{ModelError, ModelErrorKind, ModelRetryDisposition};
@@ -58,6 +59,7 @@ use super::harness::{CONVERSATION, MODEL};
 
 /// One inbound message answered by one plain streaming text turn.
 pub(crate) const TEXT_TURN: &str = "text_turn";
+pub(crate) const HELD_TEXT: &str = "held_text";
 /// Structurally complete provider output rejected by native tool preflight.
 /// Its provider/publication facts never authorize canonical tool execution.
 pub(crate) const REJECTED_TOOL_TURN: &str = "rejected_tool_turn";
@@ -499,6 +501,7 @@ struct Child {
 struct RuntimeLineage {
     conversation: ConversationId,
     artifacts_root: PathBuf,
+    database_path: PathBuf,
     access: Arc<crate::runtime::local_storage::ConversationAccess>,
     controller: SessionController,
     session: SessionId,
@@ -591,7 +594,10 @@ impl Child {
                 std::path::PathBuf::from("/"),
             ))
         };
-        let (conversation_id, artifacts_root, access, execution) = if let Some(lineage) = lineage {
+        let (conversation_id, artifacts_root, database_path, access, execution) = if let Some(
+            lineage,
+        ) = lineage
+        {
             let execution = ExecutionFixture::for_session(
                 &paths.workspace,
                 lineage.controller,
@@ -600,6 +606,7 @@ impl Child {
             (
                 lineage.conversation,
                 lineage.artifacts_root,
+                lineage.database_path,
                 lineage.access,
                 execution,
             )
@@ -614,9 +621,11 @@ impl Child {
                 &artifacts_root,
             )
             .map_err(|error| error.to_string())?;
+            let database_path = super::harness::lab_database(access.root());
             (
                 ConversationId::new(CONVERSATION),
                 artifacts_root,
+                database_path,
                 Arc::new(access),
                 ExecutionFixture::new(&paths.workspace),
             )
@@ -630,6 +639,7 @@ impl Child {
             state,
             conversation_id,
             artifacts_root,
+            &database_path,
             access,
             crate::local_runtime::composition::McpInitialSubmission::default(),
             &crate::runtime::cancellation::CancellationSignal::new(),
@@ -776,11 +786,7 @@ async fn compose_session_child(
         .await
         .expect("an active Session lineage");
     let node = access.node.clone();
-    let artifacts_root = access
-        .database_path
-        .parent()
-        .expect("the active conversation database has a parent")
-        .to_path_buf();
+    let artifacts_root = access.allocation_path.clone();
     let projection_session = arm_projection.then(|| session_id.clone());
     // Arm exactly the way production composition does (Issue #386): the
     // catalog held weakly through the controller, the subscription taken
@@ -836,6 +842,7 @@ async fn compose_session_child(
         Some(RuntimeLineage {
             conversation: node.conversation_id.clone(),
             artifacts_root,
+            database_path: access.database_path.clone(),
             access: access.allocation.clone(),
             controller: controller.clone(),
             session: session_id.clone(),
@@ -1154,9 +1161,10 @@ async fn scenario_body(root: &Path, scenario: &str) {
         GOAL_RECOVER_INTERRUPT | GOAL_RECOVER_STALE_INTERRUPT | HUMAN_RECOVER_INTERRUPT => {
             recovered_interrupt(root, scenario).await;
         }
-        TEXT_TURN | TEXT_TURN_NO_CLIENT | TERMINAL_ONLY_TURN | STRUCTURAL_FAILURE
+        TEXT_TURN | HELD_TEXT | TEXT_TURN_NO_CLIENT | TERMINAL_ONLY_TURN | STRUCTURAL_FAILURE
         | REJECTED_TOOL_TURN => {
             let script = match scenario {
+                HELD_TEXT => vec![started(), wide_text_chunk(), FakeStep::ParkUntilCancelled],
                 TERMINAL_ONLY_TURN => short_text_turn(),
                 STRUCTURAL_FAILURE => structurally_incomplete_turn(),
                 REJECTED_TOOL_TURN => calling_turn(&ScriptedCall {
@@ -1542,6 +1550,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 },
                 ConversationId::new(CONVERSATION),
                 artifacts_root,
+                super::harness::lab_database(controller.root()),
                 controller,
             )
             .await
@@ -1767,7 +1776,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                         &supervisor.session_id,
                         Some(&supervisor.node_id),
                         revision,
-                        Some(&boundary),
+                        &boundary,
                     )
                     .await
             } else {
@@ -1932,10 +1941,8 @@ async fn scenario_body(root: &Path, scenario: &str) {
             park_owning(child).await;
         }
         SESSION_PROJECTION => {
-            // This catalog-atomicity fixture promises exactly one canonical
-            // user boundary. Disable the unrelated optional Agent Status
-            // contribution rather than racing its model-start commit against
-            // the independently frozen catalog publisher.
+            // Isolate the first request's permission reminder by disabling the
+            // optional Agent Status context contribution.
             let path = lab_paths(root).config;
             let mut document: toml::Value =
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1944,18 +1951,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 &path,
                 &toml::to_string_pretty(&document).unwrap(),
             );
-            // The model parks forever, so the only durable facts this child
-            // can ever commit are the canonical first boundary and — through
-            // the armed one-shot publisher — the Session's display
-            // projection. The parent chooses the kill window by arming the
-            // gate: `after:adopt_pending_batch` freezes the admission worker
-            // before the commit is observable (the projection is provably
-            // still absent), `before:publish_display_preview` freezes the
-            // publisher inside its own atomic catalog commit.
+            // The parent may kill the child at admission or inside the catalog
+            // commit. In the catalog case, establish that the request's context
+            // has committed before the publisher can enter its own commit.
             let (child, supervisor) =
                 compose_session_child(root, 0, vec![vec![FakeStep::ParkUntilCancelled]], true)
                     .await;
+            let publication = (std::env::var(process_death::GATE_ENV).as_deref()
+                == Ok("before:publish_display_preview"))
+            .then(|| publication_test_support::arm(&supervisor.session_id));
             child.submit("the projection subject");
+            if let Some(publication) = publication {
+                child.wait_model_parked().await;
+                publication.release();
+            }
             park_owning((child, supervisor)).await;
         }
         WORKFLOW_RUN_START => {
@@ -2039,6 +2048,7 @@ async fn compose_workflow_emulator_child(
         state,
         ConversationId::new(CONVERSATION),
         artifacts_root,
+        super::harness::lab_database(controller.root()),
         controller,
     )
     .await
@@ -2324,9 +2334,10 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         // The child is held after its real provider request. A real SQLite
         // trigger now rejects only this parent's terminal publication event;
         // no receipt or terminal fact is supplied by this fixture.
-        let database = root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/conversations/conv_0199c989-03a0-7000-8000-000000000001/conversation.sqlite");
+        let database =
+            root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/store.sqlite");
         let database = rusqlite::Connection::open(database).unwrap();
-        database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON events WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
+        database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON entries WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
         answer_gate.release();
         assert!(matches!(
             registry.wait_agent(&agent_id).await,

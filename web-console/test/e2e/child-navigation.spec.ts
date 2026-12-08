@@ -59,7 +59,7 @@ for (const width of [1440, 390]) test(`child native turn directory locates dista
   expect(located.map((request: any) => request.params.at.ordinal)).toEqual([1, 130]);
   for (const request of located) {
     expect(request.params.agent_id).toBe('child-1');
-    expect(request.params.at.cut).toEqual({ conversation_id: 'child-conversation-1', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' });
+    expect(request.params.at.cut).toEqual({ conversation_id: 'child-conversation-1', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' });
   }
   expect(calls.filter((request: any) => request.method === 'agent/turns').some((request: any) => request.params.offset === 0)).toBe(true);
   if (width === 1440) {

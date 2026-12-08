@@ -155,5 +155,3 @@ pub(crate) mod attempt_identity;
 pub mod delivery;
 pub(crate) mod history_observation;
 pub(crate) mod journal_observation;
-
-pub(crate) mod audit_observation;

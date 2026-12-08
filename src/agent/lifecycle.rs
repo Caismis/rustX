@@ -423,6 +423,11 @@ pub enum PreToolDecision {
 
 /// The required typed pre-tool policy seam of one attempt.
 pub trait PreToolPolicy: Send + Sync {
+    /// Whether this prepared invocation needs no further authorization.
+    fn allows_immediately(&self, _view: &PreToolView<'_>) -> bool {
+        false
+    }
+
     /// A native refusal that must precede any external lifecycle handler.
     fn deterministic_denial(&self, _view: &PreToolView<'_>) -> Option<String> {
         None
@@ -507,6 +512,10 @@ impl ConfiguredApprovalPolicy {
 }
 
 impl PreToolPolicy for ConfiguredApprovalPolicy {
+    fn allows_immediately(&self, view: &PreToolView<'_>) -> bool {
+        self.classify(view).kind == PermissionDecisionKind::Allow
+    }
+
     fn deterministic_denial(&self, view: &PreToolView<'_>) -> Option<String> {
         let decision = self.classify(view);
         (decision.kind == PermissionDecisionKind::Deny).then_some(decision.reason)

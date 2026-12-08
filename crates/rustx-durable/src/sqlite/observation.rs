@@ -9,10 +9,12 @@ use rusqlite::Transaction;
 #[cfg(test)]
 pub mod tests;
 
+pub(super) mod canonical_blocks;
 pub mod index;
 mod store;
 use super::{
-    Connection, ConversationStoreError, OptionalExtension, nonnegative, params, seq_to_i64, storage,
+    Connection, ConversationStoreError, OptionalExtension, canonical, nonnegative, params,
+    seq_to_i64, storage,
 };
 use crate::observation::transcript::RuntimeClientTranscriptEntry;
 use crate::observation::{
@@ -27,13 +29,14 @@ pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ObservationReadCut, ConversationStoreError> {
-    let read = super::reading::cut(connection, conversation)?;
+    let (read, inherited_through) =
+        super::reading::cut_with_inherited_transcript(connection, conversation)?;
     Ok(ObservationReadCut {
         ledger_through: read.ledger_through,
         transcript_total: read.transcript_total,
         surface_revision: read.surface_revision,
         read,
-        inherited_through: super::canonical::transcript::inherited_transcript_through(connection)?,
+        inherited_through: crate::TranscriptCursor::new(inherited_through),
     })
 }
 
@@ -84,12 +87,26 @@ fn validate_canonical_provenance(
     if expected.ledger_through == 0 {
         return Ok(());
     }
-    let (journal,transcript): (Option<u64>,Option<u64>)=connection.prepare_cached("SELECT h.journal_position,l.native_transcript FROM message_ledger l LEFT JOIN transcript_entries h ON h.ledger_position=l.position WHERE l.position=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.ok_or_else(||storage("native canonical source position missing"))?;
+    let local: Option<(Option<u64>, Option<u64>)> = connection.prepare_cached("SELECT CASE WHEN header_json IS NOT NULL THEN header_journal END,CASE WHEN transcript_kind='message' THEN id END FROM entries WHERE conversation_id=rustx_conversation_row() AND message_ordinal=?1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let (journal, transcript) = if let Some(local) = local {
+        local
+    } else {
+        connection
+            .query_row_cached(
+                "SELECT CASE WHEN header_json IS NOT NULL THEN 0 END,
+                        CASE WHEN transcript_kind='message' THEN id END
+                 FROM ledger_entries WHERE message_ordinal=?1",
+                [expected.ledger_through],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+            .ok_or_else(|| storage("native canonical source position missing"))?
+    };
     let journal = journal.ok_or_else(|| storage("native canonical cut provenance unavailable"))?;
-    let append:Option<u64>=connection.prepare_cached("SELECT first_append_revision FROM message_ledger INDEXED BY message_ledger_append_position_idx WHERE first_append_revision IS NOT NULL AND position<=?1 ORDER BY position DESC LIMIT 1").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.query_row([expected.ledger_through],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if journal > expected.read.journal
         || transcript.is_some_and(|position| position > expected.read.transcript)
-        || append.is_some_and(|revision| revision > expected.surface_revision.get())
+        || expected.ledger_through > expected.surface_revision.get()
     {
         return Err(ConversationStoreError::InvalidReference(
             "inconsistent canonical source cut provenance".into(),
@@ -99,7 +116,15 @@ fn validate_canonical_provenance(
 }
 fn kind(message: &MessageBlock) -> (&'static str, &'static str, usize) {
     match message {
-        MessageBlock::Assistant(value) => ("assistant", "assistant", value.content.len()),
+        MessageBlock::Assistant(value) => (
+            "assistant",
+            if value.aborted {
+                "aborted_assistant"
+            } else {
+                "assistant"
+            },
+            value.content.len(),
+        ),
         MessageBlock::Tool(value) => ("tool", "tool", value.result.content.len()),
         MessageBlock::User(value) => {
             let kind = match &value.kind {
@@ -134,11 +159,7 @@ fn has_text_preview(message: &MessageBlock) -> bool {
 }
 fn identity(connection: &Connection) -> Result<ConversationId, ConversationStoreError> {
     let id: String = connection
-        .query_row_cached(
-            "SELECT conversation_id FROM rustx_store WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row_cached("SELECT rustx_conversation()", [], |row| row.get(0))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     ConversationId::parse(id).map_err(storage)
 }
@@ -183,7 +204,7 @@ pub fn enrich_message_header(
 // Both the access path and the physical window are part of the read contract.
 // Filtering by kind must never make SQLite scan/sort that kind's entire history,
 // or walk beyond the requested ledger window when a descriptor is missing.
-pub const MESSAGE_HEADERS_SQL: &str = "SELECT h.header_json FROM transcript_entries h INDEXED BY transcript_entries_ledger_idx WHERE h.ledger_position>?1 AND h.ledger_position<=?2 AND h.reference_kind='message' ORDER BY h.ledger_position";
+pub const MESSAGE_HEADERS_SQL: &str = "SELECT header_json FROM ledger_message_headers WHERE message_ordinal>?1 AND message_ordinal<=?2 AND header_json IS NOT NULL ORDER BY message_ordinal";
 
 pub fn messages(
     connection: &Connection,
@@ -312,7 +333,7 @@ fn transcript_at(
         at.read.transcript.saturating_add(1),
         crate::TranscriptCursor::get,
     );
-    let mut statement=connection.prepare_cached("SELECT t.position,t.native_reference_kind,CASE WHEN t.native_reference_kind='message' THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position) ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,CASE WHEN t.reference_kind=t.native_reference_kind THEN t.header_json END,t.ledger_position,t.journal_position FROM transcript_entries t WHERE t.position>0 AND t.position<?1 AND t.position<=?2 ORDER BY t.position DESC LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement=connection.prepare_cached("SELECT t.position,t.native_reference_kind,CASE WHEN t.native_reference_kind='message' THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position) ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,t.header_json,t.ledger_position,t.journal_position FROM visible_transcript t WHERE t.position<?1 AND t.position<=?2 ORDER BY t.position DESC LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let rows = statement
         .query_map(
             params![
@@ -522,7 +543,6 @@ fn transcript_message_header(
         }
         TranscriptHeader {
             tool_calls: Vec::new(),
-            publication_settlement: None,
             cursor,
             reference_kind: kind,
             reference_id: id,
@@ -544,7 +564,6 @@ fn transcript_message_header(
     } else {
         TranscriptHeader {
             tool_calls: Vec::new(),
-            publication_settlement: None,
             cursor,
             reference_kind: kind,
             reference_id: id,
@@ -557,83 +576,18 @@ fn transcript_message_header(
     }
 }
 
-pub fn verify_schema(connection: &Connection) -> Result<(), ConversationStoreError> {
-    let numeric_key: bool = connection.query_row(
-        "SELECT count(*)=1 FROM pragma_table_info('transcript_entries') WHERE name='position' AND type='INTEGER' AND pk=1",
-        [], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if !numeric_key {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "numeric transcript carrier required".into(),
-        ));
-    }
-    super::schema::shape::verify_unique_columns(
-        connection,
-        "transcript_entries",
-        &["reference_kind", "reference_id"],
-    )?;
-    let sql: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='transcript_entries'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let blocks: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='observation_block_headers'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?; // Compact database pages keep medium BLOB headers local in rowid leaves.
-    let clustered : bool = connection . query_row ( "SELECT wr FROM pragma_table_list WHERE schema='main' AND name='observation_block_headers' AND type='table'" , [ ] , | row | row . get ( 0 ) , ) . map_err ( | error | crate::sqlite::sqlite_error(&error, error . to_string ( ) ) ) ? ;
-    if !blocks.contains("CHECK(length(header_json)<=16384)") || clustered {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid finite native observation metadata layout".into(),
-        ));
-    }
-    let columns: bool = connection.query_row(
-        "SELECT count(*)=4 AND sum(name='ledger_position' AND type='INTEGER' AND [notnull]=1 AND pk=1 AND cid=0)=1 AND sum(name='block_index' AND type='INTEGER' AND [notnull]=1 AND pk=2 AND cid=1)=1 AND sum(name='header_json' AND type='BLOB' AND [notnull]=1 AND pk=0 AND cid=2)=1 AND sum(name='message_id' AND type='TEXT' AND [notnull]=1 AND pk=0 AND cid=3)=1 FROM pragma_table_info('observation_block_headers')",
-        [], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let parent: bool = connection.query_row(
-        "SELECT count(*)=2 AND count(DISTINCT id)=1 AND sum(seq=0 AND [from]='ledger_position' AND [table]='message_ledger' AND [to]='position')=1 AND sum(seq=1 AND [from]='message_id' AND [table]='message_ledger' AND [to]='message_id')=1 FROM pragma_foreign_key_list('observation_block_headers')",
-        [], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if !columns || !parent {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "canonical block headers require one bound native Ledger coordinate".into(),
-        ));
-    }
-    super::schema::shape::verify_unique_columns(
-        connection,
-        "observation_block_headers",
-        &["ledger_position", "block_index"],
-    )?;
-    let first_column: String = connection
-        .query_row(
-            "SELECT name FROM pragma_table_info('transcript_entries') ORDER BY cid LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?; // ROWID indirection and metadata-first layout keep numeric header reads
-    // independent of enormous retained original identity keys.
-    if !sql.contains("CHECK(header_json IS NULL OR length(header_json)<=16384)")
-        || sql.contains("WITHOUT ROWID")
-        || first_column != "header_json"
-    {
-        return Err(ConversationStoreError::IncompatibleSchema(
-            "invalid finite observation header layout".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub fn message(
     connection: &Connection,
     message_id: &rustx_types::runtime::identity::MessageId,
 ) -> Result<Option<MessageHeader>, ConversationStoreError> {
-    let bytes:Option<Vec<u8>>=connection.query_row_cached("SELECT h.header_json FROM message_ledger m JOIN transcript_entries h ON h.reference_kind='message' AND h.reference_id=m.message_id WHERE m.message_id=?1",[message_id.as_str()],|row|row.get(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes: Option<Vec<u8>> = connection
+        .query_row_cached(
+            "SELECT header_json FROM ledger_entries WHERE message_id=?1 AND header_json IS NOT NULL",
+            [message_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     bytes
         .map(|bytes| {
             if bytes.len() > HEADER_ENCODED_MAX {
@@ -643,44 +597,36 @@ pub fn message(
         })
         .transpose()
 }
-fn block_bytes(
+fn block_header(
     connection: &Connection,
+    conversation: &ConversationId,
+    position: u64,
     message: &MessageBlock,
     index: usize,
-    kind: &str,
-    value: Option<serde_json::Value>,
-    field: &[&str],
-) -> Result<(Vec<u8>, u64), ConversationStoreError> {
+) -> Result<crate::observation::MessageBlockHeader, ConversationStoreError> {
     use rustx_types::observation::content::{ContentRepresentation as Rep, ContentSource};
-    let conversation = identity(connection)?;
+    let (kind, field, value) = canonical_blocks::shape(message, index)
+        .ok_or_else(|| storage("canonical block coordinate is absent"))?;
     let block_index = rustx_types::message::types::ContentBlockIndex::new(
         u32::try_from(index).map_err(|_| storage("canonical block index exhausted"))?,
     );
-    #[cfg(any(test, feature = "test-hooks"))]
-    crate::sqlite::content::record_canonical_lookup();
-    let position = connection
-        .query_row_cached(
-            "SELECT position FROM message_ledger WHERE message_id=?1",
-            [message.id().as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let locator = message_locator(message.id(), position);
     let source = ContentSource::CanonicalMessageBlock {
         component: rustx_types::observation::content::CanonicalContentComponent::Payload,
         locator: locator.clone(),
         block_index,
     };
+    let representations: &[Rep] = match kind {
+        "text" | "reasoning" | "refusal" => &[Rep::Utf8Text],
+        "tool_call" => &[Rep::RawJsonUtf8, Rep::CanonicalJsonV1],
+        "image" | "file" => &[Rep::CanonicalJsonV1, Rep::BinaryBytes],
+        _ => &[Rep::CanonicalJsonV1],
+    };
     let mut content = Vec::new();
-    for representation in [
-        Rep::Utf8Text,
-        Rep::RawJsonUtf8,
-        Rep::CanonicalJsonV1,
-        Rep::BinaryBytes,
-    ] {
+    for &representation in representations {
         if let Some(reference) = crate::sqlite::content::canonical_descriptor_at_position(
             connection,
-            &conversation,
+            conversation,
             &source,
             representation,
             position,
@@ -707,7 +653,7 @@ fn block_bytes(
         };
         if let Some(reference) = crate::sqlite::content::canonical_descriptor_at_position(
             connection,
-            &conversation,
+            conversation,
             &metadata_source,
             Rep::CanonicalJsonV1,
             position,
@@ -727,37 +673,14 @@ fn block_bytes(
         value,
         content,
     };
-    let bytes = bounded_bytes(&header, HEADER_ENCODED_MAX)
-        .ok_or_else(|| storage("canonical block identity exceeds finite descriptor budget"))?;
-    Ok((bytes, position))
+    if rustx_types::observation::preflight::bounded_fit(&header, HEADER_ENCODED_MAX) != Some(true) {
+        return Err(storage(
+            "canonical block identity exceeds finite descriptor budget",
+        ));
+    }
+    Ok(header)
 }
 
-fn block(
-    connection: &Connection,
-    message: &MessageBlock,
-    index: usize,
-    kind: &str,
-    body: &impl serde::Serialize,
-    field: &[&str],
-) -> Result<(), ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    PUBLICATION_CAPTURE_WORK.with(|work| {
-        let (messages, blocks, reused) = work.get();
-        work.set((messages, blocks + 1, reused));
-    });
-    let value = bounded_bytes(body, 1024)
-        .map(|bytes| serde_json::from_slice(&bytes).expect("native canonical block encoding"));
-    let (bytes, position) = block_bytes(connection, message, index, kind, value, field)?;
-    // This exact capture resolved the native owner. The next block resolves
-    // again: an INSERT trigger may have invalidated that earlier evidence.
-    // MessageId remains binding evidence, not a second access coordinate. A
-    // trigger cannot replace the native owner between capture and insertion.
-    let changed=connection.execute_cached("INSERT INTO observation_block_headers(ledger_position,block_index,header_json,message_id) VALUES(?1,?2,?3,?4) ON CONFLICT(ledger_position,block_index) DO UPDATE SET header_json=excluded.header_json WHERE observation_block_headers.message_id=excluded.message_id",params![position,index,bytes,message.id().as_str()]).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if changed != 1 {
-        return Err(storage("canonical block identity differs"));
-    }
-    Ok(())
-}
 pub fn blocks(
     connection: &Connection,
     conversation: &ConversationId,
@@ -794,47 +717,28 @@ pub fn blocks_by_locator(
             "canonical block source beyond captured cut".into(),
         ));
     }
-    let bytes:Vec<u8>=connection.query_row("SELECT h.header_json FROM transcript_entries h WHERE h.reference_kind='message' AND h.ledger_position=?1",[position],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if bytes.len() > HEADER_ENCODED_MAX {
-        return Err(storage("oversized canonical observation header"));
-    }
-    let header: MessageHeader =
-        serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-    if offset > header.block_count {
+    let message = canonical_blocks::load(connection, position)?;
+    let count = canonical_blocks::count(&message);
+    if offset > count as u64 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical block offset beyond captured source".into(),
         ));
     }
-    let mut statement=connection.prepare_cached("SELECT h.header_json FROM observation_block_headers h WHERE h.ledger_position=?1 AND h.block_index>=?2 ORDER BY h.block_index LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(params![position, seq_to_i64(offset)?, limit], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut headers = Vec::new();
-    for row in rows {
-        let bytes = row.map_err(|error| storage(error.to_string()))?;
-        if bytes.len() > HEADER_ENCODED_MAX {
-            return Err(storage("oversized canonical block header"));
-        }
-        headers.push(serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?);
-    }
-    let next = offset
-        .checked_add(headers.len() as u64)
-        .ok_or(ConversationStoreError::SequenceExhausted)?;
-    if next == offset && offset < header.block_count {
-        return Err(storage("canonical block descriptor index incomplete"));
-    }
+    let start = usize::try_from(offset).map_err(|_| ConversationStoreError::SequenceExhausted)?;
+    let end = count.min(start.saturating_add(limit));
+    let headers = (start..end)
+        .map(|index| block_header(connection, conversation, position, &message, index))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(crate::observation::MessageBlockHeaderPage {
         cut: at.clone(),
-        message_id: header.identity,
+        message_id: (message.id().as_str().len() <= 256).then(|| message.id().clone()),
         locator: rustx_types::observation::content::CanonicalContentLocator::ByLedgerPosition {
             position,
         },
-        total: header.block_count,
+        total: count as u64,
         offset,
         headers,
-        next_offset: (next < header.block_count).then_some(next),
+        next_offset: (end < count).then_some(end as u64),
     })
 }
 
@@ -902,13 +806,13 @@ fn latest_event(
     let (sql, parameters) = if let Some(attempt) = attempt {
         (
             concat!(
-                "SELECT sequence FROM events INDEXED BY events_attempt_kind_idx WHERE attempt_key = ",
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ",
                 crate::sqlite::event_owner_key::attempt_parameter!("?1"),
-                " AND event_kind=?2 AND sequence<=?3 AND sequence<?4 ORDER BY sequence DESC LIMIT 1"
+                " AND event_kind_key=?2 AND wire_sequence<=?3 AND wire_sequence<?4 ORDER BY wire_sequence DESC LIMIT 1"
             ),
             vec![
                 rusqlite::types::Value::Text(attempt.to_string()),
-                rusqlite::types::Value::Text(kind.into()),
+                super::event_kind_key::parameter(kind),
                 rusqlite::types::Value::Integer(seq_to_i64(through)?),
                 rusqlite::types::Value::Integer(bound),
             ],
@@ -916,10 +820,10 @@ fn latest_event(
     } else {
         (
             concat!(
-                "SELECT sequence FROM events INDEXED BY events_kind_idx WHERE ",
-                crate::sql!("event_kind"),
+                "SELECT wire_sequence FROM entries INDEXED BY entries_journal_kind_idx WHERE conversation_id=rustx_conversation_row() AND ",
+                "event_kind_key",
                 "=?1",
-                " AND sequence<=?2 AND sequence<?3 ORDER BY sequence DESC LIMIT 1"
+                " AND wire_sequence<=?2 AND wire_sequence<?3 ORDER BY wire_sequence DESC LIMIT 1"
             ),
             vec![
                 super::event_kind_key::parameter(kind),
@@ -1007,7 +911,7 @@ fn tool_owner(
     offset: u64,
     known: Option<(&[u8], &ToolOwner)>,
 ) -> Result<ToolOwner, ConversationStoreError> {
-    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM transcript_entries WHERE reference_kind='message' AND ledger_position=?1 AND journal_position<=?2",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let bytes:Vec<u8>=connection.query_row_cached("SELECT header_json FROM ledger_entries WHERE message_ordinal=?1 AND (header_journal<=?2 OR conversation_id<>rustx_conversation_row()) AND header_json IS NOT NULL",params![position,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     if bytes.len() > HEADER_ENCODED_MAX {
         return Err(storage("oversized canonical Tool owner header"));
     }
@@ -1078,50 +982,57 @@ fn tools_by_locator_at(
         ));
     }
     let assistant = tool_owner(connection, at, position, offset, known)?;
-    let mut statement=connection.prepare_cached("SELECT c.block_index,c.observation_call_id,c.observation_tool_id,b.header_json,h.header_json FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_observation_idx JOIN observation_block_headers b ON b.ledger_position=c.observation_ledger AND b.block_index=c.block_index LEFT JOIN transcript_entries h ON h.ledger_position=c.result_ledger_position AND h.position<=?5 AND h.ledger_position<=?3 AND h.journal_position<=?6 WHERE c.observation_ledger=?1 AND c.block_index>=?2 ORDER BY c.block_index LIMIT ?4").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![
-                position,
-                seq_to_i64(offset)?,
-                seq_to_i64(at.ledger_through)?,
-                limit + 1,
-                seq_to_i64(at.read.transcript)?,
-                seq_to_i64(at.read.journal)?
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                    row.get::<_, Option<Vec<u8>>>(4)?,
-                ))
-            },
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let message = canonical_blocks::load(connection, position)?;
+    let MessageBlock::Assistant(owner) = &message else {
+        return Err(storage("canonical Tool owner is not an Assistant"));
+    };
     let mut headers = Vec::new();
     let mut more = false;
     let mut remaining = 786_432usize - 1024;
-    for row in rows {
-        let (index, call_id, tool_id, call, result) =
-            row.map_err(|error| storage(error.to_string()))?;
+    for (index, proposal) in
+        canonical::tools::calls(owner).filter(|(index, _)| *index as u64 >= offset)
+    {
         if headers.len() == limit {
             more = true;
             break;
         }
-        if call.len() > HEADER_ENCODED_MAX
-            || result
-                .as_ref()
-                .is_some_and(|bytes| bytes.len() > HEADER_ENCODED_MAX)
+        let index = u32::try_from(index).map_err(|_| storage("Tool block index overflow"))?;
+        let block = rustx_types::message::types::ContentBlockIndex::new(index);
+        let call_id = (proposal.id.as_str().len() <= 256).then(|| proposal.id.clone());
+        let tool_id = (proposal.tool_id.as_str().len() <= 256).then(|| proposal.tool_id.clone());
+        let result_position = canonical::tools::result_position(connection, &owner.id, block)?;
+        let result: Option<Vec<u8>> = if let Some(position) =
+            result_position.filter(|position| *position <= at.ledger_through)
+        {
+            connection.query_row_cached(
+                "SELECT header_json FROM ledger_entries WHERE message_ordinal=?1 AND position<=?2 AND (header_journal<=?3 OR conversation_id<>rustx_conversation_row())",
+                params![position, seq_to_i64(at.read.transcript)?, seq_to_i64(at.read.journal)?],
+                |row| row.get(0),
+            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?.flatten()
+        } else {
+            None
+        };
+        if result
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > HEADER_ENCODED_MAX)
         {
             return Err(storage("oversized canonical Tool header"));
         }
+        let call = block_header(
+            connection,
+            &at.read.conversation_id,
+            position,
+            &message,
+            index as usize,
+        )?;
+        if call.kind != "tool_call" {
+            return Err(storage("canonical Tool call block owner differs"));
+        }
         let header = crate::observation::ToolAssociationHeader {
             block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-            call_id: call_id.map(rustx_types::runtime::identity::ToolCallId::new),
-            tool_id: tool_id.map(rustx_types::runtime::identity::ToolId::new),
-            call: serde_json::from_slice(&call).map_err(|error| storage(error.to_string()))?,
+            call_id,
+            tool_id,
+            call,
             result: result
                 .map(|bytes| {
                     serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
@@ -1217,7 +1128,7 @@ pub fn window(
     if let Some(first) = page.headers.first() {
         let older: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM transcript_entries WHERE position>0 AND position<?1)",
+                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position<?1)",
                 [seq_to_i64(first.cursor.get())?],
                 |row| row.get(0),
             )
@@ -1227,7 +1138,7 @@ pub fn window(
     let newer_cursor = if let Some(last) = page.headers.last() {
         let newer: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM transcript_entries WHERE position>?1 AND position<=?2)",
+                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position>?1 AND position<=?2)",
                 params![
                     seq_to_i64(last.cursor.get())?,
                     seq_to_i64(captured.read.transcript)?
@@ -1261,48 +1172,26 @@ pub fn pending_page(
         return Err(ConversationStoreError::ObservationCutExpired);
     }
     let total = at.pending_total;
-    let mut statement=connection.prepare_cached("SELECT p.sequence,p.revision,p.observation_header,p.observation_transcript,CASE WHEN octet_length(p.correlation)<=75 THEN p.correlation END FROM pending_inbound p WHERE p.sequence>?1 AND p.sequence<=?2 ORDER BY p.sequence LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![after.unwrap_or(0), at.pending_through, page_limit],
-            |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, Option<u64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            },
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut headers = Vec::with_capacity(page_limit);
-    for row in rows {
-        let (sequence, revision, bytes, transcript_cursor, correlation) =
-            row.map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        if bytes.len() > HEADER_ENCODED_MAX {
-            return Err(storage("pending header exceeds bound"));
-        }
-        let stored: index::StoredPendingHeader =
-            serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-        if stored.revision != revision {
-            return Err(storage("pending header revision mismatch"));
-        }
-        let mut message = stored.message;
-        message.transcript_cursor = transcript_cursor.map(crate::TranscriptCursor::new);
-        headers.push(crate::observation::PendingHeader {
-            sequence,
-            revision,
-            message,
-            input_id: crate::observation::app_server_input_id(correlation.as_deref()),
-        });
-    }
-    let next_sequence = if let Some(last) = headers.last() {
-        let more:bool=connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM pending_inbound p WHERE p.sequence>?1 AND p.sequence<=?2)",params![last.sequence,at.pending_through],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        more.then_some(last.sequence)
-    } else {
-        None
-    };
+    let mut rows = super::inbox::pending_observation_rows(
+        connection,
+        after.unwrap_or(0),
+        at.pending_through,
+        page_limit + 1,
+    )?;
+    let has_more = rows.len() > page_limit;
+    rows.truncate(page_limit);
+    let next_sequence = has_more.then(|| rows.last().expect("nonempty page").sequence.get());
+    let headers = rows
+        .into_iter()
+        .map(|item| {
+            Ok(crate::observation::PendingHeader {
+                sequence: item.sequence.get(),
+                revision: item.revision,
+                message: index::pending_message_header(connection, conversation, item.message)?,
+                input_id: crate::observation::app_server_input_id(item.correlation.as_deref()),
+            })
+        })
+        .collect::<Result<_, ConversationStoreError>>()?;
     Ok(crate::observation::PendingHeaderPage {
         cut: at.clone(),
         total,
@@ -1330,25 +1219,28 @@ pub fn pending_value(
     if !at.reconstructible_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
-    let retained:Option<(u64,u64)>=connection.query_row("SELECT p.revision,f.readable_end FROM pending_inbound p JOIN content_frontiers f ON f.source_kind='pending' AND f.source_id=?3 AND f.block_index=0 AND f.representation='j' AND f.revision=p.revision+1 WHERE p.sequence=?1 AND p.sequence<=?2",params![sequence,at.pending_through,super::content::keys::read(connection,"pending",&sequence.to_string())?],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let (revision, readable_end) = retained
-        .ok_or_else(|| ConversationStoreError::InvalidReference("pending source expired".into()))?;
+    let item = if sequence <= at.pending_through {
+        super::inbox::load_pending_exact(
+            connection,
+            crate::inbound::InboundSequence::new(sequence),
+        )?
+    } else {
+        None
+    }
+    .ok_or_else(|| ConversationStoreError::InvalidReference("pending source expired".into()))?;
+    let encoded = serde_json::to_vec(&rustx_types::observation::structural_json::encoded(
+        &item.message,
+    ))
+    .map_err(|error| storage(format!("pending detail: {error}")))?;
+    let readable_end = encoded.len() as u64;
     if offset > readable_end {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let end_offset = offset
-        .checked_add(u64::from(max_bytes))
-        .ok_or(ConversationStoreError::InvalidContentRange)?
-        .min(readable_end);
-    let bytes = crate::sqlite::content::pending_range_bytes(
-        connection,
-        sequence,
-        revision
-            .checked_add(1)
-            .ok_or_else(|| storage("pending revision exhausted"))?,
-        offset,
-        end_offset,
-    )?;
+    let end_offset = (offset + u64::from(max_bytes)).min(readable_end);
+    let start = usize::try_from(offset).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    let end =
+        usize::try_from(end_offset).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+    let bytes = encoded[start..end].to_vec();
     Ok(crate::observation::ObservationValueChunk {
         bytes,
         end_offset,
@@ -1366,12 +1258,16 @@ pub fn tool_occurrence(
     cut: &ObservationReadCut,
 ) -> Result<Option<rustx_types::message::types::ToolCallOccurrenceRef>, ConversationStoreError> {
     validate(connection, conversation, cut)?;
-    let value: Option<(String,u32)> = connection.query_row("SELECT c.assistant_message_id,c.block_index FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_scope_idx CROSS JOIN message_ledger l ON l.message_id=c.assistant_message_id WHERE c.attempt_id=?1 AND c.call_id=?2 AND c.commit_sequence<=?3 AND l.position<=?4 ORDER BY c.commit_sequence DESC LIMIT 1",params![attempt.as_str(),call.as_str(),seq_to_i64(cut.read.journal)?,seq_to_i64(cut.ledger_through)?],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(value.map(|(message, index)| {
-        rustx_types::message::types::ToolCallOccurrenceRef::new(
-            rustx_types::runtime::identity::MessageId::new(message),
-            rustx_types::message::types::ContentBlockIndex::new(index),
-        )
+    let value = canonical::tools::scoped_call(
+        connection,
+        attempt,
+        call,
+        cut.read.journal,
+        cut.ledger_through,
+        None,
+    )?;
+    Ok(value.map(|(message, _, index)| {
+        rustx_types::message::types::ToolCallOccurrenceRef::new(message, index)
     }))
 }
 
@@ -1388,35 +1284,72 @@ pub fn tool_occurrence_receipt(
         | RuntimeEvent::ToolExecutionCompleted { tool_call_id, .. }
         | RuntimeEvent::ToolExecutionFailed { tool_call_id, .. } => tool_call_id,
         RuntimeEvent::ToolMessageCommitted { message_id, .. } => {
-            let value:Option<(u64,u32,u64)>=connection.query_row_cached("SELECT observation_ledger,block_index,observation_tool_ordinal FROM canonical_tool_calls INDEXED BY canonical_tool_calls_result_ledger_idx WHERE result_ledger_position=(SELECT position FROM message_ledger WHERE message_id=?1)",[message_id.as_str()],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-            return Ok(value.map(|(ledger_position, index, tool_ordinal)| {
-                rustx_types::events::types::ToolObservationOccurrence {
-                    tool_ordinal,
-                    ledger_position,
-                    block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-                }
-            }));
+            let occurrence: Option<(u64,u32)> = connection.query_row_cached(
+                "SELECT a.message_ordinal,json_extract(r.message_json,'$.occurrence.block_index')
+                 FROM conversation_entries r JOIN conversation_entries a ON a.message_id=json_extract(r.message_json,'$.occurrence.assistant_message_id')
+                 WHERE r.message_id=?1 AND json_extract(r.message_json,'$.role')='tool'", [message_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional().map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+            return occurrence
+                .map(|(position, index)| {
+                    occurrence_at(
+                        connection,
+                        position,
+                        rustx_types::message::types::ContentBlockIndex::new(index),
+                    )
+                })
+                .transpose();
         }
         _ => return Ok(None),
     };
     let Some(attempt) = &event.attempt_id else {
         return Ok(None);
     };
-    let value: Option<(u64, u32, u64)> = connection.query_row_cached(
-        "SELECT l.position,c.block_index,c.observation_tool_ordinal FROM canonical_tool_calls c INDEXED BY canonical_tool_calls_scope_idx CROSS JOIN message_ledger l ON l.message_id=c.assistant_message_id WHERE c.attempt_id=?1 AND c.call_id=?2 AND c.commit_sequence<=?3 ORDER BY c.commit_sequence DESC LIMIT 1",
-        params![attempt.as_str(), call.as_str(), seq_to_i64(event.sequence)?],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(value.map(|(ledger_position, index, tool_ordinal)| {
-        rustx_types::events::types::ToolObservationOccurrence {
-            tool_ordinal,
-            ledger_position,
-            block_index: rustx_types::message::types::ContentBlockIndex::new(index),
-        }
-    }))
+    let value = canonical::tools::scoped_call(
+        connection,
+        attempt,
+        call,
+        event.sequence,
+        i64::MAX as u64,
+        None,
+    )?;
+    value
+        .map(|(_, position, index)| occurrence_at(connection, position, index))
+        .transpose()
 }
 
-/// Real indexed Source pages at a native immutable Surface revision.
+pub fn committed_tool_occurrence(
+    connection: &Connection,
+    occurrence: &rustx_types::message::types::ToolCallOccurrenceRef,
+) -> Result<Option<rustx_types::events::types::ToolObservationOccurrence>, ConversationStoreError> {
+    let position = connection
+        .query_row_cached(
+            "SELECT message_ordinal FROM conversation_entries WHERE message_id=?1",
+            [occurrence.assistant_message_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    position
+        .map(|position| occurrence_at(connection, position, occurrence.block_index))
+        .transpose()
+}
+
+fn occurrence_at(
+    connection: &Connection,
+    ledger_position: u64,
+    block_index: rustx_types::message::types::ContentBlockIndex,
+) -> Result<rustx_types::events::types::ToolObservationOccurrence, ConversationStoreError> {
+    let owner = canonical::tools::assistant(connection, ledger_position)?;
+    let (tool_ordinal, _) = canonical::tools::call_at(&owner, block_index)?;
+    Ok(rustx_types::events::types::ToolObservationOccurrence {
+        tool_ordinal,
+        ledger_position,
+        block_index,
+    })
+}
+
+/// Ordinary user messages in first-appearance order through a Surface revision.
 pub fn surface_boundaries(
     connection: &Connection,
     through: rustx_conversation::SurfaceRevision,
@@ -1426,7 +1359,7 @@ pub fn surface_boundaries(
     let limit = limit(requested)?;
     let actual: u64 = connection
         .query_row(
-            "SELECT CASE WHEN (surface_revision IS NULL)!=(surface_compaction_generation IS NULL) THEN NULL ELSE COALESCE(surface_revision,0) END FROM rustx_store WHERE id=1",
+            "SELECT CASE WHEN ((record->>'$.surface_revision') IS NULL)!=((record->>'$.surface_generation') IS NULL) THEN NULL ELSE COALESCE((record->>'$.surface_revision'),0) END FROM conversations WHERE rowid=rustx_conversation_row()",
             [],
             |row| row.get(0),
         )
@@ -1438,32 +1371,33 @@ pub fn surface_boundaries(
             "Surface boundary revision is newer than native head".into(),
         ));
     }
-    let hole:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM message_ledger INDEXED BY message_ledger_boundary_holes_idx WHERE ordinary_user=1 AND boundary_indexed=0 AND first_append_revision IS NOT NULL AND first_append_revision<=?1)",[through.get()],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    if hole {
-        return Err(storage("native Surface boundary source layout incomplete"));
-    }
-    let total:u64=connection.query_row("SELECT COALESCE((SELECT ordinal+1 FROM surface_observation_boundaries WHERE surface_revision<=?1 ORDER BY surface_revision DESC LIMIT 1),0)",[seq_to_i64(through.get())?],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let total: u64 = connection
+        .query_row_cached(
+            "SELECT COUNT(message_ordinal) FROM ledger_entries WHERE ordinary_user=1 AND message_ordinal<=?1",
+            [through.get()],
+            |row| row.get(0),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     if offset > total {
         return Err(ConversationStoreError::InvalidReference(
             "Surface boundary offset beyond native frontier".into(),
         ));
     }
-    let mut statement=connection.prepare("SELECT b.surface_revision,h.header_json,b.ordinal FROM surface_observation_boundaries b CROSS JOIN transcript_entries h ON h.ledger_position=b.ledger_position WHERE b.ordinal>=?1 AND b.ordinal<?2 AND h.reference_kind='message' ORDER BY b.ordinal LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT m.message_ordinal, m.header_json FROM ledger_entries m
+             WHERE m.ordinary_user=1 AND m.message_ordinal<=?1
+             ORDER BY m.message_ordinal LIMIT ?2 OFFSET ?3",
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let rows = statement
-        .query_map(params![offset, total, limit], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, u64>(2)?,
-            ))
+        .query_map(params![through.get(), limit, offset], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let mut boundaries = Vec::new();
     for row in rows {
-        let (revision, bytes, ordinal) = row.map_err(|error| storage(error.to_string()))?;
-        if ordinal != offset + boundaries.len() as u64 {
-            return Err(storage("native Surface boundary source header missing"));
-        }
+        let (revision, bytes) = row.map_err(|error| storage(error.to_string()))?;
         if bytes.len() > HEADER_ENCODED_MAX {
             return Err(storage("oversized native Surface boundary header"));
         }
@@ -1484,112 +1418,6 @@ pub fn surface_boundaries(
         boundaries,
         next_offset: (next < total).then_some(next),
     })
-}
-
-/// Reads native audit positions first, so absent derived evidence cannot silently shrink the head.
-pub fn publication_settlement_head(
-    connection: &Connection,
-    conversation: &ConversationId,
-    at: &ObservationReadCut,
-) -> Result<
-    Vec<crate::observation::transcript::RuntimeClientPublicationSettlementRecord>,
-    ConversationStoreError,
-> {
-    validate(connection, conversation, at)?;
-    let mut statement = connection.prepare_cached("SELECT t.position,CASE WHEN t.reference_kind=t.native_reference_kind AND t.reference_id=t.native_reference_id THEN t.header_json END,t.journal_position FROM transcript_entries t INDEXED BY transcript_entries_audit_position_idx WHERE t.native_reference_kind='publication_audit' AND t.position<=?1 ORDER BY t.position DESC LIMIT 32").map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map([seq_to_i64(at.read.transcript)?], |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, Option<Vec<u8>>>(1)?,
-                row.get::<_, Option<u64>>(2)?,
-            ))
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let mut records = Vec::with_capacity(HEADER_PAGE_MAX);
-    for row in rows {
-        let (position, bytes, journal) = row.map_err(|error| storage(error.to_string()))?;
-        let bytes = bytes.ok_or_else(|| storage("native audit settlement header unavailable"))?;
-        if journal.is_none_or(|journal| journal > at.read.journal) {
-            return Err(storage("audit header is outside published native cut"));
-        }
-        let header: TranscriptHeader =
-            serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-        let record = header
-            .publication_settlement
-            .ok_or_else(|| storage("native positive audit settlement evidence unavailable"))?;
-        if record.transcript_cursor.get() != position {
-            return Err(storage("native audit settlement placement mismatch"));
-        }
-        records.push(record);
-    }
-    records.reverse();
-    Ok(records)
-}
-
-pub fn audit_blocks(
-    connection: &Connection,
-    conversation: &ConversationId,
-    at: &ObservationReadCut,
-    transcript: u64,
-    offset: u64,
-    requested: usize,
-) -> Result<crate::observation::AuditBlockHeaderPage, ConversationStoreError> {
-    validate(connection, conversation, at)?;
-    let limit = limit(requested)?;
-    if transcript > at.read.transcript {
-        return Err(storage("audit position exceeds native cut"));
-    }
-    let bytes:Vec<u8>=connection.query_row("SELECT header_json FROM transcript_entries WHERE position=?1 AND reference_kind='publication_audit' AND journal_position<=?2",params![transcript,at.read.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let header: TranscriptHeader =
-        serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))?;
-    let total = header
-        .publication_settlement
-        .ok_or_else(|| storage("audit settlement source unavailable"))?
-        .settlement
-        .block_count;
-    if offset > total {
-        return Err(storage("audit block offset exceeds source"));
-    }
-    let mut statement=connection.prepare_cached("SELECT header_json FROM audit_observation_blocks WHERE transcript_position=?1 AND ordinal>=?2 ORDER BY ordinal LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(params![transcript, offset, limit], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    let headers = rows
-        .map(|row| {
-            let bytes = row.map_err(|error| storage(error.to_string()))?;
-            serde_json::from_slice(&bytes).map_err(|error| storage(error.to_string()))
-        })
-        .collect::<Result<Vec<_>, ConversationStoreError>>()?;
-    let next = offset + headers.len() as u64;
-    if headers.len() as u64 != (total - offset).min(limit as u64) {
-        return Err(storage("audit block source layout incomplete"));
-    }
-    Ok(crate::observation::AuditBlockHeaderPage {
-        cut: at.clone(),
-        total,
-        offset,
-        headers,
-        next_offset: (next < total).then_some(next),
-    })
-}
-
-#[must_use]
-pub fn audit_summary(
-    audit: &rustx_publication::PublicationAudit,
-) -> crate::PublicationAuditSummary {
-    crate::PublicationAuditSummary {
-        stream_id: (audit.stream_id.as_str().len() <= 256).then(|| audit.stream_id.clone()),
-        message_id: (audit.message_id.as_str().len() <= 256).then(|| audit.message_id.clone()),
-        attempt_id: (audit.attempt_id.as_str().len() <= 256).then(|| audit.attempt_id.clone()),
-        turn_id: (audit.turn_id.as_str().len() <= 256).then(|| audit.turn_id.clone()),
-        request_id: (audit.request_id.as_str().len() <= 256).then(|| audit.request_id.clone()),
-        kind: audit.kind,
-        settled_at: audit.settled_at,
-        block_count: audit.content.len() as u64,
-    }
 }
 
 impl<'read, 'connection> ValidatedCut<'read, 'connection> {
@@ -1697,7 +1525,7 @@ pub use index::{PublicationHeader, message_header_bytes};
 pub use store::response_identity_fields;
 
 #[cfg(any(test, feature = "test-hooks"))]
-thread_local! { static PUBLICATION_CAPTURE_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0,0,0)) }; }
+thread_local! { static PUBLICATION_CAPTURE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -1742,12 +1570,10 @@ mod tool_owner_work_tests {
         let bytes = serde_json::to_vec(&header).unwrap();
         let known = ToolOwner::from_header(&header);
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE transcript_entries(reference_kind TEXT, ledger_position INTEGER, journal_position INTEGER, header_json BLOB)").unwrap();
+        super::super::schema::ConversationScope::install(&connection).unwrap();
+        connection.execute_batch("CREATE TABLE entries(message_ordinal INTEGER, header_journal INTEGER, header_json BLOB); CREATE VIEW ledger_entries AS SELECT 0 AS conversation_id, * FROM entries;").unwrap();
         connection
-            .execute(
-                "INSERT INTO transcript_entries VALUES('message', 1, 1, ?1)",
-                [&bytes],
-            )
+            .execute("INSERT INTO entries VALUES(1, 1, ?1)", [&bytes])
             .unwrap();
 
         TOOL_OWNER_DECODE_WORK.with(|work| work.set((0, 0)));
@@ -1784,7 +1610,7 @@ mod tool_owner_work_tests {
         );
 
         connection
-            .execute("UPDATE transcript_entries SET header_json=x'7b'", [])
+            .execute("UPDATE entries SET header_json=x'7b'", [])
             .unwrap();
         assert!(tool_owner(&connection, &cut, 1, 0, Some((&bytes, &known))).is_err());
         assert_eq!(
@@ -1793,7 +1619,7 @@ mod tool_owner_work_tests {
         );
         connection
             .execute(
-                "UPDATE transcript_entries SET reference_kind='other', header_json=?1",
+                "UPDATE entries SET message_ordinal=2, header_json=?1",
                 [&bytes],
             )
             .unwrap();
@@ -1822,6 +1648,7 @@ mod tool_owner_work_tests {
                             "owner-work-proposal",
                             Some(attempt.clone()),
                             RuntimeEvent::AssistantMessageCommitted {
+                                aborted: false,
                                 message_id: proposal.id().clone(),
                             },
                         ),

@@ -19,7 +19,7 @@ export const en = {
   "menu.description.tools": "Inspect available tools and capabilities",
 
   "tree.origin.new": "new",
-  "tree.origin.clone": "clone",
+  "tree.origin.projection_fork": "projection fork",
   "tree.origin.fork": "fork",
   "command-menu.commands": "Commands",
   "command-menu.unsupported-command-edit-the-draft-it-will-not-be-sent-as-a-prom": "Unsupported command. Edit the draft; it will not be sent as a prompt.",
@@ -79,7 +79,7 @@ export const zh = {
   "menu.description.tools": "查看可用工具与能力",
 
   "tree.origin.new": "新建",
-  "tree.origin.clone": "克隆",
+  "tree.origin.projection_fork": "投影分支",
   "tree.origin.fork": "分叉",
   "command-menu.commands": "命令",
   "command-menu.unsupported-command-edit-the-draft-it-will-not-be-sent-as-a-prom": "不支持此命令。请编辑草稿；不会将其作为提示发送。",

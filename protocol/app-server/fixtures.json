@@ -310,7 +310,7 @@
     "id": "initialize-fixture",
     "method": "initialize",
     "params": {
-      "protocol_version": 85,
+      "protocol_version": 88,
       "client": {
         "name": "fixture-client",
         "version": "1"
@@ -328,7 +328,7 @@
     "result": {
       "type": "initialized",
       "authority_id": "fixture-app-server-authority",
-      "protocol_version": 85,
+      "protocol_version": 88,
       "capabilities": {
         "upload_policy": {
           "max_concurrent_transfers": 2,
@@ -781,7 +781,10 @@
       "session_id": "ses_00000000-0000-7000-8000-000000000001",
       "node_id": null,
       "surface_revision": "9007199254740993",
-      "boundary": null,
+      "boundary": {
+        "type": "by_ledger_position",
+        "position": 128
+      },
       "side": "before"
     }
   },
@@ -1093,7 +1096,6 @@
         "cursor": "9007199254740993",
         "read_cut": {
           "canonical_foreground": null,
-          "live_publication": null,
           "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
           "activation_id": null,
           "revision": "9007199254740993",
@@ -1157,6 +1159,7 @@
       "page": {
         "cut": {
           "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "through": "9007199254740993",
           "journal": "9007199254740993",
           "transcript": "9007199254740993",
           "mutation_revision": "9007199254740993",
@@ -1192,6 +1195,7 @@
       "window": {
         "cut": {
           "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "through": "0",
           "journal": "0",
           "transcript": "0",
           "mutation_revision": "0",
@@ -4494,7 +4498,6 @@
       "agent_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4551,7 +4554,6 @@
       "agent_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4593,7 +4595,6 @@
       "node_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4621,7 +4622,6 @@
       "node_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4656,7 +4656,6 @@
       "agent_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4697,7 +4696,6 @@
       "node_id": null,
       "cut": {
         "canonical_foreground": null,
-        "live_publication": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
         "revision": "12",
@@ -4768,6 +4766,14 @@
         },
         "input": null,
         "output": null,
+        "definition": {
+          "type": "value",
+          "field": "definition",
+          "domain": "trace.records.1.detail.request.tools",
+          "item_offset": 0,
+          "path": [],
+          "encoded_bytes": "128"
+        },
         "input_preview": null,
         "output_preview": null,
         "input_omitted": false,

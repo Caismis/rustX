@@ -21,7 +21,6 @@
               "effective_approval_mode": "plan",
               "messages": [],
               "message_descriptors": [],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -136,7 +135,6 @@
             "cursor": "0",
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "0",
@@ -489,7 +487,6 @@
               "metadata": {
                 "read_cut": {
                   "canonical_foreground": null,
-                  "live_publication": null,
                   "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                   "activation_id": null,
                   "revision": "1",
@@ -821,7 +818,6 @@
                   "collections": []
                 }
               ],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -936,7 +932,6 @@
             "cursor": "1",
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "1",
@@ -1269,7 +1264,6 @@
                   "collections": []
                 }
               ],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -1384,7 +1378,6 @@
             "cursor": "1",
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "1",
@@ -1804,7 +1797,6 @@
                     },
                     "total": 0
                   },
-                  "live_publication": null,
                   "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                   "activation_id": null,
                   "revision": "2",
@@ -2204,7 +2196,6 @@
                   "collections": []
                 }
               ],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -2325,7 +2316,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "2",
@@ -2626,7 +2616,6 @@
               "effective_approval_mode": "plan",
               "messages": [],
               "message_descriptors": [],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -2741,7 +2730,6 @@
             "cursor": "0",
             "read_cut": {
               "canonical_foreground": null,
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "0",
@@ -3101,7 +3089,6 @@
                           "collections": []
                         }
                       ],
-                      "publication_settlements": [],
                       "transcript": {
                         "source_cut": {
                           "read": {
@@ -3222,7 +3209,6 @@
                         },
                         "total": 0
                       },
-                      "live_publication": null,
                       "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                       "activation_id": null,
                       "revision": "1",
@@ -3266,7 +3252,6 @@
                     },
                     "total": 0
                   },
-                  "live_publication": null,
                   "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                   "activation_id": null,
                   "revision": "1",
@@ -3666,7 +3651,6 @@
                   "collections": []
                 }
               ],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -3787,7 +3771,6 @@
                 },
                 "total": 0
               },
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "1",
@@ -4198,7 +4181,6 @@
                   ]
                 }
               ],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -4319,7 +4301,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "1",
@@ -5232,7 +5213,6 @@
                     },
                     "total": 1
                   },
-                  "live_publication": null,
                   "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
                   "activation_id": null,
                   "revision": "2",
@@ -5818,7 +5798,6 @@
                   "collections": []
                 }
               ],
-              "publication_settlements": [],
               "transcript": {
                 "source_cut": {
                   "read": {
@@ -5939,7 +5918,6 @@
                 },
                 "total": 1
               },
-              "live_publication": null,
               "conversation_id": "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
               "activation_id": null,
               "revision": "2",

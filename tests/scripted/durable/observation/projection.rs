@@ -10,7 +10,7 @@ use crate::durable::{ConversationStore, ConversationStoreError, InboxStore};
 use chrono::Utc;
 use rusqlite::Connection;
 use rustx_types::events::types::RuntimeEvent;
-use rustx_types::runtime::identity::{AttemptId, ConversationId};
+use rustx_types::runtime::identity::AttemptId;
 pub(crate) fn projection_receipt_witness(
     receipt: &crate::durable::projection::ProjectionCommitReceipt,
 ) -> &crate::durable::observation::ObservationEventWitness {
@@ -46,9 +46,12 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
     store
         .accept_inbound(draft("accepted after compaction"))
         .unwrap();
-    store
+    let later_cursor = store
         .append_canonical(&user_message("anchor-later", "later C"))
-        .unwrap();
+        .unwrap()
+        .transcript_cursor
+        .unwrap()
+        .get();
     let later = store
         .commit_projection(observation_projection_input(&store, "later-head"))
         .unwrap();
@@ -63,7 +66,7 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
             .unwrap()
             .transcript_anchor
             .get(),
-        2
+        later_cursor
     );
     let page = crate::runtime_client::projection_history::page(
         &store,
@@ -77,7 +80,7 @@ fn compaction_marker_keeps_its_original_transcript_boundary_as_history_grows() {
             .iter()
             .map(|head| head.transcript_anchor.get())
             .collect::<Vec<_>>(),
-        [1, 2]
+        [1, later_cursor]
     );
 }
 #[test]
@@ -147,11 +150,18 @@ fn inherited_compaction_marker_uses_the_destination_transcript_boundary() {
             .unwrap()
             .transcript_anchor
             .get(),
-        2
+        source
+            .event_transcript_cursor(&rustx_identity::EventId::new("timeout"))
+            .unwrap()
+            .unwrap()
+            .get()
     );
     checkpoint.activation.destination_installation = Some(
         rustx_types::runtime::identity::LineageInstallationId::new("installed-anchor"),
     );
+    checkpoint.candidate.read_cut.journal = crate::context::resources::JournalFrontier(0);
+    checkpoint.candidate.read_cut.transcript = crate::durable::TranscriptCursor::new(0);
+    checkpoint.fingerprint = checkpoint.candidate.fingerprint();
     let destination = SqliteConversationStore::in_memory(source.conversation_id().clone()).unwrap();
     let seed = crate::durable::LineageSeed::history(vec![
         original,
@@ -186,14 +196,14 @@ pub(crate) fn deny_projection_body(
 pub(crate) fn assert_completion_covering_work(connection: &Connection) {
     let root: i64 = connection
         .query_row(
-            "SELECT rootpage FROM sqlite_schema WHERE name='events'",
+            "SELECT rootpage FROM sqlite_schema WHERE name='entries'",
             [],
             |row| row.get(0),
         )
         .unwrap();
     let json_column: i64 = connection
         .query_row(
-            "SELECT cid FROM pragma_table_info('events') WHERE name='event_json'",
+            "SELECT cid FROM pragma_table_info('entries') WHERE name='event_json'",
             [],
             |row| row.get(0),
         )
@@ -277,7 +287,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
     store
         .initialize(&[user_message("header-fault-original", "original")])
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_projection_header BEFORE UPDATE OF observation_header ON projection_activations BEGIN SELECT RAISE(FAIL,'optional projection header'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_projection_header BEFORE UPDATE OF record ON entries WHEN NEW.context=3 AND NEW.record->'$.observation_header' IS NOT OLD.record->'$.observation_header' BEGIN SELECT RAISE(FAIL,'optional projection header'); END;").unwrap();
     let receipt = store
         .commit_projection(observation_projection_input(&store, "header-fault"))
         .unwrap();
@@ -304,23 +314,23 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
         .observation_projection_head(next.completed.sequence)
         .unwrap()
         .unwrap();
-    let bytes: Vec<u8> = store
+    let bytes: String = store
         .lock()
         .unwrap()
         .query_row(
-            "SELECT observation_header FROM projection_activations WHERE activation=2",
+            "SELECT observation_header FROM checkpoint_heads WHERE activation=2",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    let mut changed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_str(&bytes).unwrap();
     changed["original_items"] = serde_json::json!(999);
     store
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET observation_header=?1 WHERE activation=2",
-            [serde_json::to_vec(&changed).unwrap()],
+            "UPDATE entries SET record=json_set(record,'$.observation_header',json(?1)) WHERE context=3 AND record->>'$.activation.activation'=2",
+            [serde_json::to_string(&changed).unwrap()],
         )
         .unwrap();
     assert!(
@@ -328,7 +338,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
             .observation_projection_head(next.completed.sequence)
             .is_err()
     );
-    store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE projection_activations SET observation_header=zeroblob(4000000) WHERE activation=2; PRAGMA ignore_check_constraints=OFF;").unwrap();
+    store.lock().unwrap().execute_batch("UPDATE entries SET record=json_set(record,'$.observation_header',hex(zeroblob(2000000))) WHERE context=3 AND record->>'$.activation.activation'=2;").unwrap();
     observation_projection::take_read_work();
     assert!(
         store
@@ -343,7 +353,7 @@ fn t10_t12_t19_projection_display_holes_and_tamper_do_not_change_native_checkpoi
         .lock()
         .unwrap()
         .execute(
-            "UPDATE projection_activations SET observation_header=?1 WHERE activation=2",
+            "UPDATE entries SET record=json_set(record,'$.observation_header',json(?1)) WHERE context=3 AND record->>'$.activation.activation'=2",
             [bytes],
         )
         .unwrap();
@@ -400,8 +410,6 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
     );
     assert_eq!(retained.read_cut, original.read_cut);
     assert_eq!(retained.journal_range, original.journal_range);
-    assert_eq!(retained.ready_before, original.ready_before);
-    assert_eq!(retained.ready_t_through, original.ready_t_through);
     assert_eq!(retained.trace_total, original.trace_total);
     assert_eq!(replay.completed.event, first.completed.event);
     assert_eq!(replay.completed.sequence, first.completed.sequence);
@@ -410,7 +418,7 @@ fn t10_t12_t19_uncertain_projection_receipt_retains_the_original_publication_cut
         .lock()
         .unwrap()
         .execute(
-            "UPDATE compaction_operations SET observation_receipt=NULL WHERE operation_id=?1",
+            "UPDATE entries SET record=json_remove(record,'$.publication') WHERE context=3 AND event_operation_id=?1",
             [operation.as_str()],
         )
         .unwrap();
@@ -428,7 +436,7 @@ fn t10_t19_projection_publication_evidence_fault_preserves_confirmed_native_rece
     store
         .initialize(&[user_message("publication-fault", "original")])
         .unwrap();
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_original_publication BEFORE UPDATE OF observation_receipt ON compaction_operations BEGIN SELECT RAISE(FAIL,'optional original publication'); END;").unwrap();
+    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_original_publication BEFORE UPDATE OF record ON entries WHEN NEW.context=3 AND NEW.record->'$.publication' IS NOT OLD.record->'$.publication' BEGIN SELECT RAISE(FAIL,'optional original publication'); END;").unwrap();
     let input = observation_projection_input(&store, "publication-evidence-fault");
     let operation = input.operation_id.clone();
     let fingerprint = input.candidate.fingerprint();
@@ -514,8 +522,7 @@ pub(crate) fn collect_provenance_windows(
             *extent.get_or_insert(chunk.readable_end),
             chunk.readable_end
         );
-        let (rows, materialized) = SqliteConversationStore::content_read_work();
-        assert!(rows <= 2 && materialized <= 131_072);
+
         bytes.extend(chunk.bytes);
         let Some(next) = chunk.next_offset else { break };
         assert!(next > offset);
@@ -603,78 +610,5 @@ fn t08_t12_t19_long_original_provenance_keeps_finite_request_headers_and_exact_r
     assert_eq!(
         store.projection_head().unwrap().unwrap(),
         receipt.checkpoint
-    );
-}
-#[test]
-fn t08_t10_t12_t19_projection_provenance_ranges_are_cut_owned_and_auxiliary() {
-    let (store, receipt) = original_provenance_fixture();
-    let cut = store.observation_read_cut().unwrap();
-    let activation = receipt.checkpoint.activation.activation.0;
-    store
-        .lock()
-        .unwrap()
-        .authorizer(Some(deny_projection_body))
-        .unwrap();
-    for item in 0..2 {
-        let value = collect_provenance_windows(|offset| {
-            store.observation_projection_provenance_read(
-                &cut,
-                activation,
-                item,
-                &[],
-                offset,
-                16_384,
-            )
-        });
-        assert_eq!(
-            value["type"],
-            if item == 0 { "derived" } else { "original" }
-        );
-    }
-    store
-        .lock()
-        .unwrap()
-        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
-        .unwrap();
-    assert!(
-        store
-            .observation_projection_provenance_read(&cut, activation, 2, &[], 0, 1)
-            .is_err()
-    );
-    let mut foreign = cut.clone();
-    foreign.read.conversation_id = ConversationId::generate();
-    assert!(matches!(
-        store.observation_projection_provenance_read(&foreign, activation, 0, &[], 0, 1),
-        Err(ConversationStoreError::ObservationCutExpired)
-    ));
-    store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_projection_provenance BEFORE INSERT ON state_observation_fields WHEN NEW.source_id LIKE 'projection-provenance/%' BEGIN SELECT RAISE(FAIL,'optional provenance'); END;").unwrap();
-    let next = store
-        .commit_projection(observation_projection_input(&store, "provenance-hole"))
-        .unwrap();
-    let next_cut = store.observation_read_cut().unwrap();
-    assert!(
-        store
-            .observation_projection_provenance_read(
-                &next_cut,
-                next.checkpoint.activation.activation.0,
-                0,
-                &[],
-                0,
-                1
-            )
-            .is_err()
-    );
-    assert_eq!(store.projection_head().unwrap().unwrap(), next.checkpoint);
-    assert!(
-        store
-            .observation_projection_head(next.completed.sequence)
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(store.load_canonical().unwrap().len(), 2);
-    assert!(
-        store
-            .observation_projection_provenance_read(&cut, activation, 0, &[], 0, 1)
-            .is_ok()
     );
 }

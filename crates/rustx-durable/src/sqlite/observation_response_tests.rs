@@ -140,7 +140,7 @@ fn bounded_response_page_combines_ordinary_and_deferred_limit() {
         kind: ResponsePageSelectionKind::Process,
     };
     assert!(matches!(
-        store.observation_response_page(&cut, &[selection]),
+        store.observation_response_page(&cut, &[selection], true),
         Err(ConversationStoreError::InvalidReference(_))
     ));
 }
@@ -205,7 +205,7 @@ fn bounded_response_page_preserves_inherited_membership_and_corruption_refusal()
         let cut = store.observation_read_cut().unwrap();
         assert_response_page_oracle(&store, &cut);
         let page = response_page_at(&store, &cut);
-        store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE inherited_message_membership SET observation_membership_witness=NULL; PRAGMA ignore_check_constraints=OFF;").unwrap();
+        store.lock().unwrap().execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE entries SET observation_membership_witness=NULL WHERE membership_digest IS NOT NULL; PRAGMA ignore_check_constraints=OFF;").unwrap();
         let mut old = page.clone();
         let mut bulk = page;
         assert!(
@@ -248,103 +248,28 @@ fn bounded_response_page_reopens_and_preserves_old_cut_after_external_append() {
 }
 
 #[test]
-fn bounded_response_page_keeps_execution_hole_and_selected_source_validation() {
-    for column in ["observation_execution", "observation_members"] {
-        let store = store();
-        store.initialize(&[]).unwrap();
-        let attempt = response_start(&store, "corrupt");
-        response_message(&store, &attempt, "corrupt-message");
-        response_complete(&store, &attempt);
-        let cut = store.observation_read_cut().unwrap();
-        let page = response_page_at(&store, &cut);
-        // An earlier hole must still fail when the selected terminal layout is intact.
-        store
-            .lock()
-            .unwrap()
-            .execute(
-                &format!(
-                    "UPDATE events SET {column}=NULL WHERE observation_assistant_ledger IS NOT NULL"
-                ),
-                [],
-            )
-            .unwrap();
-        let mut old = page.clone();
-        let mut bulk = page;
-        assert!(
-            crate::response_completed::native_oracle_decorate_through(
-                &store,
-                &mut old,
-                cut.read.journal
-            )
-            .is_err()
-        );
-        assert!(
-            crate::response_completed::decorate_through(&store, &mut bulk, cut.read.journal)
-                .is_err()
-        );
-    }
-}
-
-#[test]
-fn bounded_response_page_keeps_tool_and_assistant_owners_distinct_from_aliases() {
-    let (store, attempt, proposal, call) = original_tool_before_result();
-    commit_original_tool_result(
-        &store,
-        &attempt,
-        &proposal,
-        &call,
-        &original_success_tool_result(),
-    );
-    response_message(&store, &attempt, "tool-final");
+fn bounded_response_page_validates_selected_canonical_events() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let attempt = response_start(&store, "corrupt");
+    response_message(&store, &attempt, "corrupt-message");
     response_complete(&store, &attempt);
     let cut = store.observation_read_cut().unwrap();
-    assert_response_page_oracle(&store, &cut);
-    let other = response_start(&store, "other-owner");
-    response_message(&store, &other, "other-final");
-    response_complete(&store, &other);
-    let cut = store.observation_read_cut().unwrap();
-    let position = store
-        .message_ledger_position(&MessageId::new("other-final"))
-        .unwrap()
-        .unwrap();
-    let mut page = response_page_at(&store, &cut);
-    page.entries.retain(|entry| matches!(&entry.item, crate::observation::transcript::RuntimeClientTranscriptItem::Message { message: MessageBlock::Assistant(message) } if message.id.as_str() == "other-final"));
-    page.deferred_entries.clear();
-    assert_eq!(page.entries.len(), 1);
-    // Read the native page before corrupting the alias: tool header enrichment
-    // independently refuses a result alias that points at an Assistant body.
-    // Preserve the old distinction even when a result alias points at an
-    // Assistant row: response source follows it, process membership does not.
-    store
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE canonical_tool_calls SET result_ledger_position=?1",
-            [position],
-        )
-        .unwrap();
-    let mut original = page.clone();
-    crate::response_completed::native_oracle_decorate_through(
-        &store,
-        &mut original,
-        cut.read.journal,
-    )
-    .unwrap();
-    crate::response_completed::decorate_through(&store, &mut page, cut.read.journal).unwrap();
-    assert_eq!(page, original);
-    assert_eq!(
-        page.entries[0]
-            .turn_process
-            .as_ref()
-            .unwrap()
-            .attempt_id
-            .as_ref(),
-        Some(&other)
-    );
+    let page = response_page_at(&store, &cut);
+    store.lock().unwrap().execute(
+        "UPDATE entries SET event_json=json_set(event_json,'$.sequence',999999) WHERE observation_assistant_ledger IS NOT NULL",
+        [],
+    ).unwrap();
+    let mut old = page.clone();
+    let mut bulk = page;
+    assert!(crate::response_completed::native_oracle_decorate_through(&store, &mut old, cut.read.journal).is_err());
+    assert!(crate::response_completed::decorate_through(&store, &mut bulk, cut.read.journal).is_err());
 }
 
 #[test]
 fn bounded_response_page_does_not_read_retry_for_running_response() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
     for deferred in [false, true] {
         let store = store();
         store.initialize(&[]).unwrap();
@@ -356,19 +281,12 @@ fn bounded_response_page_does_not_read_retry_for_running_response() {
         };
         response_message(&store, &attempt, &id);
         let cut = store.observation_read_cut().unwrap();
-        {
-            let connection = store.lock().unwrap();
-            let (sequence, bytes): (u64, Vec<u8>) = connection.query_row("SELECT sequence,observation_execution FROM events WHERE observation_assistant_ledger IS NOT NULL", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-            let mut value: serde_json::Value = observation_codec::decode(&bytes).unwrap();
-            // Private execution tuple: request group, last request sequence.
-            value[3][4] = serde_json::json!(999_999);
-            connection
-                .execute(
-                    "UPDATE events SET observation_execution=?2 WHERE sequence=?1",
-                    params![sequence, observation_codec::encode_admitted(&value).unwrap()],
-                )
-                .unwrap();
-        }
+        store.lock().unwrap().authorizer(Some(|context: AuthContext<'_>| {
+            match context.action {
+                AuthAction::Read { table_name: "document_revisions", column_name: "content" } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }
+        })).unwrap();
         let page = assert_response_page_oracle(&store, &cut);
         assert!(
             page.entries

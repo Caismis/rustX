@@ -5,7 +5,6 @@
 //! bound source bytes (one exact revision)
 //!   -> editable toml_edit document            syntax error: unresolved, unchanged
 //!   -> eligible edits, one finite pass        schema-unknown fields/tables,
-//!                                             explicit schema_version,
 //!                                             illegal agent.tools.builtin entries
 //!   -> candidate validation                   production strict source parser,
 //!                                             source restrictions, native semantics
@@ -97,8 +96,6 @@ pub enum ConfigRepairChange {
         name: Option<String>,
         reason: NativeToolRemoval,
     },
-    /// An explicit `schema_version` was normalized to the current version.
-    UpdatedSchemaVersion { from: i64, to: u32 },
 }
 
 /// The outcome of one automatic repair observation. A source that never
@@ -285,7 +282,6 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     }
     reject_obsolete_auxiliary_model_fields(&document)?;
     let mut changes = Vec::new();
-    normalize_schema_version(&mut document, &mut changes);
     let mut walker = Walker {
         root: source_schema(),
         path: Vec::new(),
@@ -302,33 +298,8 @@ pub(crate) fn plan(bytes: &[u8]) -> Result<RepairPlan, Uneditable> {
     Ok(RepairPlan { changes, candidate })
 }
 
-/// The typed `RuntimeLayer::schema_version` field.
-const SCHEMA_VERSION_FIELD: &str = "schema_version";
 /// The typed root profile path of `ToolsLayer::builtin`.
 const BUILTIN_SELECTION_PATH: [&str; 3] = ["agent", "tools", "builtin"];
-
-fn normalize_schema_version(document: &mut DocumentMut, changes: &mut Vec<ConfigRepairChange>) {
-    let current = super::super::config::CURRENT_RUNTIME_SCHEMA_VERSION;
-    let Some(value) = document
-        .as_table_mut()
-        .get_mut(SCHEMA_VERSION_FIELD)
-        .and_then(Item::as_value_mut)
-    else {
-        return;
-    };
-    // Only an explicit integer is version metadata; another shape is a
-    // known-field type error and stays for strict validation to reject.
-    let Some(from) = value.as_integer() else {
-        return;
-    };
-    if from == i64::from(current) {
-        return;
-    }
-    let decor = value.decor().clone();
-    *value = TomlValue::from(i64::from(current));
-    *value.decor_mut() = decor;
-    changes.push(ConfigRepairChange::UpdatedSchemaVersion { from, to: current });
-}
 
 fn repair_builtin_selection(document: &mut DocumentMut, changes: &mut Vec<ConfigRepairChange>) {
     use crate::capabilities::selection::{BuiltinSelectionClass, classify_builtin_selection};

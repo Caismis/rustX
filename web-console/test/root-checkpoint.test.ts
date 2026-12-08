@@ -1,12 +1,12 @@
 import { afterEach, expect, it } from 'vitest';
-import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v85';
+import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v88';
 import { checkpoint, Server, snapshot } from './fixture';
 
 const servers: Server[] = [];
 afterEach(() => { for (const server of servers) server.client.disconnect(); });
 function withSource(value: RuntimeClientCheckpoint): RuntimeClientCheckpoint {
   value.read_cut.source_cut = {
-    read: { conversation_id: value.snapshot.conversation_id, journal: value.read_cut.through,
+    read: { conversation_id: value.snapshot.conversation_id, through: value.read_cut.through, journal: value.read_cut.through,
       transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0',
       transcript_total: '0', pending_through: '0', pending_total: '0' },
     ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0',
@@ -57,10 +57,10 @@ it('T13 Root initial attach rejects a foreign cut before Subscribe', async () =>
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(0);
 });
 
-function scopedEvent(value: RuntimeClientCheckpoint): import('../../protocol/app-server/v85').RuntimeClientEvent {
+function scopedEvent(value: RuntimeClientCheckpoint): import('../../protocol/app-server/v88').RuntimeClientEvent {
   return { type: 'projection_transition', events: [], metadata: { read_cut: value.read_cut, content: [], collections: [] } };
 }
-const eventCorruptions: [string, (value: RuntimeClientCheckpoint) => import('../../protocol/app-server/v85').RuntimeClientEvent][] = [
+const eventCorruptions: [string, (value: RuntimeClientCheckpoint) => import('../../protocol/app-server/v88').RuntimeClientEvent][] = [
   ['foreign snapshot', value => { value.snapshot.conversation_id = 'foreign'; return { type: 'checkpoint_advanced', transition: 'scope', checkpoint: value }; }],
   ['foreign metadata', value => { value.read_cut.conversation_id = 'foreign'; return scopedEvent(value); }],
   ['Child metadata', value => { value.read_cut.activation_id = 'child-activation'; return scopedEvent(value); }],

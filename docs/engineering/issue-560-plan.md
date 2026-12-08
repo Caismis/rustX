@@ -98,7 +98,7 @@ Module splitting improves ownership clarity and maintainability; it does **not**
 1. **`src/tools/workspace_python.rs` (`2067 prod / 5293 total`)** *(directly supports Section 2.1 build-resource repair)*:
    - Extract cohesive child modules for guard resource resolution/validation/installation (`guard`), pin/requirement parsing & interpreter probing (`interpreter`), and keep singleton `Owner` state/locks/permits/gates cohesive in `owner` (or parent module facade) + external `tests.rs` submodules.
 2. **`src/local_runtime/session_controller.rs` (`1575 prod / 2823 total`)**:
-   - Extract private child modules for coherent `reads` (session/history/statistics/trace/preview repair), `uploads` (archive/upload lifecycle), `lineage` (node/tree/clone/fork/copy), and `settings` operations while keeping `SessionController` (`catalog` + `preparation` locks, commit authority, and public/doctest surface) intact.
+   - Extract private child modules for coherent `reads` (session/history/statistics/trace/preview repair), `uploads` (archive/upload lifecycle), `lineage` (node, tree and fork), and `settings` operations while keeping `SessionController` (`catalog` + `preparation` locks, commit authority, and public/doctest surface) intact.
 3. **`src/runtime/workflow.rs` (`4941 prod / 7273 total`)**:
    - Extract cohesive `compiler` (`SchemaMap`/`SchemaProofStep` validation & lowering) and `catalog` (`WorkflowCatalog` admission/lookup) child modules while keeping live runtime execution, output latches, and state transitions together rather than spreading the state machine.
 4. **Targeted test-only organizational cleanup**:
