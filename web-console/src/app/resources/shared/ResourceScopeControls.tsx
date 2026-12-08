@@ -1,9 +1,10 @@
 import { useState, type Ref } from 'react';
 import clsx from 'clsx';
+import { ChevronDownIcon, FolderIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { Menu } from '../../../presentation/primitives/Menu';
-import { IconChevronDownOutline14, IconFolderClose16 } from '../../../presentation/primitives/icons';
+import { IconFolderClose16 } from '../../../presentation/primitives/icons';
 import type { ProductHostWorkspace } from '../../../workspaces/host';
 
 export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick, controlsRef }: {
@@ -32,7 +33,11 @@ export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick
       onSelect={id => { pick(id); setOpen(false); }}
       anchor={<button type="button" className={catalogCss.chooser} aria-label={tx('resources:scope.choose')}
         aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-        <span className={catalogCss.chooserValue}><IconFolderClose16 size={14} /><span className="max-w-[170px] max-[600px]:max-w-[110px] overflow-hidden text-ellipsis whitespace-nowrap">{workspace?.displayName ?? tx('resources:scope.choose')}</span></span><IconChevronDownOutline14 />
+        <span className={catalogCss.chooserValue}>
+          <FolderIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+          <span className="max-w-[170px] max-[600px]:max-w-[110px] truncate">{workspace?.displayName ?? tx('resources:scope.choose')}</span>
+        </span>
+        <ChevronDownIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
       </button>} />}
   </div>;
 }

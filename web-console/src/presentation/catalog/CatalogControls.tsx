@@ -1,25 +1,50 @@
-import clsx from 'clsx';
+import { LayoutGridIcon, ListIcon, SearchIcon } from 'lucide-react';
 import { useTranslation } from '../../locale/react';
-import { IconSearchOutline16 } from '../primitives/icons';
-import { catalogCss } from './catalogCss';
-import { Input as TextInput } from '@/presentation/primitives/Input';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 
 export type CatalogView = 'cards' | 'list';
 
 export function CatalogSearch({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
-  return <TextInput icon={<IconSearchOutline16 />} type="search" aria-label={label} placeholder={label} value={value} onChange={event => onChange(event.target.value)} />;
+  return (
+    <InputGroup className="w-[220px] max-[760px]:w-full max-[760px]:flex-1">
+      <InputGroupAddon align="inline-start">
+        <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+      </InputGroupAddon>
+      <InputGroupInput
+        size="sm"
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={event => onChange(event.target.value)}
+      />
+    </InputGroup>
+  );
 }
 
 export function CatalogViewSwitch({ view, onChange }: { view: CatalogView; onChange: (view: CatalogView) => void }) {
   const tx = useTranslation();
-  return <div className={catalogCss.viewSwitch} role="group" aria-label={tx('workflows:library.view')}>
-    {(['cards', 'list'] as const).map(option => <button key={option} type="button" aria-pressed={view === option}
-      aria-label={tx(option === 'cards' ? 'workflows:library.view-cards' : 'workflows:library.view-list')}
-      className={clsx(view === option && catalogCss.viewActive)} onClick={() => onChange(option)}>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        {option === 'cards' ? <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>
-          : <path d="M4 6h2M10 6h10M4 12h2M10 12h10M4 18h2M10 18h10" />}
-      </svg>
-    </button>)}
-  </div>;
+  return (
+    <SegmentedControl size="sm" role="group" aria-label={tx('workflows:library.view')}>
+      <SegmentedControlItem
+        type="button"
+        aria-pressed={view === 'cards'}
+        aria-label={tx('workflows:library.view-cards')}
+        onClick={() => onChange('cards')}
+        className="w-8 px-0"
+      >
+        <LayoutGridIcon className="size-3.5" aria-hidden="true" />
+      </SegmentedControlItem>
+      <SegmentedControlItem
+        type="button"
+        aria-pressed={view === 'list'}
+        aria-label={tx('workflows:library.view-list')}
+        onClick={() => onChange('list')}
+        className="w-8 px-0"
+      >
+        <ListIcon className="size-3.5" aria-hidden="true" />
+      </SegmentedControlItem>
+    </SegmentedControl>
+  );
 }

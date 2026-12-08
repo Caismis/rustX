@@ -41,11 +41,12 @@ export function McpPermissionDetail({
   return (
     <section className={mcpCss.permissionGroups} aria-label={tx('resources:mcp.permissions')}>
       <section className={mcpCss.serverRules} aria-label={tx('resources:mcp.approval-rules')}>
-        <h4>{tx('resources:mcp.approval-rules')}</h4>
+        <h4 className="m-0 text-sm font-semibold text-foreground">{tx('resources:mcp.approval-rules')}</h4>
         <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-help')}</p>
         {mcp.state === 'structured' && authored ? <UnitForm<McpWrite>
           embedded={embedded}
           title={tx('resources:mcp.permissions')}
+          legendHidden
           authored={authored}
           blank={{ definition: { type: 'stdio', command: '', args: [], permissions: blankResourcePermissions }, retained_env: [], retained_headers: [] }}
           revision={mcp.revision}

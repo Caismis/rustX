@@ -4,8 +4,9 @@ import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '../../../presentation/primitives/Button';
 import { PluginFacts } from './PluginDetail';
-import { pluginInput } from './PluginDirectoryForm';
 import { pluginList, usePluginCatalog, usePluginConnection } from './usePluginCatalog';
+
+const sessionPluginInput = 'min-w-0 w-full rounded-md border border-[var(--dsw-alias-border-l2)] bg-[var(--dsw-alias-bg-layer-1)] text-[var(--dsw-alias-label-primary)] px-2 py-1 focus-visible:outline-2 focus-visible:outline-[var(--dsw-focus-ring-color)]';
 
 const referenceSection: readonly PluginSection[] = ['references'];
 const referenceKey = (ref: PluginPin) => JSON.stringify([ref.source.scope, ref.source.authority, ref.source.binding,
@@ -83,7 +84,7 @@ function SessionChoice({ entry, refs, enabled, save }: {
     }
   }}>
     <label className="grid gap-1">{tx('resources:plugins.session-choose', { p0: entry.binding })}
-      <select className={pluginInput} value={choice} disabled={!enabled} onChange={event => setDraft(event.target.value)}>
+      <select className={sessionPluginInput} value={choice} disabled={!enabled} onChange={event => setDraft(event.target.value)}>
         <option value="inherit">{tx('resources:plugins.session-inherit')}</option>
         <option value="disabled">{tx('resources:plugins.session-disable')}</option>
         {missing && <option value={authored} disabled>{tx('resources:plugins.session-missing')}</option>}

@@ -5,8 +5,8 @@ import type {
   ExecutionPermissionMode as ApprovalMode,
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SourceToolSelection,
 } from '../../../../../protocol/app-server/v88';
-import { Button } from '../../../presentation/primitives/Button';
-import { Switch } from '../../../presentation/primitives/Switch';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { UnitForm } from '../forms/bridge';
 import { Selection, TextField, nativeTools } from '../forms/controls';
 import { Choice } from '../primitives/aria';
@@ -81,14 +81,14 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
             mutation={authored => ({ kind: 'config', mutation: { unit: 'native_tools', authored } })}
           >
             {(value, change) => (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-[8px]">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
                 {nativeTools.map(tool => (
-                  <div key={tool} className="flex items-center justify-between gap-[12px] px-[12px] py-[10px] [border:1px_solid_var(--dsw-alias-border-l2)] rounded-[var(--dsw-radius-md,10px)] bg-[var(--dsw-alias-bg-base)]">
-                    <code className="[font-family:var(--dsw-font-family-mono,ui-monospace,monospace)] text-[13px] font-medium [color:var(--dsw-alias-label-primary)] overflow-hidden text-ellipsis whitespace-nowrap">{tool}</code>
+                  <div key={tool} className="flex items-center justify-between gap-3 px-3 py-2.5 border border-border rounded-lg bg-card transition-colors hover:bg-accent/50">
+                    <code className="font-mono text-[13px] font-medium text-foreground truncate">{tool}</code>
                     <Switch
-                      label={tool}
+                      aria-label={tool}
                       checked={value.includes(tool)}
-                      onChange={on => change(on ? [...value, tool] : value.filter(entry => entry !== tool))}
+                      onCheckedChange={on => change(on ? [...value, tool] : value.filter(entry => entry !== tool))}
                     />
                   </div>
                 ))}
@@ -110,13 +110,15 @@ export function ToolsPage({ source, document, scope, revision, bodyDisabled = fa
               {(value, change) => <Selection label={id} value={value} change={change} />}
             </UnitForm>
           ))}
-          <div className="flex items-end gap-[10px] px-[16px] py-[14px]">
-            <TextField label={tx('settings:tools-page.source-identity')} value={source_} change={setSource} />
-            <Button size="sm" variant="outline" disabled={!source_} onClick={() => { setAdded(current => [...current, `python:${source_}`]); setSource(''); }}>
+          <div className="flex flex-wrap items-end gap-2.5 py-2">
+            <div className="flex-1 min-w-[200px]">
+              <TextField label={tx('settings:tools-page.source-identity')} value={source_} change={setSource} />
+            </div>
+            <Button size="coss-sm" variant="outline" disabled={!source_} onClick={() => { setAdded(current => [...current, `python:${source_}`]); setSource(''); }}>
               {tx('settings:tools-page.add-source-selection')}
             </Button>
           </div>
-          {scopeNotice && <div className="px-[16px] pt-0 pb-[14px] empty:hidden"><SettingsNotice text={scopeNotice} /></div>}
+          {scopeNotice && <div className="pt-1 empty:hidden"><SettingsNotice text={scopeNotice} /></div>}
         </SettingsGroup>
       </WorkspaceFollowGlobal>
     </SettingsPageShell>

@@ -9,7 +9,7 @@ export function ResourceGroup({ label, count, view, empty, children }: {
 }) {
   return <section className={resourceCatalogCss.group} role="group" aria-label={label}>
     <h2 className={clsx(catalogCss.context, resourceCatalogCss.groupTitle)}>{label}<span aria-hidden> · </span>{count}</h2>
-    {count ? <ul role="list" className={clsx(catalogCss.cards, view === 'list' && resourceCatalogCss.list)}>{children}</ul> : <div className={catalogCss.state}>{empty}</div>}
+    {count ? <ul role="list" className={view === 'list' ? resourceCatalogCss.list : catalogCss.cards}>{children}</ul> : <div className={catalogCss.state}>{empty}</div>}
   </section>;
 }
 
@@ -24,17 +24,17 @@ export function ResourceCard({ name, subtitle, label, icon, description, diagnos
       {subtitle && <span className={catalogCss.cardId}>{subtitle}</span>}
     </span>
   </>;
-  return <li aria-label={name} className={clsx(catalogCss.card, catalogCss.fixedCard, resourceCatalogCss.resourceCard, diagnostic && catalogCss.invalidCard)}>
-    <div className={clsx(catalogCss.cardHead, resourceCatalogCss.cardHeading)}>
+  return <li aria-label={name} className={clsx(catalogCss.card, resourceCatalogCss.resourceCard, diagnostic && catalogCss.invalidCard)}>
+    <div className={resourceCatalogCss.cardHeading}>
       {onOpen ? <button type="button" className={catalogCss.cardOpen} aria-label={label ?? name} onClick={onOpen}>
         {heading}
-      </button> : <div className={clsx(catalogCss.cardOpen, 'cursor-default! after:hidden!')}>{heading}</div>}
+      </button> : <div className={catalogCss.cardStatic}>{heading}</div>}
       {(availability || menu) && <div className={resourceCatalogCss.headControls}>
         {availability && <div className={catalogCss.enable}>{availability}</div>}
         {menu}
       </div>}
     </div>
-    {(diagnostic || description) && <p className={clsx(catalogCss.cardDescription, resourceCatalogCss.descriptionCls, diagnostic && catalogCss.invalid)}>{diagnostic ?? description}</p>}
+    {(diagnostic || description) && <p className={clsx(resourceCatalogCss.descriptionCls, diagnostic && catalogCss.invalid)}>{diagnostic ?? description}</p>}
     {actions && <div className={resourceCatalogCss.cardActions}>{actions}</div>}
   </li>;
 }

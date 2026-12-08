@@ -37,7 +37,13 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.screenshot({ path: `/tmp/rustx-mcp-tools-${width}.png` });
 
-  await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
+  // Arrow-key focus activates the tab at once (pre-refactor react-aria
+  // behavior): no Enter/Space step is needed.
+  await tools.focus();
+  await page.keyboard.press('ArrowRight');
+  const permissionsTab = surface.getByRole('tab', { name: 'Permissions', exact: true });
+  await expect(permissionsTab).toBeFocused();
+  await expect(permissionsTab).toHaveAttribute('aria-selected', 'true');
   const selection = surface.getByRole('form', { name: 'Tools: notes' });
   await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toBeChecked();
   const readNote = selection.getByRole('checkbox', { name: 'read_note', exact: true });

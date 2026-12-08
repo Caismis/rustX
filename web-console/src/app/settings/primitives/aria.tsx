@@ -1,11 +1,14 @@
 import { useTranslation } from '../../../locale/react';
 import { useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { SearchIcon } from 'lucide-react';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';
+import { Button } from '@/components/ui/button';
 import {
   Collapsible,
   CollapsiblePanel,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import {
   Select as CossSelect,
   SelectItem,
@@ -13,94 +16,158 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch as CossSwitch } from '@/components/ui/switch';
 import { Tabs as CossTabs, TabsContent, TabsList, TabsTab } from '@/components/ui/tabs';
-import { Heading } from 'react-aria-components';
 import { IconTrashOutline16 } from '../../../presentation/primitives/icons';
-import { Button } from '../../../presentation/primitives/Button';
-import { Input } from '../../../presentation/primitives/Input';
-import { Switch } from '../../../presentation/primitives/Switch';
 import { settingsWorkflowCss } from '../../../presentation/settings/settingsWorkflowCss';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
-/** coss ui owns interaction and accessibility semantics here and nothing else:
- * keyboard navigation, menu/list/select interaction, accessible tabs,
- * disclosure behavior and boolean controls. Native remains the authority on
- * resource identity and mutations; these wrappers only keep repeated Settings
- * interactions consistent. */
-
-/** A closed enum. Native remains the authority on which values are legal; this
- * control only presents the ones the call site offers. */
-export function Choice<T extends string>({ label, value, onChange, options, disabled = false, disabledKeys, description, placeholder, hideLabel = false }: {
-  label: string; value: T | null; onChange: (value: T) => void;
-  options: readonly (readonly [T, string])[]; disabled?: boolean; disabledKeys?: readonly T[]; description?: ReactNode; placeholder?: string;
-  /** Inside a `SettingsRow` the row's own label is the visible one; the
-   * control keeps it only as its accessible name. */
+/** Closed enum select backed by coss Select. */
+export function Choice<T extends string>({
+  label,
+  value,
+  onChange,
+  options,
+  disabled = false,
+  disabledKeys,
+  description,
+  placeholder,
+  hideLabel = false,
+}: {
+  label: string;
+  value: T | null;
+  onChange: (value: T) => void;
+  options: readonly (readonly [T, string])[];
+  disabled?: boolean;
+  disabledKeys?: readonly T[];
+  description?: ReactNode;
+  placeholder?: string;
   hideLabel?: boolean;
 }) {
   const disabledSet = new Set(disabledKeys ?? []);
   const labelId = useId();
-  return <div className={settingsWorkflowCss.select}>
-    {!hideLabel && <span id={labelId}>{label}</span>}
-    <CossSelect
-      items={options.map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel }))}
-      value={value}
-      disabled={disabled}
-      onValueChange={next => { if (next !== null) onChange(next as T); }}
-    >
-      <SelectTrigger aria-label={label}>
-        <SelectValue placeholder={placeholder} />
-      </SelectTrigger>
-      <SelectPopup>
-        {options.map(([key, text]) => <SelectItem key={key} value={key} disabled={disabledSet.has(key)}>{text}</SelectItem>)}
-      </SelectPopup>
-    </CossSelect>
-    {description && <span className={settingsContentCss.hintCls}>{description}</span>}
-  </div>;
-}
-/** A resource search box. Filtering is presentation; the identities it filters
- * are always the native ones the page was given. */
-export function Search({ label, value, onChange, placeholder }: {
-  label: string; value: string; onChange: (value: string) => void; placeholder?: string;
-}) {
-  return <div className={settingsWorkflowCss.search}>
-    <Input value={value} onChange={event => onChange(event.currentTarget.value)} placeholder={placeholder} aria-label={label} type="search" />
-  </div>;
+  return (
+    <div className={settingsWorkflowCss.select}>
+      {!hideLabel && <span id={labelId} className="font-medium text-[13px] text-foreground">{label}</span>}
+      <CossSelect
+        items={options.map(([optionValue, optionLabel]) => ({ value: optionValue, label: optionLabel }))}
+        value={value}
+        disabled={disabled}
+        onValueChange={next => { if (next !== null) onChange(next as T); }}
+      >
+        <SelectTrigger aria-label={label} size="sm">
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectPopup>
+          {options.map(([key, text]) => (
+            <SelectItem key={key} value={key} disabled={disabledSet.has(key)}>
+              {text}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </CossSelect>
+      {description && <span className={settingsContentCss.hintCls}>{description}</span>}
+    </div>
+  );
 }
 
-/** An advanced or secondary section. Progressive disclosure is how Settings
- * keeps advanced detail reachable without creating another primary page. */
+/** Resource search box backed by coss InputGroup. */
+export function Search({
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <div className={settingsWorkflowCss.search}>
+      <InputGroup>
+        <InputGroupInput
+          value={value}
+          onChange={event => onChange(event.currentTarget.value)}
+          placeholder={placeholder}
+          aria-label={label}
+          type="search"
+        />
+        <InputGroupAddon align="inline-start">
+          <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        </InputGroupAddon>
+      </InputGroup>
+    </div>
+  );
+}
+
+/** Progressive disclosure backed by coss Collapsible (zero react-aria-components). */
 export function Advanced({ title, children, expanded }: { title: string; children: ReactNode; expanded?: boolean }) {
-  return <Collapsible className={settingsWorkflowCss.disclosure} defaultOpen={expanded}>
-    <Heading level={4} style={{ margin: 0 }}>
-      <CollapsibleTrigger className={settingsWorkflowCss.disclosureButton}><span className={settingsWorkflowCss.disclosureMarker} aria-hidden="true">▸</span>{title}</CollapsibleTrigger>
-    </Heading>
-    <CollapsiblePanel keepMounted className={settingsWorkflowCss.disclosurePanel}>{children}</CollapsiblePanel>
-  </Collapsible>;
+  return (
+    <Collapsible className={settingsWorkflowCss.disclosure} defaultOpen={expanded}>
+      <h4 className="m-0">
+        <CollapsibleTrigger className={settingsWorkflowCss.disclosureButton}>
+          <span className={settingsWorkflowCss.disclosureMarker} aria-hidden="true">▸</span>
+          {title}
+        </CollapsibleTrigger>
+      </h4>
+      <CollapsiblePanel keepMounted className={settingsWorkflowCss.disclosurePanel}>{children}</CollapsiblePanel>
+    </Collapsible>
+  );
 }
 
-/** A boolean enablement control. */
-export function Toggle({ label, checked, onChange, disabled = false }: {
-  label: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean;
+/** Boolean enablement control backed by coss Switch with clickable row. */
+export function Toggle({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  disabled?: boolean;
 }) {
-  // Row clicks actuate the toggle, as the pre-coss React Aria label root did:
-  // a wrapping label would fold its text into the switch's accessible name.
-  return <div className={settingsWorkflowCss.switchRow} onClick={event => {
-    if ((event.target as HTMLElement).closest('[role="switch"]') !== null) return
-    if (!disabled) onChange(!checked)
-  }}>
-    <span>{label}</span>
-    <Switch checked={checked} disabled={disabled} onChange={onChange} label={label} className={settingsWorkflowCss.switch} />
-  </div>;
+  return (
+    <div
+      className={settingsWorkflowCss.switchRow}
+      onClick={event => {
+        if ((event.target as HTMLElement).closest('[role="switch"]') !== null) return;
+        if (!disabled) onChange(!checked);
+      }}
+    >
+      <span className="min-w-0 flex-1 text-[13px] font-medium text-foreground">{label}</span>
+      <CossSwitch
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={next => onChange(next)}
+        aria-label={label}
+      />
+    </div>
+  );
 }
 
-/** A confirmation of one native removal. DialogSurface owns the close-focus
- * lifecycle; `tone` distinguishes irreversible deletion from restore. */
-export function ConfirmAction({ label, triggerText, title, description, confirm, onConfirm, tone, settle, disabled = false, renderTrigger }: {
-  label: string; triggerText?: string; title: string; description: ReactNode; confirm: string;
-  onConfirm: () => void; tone: 'destructive' | 'restore';
-  /** The enabled element of the caller's workflow that takes focus after a
-   * confirmation: one that the confirmed action neither disables nor
-   * removes. */
+/** Confirmation of one native removal. Keeps DialogSurface focus/inert lifecycle
+ * with coss Button actions. */
+export function ConfirmAction({
+  label,
+  triggerText,
+  title,
+  description,
+  confirm,
+  onConfirm,
+  tone,
+  settle,
+  disabled = false,
+  renderTrigger,
+}: {
+  label: string;
+  triggerText?: string;
+  title: string;
+  description: ReactNode;
+  confirm: string;
+  onConfirm: () => void;
+  tone: 'destructive' | 'restore';
   settle: RefObject<HTMLElement | null>;
   disabled?: boolean;
   renderTrigger?: (open: () => void, ref: RefObject<HTMLButtonElement | null>) => ReactNode;
@@ -112,47 +179,99 @@ export function ConfirmAction({ label, triggerText, title, description, confirm,
   const closing = useRef<'dismissed' | 'confirmed'>('dismissed');
   const destructive = tone === 'destructive';
   const show = () => { closing.current = 'dismissed'; setOpen(true); };
-  return <span className={settingsWorkflowCss.removal} data-tone={tone}>
-    {renderTrigger ? renderTrigger(show, trigger) : <Button ref={trigger} disabled={disabled} aria-label={label}
-      variant={destructive ? 'danger-outline' : 'outline'} size="sm" className={destructive ? settingsWorkflowCss.dangerTrigger : undefined}
-      icon={destructive ? <IconTrashOutline16 /> : undefined} onClick={show}>
-      {triggerText ?? label}
-    </Button>}
-    <DialogSurface open={open} onClose={() => setOpen(false)} title={title}
-      role={destructive ? 'alertdialog' : 'dialog'} overlayClassName={settingsWorkflowCss.confirmOverlay}
-      panelClassName={settingsWorkflowCss.confirmModal} className={settingsWorkflowCss.confirmDialog} initialFocus={cancel}
-      finalFocus={() => {
-        const targets = closing.current === 'confirmed' ? [settle.current] : [trigger.current, settle.current];
-        // A trigger hidden out of layout (e.g. a responsive navigation swap)
-        // cannot take the keyboard: viability includes being rendered.
-        // A trigger hidden out of layout (e.g. a responsive navigation swap)
-        // cannot take the keyboard: viability includes being rendered. The
-        // rect probe applies only where layout measurement exists at all --
-        // environments without layout (jsdom) report zero rects for every
-        // element, which would dead-end the restoration.
-        const measurable = document.documentElement.getClientRects().length > 0;
-        return targets.find(target => target?.isConnected && !target.matches(':disabled, [aria-disabled="true"]') && (!measurable || target.getClientRects().length > 0)) ?? false;
-      }}>
-      <h2>{title}</h2>
-      {description}
-      <div className={settingsWorkflowCss.confirmActions}>
-        <Button type="button" ref={cancel} variant="outline" onClick={() => setOpen(false)}>{tx('settings:aria.cancel')}</Button>
-        <Button type="button" variant={destructive ? 'danger' : 'primary'}
-          onClick={() => { closing.current = 'confirmed'; setOpen(false); onConfirm(); }}>{confirm}</Button>
-      </div>
-    </DialogSurface>
-  </span>;
+  return (
+    <span className={settingsWorkflowCss.removal} data-tone={tone}>
+      {renderTrigger ? (
+        renderTrigger(show, trigger)
+      ) : (
+        <Button
+          ref={trigger}
+          type="button"
+          disabled={disabled}
+          aria-label={label}
+          variant={destructive ? 'destructive-outline' : 'outline'}
+          size="coss-sm"
+          onClick={show}
+        >
+          {destructive && <IconTrashOutline16 aria-hidden="true" />}
+          {triggerText ?? label}
+        </Button>
+      )}
+      <DialogSurface
+        open={open}
+        onClose={() => setOpen(false)}
+        title={title}
+        role={destructive ? 'alertdialog' : 'dialog'}
+        overlayClassName={settingsWorkflowCss.confirmOverlay}
+        panelClassName={settingsWorkflowCss.confirmModal}
+        className={settingsWorkflowCss.confirmDialog}
+        initialFocus={cancel}
+        finalFocus={() => {
+          const targets = closing.current === 'confirmed' ? [settle.current] : [trigger.current, settle.current];
+          const measurable = document.documentElement.getClientRects().length > 0;
+          return targets.find(
+            target =>
+              target?.isConnected &&
+              !target.matches(':disabled, [aria-disabled="true"]') &&
+              (!measurable || target.getClientRects().length > 0),
+          ) ?? false;
+        }}
+      >
+        <h2 className="m-0 mb-2 text-base font-semibold text-foreground">{title}</h2>
+        <div className="text-[13px] leading-5 text-muted-foreground">{description}</div>
+        <div className={settingsWorkflowCss.confirmActions}>
+          <Button type="button" ref={cancel} variant="ghost" size="coss-sm" onClick={() => setOpen(false)}>
+            {tx('settings:aria.cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant={destructive ? 'destructive' : 'default'}
+            size="coss-sm"
+            onClick={() => {
+              closing.current = 'confirmed';
+              setOpen(false);
+              onConfirm();
+            }}
+          >
+            {confirm}
+          </Button>
+        </div>
+      </DialogSurface>
+    </span>
+  );
 }
 
-/** A secondary filter strip, used by the one Extensions resource surface. */
-export function FilterTabs<T extends string>({ label, value, onChange, options, children }: {
-  label: string; value: T; onChange: (value: T) => void;
-  options: readonly (readonly [T, string])[]; children: ReactNode;
+/** Secondary filter strip using coss borderless pill Tabs. */
+export function FilterTabs<T extends string>({
+  label,
+  value,
+  onChange,
+  options,
+  children,
+}: {
+  label: string;
+  value: T;
+  onChange: (value: T) => void;
+  options: readonly (readonly [T, string])[];
+  children: ReactNode;
 }) {
-  return <CossTabs value={value} onValueChange={next => onChange(String(next) as T)}>
-    <TabsList activateOnFocus className={settingsWorkflowCss.filterTabs} aria-label={label}>
-      {options.map(([key, text]) => <TabsTab key={key} value={key} className={settingsWorkflowCss.filterTab}>{text}</TabsTab>)}
-    </TabsList>
-    <TabsContent value={value} className={settingsWorkflowCss.filterTabPanel}>{children}</TabsContent>
-  </CossTabs>;
+  return (
+    <CossTabs value={value} onValueChange={next => onChange(String(next) as T)}>
+      <TabsList
+        activateOnFocus
+        variant="underline"
+        className={`${settingsWorkflowCss.filterTabs} [&>[data-slot=tab-indicator]]:hidden`}
+        aria-label={label}
+      >
+        {options.map(([key, text]) => (
+          <TabsTab key={key} value={key} className={settingsWorkflowCss.filterTab}>
+            {text}
+          </TabsTab>
+        ))}
+      </TabsList>
+      <TabsContent value={value} className={settingsWorkflowCss.filterTabPanel}>
+        {children}
+      </TabsContent>
+    </CossTabs>
+  );
 }

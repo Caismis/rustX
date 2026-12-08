@@ -107,6 +107,11 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
     expect(readFileSync(source, 'utf8')).not.toContain('reasoning_profile_order');
     await modal.getByRole('button', { name: 'Configure reasoning order', exact: true }).click();
     await expectOrder(['a-high', 'z-off']);
+    // The ordered list keeps real decimal markers: li stays display:list-item
+    // and inherits list-decimal from the ol (the inner row wrapper owns flex).
+    expect(await list.locator('li').first().evaluate(row => getComputedStyle(row).display)).toBe('list-item');
+    expect(await list.locator('li').first().evaluate(row => getComputedStyle(row).listStyleType)).toBe('decimal');
+    expect(await list.evaluate(element => getComputedStyle(element).listStyleType)).toBe('decimal');
     const up = modal.getByRole('button', { name: 'Move z-off up', exact: true });
     await up.focus(); await up.press('Enter');
     await expect(up).toBeFocused();

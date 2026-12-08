@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react';
-import { settingsContentCss } from './settingsContentCss';
+import { Badge as CossBadge } from '@/components/ui/badge';
 
 export function Badge({ children, tone }: { children: ReactNode; tone?: 'error' | 'success' }) {
-  return <span className={settingsContentCss.badge} data-tone={tone}>{children}</span>;
+  const variant = tone === 'error' ? 'error' : tone === 'success' ? 'success' : 'outline';
+  return (
+    <CossBadge variant={variant} size="sm" data-tone={tone}>
+      {children}
+    </CossBadge>
+  );
 }

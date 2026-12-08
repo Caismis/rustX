@@ -547,10 +547,19 @@ async fn submit_linearizes_before_shutdown_when_acceptance_wins() {
 /// returns `Shutdown` and commits no pending item and consumes no
 /// sequence. Admission is frozen deterministically so the pre-shutdown
 /// acceptance stays pending for the exact-count assertion.
+///
+/// The release barrier is the `Running -> Draining` linearization signal,
+/// not the shutdown-arrival signal: arrival fires before shutdown attempts
+/// the coordinator lock, so releasing the frozen admission on it leaves a
+/// race window in which the admission worker can still acquire the lock
+/// first, observe `Running`, and adopt the pre-shutdown item. The
+/// linearization signal fires while shutdown holds the coordinator lock
+/// with the lifecycle transition already committed, so every admission
+/// pass released after it provably observes `Draining`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_linearizes_before_acceptance_commits_nothing() {
     let admission_gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
-    let shutdown_arrival = Arc::new(tokio::sync::Notify::new());
+    let drain_linearization = Arc::new(tokio::sync::Notify::new());
     let fixture = headless_fixture_with(Some(CoordinatorProbe {
         admission_gate: Some(admission_gate.clone()),
         settlement_gate: None,
@@ -559,9 +568,9 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
         manual_compaction_settlement_gate: None,
         submit_gate: None,
         submit_arrival: None,
-        shutdown_arrival: Some(shutdown_arrival.clone()),
+        shutdown_arrival: None,
         mcp_failure_drain_gate: None,
-        drain_linearization: None,
+        drain_linearization: Some(drain_linearization.clone()),
         start_boundary_pause: None,
         model_arbitration_pause: None,
         tool_start_pause: None,
@@ -584,7 +593,8 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
     admission_gate.wait_entered();
     // Shutdown linearizes first. The worker is still parked at its
     // pre-admission test boundary, so release that boundary only after
-    // the explicit shutdown-arrival signal proves drain owns admission.
+    // the explicit drain-linearization signal proves the lifecycle
+    // transition committed while shutdown holds the coordinator lock.
     let shutdown_runtime = fixture.runtime.clone();
     let shutdown_task = tokio::spawn(async move {
         shutdown_runtime
@@ -592,7 +602,12 @@ async fn shutdown_linearizes_before_acceptance_commits_nothing() {
             .await
             .expect("shutdown reaches quiescence");
     });
-    shutdown_arrival.notified().await;
+    drain_linearization.notified().await;
+    assert_eq!(
+        fixture.runtime.lifecycle_state(),
+        ConversationLifecycleState::Draining,
+        "the drain transition is committed before the parked admission resumes"
+    );
     let release = {
         let admission_gate = admission_gate.clone();
         tokio::task::spawn_blocking(move || admission_gate.release())

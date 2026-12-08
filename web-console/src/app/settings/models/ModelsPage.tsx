@@ -4,12 +4,14 @@ import { useTranslation } from '../../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted settings cards and request controls; see PROVENANCE.md. */
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { shallowEqual, useSelector } from '@xstate/react';
+import { ChevronRightIcon, XIcon } from 'lucide-react';
 import type { Model, ModelLayer, ProviderView, ProviderWrite, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
-import { Badge } from '../../../presentation/settings/SettingsContent';
-import { Switch } from '../../../presentation/primitives/Switch';
-import { Button } from '../../../presentation/primitives/Button';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';
-import { IconCloseOutline16, IconEditOutline16, IconLinkOutline14, IconRefreshOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
+import { IconEditOutline16, IconLinkOutline14, IconRefreshOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
 import { PageTransactionFooter, TypedUnitForm, UnitForm, UnitOutcomeNotice, usePageTransaction, useUnitEditing, type UnitOptions } from '../forms/bridge';
 import { useNavigationGuard } from '../forms/guard';
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
@@ -30,7 +32,6 @@ import { ProviderConnection } from './ProviderConnection';
 import { ProviderNameDialog } from './ProviderTemplates';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 import { modelsCss } from './modelsCss';
-import { Input as TextInput } from '@/presentation/primitives/Input';
 
 export interface ModelsPageProps {
   client: AppServerClient; host?: ProductHostWorkspaces; target: SettingsTarget;
@@ -147,7 +148,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
           hasModels={selectedModels.length > 0}/>
       </SettingsGroup>
       <SettingsGroup title={tx('settings:models.list')}
-        action={<Button size="sm" variant="outline" title={!selectedProvider ? tx('settings:models.save-provider-first') : undefined}
+        action={<Button size="coss-sm" variant="outline" title={!selectedProvider ? tx('settings:models.save-provider-first') : undefined}
           disabled={!selectedProvider} onClick={() => setAdding('model')}>{tx('settings:models.add-model')}</Button>}>
         {selectedModels.length ? <div role="list" className={modelsCss.modelList}>
           {selectedModels.map(entry => <ModelRow key={entry.id} entry={entry} revision={revision} providerHidden={!selectedProvider || !!selectedProvider.hidden} canProbe={!!selectedProvider} probe={probe}
@@ -173,14 +174,17 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
           </UnitForm>
         </SettingsGroup>
         <SettingsGroup plain title={tx('settings:models.custom-providers')}
-          action={<Button size="sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
+          action={<Button size="coss-sm" variant="outline" onClick={() => setAdding('provider')}>{tx('settings:models.add-provider')}</Button>}>
           <Search label={tx('settings:models-page.find-a-provider')} value={query} onChange={setQuery} placeholder={tx('settings:models.search')} />
-          <div className={modelsCss.providerList}>
-            {navigation.map(entry => <ProviderCard key={entry.id} entry={entry} revision={revision} scope={scope}
-              modelCount={catalog.filter(item => (item.authored ?? item.effective)?.provider === entry.id).length}
-              onOpen={() => focusWithGuard({ kind: 'provider', id: entry.id })}/>)}
-          </div>
-          {!navigation.length && <p className={settingsContentCss.hintCls}>{query ? tx('settings:models-page.no-provider-identity-matches-value', { p0: query }) : tx('settings:models-page.no-provider-is-defined-for-this-source-yet')}</p>}
+          {navigation.length > 0 ? (
+            <div className={modelsCss.providerList}>
+              {navigation.map(entry => <ProviderCard key={entry.id} entry={entry} revision={revision} scope={scope}
+                modelCount={catalog.filter(item => (item.authored ?? item.effective)?.provider === entry.id).length}
+                onOpen={() => focusWithGuard({ kind: 'provider', id: entry.id })}/>)}
+            </div>
+          ) : (
+            <p className={settingsContentCss.hintCls}>{query ? tx('settings:models-page.no-provider-identity-matches-value', { p0: query }) : tx('settings:models-page.no-provider-is-defined-for-this-source-yet')}</p>
+          )}
         </SettingsGroup>
       </WorkspaceFollowGlobal>
     </section>
@@ -190,8 +194,8 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   </SettingsPageShell>;
 }
 
-/** One provider row of the list: icon, name, protocol and model count, the
- * instant show/hide Switch a level-1 list keeps, and a [配置 →] detail link. */
+/** One provider row of the list: icon, truncated name, protocol and model count,
+ * the instant show/hide Switch a level-1 list keeps, and a compact chevron link. */
 function ProviderCard({ entry, revision, scope, modelCount, onOpen }: {
   entry: CatalogEntry<ProviderView>; revision: string; scope: SourceScope; modelCount: number; onOpen: () => void;
 }) {
@@ -212,16 +216,22 @@ function ProviderCard({ entry, revision, scope, modelCount, onOpen }: {
     mutation: value => providerMutation(entry.id, value, scope === 'workspace' && !!entry.effective && !entry.authored),
   });
   const name = provider?.display_name ?? entry.id;
-  return <section className={settingsContentCss.card}>
-    <div className={settingsContentCss.rowHead}>
-      <ProviderIcon icon={provider?.icon} size={16}/>
-      <strong>{name}</strong>
-      {provider && <Badge>{provider.protocol}</Badge>}
-      <span className={settingsContentCss.hintCls}>{modelCount ? String(modelCount) : ''}</span>
-      {provider && <Switch checked={!provider.hidden} label={tx('settings:models.show-provider', { p0: name })}
-        disabled={!unit.admitted || unit.busy || unit.awaitingObservation || unit.draft || !entry.authored}
-        onChange={checked => unit.apply({ ...unit.displayed, hidden: !checked })}/>}
-      <Button size="sm" variant="outline" onClick={onOpen}>{name} →</Button>
+  return <section className={modelsCss.providerRow}>
+    <div className={modelsCss.providerRowHead}>
+      <div className={modelsCss.providerIdentity}>
+        <ProviderIcon icon={provider?.icon} size={18}/>
+        <strong className={modelsCss.providerName} title={name}>{name}</strong>
+        {provider && <Badge variant="outline" size="sm" className="hidden sm:inline-flex shrink-0">{provider.protocol}</Badge>}
+        {modelCount > 0 && <Badge variant="secondary" size="sm" className="shrink-0 tabular-nums">{modelCount}</Badge>}
+      </div>
+      <div className={modelsCss.providerControls}>
+        {provider && <Switch checked={!provider.hidden} aria-label={tx('settings:models.show-provider', { p0: name })}
+          disabled={!unit.admitted || unit.busy || unit.awaitingObservation || unit.draft || !entry.authored}
+          onCheckedChange={checked => unit.apply({ ...unit.displayed, hidden: !checked })}/>}
+        <Button size="icon-sm" variant="ghost" aria-label={`${name} →`} title={name} onClick={onOpen}>
+          <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+        </Button>
+      </div>
     </div>
     <UnitOutcomeNotice title={name} outcome={unit.outcome}/>
   </section>;
@@ -247,27 +257,27 @@ function ModelRow({ entry, revision, providerHidden, canProbe, probe, scope, res
     <button type="button" className={modelsCss.modelIdentity} aria-label={tx('settings:models.edit-model-value', { p0: entry.id })} onClick={onOpen}>
       <span className={modelsCss.modelName} title={model.id}>{model.id}</span>
       <span className={modelsCss.modelBadges}>
-        <span title={tx('settings:models.context-tokens', { p0: model.context_window })}><Badge>{compactContext.format(context)}</Badge></span>
-        {model.capabilities.input_modalities.includes('image') && <Badge>{tx('settings:models.vision')}</Badge>}
+        <span title={tx('settings:models.context-tokens', { p0: model.context_window })}><Badge variant="secondary" size="sm">{compactContext.format(context)}</Badge></span>
+        {model.capabilities.input_modalities.includes('image') && <Badge variant="outline" size="sm">{tx('settings:models.vision')}</Badge>}
       </span>
     </button>
     <div className={modelsCss.modelActions}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}>
-      <Button size="sm" className={modelsCss.iconButton} aria-label={tx('settings:models.test-model', { p0: model.id })}
+      <Button size="icon-sm" variant="ghost" className={modelsCss.iconButton} aria-label={tx('settings:models.test-model', { p0: model.id })}
         title={tx('settings:models.test-model', { p0: model.id })} aria-busy={status === 'checking'} data-probe={status}
         disabled={!canProbe || !unit.admitted || !probe.available || status === 'checking'} onClick={() => { void probe.test(entry.id); }}><IconLinkOutline14/></Button>
-      <Button size="sm" className={modelsCss.iconButton} aria-label={tx('settings:models.edit-model')} title={tx('settings:models.edit-model')} onClick={onOpen}><IconEditOutline16 size={14}/></Button>
+      <Button size="icon-sm" variant="ghost" className={modelsCss.iconButton} aria-label={tx('settings:models.edit-model')} title={tx('settings:models.edit-model')} onClick={onOpen}><IconEditOutline16 size={14}/></Button>
       {entry.authored && <ConfirmAction label={removeLabel} confirm={removeLabel}
         tone={restoresGlobal ? 'restore' : 'destructive'} settle={settle} disabled={removeDisabled} onConfirm={() => unit.submit(true)}
         title={restoresGlobal ? tx('settings:bridge.use-the-global-default-for-value', { p0: title }) : tx('settings:bridge.remove-value-from-value-configuration', { p0: title, p1: tx(scope === 'workspace' ? 'settings:extension-detail.workspace' : 'settings:extension-detail.user') })}
         description={<p>{tx(restoresGlobal ? 'settings:forms.restore-help' : 'settings:models-page.any-source-that-names-this-model-identity-keeps-naming-it-native')}</p>}
-        renderTrigger={(open, ref) => <Button ref={ref} className={modelsCss.iconButton} aria-label={removeLabel} disabled={removeDisabled} onClick={open}>
+        renderTrigger={(open, ref) => <Button ref={ref} size="icon-sm" variant="ghost" className={modelsCss.iconButton} aria-label={removeLabel} disabled={removeDisabled} onClick={open}>
           {restoresGlobal ? <IconRefreshOutline16 size={14}/> : <IconTrashOutline16 size={14}/>}
         </Button>}/>}
-      <Switch checked={!model.hidden && !providerHidden} label={tx('settings:models.show-model', { p0: model.id })}
+      <Switch checked={!model.hidden && !providerHidden} aria-label={tx('settings:models.show-model', { p0: model.id })}
         disabled={!entry.authored || providerHidden || !unit.admitted || unit.draft || unit.awaitingObservation}
-        onChange={checked => unit.apply({ ...model, hidden: !checked })}/>
+        onCheckedChange={checked => unit.apply({ ...model, hidden: !checked })}/>
     </div>
     <UnitOutcomeNotice title={entry.id} outcome={unit.outcome} />
   </div>;
@@ -300,9 +310,14 @@ function ModelDialog({ source, scope, revision, id, provider, suggestDeepSeek, o
       if (input && !input.matches(':disabled')) { input.focus(); input.select(); return false; }
       return dialog.current ?? false;
     }}>
-    <div className={modelsCss.dialogHeader}><h2>{creating ? tx('settings:models-page.add-model') : tx('settings:models.edit-model')}</h2><Button aria-label={tx('settings:models.close')} disabled={unit.busy} onClick={close}><IconCloseOutline16/></Button></div>
+    <div className={modelsCss.dialogHeader}>
+      <h2 className={modelsCss.dialogTitle}>{creating ? tx('settings:models-page.add-model') : tx('settings:models.edit-model')}</h2>
+      <Button variant="ghost" size="icon-sm" aria-label={tx('settings:models.close')} disabled={unit.busy} onClick={close}>
+        <XIcon className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
     {!!suggestions.length && <div role="group" className={modelsCss.templates} aria-label={tx('settings:models.model-suggestions')}>
-      {suggestions.map(modelId => <Button key={modelId} size="sm" variant="outline" disabled={unit.busy || !unit.writable}
+      {suggestions.map(modelId => <Button key={modelId} size="coss-sm" variant={unit.displayed.id === modelId ? 'secondary' : 'outline'} disabled={unit.busy || !unit.writable}
         aria-pressed={unit.displayed.id === modelId} onClick={() => unit.edit({
           ...unit.displayed, id: modelId, context_window: '1000000',
           capabilities: { ...unit.displayed.capabilities, input_modalities: modelId === 'deepseek-flash' ? ['text', 'image'] : ['text'] },
@@ -388,14 +403,14 @@ function AuxiliaryModelSelections({ value, change, models, profiles }: ModelSele
         }
       }} />
     <p className={settingsContentCss.hintCls}>{tx('settings:models-page.auxiliary-profile-lowest-help')}</p>
-    <fieldset><legend>{tx('settings:models-page.auxiliary-model-settings')}</legend>
+    <fieldset className={modelsCss.auxiliaryFieldset}><legend className={modelsCss.auxiliaryLegend}>{tx('settings:models-page.auxiliary-model-settings')}</legend>
       {profileMode === 'explicit' && modelId && <ModelProfileChoice label={tx('settings:models-page.auxiliary-profile')} profile={auxiliary.profile?.mode === 'explicit' ? auxiliary.profile.id : undefined}
         profiles={profiles[modelId] ?? []}
         onChange={id => {
           if (!id) setProfile({ mode: 'model_default' });
           else setProfile({ mode: 'explicit', id });
         }} />}
-      <label>{tx('settings:models-page.output-limit-auxiliary')}<TextInput type="number" min="1" value={auxiliary.max_output_tokens?.mode === 'limit' ? auxiliary.max_output_tokens.tokens : ''}
+      <label className={modelsCss.fieldLabel}>{tx('settings:models-page.output-limit-auxiliary')}<Input type="number" min="1" value={auxiliary.max_output_tokens?.mode === 'limit' ? auxiliary.max_output_tokens.tokens : ''}
         onChange={event => setAuxiliary({ ...auxiliary, max_output_tokens: event.target.value ? { mode: 'limit', tokens: Number(event.target.value) } : { mode: 'catalog_default' } })} /></label>
       <JsonObjectEditor label={tx('settings:models-page.request-parameter-overrides-auxiliary')} value={auxiliary.request_params ?? undefined}
         change={request_params => setAuxiliary({ ...auxiliary, request_params })} />
@@ -415,7 +430,7 @@ function ModelRequestFields<T extends RequestFields>({ value, change, profiles, 
   return <>
     {showProfile && <ModelProfileChoice label={tx(labels.profile)} profile={value.profile} profiles={profiles}
       onChange={profile => { const { profile: _, ...rest } = value; change((profile ? { ...rest, profile } : rest) as T); }}/>}
-    <label>{tx(labels.limit)}<TextInput type="number" min="1" value={value.max_output_tokens?.mode === 'limit' ? value.max_output_tokens.tokens : ''}
+    <label className={modelsCss.fieldLabel}>{tx(labels.limit)}<Input type="number" min="1" value={value.max_output_tokens?.mode === 'limit' ? value.max_output_tokens.tokens : ''}
       onChange={event => change({ ...value, max_output_tokens: event.target.value ? { mode: 'limit', tokens: Number(event.target.value) } : { mode: 'catalog_default' } })} /></label>
     <JsonObjectEditor label={tx(labels.params)} value={value.request_params ?? undefined} change={request_params => change({ ...value, request_params })} />
   </>;

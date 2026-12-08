@@ -9,7 +9,7 @@ import { SettingsBackButton, SettingsPageShell, SettingsGroup } from '../../pres
 import { SettingsPageSkeleton } from '../../presentation/primitives/Skeleton';
 import { shallowEqual, useSelector } from '@xstate/react';
 import type { AppServerClient } from '../../client/app-server';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { UnitForm } from './forms/bridge';
 import { settingsContentCss } from '../../presentation/settings/settingsContentCss';
 import { SourceContext } from './source-context';
@@ -256,7 +256,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
                 {/* Connection is client-owned global configuration: it never
                     waits for a source read, unlike every unit editor. */}
                 {connectionReachable && <SettingsGroup title={tx('settings:connection-settings.connection')}>
-                  <div><Button variant="outline" size="sm" onClick={() => onFocus(connectionFocus)}>{tx('settings:connection-settings.connection')}</Button></div>
+                  <div><Button variant="outline" size="coss-sm" onClick={() => onFocus(connectionFocus)}>{tx('settings:connection-settings.connection')}</Button></div>
                 </SettingsGroup>}
                 {lifecycle === 'loading' || lifecycle === 'connecting'
                   ? <SettingsPageSkeleton bodyOnly lifecycle={lifecycle} label={tx(lifecycle === 'connecting' ? 'settings:copy.configuration-is-shown-once-the-app-server-connection-is-established' : 'settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers')} />
@@ -284,7 +284,7 @@ function SourcePending({ lifecycle, retry }: { lifecycle: ReturnType<typeof sett
       : tx('settings:copy.reading-this-source-from-the-app-server-nothing-is-shown-until-native-answers');
   return <div className={settingsContentCss.pending} data-lifecycle={lifecycle} aria-busy={lifecycle === 'loading' || lifecycle === 'connecting'}>
     <p>{text}</p>
-    {retry && <Button variant="outline" size="sm" onClick={retry}>{tx('common:session-configuration.retry')}</Button>}
+    {retry && <Button variant="outline" size="coss-sm" onClick={retry}>{tx('common:session-configuration.retry')}</Button>}
   </div>;
 }
 
@@ -313,7 +313,7 @@ function RepairSourceForm({ revision }: { revision: string }) {
   return <UnitForm title={tx('settings:settings.repair-invalid-source')} blank="" revision={revision} removable={false}
     presentation="dialog" saveLabel={tx('settings:bridge.save')}
     mutation={replacement => ({ kind: 'repair_config', document: replacement ?? '' })}>
-    {(value, change) => <label>{tx('settings:settings.replacement-toml')}<Textarea value={value} onChange={event => change(event.target.value)} /></label>}
+    {(value, change) => <label className="flex flex-col gap-1.5 min-w-0 text-[13px] font-medium text-foreground">{tx('settings:settings.replacement-toml')}<Textarea value={value} onChange={event => change(event.target.value)} /></label>}
   </UnitForm>;
 }
 

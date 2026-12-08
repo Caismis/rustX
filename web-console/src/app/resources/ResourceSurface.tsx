@@ -13,11 +13,10 @@ import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../worksp
 import { useTranslation } from '../../locale/react';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../presentation/catalog/catalogCss';
-import { Button } from '../../presentation/primitives/Button';
+import { PlusIcon, RefreshCwIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { CatalogListSkeleton, DetailFormSkeleton } from '../../presentation/primitives/Skeleton';
-import { IconPlusOutline16, IconRefreshOutline16 } from '../../presentation/primitives/icons';
 import { SettingsBackButton, SettingsPageShell } from '../../presentation/settings/SettingsPageShell';
-import { settingsPageShellCss } from '../../presentation/settings/settingsPageShellCss';
 import { SettingsActorContext, useSettingsTarget } from '../settings/machines/react';
 import { SourceContext } from '../settings/source-context';
 import { catalogIdentities, catalogProfiles, configAuthoring, settingsTargetKey, userSettingsTarget, workspaceSettingsTarget, type SettingsTarget } from '../settings/projection';
@@ -418,20 +417,20 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <div className="py-[8px] px-0"><DetailFormSkeleton label={tx('resources:loading')} /></div>
       </SettingsPageShell>}
     </div> : <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : catalogCss.library}>
-      {!skillFocused && <header className={clsx(catalogCss.pageHead, '[&>button]:whitespace-nowrap max-[600px]:flex-wrap max-[600px]:pb-[12px]')}>
-        <div><h1 ref={listTitle} tabIndex={-1}>{title}</h1><p className={catalogCss.muted}>{tx(`resources:${module}.description`)}</p></div>
+      {!skillFocused && <header className={clsx(catalogCss.pageHead, 'max-[600px]:flex-wrap')}>
+        <div className="min-w-0"><h1 ref={listTitle} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx(`resources:${module}.description`)}</p></div>
         {module === 'mcp' && <McpActions disabled={!editable || !(scope === 'user' ? source?.user_mcp : source?.workspace_mcp)?.authored} onFocus={focusMcp} />}
-        {module === 'subagents' && <Button variant="primary" icon={<IconPlusOutline16 />} disabled={!editable} onClick={() => setNewAgent({})}>{tx('resources:subagents.new')}</Button>}
+        {module === 'subagents' && <Button variant="default" size="coss-sm" disabled={!editable} onClick={() => setNewAgent({})}><PlusIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:subagents.new')}</span></Button>}
       </header>}
       <div className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
-        {!skillFocused && <div className={clsx(catalogCss.controls, 'max-[760px]:min-h-0 max-[760px]:py-[4px]')}>
+        {!skillFocused && <div className={clsx(catalogCss.controls, 'max-[760px]:min-h-0 max-[760px]:py-1')}>
           <ResourceScopeControls tab={tab} setTab={value => { resetScope(); setTab(value); }} workspaces={workspaces}
             workspace={workspace} pick={id => { chosen.current = true; resetScope(); setWorkspace(id); }} />
           <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
             <CatalogSearch label={tx(module === 'mcp' ? 'settings:mcp.search' : 'resources:search')} value={query} onChange={setQuery} />
             <CatalogViewSwitch view={view} onChange={setView} />
-            <button type="button" className={settingsPageShellCss.refreshButton} aria-label={tx('resources:refresh')} title={tx('resources:refresh')}
-              disabled={!available || busy || transport.connection !== 'connected'} onClick={refresh}><IconRefreshOutline16 /></button>
+            <Button type="button" variant="outline" size="icon-sm" aria-label={tx('resources:refresh')} title={tx('resources:refresh')}
+              disabled={!available || busy || transport.connection !== 'connected'} onClick={refresh}><RefreshCwIcon className="size-3.5" aria-hidden="true" /></Button>
           </div>
         </div>}
         <div role="tabpanel" aria-label={tx(`resources:scope.${tab}`)} className={skillFocused ? 'flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden' : undefined}>
@@ -475,7 +474,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
         <p>{tx(notice.operation === 'move' ? 'resources:transfer.notice-move-target' : 'resources:transfer.notice-copy-target', {
           p0: notice.fromLabel, p1: notice.destination, p2: notice.destinationLabel,
         })}</p>
-        <Button size="sm" variant="outline" onClick={() => setTransferNotices(current => {
+        <Button size="coss-sm" variant="outline" onClick={() => setTransferNotices(current => {
           const remaining = new Map(current);
           remaining.delete(token);
           return remaining;

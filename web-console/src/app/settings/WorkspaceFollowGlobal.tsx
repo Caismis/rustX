@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { SourceMutation, SourceScope } from '../../../../protocol/app-server/v88';
 import { useTranslation } from '../../locale/react';
-import { Button } from '../../presentation/primitives/Button';
-import { Switch } from '../../presentation/primitives/Switch';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { SettingsGroup, SettingsRow } from '../../presentation/settings/SettingsPageShell';
 import { usePageTransaction } from './forms/bridge';
 import { useSettingsActor } from './machines/react';
@@ -149,9 +149,9 @@ export function WorkspaceFollowGlobal({
           description={description}
           control={
             <Switch
-              label={tx('settings:workspace.follow-global.title')}
+              aria-label={tx('settings:workspace.follow-global.title')}
               checked={following}
-              onChange={nextFollow => {
+              onCheckedChange={nextFollow => {
                 if (nextFollow) {
                   if ((hasOverrides && authoredRemovals.length > 0) || hasUnitDraft) { setConfirmingReset(true); return; }
                   page?.discardDrafts();
@@ -170,8 +170,8 @@ export function WorkspaceFollowGlobal({
             label={tx('settings:workspace.follow-global.confirm-reset')}
             control={
               <>
-                <Button variant="ghost" size="sm" data-confirm-cancel onClick={() => setConfirmingReset(false)}>{tx('settings:aria.cancel')}</Button>
-                <Button variant="danger" size="sm" onClick={() => {
+                <Button variant="ghost" size="coss-sm" data-confirm-cancel onClick={() => setConfirmingReset(false)}>{tx('settings:aria.cancel')}</Button>
+                <Button variant="destructive" size="coss-sm" onClick={() => {
                   setConfirmingReset(false);
                   page?.discardDrafts();
                   setCustomized(false);
@@ -189,8 +189,8 @@ export function WorkspaceFollowGlobal({
             label={tx('settings:unsaved.save-conflict')}
             control={
               <>
-                <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
-                <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
+                <Button variant="ghost" size="coss-sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
+                <Button variant="ghost" size="coss-sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
               </>
             }
           />
@@ -200,8 +200,8 @@ export function WorkspaceFollowGlobal({
             label={`${tx('settings:workspace.follow-global.title')} ${tx('settings:bridge.was-not-saved')}${resetError.detail ? ` ${resetError.detail}` : ''}`}
             control={
               <>
-                <Button variant="ghost" size="sm" onClick={page?.abandonModuleReset}>{tx('settings:workspace.follow-global.keep-custom')}</Button>
-                <Button variant="ghost" size="sm" onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
+                <Button variant="ghost" size="coss-sm" onClick={page?.abandonModuleReset}>{tx('settings:workspace.follow-global.keep-custom')}</Button>
+                <Button variant="ghost" size="coss-sm" onClick={page?.retryModuleReset}>{tx('settings:aria.retry')}</Button>
               </>
             }
           />

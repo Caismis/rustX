@@ -2,7 +2,9 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { ScheduleHeader, ScheduleSnapshot, ScheduleMutation } from '../../../../protocol/app-server/v88';
 import { useLocale } from '../../locale/react';
-import { Button } from '../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { TaskChangeError, taskRef, type SchedulerModel } from './model';
 import { useTaskCopy } from './copy';
 import { timingValue, sameTiming, TimingInputError, displayInstant } from './timing';
@@ -10,8 +12,6 @@ import { TimingEditor } from './TimingEditor';
 import { taskManagerCss } from './taskManagerCss';
 import { schedCss } from './schedCss';
 import { hasUnrepresentableProperty, readJson } from '../../../shared/json-numbers';
-import { Input as TextInput } from '@/presentation/primitives/Input';
-import { Textarea } from '@/components/ui/textarea';
 
 export function TaskRule({ value, record, model, connected, reload }: {
   value: ScheduleSnapshot; record: ScheduleHeader; model: SchedulerModel; connected: boolean; reload: () => Promise<void>;
@@ -74,7 +74,7 @@ export function TaskRule({ value, record, model, connected, reload }: {
   const instant = record.state === 'enabled' && record.next_due_utc ? displayInstant(record.next_due_utc, locale) : undefined;
   return <>
     <header className={taskManagerCss.detailHeader}>
-      {finished ? <h2 className={taskManagerCss.readonlyName}>{value.title}</h2> : <TextInput className={taskManagerCss.editName} aria-label={t('detail.name')} value={draft.title} disabled={disabled} maxLength={240} onChange={event => editor.edit({ title: event.target.value })}/>}
+      {finished ? <h2 className={taskManagerCss.readonlyName}>{value.title}</h2> : <Input className={taskManagerCss.editName} aria-label={t('detail.name')} value={draft.title} disabled={disabled} maxLength={240} onChange={event => editor.edit({ title: event.target.value })}/>}
     </header>
     {record.state === 'disabled' && <p className={taskManagerCss.detailNotice} role="status">{t('task.paused-note')}</p>}
     {instant && <div className={taskManagerCss.nextRun}><span>{t('detail.nextRun')}</span><span>{instant.absolute} <span className={taskManagerCss.nextRunRelative}>({instant.relative})</span></span></div>}
@@ -88,16 +88,18 @@ export function TaskRule({ value, record, model, connected, reload }: {
     <TimingEditor value={draft.timing} change={timing => editor.edit({ timing })} disabled={disabled} t={t} locale={locale}/>
     {record.last_failure && <p className={taskManagerCss.detailNotice} role="alert">{t('task.failure')}</p>}
     {savedRefreshError && <p role="status" className={taskManagerCss.detailNotice}>{t('edit.saved-refresh')}</p>}
-    {incoming && <section className={taskManagerCss.saveFailure} role="alert">
-      <p>{t('edit.conflict')}</p><strong>{t('edit.latest')}</strong><p>{incoming.values.title}</p>
+    {incoming && <section className="mt-4 p-3.5 rounded-xl border border-destructive/35 bg-destructive/6 flex flex-col gap-2 text-xs text-foreground" role="alert">
+      <p className="m-0 text-destructive-foreground font-medium">{t('edit.conflict')}</p><strong>{t('edit.latest')}</strong><p className="m-0">{incoming.values.title}</p>
       <pre className={schedCss.savedVersion}>{incoming.unsafeArguments ? t('content.unsafe-saved') : incoming.values.content}</pre>
-      <div className={schedCss.inlineActions}><Button size="sm" onClick={cancel}>{t('edit.use-latest')}</Button><Button size="sm" onClick={editor.rebase}>{t('edit.keep-edits')}</Button></div>
+      <div className={schedCss.inlineActions}><Button variant="outline" size="coss-sm" onClick={cancel}>{t('edit.use-latest')}</Button><Button variant="outline" size="coss-sm" onClick={editor.rebase}>{t('edit.keep-edits')}</Button></div>
     </section>}
     {dirty && !finished && <footer className={taskManagerCss.saveFooter}>
       <div className={taskManagerCss.saveNotice}>{t('edit.unsaved')}</div>
       {(validation || error) && <p className={taskManagerCss.saveFailure} role="alert">{validation ?? t(error === 'conflict' ? 'edit.conflict' : error === 'uncertain' ? 'edit.uncertain' : 'edit.invalid')}</p>}
-      <div className={schedCss.inlineActions}><Button disabled={saving} onClick={cancel}>{t('action.cancel')}</Button>
-        <Button variant="primary" disabled={disabled || !!validation || !!incoming} onClick={() => void save()}>{t(saving ? 'action.saving' : 'action.save')}</Button></div>
+      <div className={schedCss.inlineActions}>
+        <Button variant="ghost" size="coss-sm" disabled={saving} onClick={cancel}>{t('action.cancel')}</Button>
+        <Button variant="default" size="coss-sm" disabled={disabled || !!validation || !!incoming} onClick={() => void save()}>{t(saving ? 'action.saving' : 'action.save')}</Button>
+      </div>
     </footer>}
   </>;
 }

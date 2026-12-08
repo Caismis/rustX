@@ -140,14 +140,14 @@ test('desktop: six pages share one stable Harness frame, distinct icons and one 
     const style = getComputedStyle(el);
     return { height: el.getBoundingClientRect().height, padding: `${style.paddingTop} ${style.paddingLeft}`, radius: style.borderTopLeftRadius };
   });
-  expect(unit.height).toBeGreaterThanOrEqual(56); expect(unit.padding).toBe('14px 16px'); expect(unit.radius).toBe('0px');
+  expect(unit.height).toBeGreaterThanOrEqual(56); expect(unit.padding).toBe('16px 0px'); expect(unit.radius).toBe('0px');
   await openSettingsPage(page, 'Models');
   const row = await settings.getByRole('button', { name: 'transport →', exact: true }).evaluate(el => {
     const card = el.closest('section')!;
     const style = getComputedStyle(card);
     return { height: card.getBoundingClientRect().height, padding: `${style.paddingTop} ${style.paddingLeft}`, radius: style.borderTopLeftRadius };
   });
-  expect(row.height).toBeGreaterThanOrEqual(42); expect(row.padding).toBe('14px 16px'); expect(row.radius).toBe('16px');
+  expect(row.height).toBeGreaterThanOrEqual(42); expect(row.padding).toBe('10px 8px'); expect(row.radius).toBe('10px');
 
   // Provider → detail keeps status and actions next to the object.
   await settings.getByRole('button', { name: 'transport →', exact: true }).click();

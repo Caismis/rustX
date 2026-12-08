@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from 'react';
+import { ChevronRightIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
 import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
-import { Button } from '../../../presentation/primitives/Button';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { extensionEntries } from '../../resources/shared/inventory';
 import { SettingsNotice } from '../SettingsFeedback';
 import { NativeExtensions } from './NativeExtensions';
@@ -78,7 +80,7 @@ export function ExtensionsPage({
       toolbar={
         <>
           {scopeControl}
-          <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+          <Button variant="outline" size="coss-sm" onClick={refresh} disabled={refreshing}>
             {tx('settings:catalog.refresh')}
           </Button>
         </>
@@ -110,24 +112,38 @@ export function ExtensionsPage({
         {filter !== 'native' && (
           <SettingsGroup plain title={tx('settings:extensions.managed-python')}>
             <Search label={tx('settings:extensions-page.find-an-extension')} value={query} onChange={setQuery} placeholder={tx('settings:extensions-page.find-an-extension')} />
-            {entries.map(entry => (
-              <section key={entry.name} className={settingsContentCss.card}>
-                <div className={settingsContentCss.rowHead}>
-                  <strong>{entry.name}</strong>
-                  <span
-                    className={settingsContentCss.badge}
-                    data-tone={entry.diagnostics.length ? 'error' : entry.relationship === 'inherited' ? 'success' : undefined}
-                  >
-                    {entry.relationship}
-                  </span>
-                  <Button variant="outline" size="sm" onClick={() => onFocus({ kind: 'extension', family: 'managed_python', name: entry.name })}>
-                    {entry.name} →
-                  </Button>
-                </div>
-                {!!entry.diagnostics.length && <SettingsNotice text={entry.diagnostics[0]} />}
-              </section>
-            ))}
-            {!entries.length && <p className={settingsContentCss.hintCls}>{tx('settings:catalog.empty')}</p>}
+            {entries.length > 0 ? (
+              <div className="flex flex-col divide-y divide-border/70 border-y border-border/70">
+                {entries.map(entry => {
+                  const tone = entry.diagnostics.length ? 'error' : entry.relationship === 'inherited' ? 'success' : undefined;
+                  return (
+                    <section key={entry.name} className="flex flex-col py-2.5 px-2 -mx-2 rounded-lg transition-colors hover:bg-accent/60">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <strong className="truncate text-sm font-medium text-foreground flex-1 min-w-0" title={entry.name}>{entry.name}</strong>
+                        <Badge
+                          variant={tone === 'error' ? 'error' : tone === 'success' ? 'success' : 'outline'}
+                          size="sm"
+                          data-tone={tone}
+                        >
+                          {entry.relationship}
+                        </Badge>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`${entry.name} →`}
+                          onClick={() => onFocus({ kind: 'extension', family: 'managed_python', name: entry.name })}
+                        >
+                          <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                        </Button>
+                      </div>
+                      {!!entry.diagnostics.length && <SettingsNotice text={entry.diagnostics[0]} />}
+                    </section>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className={settingsContentCss.hintCls}>{tx('settings:catalog.empty')}</p>
+            )}
           </SettingsGroup>
         )}
       </FilterTabs>

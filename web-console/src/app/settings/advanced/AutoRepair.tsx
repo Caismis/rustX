@@ -56,22 +56,23 @@ export function AutoRepairSection({ receipt, malformed, focused, inspection, pre
     if (focused && inspection && receiptId && reportable) report.current?.(receiptId);
   }, [focused, inspection, receiptId, reportable]);
   if (!receipt && !malformed && !focused) return null;
-  return <section ref={section} id="settings-auto-repair" aria-label={tx('settings:auto-repair.title')} data-focused={focused || undefined}>
-    <h4>{tx('settings:auto-repair.title')}</h4>
-    {!receipt ? <p role="status">{tx('settings:auto-repair.none')}</p> : <>
+  return <section ref={section} id="settings-auto-repair" aria-label={tx('settings:auto-repair.title')} data-focused={focused || undefined}
+    className="flex flex-col gap-2 rounded-xl border border-border bg-card p-4 data-[focused=true]:ring-2 data-[focused=true]:ring-ring">
+    <h4 className="m-0 text-sm font-medium text-foreground">{tx('settings:auto-repair.title')}</h4>
+    {!receipt ? <p role="status" className="m-0 text-[13px] text-muted-foreground">{tx('settings:auto-repair.none')}</p> : <>
       {receipt.status === 'repaired'
-        ? <p role="status">{tx('settings:auto-repair.repaired', { count: repairCount(tx, receipt.changed_count) })}</p>
-        : <p>{tx(receipt.status === 'unresolved' ? 'settings:auto-repair.unresolved' : 'settings:auto-repair.commit-uncertain')}</p>}
+        ? <p role="status" className="m-0 text-[13px] text-foreground">{tx('settings:auto-repair.repaired', { count: repairCount(tx, receipt.changed_count) })}</p>
+        : <p className="m-0 text-[13px] text-foreground">{tx(receipt.status === 'unresolved' ? 'settings:auto-repair.unresolved' : 'settings:auto-repair.commit-uncertain')}</p>}
       <SettingsNotice text={receipt.diagnostic ?? undefined}/>
       {receipt.changes.length > 0 && <>
-        <h5>{receipt.status === 'unresolved' ? tx('settings:auto-repair.not-applied') : tx('settings:auto-repair.changes')}</h5>
-        <ul aria-label={receipt.status === 'unresolved' ? tx('settings:auto-repair.not-applied') : tx('settings:auto-repair.changes')}>
+        <h5 className="m-0 mt-1 text-xs font-medium text-muted-foreground">{receipt.status === 'unresolved' ? tx('settings:auto-repair.not-applied') : tx('settings:auto-repair.changes')}</h5>
+        <ul className="m-0 pl-5 flex flex-col gap-1 text-[13px] text-foreground list-disc" aria-label={receipt.status === 'unresolved' ? tx('settings:auto-repair.not-applied') : tx('settings:auto-repair.changes')}>
           {receipt.changes.map((change, index) => <li key={index}>{repairChangeLabel(tx, change)}</li>)}
         </ul>
         {receipt.truncated && <p className={settingsContentCss.hintCls}>{tx('settings:auto-repair.truncated', { shown: receipt.changes.length, total: receipt.changed_count })}</p>}
       </>}
-      <p>{receipt.backup_available ? tx('settings:auto-repair.backup-kept') : tx('settings:auto-repair.backup-none')}</p>
-      {receipt.status !== 'repaired' && malformed && <p>{tx('settings:auto-repair.manual-repair')}</p>}
+      <p className="m-0 text-xs text-muted-foreground">{receipt.backup_available ? tx('settings:auto-repair.backup-kept') : tx('settings:auto-repair.backup-none')}</p>
+      {receipt.status !== 'repaired' && malformed && <p className="m-0 text-xs text-muted-foreground">{tx('settings:auto-repair.manual-repair')}</p>}
     </>}
   </section>;
 }

@@ -2,14 +2,18 @@ import { message, displayText, type DisplayText } from '../../../locale/translat
 import { SettingsNotice, useSettingsFeedback } from '../SettingsFeedback';
 import { useTranslation, useNotice } from '../../../locale/react';
 import { useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Button } from '../../../presentation/primitives/Button';
-import { Input } from '../../../presentation/primitives/Input';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { JsonCodeEditor } from '../../../presentation/primitives/JsonCodeEditor';
 import { Choice, Toggle } from '../primitives/aria';
 import { UnitReset, type TypedUnitForm } from './bridge';
 import { formatRequestParams, parseRequestParams, sameJson, type RequestParams } from './request-params';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
+
+const fieldLabel = 'flex flex-col gap-1.5 min-w-0 text-[13px] font-medium text-foreground';
+const fieldGroup = 'flex flex-col gap-2.5 border-0 m-0 p-0 min-w-0';
+const fieldLegend = 'text-[13px] font-medium text-foreground mb-1';
 
 /** The typed field layer over one unit's TanStack Form instance.
  *
@@ -67,7 +71,7 @@ export function Text<T>({ form, name, label, required = false, url = false, plac
 }) {
   const validate = ({ value }: { value: unknown }) => (required ? syntactic.required(value) : undefined) ?? (url ? syntactic.url(value) : undefined) ?? additional?.(value);
   const Field = form.Field as unknown as (props: { name: string; validators: { onChange: typeof validate }; children: (field: BoundField) => ReactNode }) => ReactNode;
-  return <Field name={name as string} validators={{ onChange: validate }}>{field => <label>{label}
+  return <Field name={name as string} validators={{ onChange: validate }}>{field => <label className={fieldLabel}>{label}
     <Input aria-label={label} value={(field.state.value as string | null | undefined) ?? ''} placeholder={placeholder} required={required}
       aria-invalid={field.state.meta.errors.filter(Boolean).length > 0 || undefined}
       onBlur={field.handleBlur} onChange={event => field.handleChange(event.target.value as never)} />
@@ -81,14 +85,14 @@ export function Text<T>({ form, name, label, required = false, url = false, plac
 export function Secret<T>({ form, name, label, required = false }: {
   form: TypedUnitForm<T>; name: FieldPath<T>; label: string; required?: boolean;
 }) {
-  return <Bound<T, string | null | undefined> form={form} name={name}>{(value, change, field) => <label>{label}
+  return <Bound<T, string | null | undefined> form={form} name={name}>{(value, change, field) => <label className={fieldLabel}>{label}
     <Input type="password" autoComplete="new-password" spellCheck={false} value={value ?? ''}
       required={required} onBlur={field.handleBlur} onChange={event => change(event.target.value)} />
   </label>}</Bound>;
 }
 
 export function Area<T>({ form, name, label }: { form: TypedUnitForm<T>; name: FieldPath<T>; label: string }) {
-  return <Bound<T, string | null | undefined> form={form} name={name}>{(value, change, field) => <label>{label}
+  return <Bound<T, string | null | undefined> form={form} name={name}>{(value, change, field) => <label className={fieldLabel}>{label}
     <Textarea value={value ?? ''} onBlur={field.handleBlur} onChange={event => change(event.target.value)} />
   </label>}</Bound>;
 }
@@ -100,7 +104,7 @@ export function Numeric<T>({ form, name, label, min = 1, empty = null, required 
 }) {
   const validate = ({ value }: { value: unknown }) => (required ? syntactic.required(value) : undefined) ?? syntactic.positive(value) ?? additional?.(value);
   const Field = form.Field as unknown as (props: { name: string; validators: { onChange: typeof validate; onChangeListenTo?: string[] }; children: (field: BoundField) => ReactNode }) => ReactNode;
-  return <Field name={name as string} validators={{ onChange: validate, onChangeListenTo: listenTo }}>{field => <label>{label}
+  return <Field name={name as string} validators={{ onChange: validate, onChangeListenTo: listenTo }}>{field => <label className={fieldLabel}>{label}
     <Input aria-label={label} type="number" min={min} required={required} value={(field.state.value as number | string | null | undefined) ?? ''}
       aria-invalid={field.state.meta.errors.filter(Boolean).length > 0 || undefined}
       onBlur={field.handleBlur} onChange={event => field.handleChange((event.target.value ? Number(event.target.value) : empty) as never)} />
@@ -118,7 +122,7 @@ export function NumericText<T>({ form, name, label, required = false }: { form: 
       ? undefined : message('settings:validation.positive-integer');
   };
   const Field = form.Field as unknown as (props: { name: string; validators: { onChange: typeof validate }; children: (field: BoundField) => ReactNode }) => ReactNode;
-  return <Field name={name as string} validators={{ onChange: validate }}>{field => <label>{label}
+  return <Field name={name as string} validators={{ onChange: validate }}>{field => <label className={fieldLabel}>{label}
     <Input aria-label={label} type="number" min={1} required={required} value={(field.state.value as string | null | undefined) ?? ''}
       aria-invalid={field.state.meta.errors.filter(Boolean).length > 0 || undefined}
       onBlur={field.handleBlur} onChange={event => field.handleChange((event.target.value || null) as never)} />
@@ -151,13 +155,15 @@ export function Strings<T>({ form, name, label }: { form: TypedUnitForm<T>; name
   const Field = form.Field as unknown as (props: { name: string; mode: 'array'; children: (field: BoundField & { pushValue: (value: never) => void; removeValue: (index: number) => void }) => ReactNode }) => ReactNode;
   return <Field name={name as string} mode="array">{field => {
     const value = (field.state.value as string[] | null | undefined) ?? [];
-    return <fieldset><legend>{label}</legend>
+    return <fieldset className={fieldGroup}><legend className={fieldLegend}>{label}</legend>
       {value.map((entry, index) => <div className={settingsContentCss.names} key={index}>
         <Input aria-label={tx('settings:extension-detail.value-value', { p0: label, p1: index + 1 })} value={entry}
           onChange={event => field.handleChange(value.map((item, at) => at === index ? event.target.value : item) as never)} />
-        <Button aria-label={tx('settings:controls.remove-value-value', { p0: label, p1: index + 1 })} onClick={() => field.removeValue(index)}>{tx('settings:controls.remove')}{' '}</Button>
+        <Button variant="outline" size="coss-sm" aria-label={tx('settings:controls.remove-value-value', { p0: label, p1: index + 1 })} onClick={() => field.removeValue(index)}>{tx('settings:controls.remove')}{' '}</Button>
       </div>)}
-      <Button onClick={() => field.pushValue('' as never)}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
+      <div>
+        <Button variant="outline" size="coss-sm" onClick={() => field.pushValue('' as never)}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
+      </div>
       {!value.length && <p className={settingsContentCss.hintCls}>{tx('settings:controls.empty-list-no-entries')}</p>}
     </fieldset>;
   }}</Field>;
@@ -181,16 +187,22 @@ export function EntryRows({ label, value, change, secret = false }: {
   const [key, setKey] = useState('');
   const id = useId();
   const duplicate = key !== '' && key in value;
-  return <fieldset><legend>{label}</legend>
-    {Object.entries(value).map(([entry, current]) => <div key={entry}>
-      <label>{entry}<Input type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : undefined} value={current}
-        onChange={event => change({ ...value, [entry]: event.target.value })} /></label>
-      <Button onClick={() => { const next = { ...value }; delete next[entry]; change(next); }}>{tx('settings:controls.remove')}{' '}{entry}</Button>
+  return <fieldset className={fieldGroup}><legend className={fieldLegend}>{label}</legend>
+    {Object.entries(value).map(([entry, current]) => <div key={entry} className="flex flex-wrap items-end gap-2">
+      <div className="flex-1 min-w-[160px]">
+        <label className={fieldLabel}>{entry}<Input type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : undefined} value={current}
+          onChange={event => change({ ...value, [entry]: event.target.value })} /></label>
+      </div>
+      <Button variant="outline" size="coss-sm" onClick={() => { const next = { ...value }; delete next[entry]; change(next); }}>{tx('settings:controls.remove')}{' '}{entry}</Button>
     </div>)}
-    <label htmlFor={id}>{label} {tx('settings:fields.name')}</label>
-    <Input id={id} value={key} aria-invalid={duplicate || undefined} onChange={event => setKey(event.target.value)} />
+    <div className="flex flex-wrap items-end gap-2">
+      <div className="flex flex-col gap-1.5 flex-1 min-w-[160px]">
+        <label htmlFor={id} className="text-[13px] font-medium text-foreground">{label} {tx('settings:fields.name')}</label>
+        <Input id={id} value={key} aria-invalid={duplicate || undefined} onChange={event => setKey(event.target.value)} />
+      </div>
+      <Button variant="outline" size="coss-sm" disabled={!key || duplicate} onClick={() => { change({ ...value, [key]: '' }); setKey(''); }}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
+    </div>
     <SettingsNotice text={duplicate ? `${key} ${tx('settings:fields.is-already-listed')}` : undefined}/>
-    <Button disabled={!key || duplicate} onClick={() => { change({ ...value, [key]: '' }); setKey(''); }}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
   </fieldset>;
 }
 
@@ -251,7 +263,7 @@ export function JsonObjectEditor({ label, value, change, optional = true, hint }
     reflected.current = next;
     change(next);
   };
-  return <div>
+  return <div className="flex flex-col gap-1.5 min-w-0">
     <SettingsNotice text={transient && error ? `${label} · ${error}` : undefined}/>
     <JsonCodeEditor label={label} value={text} error={error} hideErrorText={transient}
       placeholder={tx(optional ? 'settings:fields.request-params-placeholder-optional' : 'settings:fields.request-params-placeholder-required')}

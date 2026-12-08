@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronRightIcon, ClockIcon } from 'lucide-react';
 import type { ScheduleHeader, ScheduledWorkflowRecovery } from '../../../../protocol/app-server/v88';
-import { Button } from '../../presentation/primitives/Button';
-import { IconClockOutline16 } from '../../presentation/primitives/icons';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { useLocale } from '../../locale/react';
 import { useTaskCopy, type TaskManagerKey } from './copy';
 import { type SchedulerModel, taskKey, taskRef } from './model';
@@ -54,34 +55,43 @@ export function TaskRuns({ record, model, connected, generation }: { record: Sch
   const when = displayInstant(receipt.trigger_id.occurrence_utc, locale);
   return <div className={taskManagerCss.recordsPanel}>
     <article className={taskManagerCss.delivery}>
-      <span className={taskManagerCss.deliveryGlyph}><IconClockOutline16/></span>
-      <div className={taskManagerCss.deliveryBody}><header className={taskManagerCss.deliveryHead}><time className={taskManagerCss.deliveryTime} dateTime={receipt.trigger_id.occurrence_utc}>{when.absolute}</time>
-        <span>{start ? shown ? t(status(shown)) : t('records.loading') : t('records.queued')}</span></header>
-        <p>{t('records.latest-only')}</p>
+      <span className={taskManagerCss.deliveryGlyph}><ClockIcon className="size-4" aria-hidden="true" /></span>
+      <div className={taskManagerCss.deliveryBody}>
+        <header className={taskManagerCss.deliveryHead}>
+          <time className={taskManagerCss.deliveryTime} dateTime={receipt.trigger_id.occurrence_utc}>{when.absolute}</time>
+          <Badge variant="outline" size="sm">{start ? shown ? t(status(shown)) : t('records.loading') : t('records.queued')}</Badge>
+        </header>
+        <p className="m-0 text-xs text-muted-foreground">{t('records.latest-only')}</p>
         {!start && <p className={taskManagerCss.detailNotice}>{t('records.trigger-help')}</p>}
-        {loading && <p role="status">{t('records.loading')}</p>}
-        {error && <div role="alert"><p>{t('records.error')}</p><Button size="sm" disabled={loading || !connected} onClick={() => void read()}>{t('action.retry')}</Button></div>}
+        {loading && <p role="status" className="m-0 text-xs text-muted-foreground">{t('records.loading')}</p>}
+        {error && <div role="alert" className="flex items-center gap-2"><p className="m-0 text-xs text-destructive-foreground">{t('records.error')}</p><Button variant="outline" size="coss-sm" disabled={loading || !connected} onClick={() => void read()}>{t('action.retry')}</Button></div>}
         {shown && <>
-          {shown.start.cancellation_requested_at && <p role="status">{t('records.cancellation')}</p>}
+          {shown.start.cancellation_requested_at && <p role="status" className="m-0 text-xs text-muted-foreground">{t('records.cancellation')}</p>}
           {(shown.capacity_blocked || shown.start.recovery_blocked) && <p className={taskManagerCss.detailNotice}>{t('records.blocked')}</p>}
-          {shown.start.state.type === 'settled' && shown.start.state.outcome.type === 'outcome_unknown' && <p>{t('records.unknown-detail')}</p>}
-          {shown.start.state.type === 'settled' && shown.start.state.outcome.type === 'rejected_before_start' && <p>{t('records.failed-start')}</p>}
+          {shown.start.state.type === 'settled' && shown.start.state.outcome.type === 'outcome_unknown' && <p className="m-0 text-xs text-muted-foreground">{t('records.unknown-detail')}</p>}
+          {shown.start.state.type === 'settled' && shown.start.state.outcome.type === 'rejected_before_start' && <p className="m-0 text-xs text-destructive-foreground">{t('records.failed-start')}</p>}
           <div className={schedCss.inlineActions}>
-            <Button size="sm" disabled={!connected || !!busy} onClick={() => void manage('reconcile')}>{t(busy === 'reconcile' ? 'records.checking' : 'records.check')}</Button>
-            {shown.start.state.type !== 'settled' && <Button size="sm" disabled={!connected || !!busy || !!shown.start.cancellation_requested_at} onClick={() => void manage('cancel')}>{t(busy === 'cancel' ? 'records.stopping' : 'records.stop')}</Button>}
+            <Button variant="outline" size="coss-sm" disabled={!connected || !!busy} onClick={() => void manage('reconcile')}>{t(busy === 'reconcile' ? 'records.checking' : 'records.check')}</Button>
+            {shown.start.state.type !== 'settled' && <Button variant="destructive-outline" size="coss-sm" disabled={!connected || !!busy || !!shown.start.cancellation_requested_at} onClick={() => void manage('cancel')}>{t(busy === 'cancel' ? 'records.stopping' : 'records.stop')}</Button>}
           </div>
-          {!!shown.effects.length && <section><h3 className={schedCss.sectionTitle}>{t('records.operations')}</h3><ul className={schedCss.steps}>{shown.effects.map(effect => <li key={effect.ordinal}>
-            <span>{effect.node.node}</span><span>{t(effect.physical_settlement_proven ? 'records.step-done' : 'records.step-waiting')}</span>
+          {!!shown.effects.length && <section><h3 className={schedCss.sectionTitle}>{t('records.operations')}</h3><ul className={schedCss.steps}>{shown.effects.map(effect => <li key={effect.ordinal} className={schedCss.stepItem}>
+            <span className="font-mono">{effect.node.node}</span><span className={schedCss.stepStatus}>{t(effect.physical_settlement_proven ? 'records.step-done' : 'records.step-waiting')}</span>
           </li>)}</ul></section>}
-          {shown.next_effect_ordinal != null && <Button size="sm" disabled={loading || !connected} onClick={() => void read(shown.next_effect_ordinal!)}>{t('records.more')}</Button>}
+          {shown.next_effect_ordinal != null && <div><Button variant="outline" size="coss-sm" disabled={loading || !connected} onClick={() => void read(shown.next_effect_ordinal!)}>{t('records.more')}</Button></div>}
           {shown.result != null && <section><h3 className={schedCss.sectionTitle}>{t('records.result')}</h3><pre className={schedCss.result}>{JSON.stringify(shown.result, null, 2)}</pre></section>}
-          <details className={schedCss.technical}><summary>{t('records.details')}</summary><dl>
-            <dt>{t('records.run-id')}</dt><dd>{JSON.stringify(shown.start.run_id)}</dd>
-            <dt>{t('records.start-id')}</dt><dd>{shown.start.id}</dd>
-          </dl>{shown.start.recovery_blocked && <p>{shown.start.recovery_blocked}</p>}
-            {shown.start.state.type === 'accepted' && shown.start.state.waiting && <p>{shown.start.state.waiting}</p>}
-            {shown.start.state.type === 'settled' && 'reason' in shown.start.state.outcome && <p>{shown.start.state.outcome.reason}</p>}
-            {shown.effects.map(effect => <p key={effect.ordinal}>{effect.node.node} · {effect.owner.type} {effect.diagnostic}</p>)}
+          <details className={schedCss.technical}>
+            <summary className={schedCss.technicalSummary}>
+              <ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
+              {t('records.details')}
+            </summary>
+            <dl className={schedCss.technicalList}>
+              <dt>{t('records.run-id')}</dt><dd className={schedCss.technicalValue}>{JSON.stringify(shown.start.run_id)}</dd>
+              <dt>{t('records.start-id')}</dt><dd className={schedCss.technicalValue}>{shown.start.id}</dd>
+            </dl>
+            {shown.start.recovery_blocked && <p className="mt-1.5 mb-0">{shown.start.recovery_blocked}</p>}
+            {shown.start.state.type === 'accepted' && shown.start.state.waiting && <p className="mt-1.5 mb-0">{shown.start.state.waiting}</p>}
+            {shown.start.state.type === 'settled' && 'reason' in shown.start.state.outcome && <p className="mt-1.5 mb-0">{shown.start.state.outcome.reason}</p>}
+            {shown.effects.map(effect => <p key={effect.ordinal} className="mt-1.5 mb-0 font-mono">{effect.node.node} · {effect.owner.type} {effect.diagnostic}</p>)}
           </details>
         </>}
       </div>

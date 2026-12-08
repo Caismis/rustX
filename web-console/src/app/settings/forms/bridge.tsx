@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useForm, type ReactFormExtendedApi } from '@tanstack/react-form';
 import { useSelector } from '@xstate/react';
 import type { SourceMutation } from '../../../../../protocol/app-server/v88';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { SettingsPageFooter } from '../../../presentation/settings/SettingsPageShell';
 import { SettingsNotice } from '../SettingsFeedback';
 import { useNavigationGuard } from './guard';
@@ -536,10 +536,10 @@ export function PageTransactionFooter({ leading, status, cancelAlwaysEnabled = f
   const conflict = page.conflict;
   const footerLeading = leading || page.footerLeading ? <>{leading}{page.footerLeading}</> : undefined;
   return <SettingsPageFooter dirty={page.dirty} cancelEnabled={cancelAlwaysEnabled} saving={page.saving} leading={footerLeading}
-    status={conflict ? <span role="alert">
+    status={conflict ? <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-destructive-foreground">
       {tx('settings:unsaved.save-conflict')}
-      <Button variant="ghost" size="sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
-      <Button variant="ghost" size="sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
+      <Button variant="ghost" size="coss-sm" onClick={conflict.adopt}>{tx('settings:unsaved.adopt-latest')}</Button>
+      <Button variant="ghost" size="coss-sm" onClick={conflict.retry}>{tx('settings:bridge.use-reviewed-revision')}</Button>
     </span> : status}
     onCancel={page.cancelPage} onSave={page.savePage} />;
 }
@@ -936,13 +936,13 @@ function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice,
             title={tx('settings:bridge.remove-value-from-value-configuration', { p0: title, p1: owner })} confirm={tx('settings:bridge.remove-value', { p0: title })}
             description={removalNotice ?? tx('settings:forms.delete-help')}
             settle={card} onConfirm={() => unit.submit(true)} /></span>);
-  return <UnitReset.Provider value={unit.resets}><form ref={card} tabIndex={-1} aria-label={title} className={`${settingsContentCss.unit}${presentation ? ` ${presentation === 'dialog' ? settingsContentCss.unitDialog : settingsContentCss.unitResource}` : ''}`} data-definition={unit.definition} data-draft={unit.draft || undefined}
+  return <UnitReset.Provider value={unit.resets}><form ref={card} tabIndex={-1} aria-label={title} className={presentation === 'dialog' ? settingsContentCss.unitDialog : presentation === 'resource' ? settingsContentCss.unitResource : settingsContentCss.unit} data-definition={unit.definition} data-draft={unit.draft || undefined}
     data-authored={unit.facts.authored.state} data-effective={unit.facts.effective.state}
     data-authored-value={unit.definition === 'authored' ? unit.unparsed ? 'unparsed' : 'parsed' : undefined}
     // Only a dialog keeps its own submit affordance; on a page the footer
     // is the single commit and Enter inside a field must not bypass staging.
     onSubmit={event => { event.preventDefault(); if (presentation === 'dialog') { if (onSubmit) onSubmit(); else unit.submit(); } }}>
-    <fieldset disabled={unit.busy || unavailable}><legend className={legendHidden ? settingsContentCss.visuallyHidden : undefined}>{title}</legend>
+    <fieldset className={presentation === 'dialog' ? 'border-0 m-0 p-0 min-w-0 flex-1 min-h-0 flex flex-col' : 'border-0 m-0 p-0 min-w-0 flex flex-col gap-3'} disabled={unit.busy || unavailable}><legend className={legendHidden || presentation === 'dialog' ? settingsContentCss.visuallyHidden : 'text-[13px] font-medium text-foreground mb-1'}>{title}</legend>
       <div className={presentation === 'dialog' ? settingsContentCss.unitBody : undefined}>
       {presentation === 'dialog' && availability && <SettingsNotice text={tx(`settings:models.authority-${availability}`)}/>}
       {unit.configUnit && unit.facts.authored.state !== 'unavailable' && <>
@@ -959,23 +959,23 @@ function UnitShell<T>({ title, unit, redacted = false, removable, removalNotice,
         fallback={<div className={settingsContentCss.review}><p role="status">{tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere')}</p></div>}/>}
       {!unit.embedded && <UnitOutcomeNotice title={title} outcome={unit.outcome} />}
       </div>
-      {(presentation === 'dialog' || !!unit.override || (removable && (!presentation ? !workspace && unit.authoredPresent : false)) || (unit.reviewNeeded && !unit.embedded) || !!onCancel || !!explicitSave) && <div className={settingsContentCss.actions}>
-        {explicitSave && <Button type="button" variant="primary" aria-label={`${tx('settings:bridge.save')} ${title}`} aria-busy={saving}
+      {(presentation === 'dialog' || !!unit.override || (removable && (!presentation ? !workspace && unit.authoredPresent : false)) || (unit.reviewNeeded && !unit.embedded) || !!onCancel || !!explicitSave) && <div className={presentation === 'dialog' ? settingsContentCss.dialogActions : settingsContentCss.actions}>
+        {explicitSave && <Button type="button" variant="default" size="coss-sm" aria-label={`${tx('settings:bridge.save')} ${title}`} aria-busy={saving}
           disabled={!unit.draft || !unit.admitted || unit.busy || unit.awaitingObservation} onClick={explicitSave}>
           {saving ? tx('settings:catalog.saving') : tx('settings:bridge.save')}
         </Button>}
         {/* Only a dialog commits itself; a page commits through its footer. */}
-        {presentation === 'dialog' && <Button variant="primary" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
+        {presentation === 'dialog' && <Button variant="default" size="coss-sm" type="submit" aria-label={saveLabel ?? `${tx('settings:bridge.save')} ${title}`} aria-busy={saving} disabled={!unit.draft || !unit.admitted}>
           {saving ? tx('settings:catalog.saving') : saveLabel ?? tx('settings:bridge.save')}
         </Button>}
-        {unit.override && <Button type="button" variant="primary"
+        {unit.override && <Button type="button" variant="default" size="coss-sm"
           aria-label={`${tx('settings:bridge.override')} ${title} ${tx('settings:bridge.in-this-workspace')}`}
           title={tx('settings:bridge.begin-a-workspace-definition-of-value-from-the-inherited-one-not', { p0: title })}
           disabled={unit.awaitingObservation} onClick={unit.override}>{tx('settings:forms.customize')}</Button>}
         {presentation === 'dialog' ? removal : !presentation && removable && !workspace ? removal : null}
-        {presentation === 'dialog' && <Button type="button" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
-        {unit.reviewNeeded && !unit.embedded && <Button type="button" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
-        {onCancel && <Button type="button" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}
+        {presentation === 'dialog' && <Button type="button" variant="outline" size="coss-sm" disabled={!unit.intent} onClick={unit.discard}>{tx('settings:models.reset-form')}</Button>}
+        {unit.reviewNeeded && !unit.embedded && <Button type="button" variant="outline" size="coss-sm" onClick={unit.review}>{tx('settings:bridge.use-reviewed-revision')}</Button>}
+        {onCancel && <Button type="button" variant="outline" size="coss-sm" onClick={() => { unit.discard(); onCancel(); }}>{tx('settings:aria.cancel')}</Button>}
       </div>}
     </fieldset>
   </form></UnitReset.Provider>;

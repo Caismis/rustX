@@ -88,6 +88,19 @@ for (const theme of ['Light', 'Dark'] as const) for (const width of [1440,390]) 
     await captureEvidence(picker, `provider-icons-${theme.toLowerCase()}-${width}`);
     const accessibility = await new AxeBuilder({page}).include('[role="dialog"][aria-label="Choose provider icon"]').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
     expect(accessibility.violations).toEqual([]);
+    // Arrow keys move within the visual grid: Down/Up step by one full row
+    // (the column count is derived from the rendered geometry, not hardcoded).
+    await page.keyboard.press('Tab');
+    const stride = await picker.getByRole('row').evaluateAll(rows => {
+      const firstRowCount = rows.filter(row => Math.abs(row.getBoundingClientRect().y - rows[0].getBoundingClientRect().y) < 2).length;
+      return Math.max(1, firstRowCount);
+    });
+    const at = async () => picker.getByRole('row').evaluateAll(rows => rows.findIndex(row => row === document.activeElement));
+    expect(await at()).toBe(0);
+    await page.keyboard.press('ArrowDown');
+    expect(await at()).toBe(stride);
+    await page.keyboard.press('ArrowUp');
+    expect(await at()).toBe(0);
     await search.fill('no-such-vendor');
     await expect(picker.getByText('No matching icons.')).toBeVisible();
     await search.fill('openai');

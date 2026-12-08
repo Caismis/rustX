@@ -2,25 +2,27 @@ import { presentationWarning } from '../../document/diagnostics';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelector } from '@xstate/react';
 import clsx from 'clsx';
+import { AlertTriangleIcon, ChevronDownIcon, FolderIcon, PlusIcon, RefreshCwIcon, SearchIcon } from 'lucide-react';
 import type { WorkflowFileSummary } from '../../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../../locale/react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { Switch } from '@/components/ui/switch';
 import { CardMenu } from '../../../../presentation/catalog/CardMenu';
 import { TransferDialog, transferActions, type TransferIntent } from '../../../resources/shared/ResourceTransfer';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../../presentation/catalog/catalogCss';
-import { Button } from '../../../../presentation/primitives/Button';
 import { CatalogListSkeleton } from '../../../../presentation/primitives/Skeleton';
-import { Switch } from '../../../../presentation/primitives/Switch';
-import { IconChevronDownOutline14, IconCopyOutline16, IconEditOutline16, IconPlusOutline16, IconSearchOutline16, IconTrashOutline16, IconWarningOutline16 } from '../../../../presentation/primitives/icons';
+import { IconCopyOutline16, IconEditOutline16, IconTrashOutline16 } from '../../../../presentation/primitives/icons';
 import type { WorkspaceAuthority } from '../../../../workspaces/authority';
 import type { LibraryOperation, WorkflowLibraryActor, WorkflowLibrarySnapshot } from '../../machines/library';
 import type { WorkflowSurfaceActor } from '../../machines/surface';
 import { USER_SCOPE, type WorkflowScope } from '../../port';
-import { IconFile, IconFolder } from '../icons';
+import { IconFile } from '../icons';
 import { WorkflowIcon } from '../WorkflowIcon';
 import { FailureText } from '../notices';
 import { LibraryDialog } from './dialogs';
-import { Input as TextInput } from '@/presentation/primitives/Input';
 
 const VIEW = 'rustx-workflows-library-view';
 const readView = (): CatalogView => {
@@ -100,11 +102,17 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
   const onTransfer = transferAvailable ? startTransfer : undefined;
   const context = listing && !(showingWorkspace && !workspace) && <p className={catalogCss.context}>{scopeLabel}<span aria-hidden> · </span>{listing.files.length === 1 ? tx('workflows:library.count-one') : tx('workflows:library.count', { p0: listing.files.length })}</p>;
 
-  return <section className={catalogCss.library} aria-labelledby="workflows-title">
+  return <section className={catalogCss.library} aria-labelledby="workflows-title" data-coss-surface="">
     <header className={catalogCss.pageHead}>
-      <div><h1 id="workflows-title">{tx('workflows:library.title')}</h1><p className={catalogCss.muted}>{tx('workflows:library.subtitle')}</p></div>
-      <Button variant="primary" icon={<IconPlusOutline16 />} disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
-        onClick={() => library.send({ type: 'CONFIRM', kind: 'create' })}>{tx('workflows:library.new')}</Button>
+      <div className="min-w-0">
+        <h1 id="workflows-title" className={catalogCss.pageTitle}>{tx('workflows:library.title')}</h1>
+        <p className={catalogCss.muted}>{tx('workflows:library.subtitle')}</p>
+      </div>
+      <Button variant="default" size="coss-sm" disabled={!settled || !listing || (showingWorkspace && (!workspace || revoked))}
+        onClick={() => library.send({ type: 'CONFIRM', kind: 'create' })}>
+        <PlusIcon className="size-3.5" aria-hidden="true" />
+        <span>{tx('workflows:library.new')}</span>
+      </Button>
     </header>
     <div className={clsx(catalogCss.controls, !showingWorkspace && catalogCss.globalControls)}>
       <div className={catalogCss.controlsLeft}>
@@ -118,6 +126,13 @@ export function WorkflowLibrary({ surface, authority }: { surface: WorkflowSurfa
       <div className={catalogCss.controlsRight}>
         <CatalogSearch label={tx('workflows:library.search')} value={query} onChange={setQuery} />
         <CatalogViewSwitch view={view} onChange={chooseView} />
+        <Button variant="outline" size="icon-sm" aria-label={tx('resources:refresh')} title={tx('resources:refresh')}
+          disabled={!settled && !state.matches('failed')} onClick={() => {
+            library.send({ type: 'REFRESH' });
+            if (showingWorkspace) globalLibrary.send({ type: 'REFRESH' });
+          }}>
+          <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+        </Button>
       </div>
     </div>
     {context}
@@ -169,10 +184,10 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
   const toggle = (file: WorkflowFileSummary) => {
     const name = file.display?.title ?? file.id ?? file.file_name, off = failing(file);
     const unconfigurable = !listing?.configuration_revision;
-    return <Switch label={tx('workflows:library.enable', { p0: name })} checked={file.enabled && !off}
+    return <Switch aria-label={tx('workflows:library.enable', { p0: name })} checked={file.enabled && !off}
       disabled={!settled || !file.id || off || unconfigurable} className={catalogCss.enable}
       title={tx(off ? 'workflows:library.enable-failing' : unconfigurable ? 'workflows:library.enable-unconfigurable' : scope.kind === 'user' ? 'workflows:library.enable-global' : 'workflows:library.enable-workspace')}
-      onChange={enabled => library.send({ type: 'ENABLE', file: file.file_name, enabled })} />;
+      onCheckedChange={enabled => library.send({ type: 'ENABLE', file: file.file_name, enabled })} />;
   };
   const act = (file: WorkflowFileSummary, action: string) => {
     if (action === 'edit') confirm('edit', file);
@@ -182,37 +197,44 @@ function WorkflowFiles({ library, state, scopeLabel, query, view, revoked, onTra
   };
 
   let body;
-  if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p>{tx('workflows:library.unavailable')}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
-  else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p>{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
+  if (revoked || listFailure?.kind === 'unavailable') body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.unavailable')}</p><Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
+  else if (state.matches('failed') && listFailure) body = <div className={catalogCss.state} role="alert"><p className="m-0">{tx('workflows:library.read-failed', { p0: listFailure.kind === 'failed' ? listFailure.message : listFailure.kind })}</p><Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'REFRESH' })}>{tx('workflows:library.retry')}</Button></div>;
   else if (!listing) body = <CatalogListSkeleton label={tx('workflows:library.loading')} />;
   else if (listing.diagnostic) body = <p className={catalogCss.state} role="alert">{tx('workflows:library.directory-invalid', { p0: listing.diagnostic.reason })}</p>;
   else if (!files.length) body = <p className={catalogCss.state}>{query.trim() ? tx('workflows:library.empty-search') : tx('workflows:library.empty')}</p>;
   else body = <ul className={view === 'cards' ? catalogCss.cards : catalogCss.list} aria-label={tx('workflows:library.title')}>
-    {files.map(file => <li key={file.file_name} className={clsx(catalogCss.card, catalogCss.fixedCard, unreadable(file) && catalogCss.invalidCard)}>
+    {files.map(file => <li key={file.file_name} className={clsx(view === 'cards' ? catalogCss.card : catalogCss.listCard, unreadable(file) && catalogCss.invalidCard)}>
       <div className={catalogCss.cardHead}>
         <button type="button" className={catalogCss.cardOpen} onClick={() => open(file)} disabled={!settled || !file.id || !file.revision} aria-label={file.display?.title ?? file.id ?? file.file_name}>
-          <span className={catalogCss.fileTile}>{unreadable(file) ? <IconFile size={24} /> : <WorkflowIcon icon={file.display?.icon} size={24} />}</span>
+          <span className={catalogCss.fileTile}>{unreadable(file) ? <IconFile size={20} /> : <WorkflowIcon icon={file.display?.icon} size={20} />}</span>
           <span className={catalogCss.cardName}>
             <span className={catalogCss.cardTitle}>{file.display?.title ?? file.id ?? file.file_name}</span>
             {file.display && <span className={catalogCss.cardId}>{file.id}</span>}
           </span>
         </button>
-        {toggle(file)}
-        <CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions(file)} onSelect={action => act(file, action)} />
+        <div className="flex items-center gap-1.5 shrink-0 relative z-1">
+          {toggle(file)}
+          <CardMenu label={tx('workflows:library.actions', { p0: file.file_name })} items={actions(file)} onSelect={action => act(file, action)} />
+        </div>
       </div>
       <div className={catalogCss.cardBody}>
         <FileFacts file={file} />
-        <div className={catalogCss.cardFoot}><span className={catalogCss.path}><IconFile size={14} /><span>{file.relative_path}</span></span><span className={catalogCss.time}>{modified(file.modified_ms)}</span></div>
+        <div className={catalogCss.cardFoot}>
+          <span className={catalogCss.path}><IconFile size={13} /><span className={catalogCss.pathText}>{file.relative_path}</span></span>
+          <span className={catalogCss.time}>{modified(file.modified_ms)}</span>
+        </div>
       </div>
     </li>)}
   </ul>;
 
   return <>
     {operationFailure && <div className={catalogCss.banner} role="alert">
-      {operationFailure.failure.kind === 'uncertain'
-        ? tx('workflows:library.operation-uncertain', { p0: operationName(operationFailure.operation) })
-        : <FailureText failure={operationFailure.failure} operation={operationName(operationFailure.operation)} />}
-      {!confirmation && <Button size="sm" onClick={() => library.send({ type: 'DISMISS' })}>{tx('workflows:notice.dismiss')}</Button>}
+      <span>
+        {operationFailure.failure.kind === 'uncertain'
+          ? tx('workflows:library.operation-uncertain', { p0: operationName(operationFailure.operation) })
+          : <FailureText failure={operationFailure.failure} operation={operationName(operationFailure.operation)} />}
+      </span>
+      {!confirmation && <Button variant="outline" size="coss-sm" onClick={() => library.send({ type: 'DISMISS' })}>{tx('workflows:notice.dismiss')}</Button>}
     </div>}
     {body}
     {confirmation && <LibraryDialog key={confirmation.seq} confirmation={confirmation} scopeLabel={scopeLabel} library={library} />}
@@ -229,15 +251,17 @@ function FileFacts({ file }: { file: WorkflowFileSummary }) {
   const tx = useTranslation();
   const diagnostic = file.diagnostic;
   if (diagnostic && unreadable(file)) return <p className={clsx(catalogCss.cardDescription, catalogCss.invalid)}>
-    <IconWarningOutline16 /><span><strong>{tx('workflows:library.unreadable')}</strong> · {diagnostic.reason}{diagnostic.path !== '$' && <> <code>{diagnostic.path}</code></>}</span>
+    <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+    <span><strong>{tx('workflows:library.unreadable')}</strong> · {diagnostic.reason}{diagnostic.path !== '$' && <> <code className="font-mono text-[11px]">{diagnostic.path}</code></>}</span>
   </p>;
   const warning = presentationWarning(diagnostic);
   return <p className={catalogCss.cardDescription}>
-    {file.display?.description ?? file.description}
-    {diagnostic && <span className={clsx(catalogCss.badge, catalogCss.badgeWarning)} title={`${diagnostic.reason}${diagnostic.path !== '$' ? ` · ${diagnostic.path}` : ''}`}>
-      <IconWarningOutline16 />{tx(warning ? 'workflows:library.presentation-warning' : 'workflows:library.unchecked')}
-    </span>}
-    {file.shadows_global && <span className={catalogCss.badge} title={tx('workflows:library.shadows-global-detail')}>{tx('workflows:library.shadows-global')}</span>}
+    <span>{file.display?.description ?? file.description}</span>
+    {diagnostic && <Badge variant="warning" size="sm" title={`${diagnostic.reason}${diagnostic.path !== '$' ? ` · ${diagnostic.path}` : ''}`}>
+      <AlertTriangleIcon className="size-3" aria-hidden="true" />
+      {tx(warning ? 'workflows:library.presentation-warning' : 'workflows:library.unchecked')}
+    </Badge>}
+    {file.shadows_global && <Badge variant="outline" size="sm" title={tx('workflows:library.shadows-global-detail')}>{tx('workflows:library.shadows-global')}</Badge>}
   </p>;
 }
 
@@ -255,7 +279,8 @@ function WorkspaceChooser({ workspaces, selected, onSelect }: { workspaces: read
   return <div className={catalogCss.chooserWrap}>
     <button ref={trigger} type="button" className={catalogCss.chooser} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(value => !value)}
       aria-label={tx('workflows:scope.chooser-label', { p0: current?.displayName ?? '' })}>
-      <span className={catalogCss.chooserValue}><IconFolder size={15} />{current?.displayName ?? tx('workflows:scope.choose-workspace')}</span><IconChevronDownOutline14 />
+      <span className={catalogCss.chooserValue}><FolderIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" /><span className="truncate">{current?.displayName ?? tx('workflows:scope.choose-workspace')}</span></span>
+      <ChevronDownIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
     </button>
     {open && <div className={catalogCss.popover} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); close(); }
@@ -263,13 +288,20 @@ function WorkspaceChooser({ workspaces, selected, onSelect }: { workspaces: read
       else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(index => Math.max(index - 1, 0)); }
       else if (event.key === 'Enter' && matches[active]) { event.preventDefault(); choose(matches[active].id); }
     }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(false); }}>
-      <label className={catalogCss.search}><IconSearchOutline16 /><TextInput unstyled autoFocus value={query} onChange={event => { setQuery(event.target.value); setActive(0); }} placeholder={tx('workflows:scope.search-workspaces')} aria-label={tx('workflows:scope.search-workspaces')} aria-controls="workflow-workspaces" aria-activedescendant={matches[active] ? `workflow-workspace-${matches[active].id}` : undefined} /></label>
+      <InputGroup>
+        <InputGroupAddon align="inline-start">
+          <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        </InputGroupAddon>
+        <InputGroupInput size="sm" autoFocus value={query} onChange={event => { setQuery(event.target.value); setActive(0); }} placeholder={tx('workflows:scope.search-workspaces')} aria-label={tx('workflows:scope.search-workspaces')} aria-controls="workflow-workspaces" aria-activedescendant={matches[active] ? `workflow-workspace-${matches[active].id}` : undefined} />
+      </InputGroup>
       <ul id="workflow-workspaces" role="listbox" className={catalogCss.options} aria-label={tx('workflows:scope.choose-workspace')}>
         {matches.map((row, index) => <li key={row.id} id={`workflow-workspace-${row.id}`} role="option" aria-selected={row.id === selected} className={clsx(catalogCss.option, index === active && catalogCss.optionActive)}
           onMouseDown={event => event.preventDefault()} onClick={() => choose(row.id)}>
-          <IconFolder size={14} /><span>{row.displayName}</span><small>{row.displayPath}</small>
+          <FolderIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+          <span className="truncate">{row.displayName}</span>
+          <small className={catalogCss.optionSub}>{row.displayPath}</small>
         </li>)}
-        {!matches.length && <li className={catalogCss.muted}>{tx('workflows:scope.no-workspace-match')}</li>}
+        {!matches.length && <li className={clsx(catalogCss.muted, 'px-2 py-2')}>{tx('workflows:scope.no-workspace-match')}</li>}
       </ul>
     </div>}
   </div>;

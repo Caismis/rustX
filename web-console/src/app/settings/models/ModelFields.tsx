@@ -1,11 +1,12 @@
 import { SettingsNotice } from '../SettingsFeedback';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted typed request controls; see PROVENANCE.md. */
 import { useContext, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XIcon } from 'lucide-react';
 import type { Model, Modality } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { message } from '../../../locale/translation';
-import { Button } from '../../../presentation/primitives/Button';
-import { Input } from '../../../presentation/primitives/Input';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { UnitReset, type TypedUnitForm as TypedForm } from '../forms/bridge';
 import { Bool, JsonObjectEditor, Numeric, NumericText, RequestParameters, Text } from '../forms/fields';
@@ -111,12 +112,12 @@ function Profiles({ form, modelParameters }: { form: TypedForm<Model>; modelPara
       setAdding(false);
       focusAdd();
     };
-    return <fieldset className={modelsCss.profiles}><legend>{tx('settings:models-page.model-profiles')}</legend>
+    return <fieldset className={modelsCss.profiles}><legend className={modelsCss.profilesLegend}>{tx('settings:models-page.model-profiles')}</legend>
       <div className={modelsCss.profileChips} ref={chips}>
         {identities.map(id => <div className={modelsCss.profileChip} key={id} data-selected={id === current}>
-          <Button size="sm" aria-label={tx('settings:models-page.profile-value', { p0: id })} aria-pressed={id === current}
+          <Button size="coss-sm" variant="ghost" className={modelsCss.profileChipSelect} aria-label={tx('settings:models-page.profile-value', { p0: id })} aria-pressed={id === current}
             onClick={() => { if (id !== current && canSwitch()) setSelected(id); }}>{id}</Button>
-          <Button size="sm" aria-label={`${tx('settings:models-page.delete-profile')} ${id}`} onClick={() => {
+          <Button size="icon-xs" variant="ghost" className={modelsCss.profileChipDelete} aria-label={`${tx('settings:models-page.delete-profile')} ${id}`} onClick={() => {
             const next = { ...profiles }; delete next[id];
             const remaining = Object.keys(next);
             if (fallback.state.value === id) fallback.handleChange((remaining[0] ?? undefined) as never);
@@ -125,16 +126,16 @@ function Profiles({ form, modelParameters }: { form: TypedForm<Model>; modelPara
             if (order) ranking.handleChange((remaining.length ? order.filter(value => value !== id) : undefined) as never);
             if (appended === id) setAppended(undefined);
             focusAdd();
-          }}>×</Button>
+          }}><XIcon className="size-3.5" aria-hidden="true" /></Button>
         </div>)}
-        {adding && <Input autoFocus aria-label={tx('settings:models-page.new-profile-identity')} className={modelsCss.profileName}
+        {adding && <Input size="sm" autoFocus aria-label={tx('settings:models-page.new-profile-identity')} className={modelsCss.profileName}
           value={identity} aria-invalid={duplicate || undefined}
           onChange={event => setIdentity(event.target.value)} onBlur={finishAdd} onKeyDown={event => {
             if (event.key === 'Enter') { event.preventDefault(); finishAdd(); }
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); addingDraft.current = false; setAdding(false); setIdentity(''); focusAdd(); }
           }} />}
-        <Button data-add-profile size="sm" variant="outline" className={modelsCss.profileAdd} aria-label={tx('settings:models-page.add-profile')}
-          onClick={() => { if (canSwitch()) { addingDraft.current = true; setIdentity(''); setAdding(true); } }}>+</Button>
+        <Button data-add-profile size="icon-sm" variant="outline" aria-label={tx('settings:models-page.add-profile')}
+          onClick={() => { if (canSwitch()) { addingDraft.current = true; setIdentity(''); setAdding(true); } }}><PlusIcon className="size-3.5" aria-hidden="true" /></Button>
       </div>
       <SettingsNotice text={adding && duplicate ? `${name} ${tx('settings:fields.is-already-listed')}` : undefined}/>
       <div ref={panel}>
@@ -176,19 +177,21 @@ function ReasoningOrder({ identities, order, appended, change }: {
   return <section className={modelsCss.reasoningOrder} aria-labelledby={label}>
     <div className={modelsCss.reasoningHeading}><span id={label}>{tx('settings:models-page.reasoning-order')}</span>
       {identities.length > 0 && (order
-        ? <Button size="sm" onClick={() => change(undefined)}>{tx('settings:models-page.clear-reasoning-order')}</Button>
-        : <Button size="sm" variant="outline" onClick={() => change([...identities].sort())}>{tx('settings:models-page.configure-reasoning-order')}</Button>)}
+        ? <Button size="coss-sm" variant="ghost" onClick={() => change(undefined)}>{tx('settings:models-page.clear-reasoning-order')}</Button>
+        : <Button size="coss-sm" variant="outline" onClick={() => change([...identities].sort())}>{tx('settings:models-page.configure-reasoning-order')}</Button>)}
     </div>
     {!identities.length ? <p className={settingsContentCss.hintCls}>{tx('settings:models-page.reasoning-requires-profiles')}</p>
       : !order ? <p className={settingsContentCss.hintCls}>{tx('settings:models-page.reasoning-not-configured')}</p>
       : <>
         <ol ref={list} className={modelsCss.reasoningList} aria-label={tx('settings:models-page.reasoning-order')}>
-          {order.map((id, index) => <li key={id} data-profile-order={id}>
-            <span>{id}</span>
-            <Button size="sm" data-move="up" aria-label={tx('settings:models-page.reasoning-move-up', { p0: id })}
-              aria-disabled={index === 0} onClick={() => move(index, index - 1, 'up')}>↑</Button>
-            <Button size="sm" data-move="down" aria-label={tx('settings:models-page.reasoning-move-down', { p0: id })}
-              aria-disabled={index === order.length - 1} onClick={() => move(index, index + 1, 'down')}>↓</Button>
+          {order.map((id, index) => <li key={id} data-profile-order={id} className={modelsCss.reasoningItem}>
+            <div className={modelsCss.reasoningItemRow}>
+              <span className={modelsCss.reasoningItemName}>{id}</span>
+              <Button size="icon-xs" variant="ghost" data-move="up" aria-label={tx('settings:models-page.reasoning-move-up', { p0: id })}
+                aria-disabled={index === 0} className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => move(index, index - 1, 'up')}><ArrowUpIcon className="size-3.5" aria-hidden="true" /></Button>
+              <Button size="icon-xs" variant="ghost" data-move="down" aria-label={tx('settings:models-page.reasoning-move-down', { p0: id })}
+                aria-disabled={index === order.length - 1} className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => move(index, index + 1, 'down')}><ArrowDownIcon className="size-3.5" aria-hidden="true" /></Button>
+            </div>
           </li>)}
         </ol>
         <p className={settingsContentCss.hintCls}>{tx('settings:models-page.reasoning-draft-help')}</p>
@@ -200,8 +203,8 @@ function ReasoningOrder({ identities, order, appended, change }: {
 
 function ProfileFields({ id, profile, change }: { id: string; profile: ProfileMap[string]; change: (next: ProfileMap[string]) => void }) {
   const tx = useTranslation();
-  return <div role="group" aria-label={tx('settings:models-page.profile-value', { p0: id })} data-profile={id}>
-    <label>{tx('settings:models-page.profile-output-limit')}
+  return <div role="group" aria-label={tx('settings:models-page.profile-value', { p0: id })} data-profile={id} className="flex flex-col gap-3">
+    <label className={modelsCss.fieldLabel}>{tx('settings:models-page.profile-output-limit')}
       <Input type="number" min="1" max="4294967295" step="1" value={profile.max_output_tokens ?? ''}
         placeholder={tx('settings:models-page.profile-output-default')}
         onChange={event => change({ ...profile, max_output_tokens: event.target.value ? Number(event.target.value) : undefined })}/>

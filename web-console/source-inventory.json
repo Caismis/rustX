@@ -2063,7 +2063,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "e432ca331fb1969a60e4d354686e0f4f836acbb2e8ad93259115982956ed21e0"
+      "local_sha256": "f3a89c60c7217476b4e2ee226ade2c8606b56dab9fac949b0ae26c644ac2d397"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2094,7 +2094,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "e395c3af7666d743d665d584a897c3dc69038fda666901adf5a583d804c52837"
+      "local_sha256": "0bae6c53b20ba065eb02c66fc132d4703bd7ddb557d7a6c6166ab8b2a46d86ce"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2106,9 +2106,7 @@
         "../../../client/app-server",
         "../../../locale/react",
         "../../../presentation/catalog/catalogCss",
-        "../../../presentation/primitives/Button",
         "../../../presentation/primitives/IconPicker",
-        "../../../presentation/primitives/Switch",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
         "../../../workspaces/host",
@@ -2125,11 +2123,13 @@
         "./AgentSkillFields",
         "./AgentToolFields",
         "./subagentsCss",
+        "@/components/ui/button",
+        "@/components/ui/input",
+        "@/components/ui/switch",
+        "@/components/ui/tabs",
         "@/components/ui/textarea",
-        "@/presentation/primitives/Input",
         "clsx",
-        "react",
-        "react-aria-components"
+        "react"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
@@ -2170,7 +2170,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "db4bb3ce904f6a9fa1194a4b4a83ac8d1f1ce67ce12454a4c687941bc837241d"
+      "local_sha256": "d17225e50ccdcbfb9e522decbb7ed3667107a946eeeaa769e7571d305b67826e"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2297,7 +2297,6 @@
         "../../../../protocol/app-server/v88",
         "../../client/app-server",
         "../../client/selectors",
-        "../../presentation/primitives/Button",
         "../../presentation/primitives/Menu",
         "../../presentation/primitives/Modal",
         "../../presentation/primitives/Tooltip",
@@ -2308,6 +2307,9 @@
         "./model",
         "./schedCss",
         "./taskManagerCss",
+        "@/components/ui/button",
+        "@/components/ui/tabs",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -2315,7 +2317,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "0b2fe20f02d1a84eee0882add8b98b02aff5e8810689bc3a2fe0ae8692bff4b0"
+      "local_sha256": "fac6e8a25f82a2a5af973220d589a25f3cddba263e0409bf383203af981e2414"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2328,9 +2330,6 @@
       "retained_dependencies": [
         "../../client/app-server",
         "../../locale/react",
-        "../../presentation/primitives/Button",
-        "../../presentation/primitives/Input",
-        "../../presentation/primitives/icons",
         "../../workspaces/authority",
         "../../workspaces/host",
         "./TaskCreateDialog",
@@ -2341,8 +2340,14 @@
         "./schedCss",
         "./taskManagerCss",
         "./timing",
+        "@/components/ui/badge",
+        "@/components/ui/button",
+        "@/components/ui/drawer",
+        "@/components/ui/input-group",
+        "@/components/ui/segmented-control",
         "@tanstack/react-virtual",
         "clsx",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -2350,7 +2355,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "61c3e70be53053d29f95e66533799ef97aad4e6500fcec02ea3e1ea6f3b1b66a"
+      "local_sha256": "8d6df0760a3ea9bd267861020b13c2a63a6fdd22fada6a7ea3121a8aa66f6297"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2364,15 +2369,15 @@
         "../../../../protocol/app-server/v88",
         "../../../shared/json-numbers",
         "../../locale/react",
-        "../../presentation/primitives/Button",
         "./TimingEditor",
         "./copy",
         "./model",
         "./schedCss",
         "./taskManagerCss",
         "./timing",
+        "@/components/ui/button",
+        "@/components/ui/input",
         "@/components/ui/textarea",
-        "@/presentation/primitives/Input",
         "react"
       ],
       "excluded_dependencies": [
@@ -2380,7 +2385,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "7902ea59e01ae97408dbb7dc756377b71bedb7712a1d68e8d3da6f9b2e536df6"
+      "local_sha256": "fe1f75f67a20726624adb96b8422d8c726922de3144447fa15ccf8eae87d1ef1"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2391,11 +2396,7 @@
       "treatment": "Harness task layout, pickers, cron descriptions and bilingual copy adapted to exact native task bindings and bounded reads. rustX owns CAS edits, pause/resume, Workflow results and cancellation; original Host stores, RPCs and runtime authority are excluded.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../presentation/primitives/Button",
-        "../../presentation/primitives/Input",
         "../../presentation/primitives/Menu",
-        "../../presentation/primitives/icons",
-        "./CalendarIcon",
         "./ClockPicker",
         "./DatePicker",
         "./copy",
@@ -2404,7 +2405,9 @@
         "./taskManagerCss",
         "./timing",
         "@/components/ui/autocomplete",
-        "clsx",
+        "@/components/ui/button",
+        "@/components/ui/input",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -2412,7 +2415,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "9db8a125842444278ad8d683a9f71d7a0a49e1864bf041d22b6273bde10b750e"
+      "local_sha256": "9f302e72bbe94b9190d62ec61cc4ebd8b403d4406fa43966007df96cc1618004"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2439,7 +2442,6 @@
         "../../client/app-server",
         "../../connection/controller",
         "../../locale/react",
-        "../../presentation/primitives/Button",
         "../../presentation/primitives/Skeleton",
         "../../presentation/primitives/icons",
         "../../presentation/settings/SettingsPageShell",
@@ -2465,6 +2467,7 @@
         "./projection",
         "./source-context",
         "./tools/ToolsPage",
+        "@/components/ui/button",
         "@/components/ui/textarea",
         "@xstate/react",
         "react"
@@ -2483,7 +2486,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "20b86b8f349b28cf860561849620be2b7fbdb1eaa5ccdd2b0343a43d088bcdbc"
+      "local_sha256": "1a2821aa4c95bc9bb2a8424c3b2bf1d8bbcb3903a31620a45cc68a54665be0b6"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2539,7 +2542,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "b48a969027fd2618acf58d038b654019abfe231def9306ac0fa7a3f5d7d31147"
+      "local_sha256": "e9fec97a8a9081e4ad6abee9c24b5b81f4b05b3d34708bc5bc492a5ffef309d4"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -2550,15 +2553,16 @@
         "../../../../../protocol/app-server/v88",
         "../../../locale/react",
         "../../../locale/translation",
-        "../../../presentation/primitives/Button",
-        "../../../presentation/primitives/Input",
         "../../../presentation/settings/settingsContentCss",
         "../SettingsFeedback",
         "../forms/bridge",
         "../forms/fields",
         "../primitives/aria",
         "./modelsCss",
+        "@/components/ui/button",
         "@/components/ui/checkbox",
+        "@/components/ui/input",
+        "lucide-react",
         "react"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
@@ -2587,7 +2591,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "5d4a6778f10dad733e6e225ed21a6f5bc73ed39006050d0ab33151d003fced00"
+      "local_sha256": "7babb018225b3be6ae5717a4f895e1b2eb3221eb67a5f57276b4bb9ebf067e0e"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -2599,11 +2603,8 @@
         "../../../client/app-server",
         "../../../locale/react",
         "../../../locale/translation",
-        "../../../presentation/primitives/Button",
         "../../../presentation/primitives/DialogSurface",
-        "../../../presentation/primitives/Switch",
         "../../../presentation/primitives/icons",
-        "../../../presentation/settings/SettingsContent",
         "../../../presentation/settings/SettingsPageShell",
         "../../../presentation/settings/settingsContentCss",
         "../../../workspaces/host",
@@ -2623,8 +2624,12 @@
         "./ProviderTemplates",
         "./modelsCss",
         "./useModelProbe",
-        "@/presentation/primitives/Input",
+        "@/components/ui/badge",
+        "@/components/ui/button",
+        "@/components/ui/input",
+        "@/components/ui/switch",
         "@xstate/react",
+        "lucide-react",
         "react"
       ],
       "license": "MIT; Copyright (c) 2026 DeepSeek",
@@ -2653,7 +2658,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "53e0f1a063ac6d595b08746a425b775f6bb04e477649dda2ead57c432fa40410"
+      "local_sha256": "2b555ed0d8895b4f1e1d5aee06b580259fcbfbb60bc6e5520339b065ee100727"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -3388,7 +3393,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "b8a165111c7c1b1f4c219cee3244fd8a7e4e94b9d730c6b8378d6ab635e01fc8"
+      "local_sha256": "a754feeb686e5c229f21f7640e7d6ebbeed302c58cbef077a7f21fbcee581c79"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
@@ -5908,7 +5913,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "a0082cdbbfa6361750a88ced205221052013b2d4c9d261b2385fbe9ba798cbbd",
+      "local_sha256": "30288de7aeeca46e8b0862de020799c5d3b7b90e60d7b2806c7e724d2ec91876",
       "classification": "B"
     },
     {

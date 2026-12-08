@@ -1,7 +1,7 @@
 import type { SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
-import { Switch } from '../../../presentation/primitives/Switch';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { UnitOutcomeNotice, useUnitEditing, type UnitEditing } from '../../settings/forms/bridge';
 import { Choice } from '../../settings/primitives/aria';
 import { SettingsNotice } from '../../settings/SettingsFeedback';
@@ -54,8 +54,8 @@ function FailedIntentRecovery({ unit }: { unit: UnitEditing<Selection> }) {
   // has no draft, but its intent still needs the retry/discard affordance).
   if (!unit.intent || !(unit.reviewNeeded || failed)) return null;
   return <div className={resourceCatalogCss.availability}>
-    <Button size="sm" onClick={() => { unit.review(); unit.submit(!unit.draft); }}>{tx('settings:aria.retry')}</Button>
-    <Button size="sm" variant="ghost" onClick={unit.discard}>{tx('settings:bridge.discard-draft')}</Button>
+    <Button size="coss-sm" variant="outline" onClick={() => { unit.review(); unit.submit(!unit.draft); }}>{tx('settings:aria.retry')}</Button>
+    <Button size="coss-sm" variant="ghost" onClick={unit.discard}>{tx('settings:bridge.discard-draft')}</Button>
   </div>;
 }
 
@@ -86,10 +86,10 @@ export function ResourceAvailability({ family, name, valid, source, scope, revis
   const review = !!unit.draft || unit.reviewNeeded;
   const catalogIncomplete = family === 'skill' && selection === 'all' && skillNames === undefined;
   return <div className={resourceCatalogCss.availability} aria-busy={unit.busy || unit.awaitingObservation || catalogIncomplete}>
-    <Switch label={tx('settings:catalog.enable', { name })} checked={selected}
+    <Switch aria-label={tx('settings:catalog.enable', { name })} checked={selected}
       disabled={review || !unit.writable || !unit.admitted || unit.busy || valid === false && !selected
         || family === 'skill' && selection === 'all' && skillNames === undefined}
-      onChange={enabled => unit.apply(family === 'mcp' ? enabled ? 'all' : [] : enabled ? [...new Set([...names, name])] : names.filter(item => item !== name))}/>
+      onCheckedChange={enabled => unit.apply(family === 'mcp' ? enabled ? 'all' : [] : enabled ? [...new Set([...names, name])] : names.filter(item => item !== name))}/>
     <FailedIntentRecovery unit={unit} />
     <UnitOutcomeNotice title={name} outcome={unit.outcome}/>
   </div>;

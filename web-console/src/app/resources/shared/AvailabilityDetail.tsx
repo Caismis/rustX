@@ -21,8 +21,8 @@ export function AvailabilityDetail({ source, scope, revision, family, name, tool
   const document = (scope === 'user' ? source.user : source.workspace)?.authored;
   const id = toolSourceId(family, name);
   const title = heading ?? tx('settings:extension-detail.availability-to-the-root-agent');
-  return <section aria-label={title}>
-    <h4>{title}</h4>
+  return <section aria-label={title} className="min-w-0 p-4 border border-border rounded-xl bg-card flex flex-col gap-2">
+    <h4 className="m-0 text-sm font-semibold text-foreground">{title}</h4>
     {help && <p className={settingsContentCss.hintCls}>{help}</p>}
     <UnitForm<SourceToolSelection> immediate title={tx('settings:extension-detail.source-value', { p0: id })}
       authored={document?.agent?.tools?.sources?.[id] ?? undefined} blank={[]} revision={revision} saveLabel={saveLabel}

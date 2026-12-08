@@ -321,6 +321,12 @@ body[data-ds-dark-theme] {
     border: 0 solid;
     padding: 0;
   }
+  /* Scoped default border color for coss primitives (bare `border` utility).
+     Layered in base so `border-transparent`, `border-input`, etc. always win. */
+  [data-coss-surface],
+  [data-coss-surface] * {
+    border-color: var(--border);
+  }
   /* Without preflight the UA `[hidden] { display: none }` loses to display
      utilities (flex/grid/block) on the same element; the HTML semantics must
      win or `hidden` buttons and rows keep rendering. */
@@ -331,4 +337,103 @@ body[data-ds-dark-theme] {
 
 @utility session-line-areas-narrow {
   grid-template-areas: "dot text" ". actions";
+}
+
+/* Scoped coss management-surface bridge: harmonizes coss semantic tokens onto
+   the bluish-neutral --dsw-* hierarchy with DeepSeek Blue accent, leaving Chat
+   and Workflow Editor completely untouched. Mirrors onto portal wrappers. */
+[data-coss-surface] {
+  --background: var(--dsw-alias-bg-base);
+  --foreground: var(--dsw-alias-label-primary);
+  --card: var(--dsw-alias-bg-layer-1);
+  --card-foreground: var(--dsw-alias-label-primary);
+  --popover: var(--dsw-alias-bg-layer-3);
+  --popover-foreground: var(--dsw-alias-label-primary);
+  --secondary: var(--dsw-alias-bg-module-platform);
+  --secondary-foreground: var(--dsw-alias-label-primary);
+  --muted: var(--dsw-alias-bg-module-platform);
+  --muted-foreground: var(--dsw-alias-label-secondary);
+  --accent: var(--dsw-alias-interactive-bg-hover);
+  --accent-foreground: var(--dsw-alias-label-primary);
+  --border: var(--dsw-alias-border-l2);
+  --input: var(--dsw-alias-border-l3);
+  --ring: var(--dsw-alias-state-business-primary);
+  --success: var(--dsw-alias-state-success-primary);
+  /* Light DeepSeek Blue tuned for 4.78:1 WCAG AA contrast under white text. */
+  --primary: rgb(56, 108, 224);
+  --primary-foreground: rgb(255, 255, 255);
+  --coss-accent-subtle: rgba(65, 118, 230, 0.10);
+  --coss-accent-text: rgb(35, 83, 190);
+}
+
+body[data-ds-dark-theme] [data-coss-surface] {
+  --background: var(--dsw-alias-bg-base);
+  --foreground: var(--dsw-alias-label-primary);
+  --card: var(--dsw-alias-bg-layer-1);
+  --card-foreground: var(--dsw-alias-label-primary);
+  --popover: var(--dsw-alias-bg-layer-3);
+  --popover-foreground: var(--dsw-alias-label-primary);
+  --secondary: var(--dsw-alias-bg-layer-2);
+  --secondary-foreground: var(--dsw-alias-label-primary);
+  --muted: var(--dsw-alias-bg-layer-2);
+  --muted-foreground: var(--dsw-alias-label-secondary);
+  --accent: var(--dsw-alias-interactive-bg-hover);
+  --accent-foreground: var(--dsw-alias-label-primary);
+  --border: var(--dsw-alias-border-l2);
+  --input: var(--dsw-alias-border-l3);
+  --ring: var(--dsw-alias-state-business-primary);
+  --success: var(--dsw-alias-state-success-primary);
+  /* Dark DeepSeek Blue paired with dark ink reaches 7.11:1 WCAG AAA contrast. */
+  --primary: rgb(103, 158, 254);
+  --primary-foreground: rgb(15, 17, 21);
+  --coss-accent-subtle: rgba(103, 158, 254, 0.18);
+  --coss-accent-text: rgb(147, 190, 255);
+}
+
+.coss-table-container {
+  container-type: inline-size;
+  width: 100%;
+}
+
+@container (max-width: 620px) {
+  .coss-responsive-table thead {
+    display: none;
+  }
+  .coss-responsive-table,
+  .coss-responsive-table tbody,
+  .coss-responsive-table tr,
+  .coss-responsive-table th,
+  .coss-responsive-table td {
+    display: block;
+    width: 100%;
+  }
+  .coss-responsive-table tr {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .coss-responsive-table tr:last-child {
+    border-bottom: 0;
+  }
+  .coss-responsive-table th,
+  .coss-responsive-table td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+    /* Stacked cards are narrow: unbreakable identifiers (tool ids, paths)
+       must wrap instead of widening the card beyond the container. */
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .coss-responsive-table td::before {
+    content: attr(data-label);
+    font-size: 12px;
+    color: var(--muted-foreground);
+    flex: none;
+  }
 }

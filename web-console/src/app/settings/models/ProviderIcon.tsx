@@ -1,17 +1,16 @@
 import { useRef, useState } from 'react';
-import { GridList, GridListItem } from 'react-aria-components';
+import { XIcon } from 'lucide-react';
 import { useTranslation } from '../../../locale/react';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';
-import { IconCloseOutline16 } from '../../../presentation/primitives/icons';
 import { Search } from '../primitives/aria';
 import { providerIcons } from './provider-icons.generated';
 
 /** Explicit provider metadata; names and API formats never choose a logo. */
 export function ProviderIcon({ icon, size = 20 }: { icon?: string | null; size?: number }) {
   const asset = icon && Object.hasOwn(providerIcons, icon) ? providerIcons[icon] : undefined;
-  return <span aria-hidden="true" className="flex-none inline-flex items-center justify-center [color:var(--dsw-alias-label-primary)] [&_img]:block [&_img]:size-full [&_img]:object-contain" style={{ width: size, height: size }} data-provider-icon={icon ?? ''}>
-    {asset ? asset.color ? <img src={asset.url} alt="" loading="lazy" width={size} height={size}/>
+  return <span aria-hidden="true" className="flex-none inline-flex items-center justify-center text-foreground" style={{ width: size, height: size }} data-provider-icon={icon ?? ''}>
+    {asset ? asset.color ? <img src={asset.url} alt="" loading="lazy" width={size} height={size} className="block size-full object-contain"/>
       : <span className="block size-full bg-current mask-contain mask-center mask-no-repeat" style={{ maskImage: `url("${asset.url}")` }}/>
       : <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
         {/* Lucide Package (ISC), from the project's pinned @iconify-json/lucide set. */}
@@ -26,25 +25,111 @@ export function IconPicker({ value, onChange, onClose, finalFocus }: {
 }) {
   const tx = useTranslation();
   const [query, setQuery] = useState('');
+  const [activeKey, setActiveKey] = useState<string>(value ?? 'default');
   const search = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
   const filter = query.trim().toLocaleLowerCase();
   const icons = Object.entries(providerIcons).filter(([slug, asset]) => `${slug} ${asset.name}`.toLocaleLowerCase().includes(filter));
+  const items: { id: string; label: string; icon?: string }[] = [
+    ...(!filter ? [{ id: 'default', label: tx('settings:models.icon-default') }] : []),
+    ...icons.map(([slug, asset]) => ({ id: slug, label: asset.name, icon: slug })),
+  ];
+  const selectedId = value ?? 'default';
+  const focusId = items.some(item => item.id === activeKey)
+    ? activeKey
+    : items.some(item => item.id === selectedId)
+      ? selectedId
+      : items[0]?.id;
   const title = tx('settings:models.choose-icon');
   const select = (key: string) => { onChange(key === 'default' ? undefined : key); onClose(); };
-  return <DialogSurface open title={title} onClose={onClose} overlayClassName="fixed inset-0 z-[1250] flex items-center justify-center p-[16px] box-border bg-[var(--dsw-alias-bg-mask-1)] [backdrop-filter:var(--dsw-mask-blur)]" className="w-[min(576px,100%)] max-h-[min(640px,calc(100dvh-32px))] flex flex-col gap-[16px] box-border p-[20px] max-[480px]:p-[16px] [color:var(--dsw-alias-label-primary)] bg-[var(--dsw-alias-bg-layer-2)] border-0 rounded-[var(--dsw-radius-lg)] shadow-[var(--dsw-elevation-prominent)] outline-none"
+
+  // Vertical arrows must move by one visual row, like the pre-refactor
+  // react-aria GridList did. The column count is a layout fact, so read it
+  // from the resolved grid template instead of duplicating the CSS math.
+  const columnCount = () => {
+    const grid = gridRef.current;
+    if (!grid) return 1;
+    const tracks = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+    return Math.max(1, tracks);
+  };
+
+  const moveFocus = (index: number) => {
+    const clamped = Math.max(0, Math.min(items.length - 1, index));
+    const target = items[clamped];
+    if (!target) return;
+    setActiveKey(target.id);
+    const node = gridRef.current?.querySelector<HTMLElement>(`[data-icon-row="${CSS.escape(target.id)}"]`);
+    node?.focus();
+  };
+
+  return <DialogSurface open title={title} onClose={onClose}
+    overlayClassName="fixed inset-0 z-[1250] flex items-center justify-center p-4 box-border bg-black/45 backdrop-blur-[4px]"
+    className="w-[min(576px,100%)] max-h-[min(640px,calc(100dvh-32px))] flex flex-col gap-4 box-border p-5 max-[480px]:p-4 text-foreground bg-popover border border-border rounded-2xl shadow-lg/10 outline-none"
     initialFocus={() => search.current?.querySelector('input') ?? false} finalFocus={finalFocus}>
-    <div className="flex justify-between items-center gap-[16px] [&_h2]:m-0 [&_h2]:text-[18px] [&_h2]:font-medium [&_button]:p-0 [&_button]:size-[28px]"><h2>{title}</h2><Button aria-label={tx('settings:models.close')} onClick={onClose}><IconCloseOutline16/></Button></div>
+    <div className="flex justify-between items-center gap-4">
+      <h2 className="m-0 text-base font-semibold text-foreground">{title}</h2>
+      <Button variant="ghost" size="icon-sm" aria-label={tx('settings:models.close')} onClick={onClose}>
+        <XIcon className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
     <div ref={search}><Search label={tx('settings:models.search-icons')} placeholder={tx('settings:models.search-icons')} value={query} onChange={setQuery}/></div>
-    <GridList aria-label={tx('settings:models.icon')} className="min-h-[100px] grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-[8px] overflow-auto overscroll-contain p-[3px] m-[-3px] list-none" layout="grid" selectionMode="single" selectedKeys={[value ?? 'default']}
-      onSelectionChange={keys => { if (keys !== 'all') { const key = keys.values().next().value; if (key === undefined) onClose(); else select(String(key)); } }}>
-      {!filter && <GridListItem id="default" textValue={tx('settings:models.icon-default')} className="flex flex-col items-center justify-center gap-[10px] min-w-0 min-h-[82px] px-[4px] py-[8px] box-border border border-transparent rounded-[var(--dsw-radius-md)] text-[12px] cursor-pointer outline-none data-[hovered]:bg-[var(--dsw-alias-interactive-bg-hover)] data-[hovered]:[border-color:var(--dsw-alias-border-l4)] data-[selected]:bg-[var(--dsw-alias-interactive-bg-hover)] data-[selected]:[border-color:var(--dsw-alias-border-l4)] data-[focus-visible]:outline-2 data-[focus-visible]:outline-[var(--dsw-alias-label-primary)] data-[focus-visible]:outline-offset-1 [&_span:last-child]:text-center [&_span:last-child]:wrap-anywhere">
-        <ProviderIcon size={28}/><span>{tx('settings:models.icon-default')}</span>
-      </GridListItem>}
-      {icons.map(([slug, asset]) => <GridListItem id={slug} key={slug} textValue={asset.name} className="flex flex-col items-center justify-center gap-[10px] min-w-0 min-h-[82px] px-[4px] py-[8px] box-border border border-transparent rounded-[var(--dsw-radius-md)] text-[12px] cursor-pointer outline-none data-[hovered]:bg-[var(--dsw-alias-interactive-bg-hover)] data-[hovered]:[border-color:var(--dsw-alias-border-l4)] data-[selected]:bg-[var(--dsw-alias-interactive-bg-hover)] data-[selected]:[border-color:var(--dsw-alias-border-l4)] data-[focus-visible]:outline-2 data-[focus-visible]:outline-[var(--dsw-alias-label-primary)] data-[focus-visible]:outline-offset-1 [&_span:last-child]:text-center [&_span:last-child]:wrap-anywhere">
-        <ProviderIcon icon={slug} size={28}/><span>{asset.name}</span>
-      </GridListItem>)}
-    </GridList>
-    {!icons.length && <p className="text-center text-[13px] [color:var(--dsw-alias-label-secondary)]">{tx('settings:models.no-icons')}</p>}
-    <a className="self-end text-[11px] [color:var(--dsw-alias-label-secondary)]" href="https://icons.lobehub.com" target="_blank" rel="noreferrer">{/* i18n-raw: upstream project name */ 'LobeHub Icons'}</a>
+    {items.length > 0 ? (
+      <div
+        ref={gridRef}
+        role="grid"
+        aria-label={tx('settings:models.icon')}
+        className="min-h-[100px] grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 overflow-auto overscroll-contain p-1 -m-1"
+      >
+        {items.map((item, index) => {
+          const isSelected = selectedId === item.id;
+          const isTabStop = focusId === item.id;
+          return (
+            <div
+              key={item.id}
+              data-icon-row={item.id}
+              role="row"
+              aria-label={item.label}
+              aria-selected={isSelected}
+              tabIndex={isTabStop ? 0 : -1}
+              onClick={() => select(item.id)}
+              onFocus={() => setActiveKey(item.id)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  select(item.id);
+                } else if (event.key === 'ArrowRight') {
+                  event.preventDefault();
+                  moveFocus(index + 1);
+                } else if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  moveFocus(index + columnCount());
+                } else if (event.key === 'ArrowLeft') {
+                  event.preventDefault();
+                  moveFocus(index - 1);
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  moveFocus(index - columnCount());
+                } else if (event.key === 'Home') {
+                  event.preventDefault();
+                  moveFocus(0);
+                } else if (event.key === 'End') {
+                  event.preventDefault();
+                  moveFocus(items.length - 1);
+                }
+              }}
+              className="flex flex-col items-center justify-center min-w-0 min-h-[82px] px-1.5 py-2 box-border border border-transparent rounded-lg text-xs text-foreground cursor-pointer outline-none transition-colors hover:bg-accent hover:border-border aria-selected:bg-accent aria-selected:border-border focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover"
+            >
+              <div role="gridcell" className="flex flex-col items-center justify-center gap-2 min-w-0">
+                <ProviderIcon icon={item.icon} size={28}/>
+                <span className="text-center wrap-anywhere leading-tight">{item.label}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    ) : (
+      <p className="py-6 text-center text-[13px] text-muted-foreground">{tx('settings:models.no-icons')}</p>
+    )}
+    <a className="self-end text-[11px] text-muted-foreground hover:text-foreground transition-colors" href="https://icons.lobehub.com" target="_blank" rel="noreferrer">{/* i18n-raw: upstream project name */ 'LobeHub Icons'}</a>
   </DialogSurface>;
 }

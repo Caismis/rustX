@@ -1,14 +1,14 @@
 import { useId, useRef, useState } from 'react';
 import type { ResourceTransfer, SourceScope, TransferOperation } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Modal } from '../../../presentation/primitives/Modal';
 import { IconCopyOutline16, IconFolderClose16 } from '../../../presentation/primitives/icons';
 import type { CardMenuItems } from '../../../presentation/catalog/CardMenu';
 import { WorkspaceHostError } from '../../../workspaces/host';
 import type { TransferResource } from '../../../workspaces/resource-transfer';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
-import { Input as TextInput } from '@/presentation/primitives/Input';
 
 export interface TransferIntent {
   operation: TransferOperation;
@@ -101,17 +101,17 @@ export function TransferDialog({ intent, close, refresh, onReopen }: {
   const dismiss = () => { if (!submitting.current) close(); };
   return <Modal open onClose={dismiss} title={tx(moving ? 'resources:transfer.move-title' : 'resources:transfer.copy-title')}
     closeLabel={tx('workflows:dialog.close')} description={tx(moving ? 'resources:transfer.move-body' : 'resources:transfer.copy-body', { p0: intent.name, p1: intent.destinationLabel })}
-    footer={<><Button variant="outline" onClick={dismiss} disabled={busy}>{tx('resources:cancel')}</Button>
-      <Button variant="primary" onClick={() => void submit()} disabled={busy || reopen || invalid || taken}>
+    footer={<div data-coss-surface="" className="flex items-center gap-2"><Button variant="outline" size="coss-sm" onClick={dismiss} disabled={busy}>{tx('resources:cancel')}</Button>
+      <Button variant="default" size="coss-sm" onClick={() => void submit()} disabled={busy || reopen || invalid || taken}>
         {tx(moving ? 'resources:transfer.move' : 'resources:transfer.copy')}
-      </Button></>}>
-    <form className={settingsContentCss.settings} onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <label htmlFor={input}>{tx('resources:transfer.destination-name')}</label>
-      <TextInput id={input} value={name} data-modal-autofocus spellCheck={false} disabled={busy || reopen}
+      </Button></div>}>
+    <form data-coss-surface="" className={`${settingsContentCss.settings} flex flex-col gap-2 px-6`} onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <label htmlFor={input} className="text-[13px] font-medium text-foreground">{tx('resources:transfer.destination-name')}</label>
+      <Input id={input} value={name} data-modal-autofocus spellCheck={false} disabled={busy || reopen}
         aria-invalid={invalid || taken} aria-describedby={intent.family === 'skill' ? `${input}-hint` : undefined}
         onChange={event => { setName(event.target.value); setFailure(undefined); }} />
-      {intent.family === 'skill' && <small id={`${input}-hint`}>{tx('resources:skills.transfer-name-hint')}</small>}
-      {(taken || failure) && <p role="alert">{taken ? tx('resources:transfer.name_taken') : failure}</p>}
+      {intent.family === 'skill' && <small id={`${input}-hint`} className="text-xs text-muted-foreground">{tx('resources:skills.transfer-name-hint')}</small>}
+      {(taken || failure) && <p role="alert" className="m-0 text-xs text-destructive-foreground">{taken ? tx('resources:transfer.name_taken') : failure}</p>}
     </form>
   </Modal>;
 }
