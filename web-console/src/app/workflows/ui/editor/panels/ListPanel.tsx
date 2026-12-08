@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { WorkflowListFilter, WorkflowListSort } from '../../../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../../../locale/react';
 import { IconCloseOutline16 } from '../../../../../presentation/primitives/icons';
@@ -18,7 +19,10 @@ export function ListPanel(props: PanelProps) {
   const tx = useTranslation(),
     { node, at, update } = useNode(props, 'list'),
     path = node.input.type === 'reference' ? node.input.path : [];
-  const schema=useReferenceSchema(at('input'),path),item=schema?.items as Record<string,unknown>|undefined;
+  const [selection, setSelection] = useState<{ path: string; item?: Record<string, unknown> }>();
+  const schema = useReferenceSchema(at('input'), path);
+  const item = (schema?.items as Record<string, unknown> | undefined)
+    ?? (selection?.path === JSON.stringify(path) ? selection.item : undefined);
   const fields = listFields(item),
     hasFields = itemKind(item) === 'object';
   const selected = fields.find((field) => JSON.stringify(field.path) === JSON.stringify(node.filter?.path ?? [])),
@@ -40,12 +44,12 @@ export function ListPanel(props: PanelProps) {
               edit={props.edit}
               placeholder={tx('workflows:classifier.select-input')}
               onChoose={(choice) => {
-                const nextFields = listFields(
-                    (choice.schema as Record<string, unknown> | undefined)?.items as
-                      Record<string, unknown> | undefined,
-                  ),
-                  first = nextFields[0],
-                  type = first?.kind ?? 'unknown';
+                const item = choice.schema?.items as Record<string, unknown> | undefined;
+                const first = listFields(item)[0],
+                  type = first?.kind ?? itemKind(item);
+                // The picker already has a native schema for this choice.
+                // Keep its controls typed while the edited candidate is analyzed.
+                setSelection({ path: JSON.stringify(choice.path), item });
                 update(
                   (current) => ({
                     ...current,

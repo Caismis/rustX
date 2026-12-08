@@ -2483,7 +2483,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "3431e2e5cb9a9d965608ae28d0415a54c7ca6f919e13098885aac073afe9b434"
+      "local_sha256": "20b86b8f349b28cf860561849620be2b7fbdb1eaa5ccdd2b0343a43d088bcdbc"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2653,7 +2653,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "71b8b3433555ba523f8ad10e55f7e61bcbc943608ce71ec5e6ff2ea9a6300a30"
+      "local_sha256": "53e0f1a063ac6d595b08746a425b775f6bb04e477649dda2ead57c432fa40410"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -3109,7 +3109,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "e72aab4a06e0632d72746d1d66498f1950b587801cee45f915bf3718fda3d70d",
+      "local_sha256": "b121a9ac44ec66594476c494f484e088205ae6740a0718cdc46480fe83176b0a",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/timeline.ts",

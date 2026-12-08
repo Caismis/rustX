@@ -769,6 +769,7 @@ impl ObservationFanout {
     ) {
         if let Some(projection) = self.publication_projection.get() {
             projection.native_pending(receipt.map(Arc::as_ref), cut);
+            self.primary.signal();
         } else if let Some(receipt) = receipt {
             self.primary
                 .push(ConversationObservation::PendingReceipt(Arc::clone(receipt)));
@@ -835,7 +836,11 @@ impl ObservationFanout {
             self.canonical_metadata(canonical);
         }
         if let Some(projection) = self.publication_projection.get() {
-            projection.native_batch(batch)
+            let installed = projection.native_batch(batch);
+            // The Journal wakes the worker at commit, before the receipt
+            // makes the corresponding read domains eligible for refresh.
+            self.primary.signal();
+            installed
         } else {
             NativeReceiptInstallation::Unavailable
         }

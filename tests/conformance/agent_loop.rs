@@ -563,7 +563,7 @@ impl Driver {
     fn artifacts(&self) -> rustx::tools::artifacts::ArtifactStore {
         rustx::tools::artifacts::ArtifactStore::new(
             self.access.node.conversation_id.clone(),
-            &self.access.allocation_path,
+            rustx::tools::artifacts::ArtifactStore::session_root(&self.access.database_path),
         )
         .expect("artifact read handle")
     }
@@ -3222,9 +3222,10 @@ async fn a_running_attempt_keeps_its_frozen_model_while_the_session_moves_on() {
 /// dedicated thread, using a current-thread executor. Once its driver returns,
 /// no concurrent executor worker can process cancellation and commit a provider
 /// outcome before teardown drops the parked tasks. The provider-side gate
-/// proves request #1 arrived after its start commit; the disconnect observation
-/// proves the client vanished. Nothing sleeps. Real process-death tests remain
-/// separate coverage; this fixture verifies the exact stopped-task prefix.
+/// proves request #1 arrived after its start commit, the disconnect observation
+/// proves the provider connection vanished, and the execution fence confirms
+/// physical settlement before the second composition. The fixture exercises
+/// this exact stopped-task prefix. Real process-death tests remain separate.
 ///
 /// ```text
 /// runtime #1 -> request-start durable commit -> provider observes request #1
@@ -3314,9 +3315,33 @@ async fn a_crash_after_the_request_start_commit_never_resends_the_request() {
     let catalog = rustx::local_runtime::SessionCatalog::open_existing(&paths.runtime_root)
         .unwrap()
         .unwrap();
+    let session = catalog.persisted_session_ids()[0].clone();
+    // The provider disconnect proves the Attempt stopped. The independent
+    // Execution Client supervisor still has to publish physical settlement.
+    #[cfg(target_os = "linux")]
+    tokio::time::timeout(
+        rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT,
+        async {
+            let session = rustx_execution_protocol::SessionId::new(session.as_str());
+            let mut observe = tokio::time::interval(std::time::Duration::from_millis(10));
+            loop {
+                observe.tick().await;
+                match rustx_execution_server::RecoveryFence::require_session_settled(
+                    &paths.runtime_root,
+                    &session,
+                ) {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => panic!("inspect the prior execution domain: {error}"),
+                }
+            }
+        },
+    )
+    .await
+    .expect("the prior execution domain publishes physical settlement after the crash");
     let mut resume_paths = paths.clone();
     resume_paths.startup_session = rustx::local_runtime::StartupSession::Select {
-        session: catalog.persisted_session_ids()[0].clone(),
+        session,
         node: None,
     };
     let recovered = HeadlessConversationRuntime::compose(

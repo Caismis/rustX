@@ -403,11 +403,13 @@ impl RuntimeClientProjection {
     #[cfg(test)]
     pub(crate) fn source_prefix_debug(&self) -> String {
         format!(
-            "cursor={} J={} L={} M={} wait={:?} source={:?} published={:?} unavailable={} layout={} journal={} read_failure={:?} working_progress={}",
+            "cursor={} J={} L={} M={} receipt={}/{} wait={:?} source={:?} published={:?} unavailable={} layout={} journal={} read_failure={:?} working_progress={}",
             self.cursor.get(),
             self.journal_through,
             self.canonical_observed_through,
             self.pending_mutation_revision,
+            self.publication_state.attempt_receipt_through,
+            self.publication_state.attempt_receipt_required,
             self.pending_epoch_wait,
             self.source_cut,
             self.published_seed.as_ref().map(|seed| &seed.read_cut),
@@ -503,6 +505,8 @@ impl RuntimeClientProjection {
 
     pub(super) fn native_source_pending(&self) -> bool {
         self.canonical_observed_through < self.native_canonical_highwater
+            || self.publication_state.attempt_receipt_through
+                < self.publication_state.attempt_receipt_required
             || self.pending_epoch_wait.is_some()
             || self.source_cut.as_ref().is_some_and(|cut| {
                 cut.read.pending_through > self.pending_observed_through

@@ -422,9 +422,9 @@ fn writer_busy_policy(connection: &Connection) -> rusqlite::Result<()> {
 /// invoked by SQLite immediately before an outer transaction commits (never
 /// for savepoint releases or read-only transactions), so the count is the
 /// number of durable write transactions, not the number of `COMMIT`
-/// statements a caller happens to execute. An [`Observation`] matches a
-/// connection by path prefix, so today's `conversation.sqlite` and a future
-/// `store.sqlite` under the same root are counted by the same code.
+/// statements a caller happens to execute. An [`commit_counter::Observation`]
+/// matches a connection by path prefix, so the same counter covers every
+/// Session database under the observed product root.
 ///
 /// Production builds compile this module away.
 #[cfg(any(test, feature = "test-hooks"))]

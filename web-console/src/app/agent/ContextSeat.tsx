@@ -39,7 +39,10 @@ export function ContextSeat({ client, sessionId }: { client: AppServerClient; se
     && context?.manual_compaction?.request_id === facts.request.requestId && !context.manual_compaction.released;
   const manualContext = context && { ...context, compaction_in_progress: false };
   const pendingRequest = facts.request?.status === 'submitting' || facts.request?.status === 'uncertain';
-  const presentation = foreground && (joinedRequest || !pendingRequest) ? undefined : compactionPresentation(manualContext, facts.request);
+  // The Journal can announce manual progress before the command's receipt.
+  const manualStarting = progress?.mode === 'manual' && facts.request?.status === 'submitting';
+  const presentation = foreground && (joinedRequest || manualStarting || !pendingRequest)
+    ? undefined : compactionPresentation(manualContext, facts.request);
   const head = context?.projection_head;
   const manual = presentation?.state === 'succeeded' && head ? undefined : presentation;
   if (!visible.length && !foreground && !manual) return null;

@@ -19,7 +19,7 @@ fn witness() -> ObservationEventWitness {
         timestamp: chrono::DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap(),
         event_kind: "attempt_started".into(),
         tool_occurrence: None,
-        result_ledger_position: Some(u64::MAX),
+        canonical_ledger_position: Some(u64::MAX),
         value: serde_json::from_str(
             r#"{"z":-0.0,"a":[9007199254740991,-9007199254740991,3.25,"水\n\""]}"#,
         )
@@ -385,7 +385,7 @@ fn admitted_witness(value: &ObservationEventWitness) -> Vec<u8> {
         &value.timestamp,
         (&value.event_kind, &value.owner, &value.auxiliary_call_id),
         &value.tool_occurrence,
-        value.result_ledger_position,
+        value.canonical_ledger_position,
         &value.value,
         &value.fields,
         value.deferred,

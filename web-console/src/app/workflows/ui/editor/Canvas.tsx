@@ -394,7 +394,14 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
         onPaneClick={() => { setPalette(undefined); setMenu(undefined); onSelect(undefined); setSelected(new Set()); container.current?.focus({ preventScroll: true }); }}
         onPaneContextMenu={event => { if (!effectiveEditable) return; event.preventDefault(); openAt({ x: event.clientX, y: event.clientY }, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }), []); }}
         onMoveStart={() => setMoving(true)}
-        onMoveEnd={(_, viewport: Viewport) => { setMoving(false); if (persistViewport) writeViewport(viewKey, viewport); }}
+        onMoveEnd={(_, viewport: Viewport) => {
+          // React Flow debounces move-end while scroll panning is enabled.
+          // A delayed end can arrive during a newer viewport change.
+          const current = flow.getViewport();
+          if (viewport.x !== current.x || viewport.y !== current.y || viewport.zoom !== current.zoom) return;
+          setMoving(false);
+          if (persistViewport) writeViewport(viewKey, viewport);
+        }}
         defaultViewport={stored ?? { x: 24, y: 120, zoom: 1 }} minZoom={0.05} maxZoom={2}
         autoPanOnNodeFocus={false} panOnDrag={mode === 'pan' ? true : [1, 2]} selectionOnDrag={mode === 'select'} panOnScroll
         proOptions={readOnly ? undefined : { hideAttribution: true }} attributionPosition={readOnly ? 'top-right' : undefined}

@@ -40,6 +40,20 @@ it('retains only released presentation text while read admission is withdrawn an
  ui.rerender(<SourceContent presentationOwner={Symbol('replacement')} bindings={[binding(next)]} owned={() => false}/>);
  expect(ui.queryByText('oldnew')).toBeNull();
 });
+it('keeps released text mounted while the matching aborted message loads its canonical content', async () => {
+ const owner = Symbol('conversation'), live = reference('interrupted', 3);
+ const canonical: ContentRef = { ...live, source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'interrupted' }, block_index: 0 } };
+ const bytes = new TextEncoder().encode('old');
+ let finish!: (value: ContentChunk) => void;
+ const read = vi.fn((ref: ContentRef) => ref === live ? Promise.resolve(chunk(ref, bytes)) : new Promise<ContentChunk>(resolve => { finish = resolve; }));
+ const ui = render(<SourceContent presentationOwner={owner} bindings={[binding(live)]} owned={() => true} read={read}/>);
+ const body = await ui.findByText('old');
+ ui.rerender(<SourceContent aborted presentationOwner={owner} bindings={[binding(canonical)]} owned={() => true} read={read}/>);
+ expect(ui.getByText('old')).toBe(body);
+ expect(read).toHaveBeenLastCalledWith(canonical, 0, expect.any(Function));
+ await act(async () => finish(chunk(canonical, bytes)));
+ expect(ui.getByText('old')).toBe(body);
+});
 it.each(['stream', 'frontier', 'revision'] as const)('scoped presentation retention still rejects a %s replacement or regression', async change => {
  const owner = Symbol('conversation'), first = { ...reference('text', 3), content_revision: 2 };
  const next: ContentRef = { ...first, content_revision: change === 'revision' ? 1 : 3, readable_end: change === 'frontier' ? 2 : 4,

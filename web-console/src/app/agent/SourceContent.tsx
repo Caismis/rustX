@@ -18,13 +18,25 @@ function advancingPublication(previous: readonly ContentRef[], next: readonly Co
   });
 }
 
+/** An aborted canonical message is assembled from the same publication frames. */
+function settledPublication(previous: readonly ContentRef[], next: readonly ContentRef[]): boolean {
+  if (previous.length !== 1 || next.length !== 1) return false;
+  const [before] = previous, [after] = next;
+  return before.source.type === 'live_publication_prefix' && after.source.type === 'canonical_message_block'
+    && before.conversation_id === after.conversation_id
+    && before.source.component === 'payload' && after.source.component === 'payload'
+    && before.representation === 'utf8_text' && after.representation === 'utf8_text'
+    && after.source.locator.type === 'by_message_id' && after.source.locator.message_id === before.source.message_id
+    && before.source.block_index === after.source.block_index && before.readable_end === after.readable_end;
+}
+
 /** Transport chunks are assembled inside the selected content's normal view. */
-export function SourceContent({ client, target, agentId, bindings, owned, read, explicit = false, children, fallback, presentationOwner, inlineText }: {
+export function SourceContent({ client, target, agentId, bindings, owned, read, explicit = false, children, fallback, presentationOwner, inlineText, aborted = false }: {
   client?: AppServerClient; target?: AttachmentTarget; agentId?: string; bindings: ContentBinding[];
   owned: () => boolean; read?: (ref: ContentRef, offset: number, current: () => boolean) => Promise<ContentChunk>;
   explicit?: boolean; children?: (text: string) => ReactNode; fallback?: ReactNode;
   /** A logical presentation scope retains released text, never read capabilities. */
-  presentationOwner?: symbol; inlineText?: string;
+  presentationOwner?: symbol; inlineText?: string; aborted?: boolean;
 }) {
   const latestOwned = useRef(owned); latestOwned.current = owned;
   const selected = bindings.filter(binding => explicit || binding.deferred);
@@ -41,7 +53,9 @@ export function SourceContent({ client, target, agentId, bindings, owned, read, 
   const displayReferences = selected.length ? references : bindings.map(binding => binding.content_ref);
   const previous = released.current;
   const exact = previous && previous.references.length === displayReferences.length && previous.references.every((ref, index) => contentRefKey(ref) === contentRefKey(displayReferences[index]));
-  if (!presentationOwner || previous && (previous.owner !== presentationOwner || !exact && !advancingPublication(previous.references, displayReferences))) released.current = undefined;
+  const retainsReleased = previous && (exact || advancingPublication(previous.references, displayReferences)
+    || aborted && settledPublication(previous.references, displayReferences));
+  if (!presentationOwner || previous && (previous.owner !== presentationOwner || !retainsReleased)) released.current = undefined;
   if (loaded && presentationOwner) released.current = { owner: presentationOwner, references: loaded.references, text: loaded.text };
   if (!selected.length && presentationOwner && inlineText !== undefined && displayReferences.length === 1 && displayReferences[0].representation === 'utf8_text' && new TextEncoder().encode(inlineText).length === displayReferences[0].readable_end) released.current = { owner: presentationOwner, references: displayReferences, text: [inlineText] };
   useEffect(() => {

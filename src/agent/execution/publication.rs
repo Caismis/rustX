@@ -443,16 +443,21 @@ impl AgentExecution<'_> {
         if let Some(event) = failed_request {
             self.record_persisted_event(event);
         }
-        if let Some(observer) = self.observer {
-            observer.observe_publication_discarded(&start);
-        }
-        if let Some(aborted) = aborted {
+        // Publish the canonical replacement before retiring its provisional stream.
+        // Readers may observe the callbacks independently.
+        let committed = aborted.map(|aborted| {
             let prepared = self
                 .conversation
                 .prepare_owned_commit(aborted.message)
                 .expect("the durable aborted Assistant owns a new message identity");
             self.install_observed_canonical(prepared, &aborted.receipt);
-            self.record_persisted_event(aborted.event);
+            aborted.event
+        });
+        if let Some(observer) = self.observer {
+            observer.observe_publication_discarded(&start);
+        }
+        if let Some(event) = committed {
+            self.record_persisted_event(event);
         }
         Ok(())
     }

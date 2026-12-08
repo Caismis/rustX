@@ -1,5 +1,16 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
+import { OFFICE_LIMITS } from '../../host/documents/limits';
+import { PDF_LIMITS } from '../../src/client/pdf-limits';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
+
+async function expectOfficeText(panel: Locator, text: string) {
+  // The Host streams conversion after headers. Start the text assertion
+  // when the converted document actually opens in the browser.
+  await expect(panel.locator('[data-pdf-preview]')).toBeVisible({
+    timeout: OFFICE_LIMITS.runtimeSeconds * 1000 + PDF_LIMITS.loadWatchdogMs,
+  });
+  await expect(panel.locator('[data-pdf-page="1"] .textLayer')).toContainText(text);
+}
 
 for (const locale of ['en', 'zh'] as const) {
   test(`Office sidebar renders hyperlinks and printer settings, with localized retry (${locale})`, async ({ page }, info) => {
@@ -21,7 +32,7 @@ for (const locale of ['en', 'zh'] as const) {
     await panel.getByRole('button', { name: locale === 'zh' ? /^工作区文件/ : /^Workspace files/ }).click();
     await panel.getByRole('button', { name: 'docs', exact: true }).click();
     await panel.getByRole('button', { name: 'linked.docx', exact: true }).click();
-    await expect(panel.locator('.textLayer')).toContainText('rustX document preview');
+    await expectOfficeText(panel, 'rustX document preview');
     await expect(panel.locator('canvas')).toBeVisible();
     const refresh = panel.getByRole('button', { name: locale === 'zh' ? '刷新' : 'Refresh', exact: true });
     rejectNext = true;
@@ -29,11 +40,11 @@ for (const locale of ['en', 'zh'] as const) {
     await expect(panel.getByRole('alert')).toContainText(locale === 'zh' ? 'OOXML 压缩包被拒绝' : 'OOXML archive rejected');
     await expect(panel.getByRole('alert')).not.toContainText('WorkspaceHostError');
     await refresh.click();
-    await expect(panel.locator('.textLayer')).toContainText('rustX document preview');
+    await expectOfficeText(panel, 'rustX document preview');
     await expect(panel.getByRole('alert')).toHaveCount(0);
     await panel.getByRole('tab', { name: locale === 'zh' ? /^文件/ : /^Files/ }).click();
     await panel.getByRole('button', { name: 'linked.pptx', exact: true }).click();
-    await expect(panel.locator('.textLayer')).toContainText('rustX presentation preview');
+    await expectOfficeText(panel, 'rustX presentation preview');
     await expect(panel.locator('canvas')).toBeVisible();
     await page.screenshot({ path: info.outputPath(`office-sidebar-${locale}.png`) });
     expect(external).toEqual([]);
@@ -68,7 +79,7 @@ for (const width of [1440, 390]) test(`Office first page does not wait for later
   await panel.getByRole('button', { name: /^Workspace files/ }).click();
   await panel.getByRole('button', { name: 'docs', exact: true }).click();
   await panel.getByRole('button', { name: 'slides.pptx', exact: true }).click();
-  await expect(panel.locator('[data-pdf-page="1"] .textLayer')).toContainText('slide 1');
+  await expectOfficeText(panel, 'slide 1');
   await expect(panel.locator('[data-pdf-page="1"] canvas')).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).pdfPageGate.count())).toBeGreaterThan(0);
   await page.screenshot({ path: info.outputPath(`office-first-page-${width}.png`) });

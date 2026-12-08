@@ -518,7 +518,7 @@ fn auxiliary_witness() -> crate::durable::observation::ObservationEventWitness {
         timestamp: chrono::DateTime::UNIX_EPOCH,
         event_kind: "model_request_started".into(),
         tool_occurrence: None,
-        result_ledger_position: None,
+        canonical_ledger_position: None,
         value: serde_json::json!({"type": "model_request_started"}),
         fields: Vec::new(),
         deferred: false,
@@ -5411,7 +5411,7 @@ fn t14_t20_initial_cut_metadata_is_charged_to_the_replay_byte_budget() {
 
 #[test]
 fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
-    let (mut projection, _store) = initialized_source_projection();
+    let (mut projection, store) = initialized_source_projection();
     let initial = projection.checkpoint_candidate().unwrap();
     let session = crate::scripted_suites::support::model::scripted_session_model(Arc::new(
         crate::scripted_suites::support::model::NullAdapter,
@@ -5449,6 +5449,55 @@ fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
     assert!(event.facts().iter().any(|fact| matches!(fact,
         RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. }
             if checkpoint.snapshot.attempt == current.snapshot.attempt)));
+
+    let start = append_source_attempt_start(&store, "native-attempt-start");
+    let terminal = store
+        .append_event(RuntimeEventEnvelope {
+            event_id: EventId::new("native-attempt-terminal"),
+            sequence: 0,
+            observation: None,
+            event: RuntimeEvent::AttemptCancelled {
+                attempt_id: attempt(),
+                reason: CancellationReason::UserRequested,
+            },
+            ..start.clone()
+        })
+        .unwrap();
+    for event in [start, terminal] {
+        let cursor = projection.cursor;
+        let witness = store
+            .observation_event_witness(event.sequence, event.sequence)
+            .unwrap()
+            .unwrap();
+        publish_source_fact(&mut projection, |projection| {
+            projection.apply(ConversationObservation::JournalBatch {
+                through: Some(event.sequence),
+                observations: vec![ConversationObservation::JournalFact(witness)],
+            });
+        });
+        assert_eq!(
+            projection.cursor, cursor,
+            "the reader raced the owner receipt"
+        );
+        publish_source_fact(&mut projection, |projection| {
+            projection.apply_native_batch(event.observation.native_batch().unwrap());
+        });
+        assert_eq!(projection.cursor.get(), cursor.get() + 1);
+    }
+    let facts = projection
+        .replay
+        .iter()
+        .flat_map(|(_, event)| event.facts());
+    assert_eq!(
+        facts
+            .filter(|event| matches!(
+                event,
+                RuntimeClientEvent::AttemptStarted { .. }
+                    | RuntimeClientEvent::AttemptSettled { .. }
+            ))
+            .count(),
+        2
+    );
 }
 
 fn source_tool_event(
@@ -6177,6 +6226,27 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
     assert!(
         projection.read_domain_cut().is_none(),
         "the stale cut must wait for the pending receipt before another read"
+    );
+    assert_eq!(
+        projection.pending_epoch_wait,
+        Some(adopted.read_cut.mutation_revision)
+    );
+
+    let sequence = adopted.read_cut.journal;
+    let witness = store
+        .observation_event_witness(sequence, sequence)
+        .unwrap()
+        .unwrap();
+    assert_eq!(witness.event_kind, "inbound_turn_adopted");
+    publish_source_fact(&mut pending_first, |projection| {
+        projection.apply(ConversationObservation::JournalBatch {
+            through: Some(sequence),
+            observations: vec![ConversationObservation::JournalFact(witness)],
+        });
+    });
+    assert!(
+        pending_first.native_source_pending(),
+        "Trace must wait for the adopted messages before publishing the adoption Journal fact"
     );
     pending_first.apply_pending_receipt(adopted.pending_observation.as_deref());
     for receipt in &adopted.canonical_receipts {

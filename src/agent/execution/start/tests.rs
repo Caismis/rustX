@@ -1030,6 +1030,11 @@ async fn issue383_native_start_wins_and_receipts_remain_truthful() {
             .iter()
             .any(|entry| entry.message_id == receipt.canonical_message_id)
     );
+    assert_context_observation_order(
+        store.as_ref(),
+        &receipt.canonical_message_id,
+        receipt.event_sequence,
+    );
     let events = event_history(store.as_ref());
     assert_eq!(
         events
@@ -1056,6 +1061,34 @@ async fn issue383_native_start_wins_and_receipts_remain_truthful() {
         events.last(),
         Some(RuntimeEvent::AttemptCancelled { .. })
     ));
+}
+
+fn assert_context_observation_order(
+    store: &dyn ConversationStore,
+    message_id: &MessageId,
+    emitted_sequence: u64,
+) {
+    let position = store.message_ledger_position(message_id).unwrap().unwrap();
+    let start_sequence = store
+        .read_events(None, 32)
+        .unwrap()
+        .events
+        .iter()
+        .find(|event| matches!(event.event, RuntimeEvent::ModelRequestStarted { .. }))
+        .unwrap()
+        .sequence;
+    for sequence in [start_sequence, emitted_sequence] {
+        let witness = store
+            .observation_event_witness(sequence, sequence)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            witness.canonical_ledger_position,
+            Some(position),
+            "Trace cannot publish {} before its frozen Context is installed",
+            witness.event_kind
+        );
+    }
 }
 
 #[tokio::test]

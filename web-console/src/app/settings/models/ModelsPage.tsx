@@ -10,7 +10,7 @@ import { Switch } from '../../../presentation/primitives/Switch';
 import { Button } from '../../../presentation/primitives/Button';
 import { DialogSurface } from '../../../presentation/primitives/DialogSurface';
 import { IconCloseOutline16, IconEditOutline16, IconLinkOutline14, IconRefreshOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
-import { PageTransactionFooter, TypedUnitForm, UnitForm, UnitOutcomeNotice, useUnitEditing, type UnitOptions } from '../forms/bridge';
+import { PageTransactionFooter, TypedUnitForm, UnitForm, UnitOutcomeNotice, usePageTransaction, useUnitEditing, type UnitOptions } from '../forms/bridge';
 import { useNavigationGuard } from '../forms/guard';
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
 import { SettingsBackButton, SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
@@ -118,6 +118,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
   // editor belongs to its own editing task, and Save on the next detail must
   // never sweep it silently.
   const guard = useNavigationGuard();
+  const saving = usePageTransaction()?.saving ?? false;
   const focusWithGuard = (next?: PageFocus['models']) => guard.guard(() => onFocus(next));
   const closeModel = () => focusWithGuard(selected ? { kind: 'provider', id: selected } : undefined);
   const providerName = selected ? (providerEntry?.authored ?? providerEntry?.effective)?.display_name ?? selected : undefined;
@@ -136,7 +137,7 @@ export function ModelsPage({ client, host, target, source, scope, revision, mode
 
   if (focus?.kind === 'provider' && providerEntry) return <SettingsPageShell className={`${settingsContentCss.settings} ${settingsContentCss.page}`} title={providerName ?? ''}
     bodyDisabled={bodyDisabled}
-    breadcrumb={<SettingsBackButton label={tx('settings:models-page.models')} current={providerName} onClick={() => focusWithGuard(undefined)} />}
+    breadcrumb={<SettingsBackButton label={tx('settings:models-page.models')} current={providerName} disabled={saving} onClick={() => focusWithGuard(undefined)} />}
     toolbar={listToolbar} footer={<PageTransactionFooter leading={undefined}/>}>
     <section ref={landing} tabIndex={-1} aria-label={providerName} className={modelsCss.section}>
       <SettingsNotice text={application.state === 'failed' ? `${observedResultLabel(tx, application)} · ${application.diagnostic}` : undefined}/>

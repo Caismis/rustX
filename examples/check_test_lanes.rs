@@ -1618,8 +1618,8 @@ fn parse_doctest_block_summary(line: &str) -> Option<(usize, usize)> {
 }
 
 /// Parses `cargo test --doc ... -- --list` stdout/stderr across all rustdoc
-/// test blocks emitted on the stream, verifying every block summary and the
-/// final timing line without assuming block counts label doctest kinds.
+/// test blocks, verifying every block summary. Rustdoc may omit timing when
+/// it lists tests without executing them.
 fn parse_doctest_list(
     success: bool,
     stdout: &str,
@@ -1659,11 +1659,6 @@ fn parse_doctest_list_with(
     let mut blocks = Vec::new();
     let mut block_tests = 0usize;
     let mut block_benchmarks = 0usize;
-    // One `all doctests ran in` line terminates each doctest-bearing crate's
-    // block; member crates without doctests emit their `(0, 0)` summary with
-    // no timing line, so later blocks legitimately follow a final line.
-    let mut finals = 0usize;
-
     for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
         if let Some((summary_tests, summary_benchmarks)) = parse_doctest_block_summary(line) {
             if (summary_tests, summary_benchmarks) != (block_tests, block_benchmarks) {
@@ -1682,7 +1677,6 @@ fn parse_doctest_list_with(
                      {block_benchmarks} benchmarks)"
                 ));
             }
-            finals += 1;
         } else if let Some(name) = line.strip_suffix(": test") {
             block_tests += 1;
             tests.insert(name.to_owned());
@@ -1693,17 +1687,9 @@ fn parse_doctest_list_with(
         }
     }
 
-    // Genuinely empty doctest runs (one `0 tests, 0 benchmarks` block, or
-    // workspace runs with only empty crates) print no `all doctests ran in`
-    // timing line; any non-empty run without a final summary is truncated and
-    // fails.
-    if block_tests != 0
-        || block_benchmarks != 0
-        || blocks.is_empty()
-        || (finals == 0 && blocks.iter().any(|&(t, b)| t != 0 || b != 0))
-    {
+    if block_tests != 0 || block_benchmarks != 0 || blocks.is_empty() {
         return Err(format!(
-            "incomplete doctest discovery output (blocks={blocks:?}, finals={finals})"
+            "incomplete doctest discovery output (blocks={blocks:?})"
         ));
     }
     Ok(DoctestDiscovery { tests, blocks })
@@ -3191,18 +3177,17 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
                 "src/b.rs - b::Neg (line 20)".to_owned(),
             ])
         );
-        // Unit harness stdout/stderr (`Running ...`), missing timing summary, count mismatch,
-        // or garbage lines must fail closed.
+        // Rustdoc can produce complete listing blocks without a timing footer.
+        let without_timing = "src/a.rs - a::Pos (line 10): test\n1 test, 0 benchmarks\n";
+        assert_eq!(
+            parse_doctest_list(true, without_timing, banner).unwrap(),
+            single_parsed
+        );
+        // Unit harness output, a missing count summary, a count mismatch, or
+        // garbage lines must fail closed.
         assert!(parse_doctest_list(true, zero, "   Running unittests src/lib.rs\n").is_err());
         assert!(parse_doctest_list(true, zero, "").is_err());
-        assert!(
-            parse_doctest_list(
-                true,
-                "src/a.rs - a::Pos (line 10): test\n1 test, 0 benchmarks\n",
-                banner
-            )
-            .is_err()
-        );
+        assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n", banner).is_err());
         assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n2 tests, 0 benchmarks\nall doctests ran in 1s\n", banner).is_err());
         assert!(parse_doctest_list(false, "", "error[E0425]").is_err());
     }

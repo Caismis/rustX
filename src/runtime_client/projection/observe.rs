@@ -170,7 +170,8 @@ impl RuntimeClientProjection {
             let canonical_pending = from_journal
                 && !witness.source_unavailable
                 && self.journal_canonical_pending(witness);
-            if canonical_pending && witness.event_kind == "tool_execution_started"
+            if self.awaits_attempt_receipt(witness, from_journal)
+                || (canonical_pending && witness.event_kind == "tool_execution_started")
                 || (from_journal
                     && witness.sequence <= self.journal_through
                     && !witness.source_unavailable
@@ -205,6 +206,44 @@ impl RuntimeClientProjection {
         }
     }
 
+    // The admitted Attempt publishes its lifecycle and turn boundary as a
+    // native receipt. The Journal can become readable before that callback
+    // installs the related canonical state and prepared outcome.
+    fn awaits_attempt_receipt(
+        &mut self,
+        witness: &crate::durable::observation::ObservationEventWitness,
+        from_journal: bool,
+    ) -> bool {
+        if witness.source_unavailable
+            || !matches!(
+                witness.event_kind.as_str(),
+                "attempt_started"
+                    | "attempt_completed"
+                    | "attempt_failed"
+                    | "attempt_cancelled"
+                    | "attempt_timed_out"
+                    | "attempt_limit_exceeded"
+                    | "turn_started"
+            )
+            || !self.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                attempt.execution_settings.is_some()
+                    && witness.attempt_id.is_some()
+                    && attempt.attempt_id == witness.attempt_id
+            })
+        {
+            return false;
+        }
+        let publication = &mut self.publication_state;
+        if from_journal {
+            publication.attempt_receipt_required =
+                publication.attempt_receipt_required.max(witness.sequence);
+        } else {
+            publication.attempt_receipt_through =
+                publication.attempt_receipt_through.max(witness.sequence);
+        }
+        from_journal
+    }
+
     // A committed Journal fact can reference a canonical message before that
     // message's receipt has installed the matching projection. Hold the published
     // cut until the dependency is installed. A tool start whose proposal has
@@ -213,7 +252,7 @@ impl RuntimeClientProjection {
         &mut self,
         witness: &crate::durable::observation::ObservationEventWitness,
     ) -> bool {
-        let required = witness.result_ledger_position.unwrap_or_default().max(
+        let required = witness.canonical_ledger_position.unwrap_or_default().max(
             witness
                 .tool_occurrence
                 .as_ref()

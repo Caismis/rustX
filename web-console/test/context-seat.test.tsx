@@ -77,6 +77,18 @@ it('shows distinct foreground and background failures even when their diagnostic
   expect(screen.getAllByText(diagnostic)).toHaveLength(2);
 });
 
+it('shows one running notice when native manual progress precedes the matching command receipt', async () => {
+  server.held.add('context/compact');
+  const { container } = render(<ContextSeat client={server.client} sessionId="A"/>);
+  compact();
+  await server.waitFor('context/compact', 1);
+  await observe({ ...base, compaction_in_progress: true,
+    compaction_progress: { operation_id: 'manual-operation', mode: 'manual', accepted_fragments: 0, source_ranges: [], generation: null },
+    manual_compaction: { request_id: 'previous-command', released: true, skipped: true, cancelled: false, error: null } });
+  expect(container.querySelectorAll('[data-state="running"]')).toHaveLength(1);
+  expect(server.client.getSnapshot().views.A.compactionRequest?.status).toBe('submitting');
+});
+
 it.each([null, 'Exact pre-commit failure'])('exact native release frees only A while its RPC remains held: %s', async error => {
   server.held.add('context/compact');
   server.handlers.set('context/compact', () => (compactReceipt(base)));

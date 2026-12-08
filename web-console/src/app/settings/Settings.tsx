@@ -161,7 +161,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
   // ones for a Workspace when resolution produced them.
   const models = catalogIdentities(source, scope, 'models');
   const profiles = catalogProfiles(source, scope);
-  const lifecycle = settingsLifecycle({ connection: transport.connection, hasSource: !!observed, targetValid, readError });
+  const lifecycle = settingsLifecycle({ connection: transport.connection, hasSource: !!observed && !reconciling, targetValid, readError });
   // A page change remounts the editor subtree so its local picker state does
   // not leak across pages. Editing transactions are deliberately not part of
   // that subtree, and the key deliberately carries no source revision, so
@@ -176,7 +176,7 @@ function SettingsPageContent({ client, host, theme = 'system', setTheme, connect
   // observation. A mutation in flight does not close it: every other unit
   // stays editable, and whether any unit may submit is the actor's one
   // target-wide admission fact, which each unit form reads.
-  const editable = !!selected && !!observed && targetValid && transport.connection === 'connected';
+  const editable = !!selected && !!observed && !reconciling && targetValid && transport.connection === 'connected';
   const structured = config.state === 'structured';
   const bodyDisabled = !editable;
   const body = !source || !selected ? null : <>

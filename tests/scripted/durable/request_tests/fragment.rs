@@ -119,9 +119,11 @@ pub(super) fn assert_fragment_oracle(
         snapshot,
     )
     .unwrap();
+    drop(connection);
     for (path, start, end, children, header) in &fields {
-        let field =
-            observation_request::field_header_at(&connection, sequence, sequence, path).unwrap();
+        let field = store
+            .request_field_header_at(sequence, sequence, path)
+            .unwrap();
         assert_eq!(field.children_total, *children, "{path:?}");
         assert_eq!(field.encoded_bytes, end - start, "{path:?}");
         assert_eq!(
@@ -132,9 +134,9 @@ pub(super) fn assert_fragment_oracle(
         let mut offset = 0;
         let mut bytes = Vec::new();
         loop {
-            let chunk =
-                observation_request::read_at(&connection, sequence, sequence, path, offset, 257)
-                    .unwrap();
+            let chunk = store
+                .request_value_read_at(sequence, sequence, path, offset, 257)
+                .unwrap();
             bytes.extend_from_slice(&chunk.bytes);
             if let Some(next) = chunk.next_offset {
                 assert!(next > offset);
@@ -151,15 +153,9 @@ pub(super) fn assert_fragment_oracle(
     }
     let mut offset = 0;
     loop {
-        let page = observation_request::page_at(
-            &connection,
-            sequence,
-            sequence,
-            &["messages".into()],
-            offset,
-            8,
-        )
-        .unwrap();
+        let page = store
+            .request_field_page_at(sequence, sequence, &["messages".into()], offset, 8)
+            .unwrap();
         assert_eq!(page.total, snapshot.input.len() as u64);
         assert!(page.fields.len() <= 8);
         for field in &page.fields {
@@ -181,7 +177,6 @@ pub(super) fn assert_fragment_oracle(
             break;
         }
     }
-    drop(connection);
     assert_eq!(fragment_root_bytes(store, snapshot, sequence), expected);
 }
 #[test]
@@ -410,30 +405,18 @@ pub(super) fn assert_reading_fragment_source(
     )
     .unwrap();
     assert_eq!(fragment_root_bytes(store, snapshot, sequence), expected);
-    let connection = store.lock().unwrap();
+    // Exercise the same cached request inspection reads as an attached client.
     let mut offset = 0;
     loop {
-        let page = observation_request::page_at(
-            &connection,
-            sequence,
-            sequence,
-            &["messages".into()],
-            offset,
-            32,
-        )
-        .unwrap();
+        let page = store
+            .request_field_page_at(sequence, sequence, &["messages".into()], offset, 32)
+            .unwrap();
         assert_eq!(page.total, 600);
         assert!(!page.fields.is_empty() && page.fields.len() <= 32);
         for field in page.fields {
-            let chunk = observation_request::read_at(
-                &connection,
-                sequence,
-                sequence,
-                &field.path,
-                0,
-                65_536,
-            )
-            .unwrap();
+            let chunk = store
+                .request_value_read_at(sequence, sequence, &field.path, 0, 65_536)
+                .unwrap();
             assert_eq!(chunk.readable_end, field.encoded_bytes);
             assert!(chunk.next_offset.is_none());
             let value: serde_json::Value = serde_json::from_slice(&chunk.bytes).unwrap();

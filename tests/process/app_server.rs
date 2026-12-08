@@ -7596,8 +7596,13 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
         assert_eq!(writer.read(&mut [0]).await.unwrap(), 0);
         assert_eq!(reports.next_line().await.unwrap().as_deref(), Some("settled 137"));
         assert!(guardian.wait().await.unwrap().success());
-        assert_eq!(std::fs::read(&remote_proof).unwrap(), token);
-        std::fs::rename(remote_proof, &proof).unwrap();
+        let receipt = std::fs::read(&remote_proof).unwrap();
+        assert_eq!(receipt, token);
+        // The trusted deployment and the Server can be on different filesystems.
+        let mut staged = tempfile::NamedTempFile::new_in(proof.parent().unwrap()).unwrap();
+        staged.write_all(&receipt).unwrap();
+        staged.as_file().sync_all().unwrap();
+        staged.persist_noclobber(&proof).unwrap();
         let mut replacement = remote_exec_command(&executable, &fixture, Some(session.as_str()), &fresh)
             .spawn().unwrap();
         let restored = driver::jsonl(replacement.stdout.take().unwrap(), replacement.stdin.take().unwrap());

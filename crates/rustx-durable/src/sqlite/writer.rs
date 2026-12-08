@@ -288,10 +288,11 @@ fn transact(batches: &mut Vec<Batch>) -> Result<(), ConversationStoreError> {
         }
         result
     })();
-    for (reply, primary) in replies
-        .into_iter()
-        .chain(pending.map(|batch| (batch.abandoned, false)))
-    {
+    // A caller may retire its connection as soon as it receives a reply.
+    // Drain skipped batches and release the primary owner before waking anyone.
+    replies.extend(pending.map(|batch| (batch.abandoned, false)));
+    drop(primary);
+    for (reply, primary) in replies {
         reply(durability.clone().map(|()| primary));
     }
     durability
@@ -386,6 +387,23 @@ mod tests {
                 (second.conversation_id.to_string(), 3)
             ]
         );
+    }
+
+    #[test]
+    fn a_commit_reply_releases_the_writer_connection_owner() {
+        let (_directory, [mut store, _]) = fixture();
+        let (send, _receive) = mpsc::channel();
+        let mut batch = batch(&store, 1, Decision::Accept, &send);
+        let work = batch.work;
+        batch.work = Box::new(move |transaction| {
+            let (decision, reply) = work(transaction);
+            let close: Reply = Box::new(move |result| {
+                reply(result);
+                store.close_storage_writer().unwrap();
+            });
+            (decision, close)
+        });
+        transact(&mut vec![batch]).unwrap();
     }
 
     #[test]

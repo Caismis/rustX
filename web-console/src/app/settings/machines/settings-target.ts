@@ -912,7 +912,7 @@ export const settingsTargetMachine = setup({
           invoke: {
             src: 'reconcileSource',
             input: ({ context }) => ({ port: context.port }),
-            onDone: { target: 'idle', actions: raise({ type: 'READ.FORCE' }) },
+            onDone: { target: 'idle', actions: ['demoteObservation', raise({ type: 'READ.FORCE' })] },
             onError: { target: 'idle', actions: assign({ maintenanceError: ({ event }) => String(event.error) }) },
           },
         },

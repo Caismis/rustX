@@ -73,20 +73,10 @@ pub fn legacy_request_source_bytes(
             capture_header: &capture,
         },
     );
-    let source = crate::read_layout::SeekableObservationSource::new(&value).map_err(storage)?;
     let mut bytes = Vec::new();
-    let mut offset = 0;
-    loop {
-        let chunk = source
-            .read(&[], offset, 65_536)
-            .map_err(|error| storage(error.to_string()))?;
-        bytes.extend_from_slice(&chunk.bytes);
-        if let Some(next) = chunk.next_offset {
-            offset = next;
-        } else {
-            return Ok(bytes);
-        }
-    }
+    rustx_types::observation::structural_json::to_writer(&mut bytes, &value)
+        .map_err(|error| storage(error.to_string()))?;
+    Ok(bytes)
 }
 #[cfg(any(test, feature = "test-hooks"))]
 type LegacyFieldHeader = (Vec<String>, u64, u64, u64, Vec<u8>);

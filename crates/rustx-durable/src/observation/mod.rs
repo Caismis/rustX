@@ -276,8 +276,8 @@ pub struct ObservationEventWitness {
     pub timestamp: chrono::DateTime<chrono::Utc>,
     pub event_kind: String,
     pub tool_occurrence: Option<rustx_types::events::types::ToolObservationOccurrence>,
-    /// Exact canonical L for `AssistantMessageCommitted` or `ToolMessageCommitted`.
-    pub result_ledger_position: Option<u64>,
+    /// Highest canonical ledger position required by the Journal fact.
+    pub canonical_ledger_position: Option<u64>,
     pub value: serde_json::Value,
     pub fields: Vec<ObservationEventField>,
     pub deferred: bool,

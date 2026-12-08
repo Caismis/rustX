@@ -23,11 +23,11 @@ export function Content({ blocks, messageId, markdown = false, streaming = false
     // A step piece renders listed blocks at their canonical indices, which Tool lookup keys on.
     const blockIndex = 'block_index' in block ? block.block_index : index;
     if (include && !include.includes(blockIndex)) return null;
-    if (block.type === 'text') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming}/>;
+    if (block.type === 'text') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} aborted={aborted}/>;
     if (block.type === 'uploaded_file') return <MessageFile key={`${block.batch_id}/${block.name}/${index}`} name={block.name}/>;
     if (block.type === 'image' || block.type === 'file') return <Artifact key={block.artifact_id} id={block.artifact_id} image={block.type === 'image'} mimeType={block.type === 'file' ? block.mime_type ?? undefined : undefined} name={(block.type === 'image' ? block.alt : block.name) ?? undefined} messageAttachment={messageAttachments}/>;
-    if (block.type === 'reasoning') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text ?? ''} markdown={markdown} streaming={streaming} renderText={text => <Reasoning text={text} running={streaming} hidden={reasoningHidden} preview={streaming || preferences.transcriptMode !== 'compact'}/>}/>;
-    if (block.type === 'refusal') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} renderText={text => <p>{text}</p>}/>;
+    if (block.type === 'reasoning') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text ?? ''} markdown={markdown} streaming={streaming} aborted={aborted} renderText={text => <Reasoning text={text} running={streaming} hidden={reasoningHidden} preview={streaming || preferences.transcriptMode !== 'compact'}/>}/>;
+    if (block.type === 'refusal') return <MessageText key={blockIndex} messageId={messageId} index={blockIndex} text={block.text} markdown={markdown} streaming={streaming} aborted={aborted} renderText={text => <p>{text}</p>}/>;
     if (block.type === 'tool_call') {
       if (aborted) return <p key={blockIndex}>{tx('agent:message.tool-proposed', { name: block.name })}</p>;
       const indexInMessage='block_index' in block?block.block_index:index;
@@ -53,13 +53,13 @@ function UserMessageContent({ message, label, actions, editor }: { message: Extr
     {editor ?? (text.length > 0 ? text.map((index, position) => <Fragment key={index}>{position > 0 && '\n\n'}<Content messageId={message.id} blocks={message.content} include={[index]}/></Fragment>) : undefined)}
   </UserMessage>;
 }
-function MessageText({ messageId, index, text, markdown, streaming, renderText }: { messageId?: string; index: number; text: string; markdown: boolean; streaming: boolean; renderText?: (text: string) => ReactNode }) {
+function MessageText({ messageId, index, text, markdown, streaming, aborted, renderText }: { messageId?: string; index: number; text: string; markdown: boolean; streaming: boolean; aborted?: boolean; renderText?: (text: string) => ReactNode }) {
   const { source, read, presentation } = useContentSource(), binding = messageId ? messageContentBinding(presentation, messageId, index) : undefined;
   const render = renderText ?? ((value: string) => markdown ? <AssistantMarkdown text={value} streaming={streaming}/> : <span>{value}</span>);
   // Native metadata describes its own header. The browser's finite live-byte
   // cache can omit an otherwise inline native field, so compare actual bytes.
   const deferred = binding && (binding.deferred || new TextEncoder().encode(text).length !== binding.content_ref.readable_end);
-  return <SourceContent bindings={binding ? [{ ...binding, deferred: !!deferred }] : []} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner} inlineText={deferred ? undefined : text} fallback={render(text)}>{render}</SourceContent>;
+  return <SourceContent bindings={binding ? [{ ...binding, deferred: !!deferred }] : []} owned={source?.owned ?? (() => false)} read={source ? read : undefined} presentationOwner={presentation?.owner} aborted={aborted} inlineText={deferred ? undefined : text} fallback={render(text)}>{render}</SourceContent>;
 }
 export function Message({ message, tools = [], actions, editor, streaming = false, stopped = false, blocks, reasoningHidden = false, include }: { reasoningHidden?: boolean; message: MessageBlock; tools?: ForegroundToolExecution[]; actions?: ReactNode; editor?: ReactNode; streaming?: boolean; stopped?: boolean; blocks?: (AssistantContentBlock | InFlightBlock)[]; include?: readonly number[] }) {
   const tx = useTranslation(), receiver = useContext(AgentConversationContext);

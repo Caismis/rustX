@@ -173,18 +173,18 @@ fn semantic_preview(value: serde_json::Value) -> (serde_json::Value, bool) {
     trim(value, &mut 0)
 }
 
-fn result_position(
+fn canonical_ledger_position(
     connection: &Connection,
     event: &RuntimeEventEnvelope,
     pending: Option<&super::append_facts::PendingEvent<'_>>,
 ) -> Result<Option<u64>, ConversationStoreError> {
+    use rustx_types::events::types::RuntimeEvent;
+
     if let Some(message) = pending.and_then(|pending| pending.message) {
         return Ok(Some(message.ordinal));
     }
-    let (rustx_types::events::types::RuntimeEvent::ToolMessageCommitted { message_id, .. }
-    | rustx_types::events::types::RuntimeEvent::AssistantMessageCommitted {
-        message_id, ..
-    }) = &event.event
+    let (RuntimeEvent::ToolMessageCommitted { message_id, .. }
+    | RuntimeEvent::AssistantMessageCommitted { message_id, .. }) = &event.event
     else {
         return Ok(None);
     };
@@ -393,7 +393,7 @@ fn mandatory_capture(
         timestamp: event.timestamp,
         event_kind: event_kind.to_owned(),
         tool_occurrence: event.tool_occurrence.clone(),
-        result_ledger_position: result_position(connection, event, pending)?,
+        canonical_ledger_position: canonical_ledger_position(connection, event, pending)?,
         value,
         fields: Vec::new(),
         deferred: true,
@@ -666,7 +666,7 @@ fn capture_with_paths(
         timestamp: event.timestamp,
         event_kind,
         tool_occurrence: event.tool_occurrence.clone(),
-        result_ledger_position: result_position(connection, event, pending)?,
+        canonical_ledger_position: canonical_ledger_position(connection, event, pending)?,
         value: serde_json::Value::Object(value),
         deferred: !fields.is_empty(),
         fields,
@@ -724,6 +724,47 @@ pub fn witness(
 ) -> Result<Option<ObservationEventWitness>, ConversationStoreError> {
     witness_prepared(connection, sequence, through, None)
 }
+/// Journal playback may race the native receipt that installs referenced
+/// messages. Resolve dependencies from the immutable source rows on this read.
+pub(super) fn journal_witness(
+    connection: &Connection,
+    sequence: u64,
+    through: u64,
+) -> Result<Option<ObservationEventWitness>, ConversationStoreError> {
+    let Some(mut value) = witness(connection, sequence, through)? else {
+        return Ok(None);
+    };
+    if value.source_unavailable {
+        return Ok(Some(value));
+    }
+    let sql = match value.event_kind.as_str() {
+        "model_request_started"
+            if value.owner == Some(crate::observation::RequestOwnerKind::Agent) =>
+        {
+            "SELECT max(c.message_ordinal) FROM request_documents r
+             CROSS JOIN json_each(r.content, '$.snapshot.request_context_ids') ids
+             CROSS JOIN conversation_entries c ON c.message_id=ids.value
+             WHERE r.wire_sequence=?1"
+        }
+        "inbound_turn_adopted" => {
+            "SELECT max(c.message_ordinal) FROM conversation_entries e
+             CROSS JOIN json_each(e.event_json, '$.event.message_ids') ids
+             CROSS JOIN ledger_entries c ON c.message_id=ids.value
+             WHERE e.wire_sequence=?1"
+        }
+        "context_contribution_emitted" => {
+            "SELECT max(c.message_ordinal) FROM conversation_entries e
+             CROSS JOIN ledger_entries c ON c.message_id=e.event_message_id
+             WHERE e.wire_sequence=?1"
+        }
+        _ => return Ok(Some(value)),
+    };
+    value.canonical_ledger_position = connection
+        .query_row_cached(sql, [sequence], |row| row.get(0))
+        .map_err(|error| sqlite_error(&error, error.to_string()))?;
+    Ok(Some(value))
+}
+
 pub fn witness_prepared(
     connection: &Connection,
     sequence: u64,

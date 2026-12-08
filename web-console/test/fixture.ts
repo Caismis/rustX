@@ -20,6 +20,7 @@ export function traceRefreshed(request:Request):number {
 const rustHello = fixtures.find(message => 'result' in message && message.result?.type === 'initialized');
 if (!rustHello || !('result' in rustHello) || rustHello.result?.type !== 'initialized') throw new Error('Missing Rust-serialized initialize fixture');
 const protocolVersion = rustHello.result.protocol_version;
+const emptyTraceLive = { revision: '1', first_output_ms: null, tool_result: null };
 export const capabilities: ServerCapabilities = rustHello.result.capabilities;
 export function snapshot(id = 'A'): RuntimeClientSnapshot {
   return {
@@ -218,7 +219,13 @@ export class Server {
       if (!matching) return true;
       waiter.resolve(matching.request); return false;
     });
-    if (!this.held.has(request.method)) queueMicrotask(() => this.reply(request, socket));
+    if (this.held.has(request.method)) return;
+    if (request.method === 'session/traceLive' && request.params.after === emptyTraceLive.revision && !this.handlers.has(request.method)) {
+      // With no live inspection changes, native releases an unchanged poll at its deadline.
+      setTimeout(() => { if (!socket.closed) this.reply(request, socket); }, 2_000);
+    } else {
+      queueMicrotask(() => this.reply(request, socket));
+    }
   }
   reply(request: Request, socket = this.socket) { socket.deliver(this.commit(request, socket)); if(request.method==='session/subscribe') this.publishInteractions(request.params.target.session_id,socket); }
   /** Commit native state separately from acknowledgement delivery. */
@@ -357,6 +364,7 @@ export class Server {
       // Inspection detail is served per record, so the fixture answers from
       // the details its scenario staged and reports absence otherwise.
       case 'session/traceDetail': result = traceReceipt(this.traceDetails.get(request.params.record_id) ?? null); break;
+      case 'session/traceLive': result = { type: 'trace_live', observation: emptyTraceLive }; break;
       case 'session/detach': {
         const thread=this.targets.get(socket)?.get(id)?.conversation_id;
         for(const [requestId,pending] of this.callbackRequests)if(pending.thread===thread)socket.deliver({jsonrpc:'2.0',method:'serverRequest/resolved',params:{requestId,threadId:pending.thread}});

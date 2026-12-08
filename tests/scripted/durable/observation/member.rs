@@ -74,7 +74,7 @@ fn t08_t12_t19_successful_tool_j_before_c_keeps_original_content_and_available_s
         .unwrap()
         .unwrap();
     assert!(!witness.source_unavailable);
-    assert!(witness.result_ledger_position.is_none());
+    assert!(witness.canonical_ledger_position.is_none());
     let page = store
         .event_value_page(
             terminal.sequence,

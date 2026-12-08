@@ -658,8 +658,17 @@ for (const locale of ['en', 'zh'] as const) for (const dark of [false, true]) {
     expect(await page.evaluate(() => (window as unknown as { copiedDetails: string }).copiedDetails)).toBe(text);
     expect((await card.boundingBox())!.height).toBeCloseTo(beforeCopy.height, 0);
     await expect(path).toHaveText(text);
+    // Keep the pointer within the card's old and new bounds while resizing.
+    await card.hover({ position: { x: 24, y: 48 } });
+    await page.setViewportSize({ width: 1100, height: 780 });
+    await expect.poll(async () => { const rect = (await card.boundingBox())!; return rect.x + rect.width; }).toBeLessThanOrEqual(1093);
+    await bounded();
+    await trigger.click();
+    await expect(card).toHaveCount(0);
+
     await page.setViewportSize({ width: 420, height: 300 });
-    await expect.poll(async () => { const rect = (await card.boundingBox())!; return rect.x + rect.width; }).toBeLessThanOrEqual(413);
+    await trigger.hover();
+    await expect(card).toBeVisible();
     await bounded();
     await trigger.click();
     await expect(card).toHaveCount(0);

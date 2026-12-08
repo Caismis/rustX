@@ -275,6 +275,8 @@ struct ObservationSourceState {
 struct NativePublicationState {
     installing_native_batch: bool,
     publication_commit: bool,
+    attempt_receipt_through: u64,
+    attempt_receipt_required: u64,
 }
 
 /// Preserve source order and the first matching output, including duplicates.

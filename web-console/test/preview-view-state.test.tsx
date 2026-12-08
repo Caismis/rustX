@@ -75,6 +75,8 @@ it('Spreadsheet restores the selected sheet through the shared browser viewer an
   const bytes = new Uint8Array([1]), signal = new AbortController().signal;
   const content = (props: PreviewViewStateProps) => <SpreadsheetPreview bytes={bytes} signal={signal} {...props}/>;
   const view = render(<Retained>{content}</Retained>);
+  // Finish loading the lazy viewer before testing its sheet state.
+  await act(async () => { await import('../src/app/components/workbench-documents/excel/excel'); });
   await view.findByText('First');
   fireEvent.click(view.getByRole('button', { name: 'Select Second' }));
   view.rerender(<Retained visible={false}>{content}</Retained>);

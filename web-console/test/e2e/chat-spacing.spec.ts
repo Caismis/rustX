@@ -6,6 +6,7 @@ const gap = async (a: Locator, b: Locator) => {
   return a.evaluate((first, next) => next!.getBoundingClientRect().top - first.getBoundingClientRect().bottom, await b.elementHandle());
 };
 test('completed disclosure precedes the deferred tool and its approval record', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${origin}/test/fixtures/agent.html?mode=chat-spacing&case=descriptor-approval`);
   const header = page.locator('[data-turn-process]');
   const tool = page.locator('[data-tool-call-id="spacing-deferred-bash"]');

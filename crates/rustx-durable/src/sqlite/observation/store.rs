@@ -1048,7 +1048,7 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<crate::observation::ObservationEventWitness>, ConversationStoreError> {
         let connection = self.lock()?;
-        observation_event::witness(&connection, sequence, through)
+        observation_event::journal_witness(&connection, sequence, through)
     }
     fn event_value_page(
         &self,

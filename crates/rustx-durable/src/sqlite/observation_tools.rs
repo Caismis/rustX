@@ -10,7 +10,7 @@ use rustx_types::observation::content::CanonicalContentLocator;
 
 pub const TOOL_WITNESS_SQL: &str = "SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_tool_lifecycle_idx WHERE conversation_id=rustx_conversation_row() AND observation_tool_phase IS NOT NULL AND observation_tool_ledger=?1 AND observation_tool_block=?2 AND observation_tool_phase=?3 AND (?3!=1 OR observation_kind='tool_execution_started') AND wire_sequence<=?4 ORDER BY wire_sequence DESC LIMIT 1";
 pub const TOOL_RESULT_SQL: &str =
-    "SELECT tool_result_json FROM conversation_entries WHERE message_ordinal=?1";
+    "SELECT tool_result_json FROM ledger_entries WHERE message_ordinal=?1";
 
 /// Exact inputs already encoded by the native page's mandatory admission pass.
 /// The cut is deliberately separate: the transcript reader records the actual
