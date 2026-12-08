@@ -25,7 +25,13 @@ export function DrawerBackdrop({
   return (
     <DrawerPrimitive.Backdrop
       className={cn(
-        "fixed inset-0 z-[1100] bg-black/28 backdrop-blur-[1px] transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none",
+        // The drawer layers above in-page chrome (the repair notice sits at
+        // z-900) but below the shared modal layer (z-1000): dialogs opened
+        // while a non-modal inset drawer stays open — confirmations, task
+        // creation, navigation guards — must paint and hit-test above it.
+        // Popups launched from inside the drawer keep their own higher layers
+        // (menus/selects/tooltips/toasts at z-1100+), so they are unaffected.
+        "fixed inset-0 z-[950] bg-black/28 backdrop-blur-[1px] transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none",
         className,
       )}
       data-slot="drawer-backdrop"
@@ -57,7 +63,7 @@ export function DrawerPopup({
       {showBackdrop && <DrawerBackdrop />}
       <DrawerPrimitive.Viewport
         className={cn(
-          "fixed inset-0 z-[1110] flex",
+          "fixed inset-0 z-[960] flex",
           !showBackdrop && "pointer-events-none",
           position === "right" && "justify-end",
           position === "left" && "justify-start",

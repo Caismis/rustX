@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import { captureEvidence, expectStableScreenshot } from './screenshot';
 declare global { interface Window { schedulerRecovery: { hold(held: boolean): void; reconnect(): Promise<void>; complete(): void; commands(): { command_id: string; mutation: unknown }[] } } }
 const origin = 'http://127.0.0.1:' + (process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174);
@@ -244,6 +244,77 @@ test('delete confirmation dialog renders above the drawer and stays operable on 
   await expect(page.getByRole('dialog', { name: 'Delete this task?', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: 'Delete this task?', exact: true }).getByRole('button', { name: 'Delete task', exact: true }).click();
   await expect(page.locator('[data-toast]').getByText(/Task deleted/)).toBeVisible();
+});
+
+// Layer contract: the non-modal inset drawer layers below the shared modal
+// layer, so every dialog opened while details stay open paints above the
+// panel and remains operable — even at widths where the panel overlaps the
+// centered dialog. Where the panel covers the header's New action visually,
+// keyboard activation remains the path: the non-modal drawer never traps
+// focus.
+for (const width of [761, 1440, 1920]) test(`creation dialog opened over the desktop detail drawer renders above it and stays operable at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
+  await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
+  await page.getByRole('button', { name: /Review repository changes/ }).click();
+  const drawer = page.locator('[data-slot="drawer-popup"]');
+  await expect(drawer).toBeVisible();
+  const newButton = page.getByRole('button', { name: 'New', exact: true });
+  await newButton.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Set up an automation task' });
+  await expect(dialog).toBeVisible();
+  // At each width the footer buttons are the hit target at their own center:
+  // a dialog painted below the drawer's layer fails here instead of silently
+  // clicking the panel.
+  const hitSelf = (locator: Locator) => locator.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return hit === button || button.contains(hit);
+  });
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  const create = dialog.getByRole('button', { name: 'Create', exact: true });
+  const instruction = dialog.getByRole('textbox', { name: 'Task instruction', exact: true });
+  // A disabled Create has pointer-events: none, so hit-test it only once enabled.
+  await instruction.fill('Summarize the weekly inbox triage.');
+  await expect(create).toBeEnabled();
+  expect(await hitSelf(cancel)).toBe(true);
+  expect(await hitSelf(create)).toBe(true);
+  await cancel.click();
+  await expect(dialog).toBeHidden();
+  await expect(drawer).toBeVisible();
+  // The opposite footer path stays operable too: reopen, fill, submit.
+  await newButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await instruction.fill('Summarize the weekly inbox triage.');
+  await expect(create).toBeEnabled();
+  expect(await hitSelf(create)).toBe(true);
+  await create.click();
+  await expect(dialog).toBeHidden();
+  const requests = await page.evaluate(() => (window as unknown as { schedulerFixture: { requests(): { method: string }[] } }).schedulerFixture.requests());
+  expect(requests.some(row => row.method === 'thread/start')).toBe(true);
+});
+
+test('the modal narrow detail drawer covers the page chrome: New is unreachable until the drawer closes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
+  await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
+  await page.getByRole('button', { name: /Review repository changes/ }).click();
+  const drawer = page.locator('[data-slot="drawer-popup"]');
+  await expect(drawer).toBeVisible();
+  // The full-width modal sheet owns the entire viewport: the page behind it is
+  // inert, so its New action leaves the accessibility tree and creation only
+  // starts after the sheet closes.
+  await expect(page.getByRole('button', { name: 'New', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close details', exact: true }).click();
+  await expect(drawer).toHaveCount(0);
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Set up an automation task' })).toBeVisible();
 });
 
 test('desktop detail drawer is a persistent non-modal panel: page interaction neither dismisses it nor loses input state', async ({ page }) => {
