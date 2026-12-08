@@ -6182,6 +6182,40 @@ fn t14_native_canonical_boundary_independent_checkpoint_capture() {
     }
 }
 
+fn assert_journal_first_adoption_waits_for_canonical_receipts(
+    projection: &mut RuntimeClientProjection,
+    store: &crate::durable::SqliteConversationStore,
+    adopted: &crate::durable::AdoptedBatch,
+) {
+    let sequence = adopted.read_cut.journal;
+    let witness = store
+        .observation_event_witness(sequence, sequence)
+        .unwrap()
+        .unwrap();
+    assert_eq!(witness.event_kind, "inbound_turn_adopted");
+    publish_source_fact(projection, |projection| {
+        projection.apply(ConversationObservation::JournalBatch {
+            through: Some(sequence),
+            observations: vec![ConversationObservation::JournalFact(witness)],
+        });
+    });
+    assert!(
+        projection.native_source_pending(),
+        "Trace must wait for the adopted messages before publishing the adoption Journal fact"
+    );
+    projection.apply_pending_receipt(adopted.pending_observation.as_deref());
+    for receipt in &adopted.canonical_receipts {
+        projection.apply(ConversationObservation::CanonicalCommitted {
+            attempt_id: None,
+            receipt: receipt.clone(),
+        });
+    }
+    assert!(
+        projection.pending_epoch_wait.is_none(),
+        "native mailbox publishes its pending receipt before Agent canonical callbacks; that order cannot restore an already represented mutation fence"
+    );
+}
+
 #[test]
 fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
     use crate::durable::SqliteConversationStore;
@@ -6232,32 +6266,10 @@ fn t16_pending_adoption_receipt_releases_only_its_matching_mutation_fence() {
         Some(adopted.read_cut.mutation_revision)
     );
 
-    let sequence = adopted.read_cut.journal;
-    let witness = store
-        .observation_event_witness(sequence, sequence)
-        .unwrap()
-        .unwrap();
-    assert_eq!(witness.event_kind, "inbound_turn_adopted");
-    publish_source_fact(&mut pending_first, |projection| {
-        projection.apply(ConversationObservation::JournalBatch {
-            through: Some(sequence),
-            observations: vec![ConversationObservation::JournalFact(witness)],
-        });
-    });
-    assert!(
-        pending_first.native_source_pending(),
-        "Trace must wait for the adopted messages before publishing the adoption Journal fact"
-    );
-    pending_first.apply_pending_receipt(adopted.pending_observation.as_deref());
-    for receipt in &adopted.canonical_receipts {
-        pending_first.apply(ConversationObservation::CanonicalCommitted {
-            attempt_id: None,
-            receipt: receipt.clone(),
-        });
-    }
-    assert!(
-        pending_first.pending_epoch_wait.is_none(),
-        "native mailbox publishes its pending receipt before Agent canonical callbacks; that order cannot restore an already represented mutation fence"
+    assert_journal_first_adoption_waits_for_canonical_receipts(
+        &mut pending_first,
+        &store,
+        &adopted,
     );
     for receipt in &adopted.canonical_receipts {
         projection.apply(ConversationObservation::CanonicalCommitted {

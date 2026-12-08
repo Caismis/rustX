@@ -1753,6 +1753,13 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
         .build()
         .await;
 
+    let mut driver = connect(&fixture, factory);
+    let (_, cursor) = initialize(&mut *driver, 1).await;
+    subscribe(&mut *driver, 2, cursor).await;
+    submit(&mut *driver, 3, "run both").await;
+
+    // Start the liveness guards after submission. The watches retain each
+    // start even if execution reaches the tool before the submit reply.
     // Deterministic reversal: B is released and physically completes first.
     let controller = tokio::spawn(async move {
         await_started(&mut started_a, "A ran").await;
@@ -1765,10 +1772,6 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
         release_a.send_replace(true);
     });
 
-    let mut driver = connect(&fixture, factory);
-    let (_, cursor) = initialize(&mut *driver, 1).await;
-    subscribe(&mut *driver, 2, cursor).await;
-    submit(&mut *driver, 3, "run both").await;
     let events = receive_until(&mut *driver, cursor, |event| {
         event
             .event
