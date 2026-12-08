@@ -153,12 +153,25 @@ fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint) {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+fn delay_local_domain_authority_sync_for_test() {
+    let Some(delay_ms) = std::env::var("RUSTX_TEST_LOCAL_DOMAIN_AUTHORITY_SYNC_DELAY_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return;
+    };
+    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+}
+
 #[cfg(target_os = "linux")]
 fn spawn(
     sibling: &Path,
     endpoint: &LocalExecutionEndpoint,
 ) -> io::Result<(SiblingClient, rustx_execution_server::LocalDomainGrant)> {
     let guardian = rustx_process_supervisor::invocation::companion_binary("interactive-supervisor");
+    #[cfg(feature = "test-support")]
+    delay_local_domain_authority_sync_for_test();
     let grant = endpoint.arm_local_domain()?;
     let mut command = Command::new(guardian);
     command
@@ -268,14 +281,15 @@ async fn start_sibling(
         .map_err(|failure| error(format!("local execution: {failure}")))?;
     let listener = tokio::net::UnixListener::from_std(std_listener)
         .map_err(|failure| error(format!("local execution: {failure}")))?;
-    // Namespace setup and both authenticated lanes share a finite startup cut.
-    let deadline = std::time::Instant::now() + LOCAL_HANDSHAKE_TIMEOUT;
     #[cfg(target_os = "linux")]
     let (mut child, grant) = spawn(&sibling, &endpoint)
         .map_err(|failure| error(format!("local execution: client spawn failed: {failure}")))?;
     #[cfg(not(target_os = "linux"))]
     let mut child = spawn(&sibling, &endpoint)
         .map_err(|failure| error(format!("local execution: client spawn failed: {failure}")))?;
+    // Launch publishes and syncs the durable domain authority before spawning
+    // the supervisor. Budget namespace setup and both lanes from process spawn.
+    let deadline = std::time::Instant::now() + LOCAL_HANDSHAKE_TIMEOUT;
     #[cfg(target_os = "linux")]
     {
         let setup = tokio::time::timeout_at(

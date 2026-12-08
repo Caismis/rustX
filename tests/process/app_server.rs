@@ -3484,6 +3484,73 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
     }).await;
 }
 
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+#[tokio::test]
+async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
+    use rustx::app_server::protocol::{Method, MethodResult, WorkspaceCatalogAuthority};
+
+    bounded(async {
+        let fixture = Fixture::new().await;
+        let workspace = fixture.root.path().join("a");
+        let skill = workspace.join(".agents/skills/local-guide");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            b"---\nname: local-guide\ndescription: Local Workspace guide.\n---\n",
+        )
+        .unwrap();
+        let (_bin, executable) = isolated_server_pair();
+        let mut server = fixture
+            .command_with_program(executable, "stdio")
+            .arg("--local-session-root")
+            .arg(&workspace)
+            .env("RUSTX_TEST_LOCAL_DOMAIN_AUTHORITY_SYNC_DELAY_MS", "6000")
+            .spawn()
+            .unwrap();
+        let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
+        initialize_client(&client).await;
+        let MethodResult::SessionTransition { .. } = result(
+            &client,
+            Method::SessionCreate {
+                settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+                    workspace.clone(),
+                )),
+                input_references: None,
+                submission: None,
+                dynamic_tools: Vec::new(),
+            },
+        )
+        .await
+        else {
+            panic!("installed stdio created its local Session")
+        };
+        let MethodResult::Skills { page, authority } = result(
+            &client,
+            Method::SkillsList {
+                target: rustx::local_runtime::configuration::settings::SourceTarget::Workspace {
+                    directory: workspace,
+                },
+                execution_session: None,
+                offset: 0,
+                limit: 32,
+                expected_revision: None,
+            },
+        )
+        .await
+        else {
+            panic!("Workspace Skills use a private Client")
+        };
+        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
+        let [skill] = page.data.as_slice() else {
+            panic!("expected one Skill, got {page:?}")
+        };
+        assert_eq!(skill.catalog.name, "local-guide");
+        client.close().await;
+        expect_clean_stdio_shutdown(server).await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn installed_workspace_picker_uses_a_private_client_and_reaps_before_registration() {
     bounded(async {
