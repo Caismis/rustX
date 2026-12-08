@@ -179,6 +179,17 @@ async fn detach_then_shutdown(child: &mut Child) {
     terminate(child);
 }
 
+async fn expect_clean_stdio_shutdown(mut child: Child) {
+    detach_then_shutdown(&mut child).await;
+    let output = child.wait_with_output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "stdio server exited {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":88,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
@@ -237,8 +248,7 @@ async fn plug641_p4_installed_stdio_manages_global_without_session() {
         assert_eq!(mcp["page"]["data"][0]["item"]["runs_on"], "execution_client");
         assert_eq!(mcp["page"]["data"][0]["item"]["preparation"], "unprepared");
         client.close().await;
-        detach_then_shutdown(&mut child).await;
-        assert!(child.wait().await.unwrap().success());
+        expect_clean_stdio_shutdown(child).await;
     })).await;
 }
 
@@ -3469,8 +3479,7 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(content.data_base64).unwrap(), instructions);
         assert_eq!(markers(), before, "both private Clients settled before the replies");
         client.close().await;
-        detach_then_shutdown(&mut server).await;
-        assert!(server.wait().await.unwrap().success());
+        expect_clean_stdio_shutdown(server).await;
         assert_eq!(markers(), Vec::<PathBuf>::new());
     }).await;
 }

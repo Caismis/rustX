@@ -579,8 +579,18 @@ fn read_marker(
     if before.size.get() > limit {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
+    let mut reader = reader.take(limit + 1);
     let mut bytes = Vec::new();
-    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    let mut chunk = [0; BUFFER_BYTES];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            // Unlike a transient EINTR, package cancellation stays interrupted.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => budget.check()?,
+            Err(error) => return Err(error),
+        }
+    }
     if bytes.len() as u64 != before.size.get() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -654,5 +664,38 @@ struct RangeReader<F>(F);
 impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for RangeReader<F> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         self.0(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_read_stops_when_cancelled_between_chunks() {
+        let (result, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let file = tempfile::tempfile().unwrap();
+            file.set_len(2).unwrap();
+            let before = stamp(FileMetadata::of(&file).unwrap()).stamp;
+            let signal = CancellationSignal::new();
+            let budget = ReadBudget::new(&signal);
+            let mut first = true;
+            let reader = RangeReader(|buffer: &mut [u8]| {
+                if std::mem::take(&mut first) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                buffer[0] = b'{';
+                signal.cancel();
+                Ok(1)
+            });
+            let error = read_marker(reader, &before, &budget, false).unwrap_err();
+            result.send(error).unwrap();
+        });
+        let error = read
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancellation must stop the marker reader");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(error.to_string(), "package I/O cancelled");
     }
 }
