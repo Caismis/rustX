@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
+import { PlusIcon, RefreshCwIcon } from 'lucide-react';
 import type { PluginDiagnostic, PluginDirectoryOperation, PluginListTarget, PluginSection } from '../../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
+import { Button } from '@/components/ui/button';
 import { CatalogSearch, CatalogViewSwitch, type CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
-import { Button } from '../../../presentation/primitives/Button';
-import { IconPluginPinwheelOutline16, IconPlusOutline16, IconRefreshOutline16 } from '../../../presentation/primitives/icons';
+import { IconPluginPinwheelOutline16 } from '../../../presentation/primitives/icons';
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
-import { settingsPageShellCss } from '../../../presentation/settings/settingsPageShellCss';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
 import type { WorkspaceAuthority } from '../../../workspaces/authority';
 import { sameEndpoint } from '../../../workspaces/endpoint';
@@ -221,16 +221,21 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
         back={back} global={openGlobal} loadTools={loadTools}>{messages}</PluginDetail>
     </div> : <div className={catalogCss.library}>
       <header className={clsx(catalogCss.pageHead, 'flex-wrap')}>
-        <div><h1 ref={heading} tabIndex={-1}>{title}</h1><p className={catalogCss.muted}>{tx('resources:plugins.description')}</p></div>
-        <Button variant="primary" icon={<IconPlusOutline16 />} disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>{tx('resources:plugins.import')}</Button>
+        <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx('resources:plugins.description')}</p></div>
+        <Button variant="default" size="coss-sm" disabled={!editable || !page?.directory_revision} onClick={() => setImporting(true)}>
+          <PlusIcon className="size-3.5" aria-hidden="true" />
+          <span>{tx('resources:plugins.import')}</span>
+        </Button>
       </header>
       <div className={catalogCss.controls}>
         {scopeControls}
         <div className={clsx(catalogCss.controlsRight, 'max-[760px]:basis-full max-[760px]:justify-end')}>
           <CatalogSearch label={tx('resources:search')} value={query} onChange={setQuery} />
           <CatalogViewSwitch view={view} onChange={setView} />
-          <button type="button" className={settingsPageShellCss.refreshButton} aria-label={tx('resources:plugins.reload-list')}
-            disabled={!read || !catalog.connected || catalog.busy} onClick={() => { setNotice(undefined); catalog.refresh(); }}><IconRefreshOutline16 /></button>
+          <Button type="button" variant="outline" size="icon-sm" aria-label={tx('resources:plugins.reload-list')}
+            disabled={!read || !catalog.connected || catalog.busy} onClick={() => { setNotice(undefined); catalog.refresh(); }}>
+            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+          </Button>
         </div>
       </div>
       <div role="tabpanel" aria-label={tx(`resources:scope.${scope}`)}>
@@ -243,7 +248,7 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
             {matches.map(row => <ResourceCard key={row.binding} name={row.metadata?.name ?? row.binding}
               subtitle={row.metadata?.version ?? tx('resources:plugins.unversioned')} icon={<IconPluginPinwheelOutline16 />}
               description={row.metadata?.description ?? ''} onOpen={() => { setNotice(undefined); setFocus({ scope: targetScope, binding: row.binding }); }}
-              actions={<div className="grid gap-1"><PluginFacts entry={row} scope={targetScope} /><span>{tx('resources:plugins.counts', { p0: row.skill_count, p1: row.mcp_count })}</span></div>} />)}
+              actions={<div className="grid gap-1 text-xs text-muted-foreground"><PluginFacts entry={row} scope={targetScope} /><span>{tx('resources:plugins.counts', { p0: row.skill_count, p1: row.mcp_count })}</span></div>} />)}
           </ResourceGroup>
         </>}
       </div>

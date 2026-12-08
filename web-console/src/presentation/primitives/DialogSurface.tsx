@@ -17,11 +17,11 @@ export const useOverlayActive = () => useContext(OverlayActiveContext);
 
 /** Retained pages own their portals as well as their inline content. Hidden
  * pages keep editing state without activating a modal or restoring its focus. */
-export function OverlayScope({ active, className, children }: { active: boolean; className?: string; children: ReactNode }) {
+export function OverlayScope({ active, className, cossSurface = false, children }: { active: boolean; className?: string; cossSurface?: boolean; children: ReactNode }) {
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   return <OverlayActiveContext value={active}><DialogPortalContext value={portal}>
-    <div className={className} hidden={!active} inert={!active}>{portal && children}</div>
-    {createPortal(<div ref={setPortal} hidden={!active} inert={!active}/>, document.body)}
+    <div className={className} data-coss-surface={cossSurface ? '' : undefined} hidden={!active} inert={!active}>{portal && children}</div>
+    {createPortal(<div ref={setPortal} data-coss-surface={cossSurface ? '' : undefined} hidden={!active} inert={!active}/>, document.body)}
   </DialogPortalContext></OverlayActiveContext>;
 }
 

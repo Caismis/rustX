@@ -1,35 +1,37 @@
 import { useRef, useState, type ReactNode } from 'react';
+import { ChevronRightIcon, MoreHorizontalIcon } from 'lucide-react';
 import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, McpProbeResult, ResourcePermissionSet } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
-import { Button } from '../../../presentation/primitives/Button';
 import { Menu } from '../../../presentation/primitives/Menu';
 import { Modal } from '../../../presentation/primitives/Modal';
-import { IconEllipsisOutline16 } from '../../../presentation/primitives/icons';
 import { SettingsBackButton, SettingsPageShell } from '../../../presentation/settings/SettingsPageShell';
 import { ResourcePermissionFields } from '../../settings/forms/ResourcePermissionFields';
 import type { PluginMcpCatalog, PluginSourceMutation } from '../../../workspaces/host';
-import { pluginInput } from './PluginDirectoryForm';
 
 type ConfigEdit = Extract<PluginSourceMutation, { kind: 'config' }>['mutation'];
 type Edit = (mutation: ConfigEdit) => Promise<boolean>;
 type Mcp = Extract<PluginComponent, { kind: 'mcp' }>;
 type Tool = Extract<PluginComponent, { kind: 'tool' }>;
 const actionRow = 'flex flex-wrap items-center gap-2';
-const bordered = 'min-w-0 wrap-anywhere rounded-lg border border-[var(--dsw-alias-border-l2)] p-3';
-export const pluginBadge = 'rounded-md bg-[var(--dsw-alias-bg-module-platform)] px-2 py-1 text-xs wrap-anywhere';
+const bordered = 'min-w-0 wrap-anywhere rounded-xl border border-border bg-card p-3.5';
+export const pluginBadge = 'rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground wrap-anywhere';
 
 export function PluginFacts({ entry, scope }: { entry: PluginInventoryEntry; scope: 'user' | 'workspace' | 'session' }) {
   const tx = useTranslation();
   const origin = (entry.effective_ref ?? entry.installation)?.source.scope ?? entry.owner;
   return <div className={actionRow}>
-    <span className={pluginBadge}>{tx(entry.desired_enabled ? 'resources:plugins.enabled' : 'resources:plugins.disabled')}</span>
-    {origin && <span className={pluginBadge}>{tx(`resources:plugins.origin-${origin}`)}</span>}
+    <Badge variant={entry.desired_enabled ? 'success' : 'secondary'} size="sm">{tx(entry.desired_enabled ? 'resources:plugins.enabled' : 'resources:plugins.disabled')}</Badge>
+    {origin && <Badge variant="outline" size="sm">{tx(`resources:plugins.origin-${origin}`)}</Badge>}
     {entry.relationship === 'disabled' && entry.owner === scope
-      ? <span className={pluginBadge}>{tx('resources:plugins.explicit-disable')}</span>
-      : entry.relationship !== 'disabled' && <span className={pluginBadge}>{tx(`resources:plugins.relationship-${entry.relationship}`)}</span>}
+      ? <Badge variant="secondary" size="sm">{tx('resources:plugins.explicit-disable')}</Badge>
+      : entry.relationship !== 'disabled' && <Badge variant={entry.relationship === 'invalid' ? 'error' : 'outline'} size="sm">{tx(`resources:plugins.relationship-${entry.relationship}`)}</Badge>}
     {entry.diagnostics.some(item => item.severity === 'error') && entry.relationship !== 'invalid'
-      && <span className={pluginBadge}>{tx('resources:plugins.component-errors')}</span>}
+      && <Badge variant="error" size="sm">{tx('resources:plugins.component-errors')}</Badge>}
   </div>;
 }
 
@@ -37,10 +39,10 @@ export function PluginDiagnostics({ diagnostics }: { diagnostics: readonly Plugi
   const tx = useTranslation();
   if (!diagnostics.length) return null;
   return <section className={bordered}>
-    <h3 className="m-0">{tx('resources:plugins.diagnostics')}</h3>
-    <ul className="mt-2 mb-0 ps-5">{diagnostics.map((item, index) => <li key={index}>
+    <h3 className="m-0 text-sm font-semibold text-foreground">{tx('resources:plugins.diagnostics')}</h3>
+    <ul className="mt-2 mb-0 ps-5 flex flex-col gap-1 text-[13px] text-foreground">{diagnostics.map((item, index) => <li key={index}>
       <span className="font-medium">{tx(`resources:plugins.severity-${item.severity}`)}</span>{' · '}
-      {item.relative_location && <><code>{item.relative_location}</code>{' · '}</>}{item.message}
+      {item.relative_location && <><code className="font-mono text-xs text-muted-foreground">{item.relative_location}</code>{' · '}</>}{item.message}
     </li>)}</ul>
   </section>;
 }
@@ -84,51 +86,51 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
   const servers = components.filter(row => row.kind === 'mcp');
   const tools = components.filter(row => row.kind === 'tool');
   return <SettingsPageShell title={title} breadcrumb={<SettingsBackButton label={tx('resources:plugins.title')} current={title} onClick={back} />}
-    toolbar={<span>{scopeLabel}</span>} footer={null}>
+    toolbar={<Badge variant="outline" size="sm">{scopeLabel}</Badge>} footer={null}>
     <div className="grid gap-4 min-w-0 wrap-anywhere">
       {children}
-      <div className={bordered}>
-        <p className="mt-0">{entry.binding}{' · '}{entry.metadata?.version ?? tx('resources:plugins.unversioned')}</p>
-        {entry.metadata?.description && <p>{entry.metadata.description}</p>}
+      <div className={`${bordered} flex flex-col gap-2`}>
+        <p className="m-0 text-xs font-mono text-muted-foreground">{entry.binding}{' · '}{entry.metadata?.version ?? tx('resources:plugins.unversioned')}</p>
+        {entry.metadata?.description && <p className="m-0 text-sm text-foreground">{entry.metadata.description}</p>}
         <PluginFacts entry={entry} scope={scope} />
       </div>
       <div className={actionRow}>
-        <Button variant="primary" disabled={!canToggle} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
+        <Button variant="default" size="coss-sm" disabled={!canToggle} onClick={() => void edit({ unit: 'plugin_package', binding: entry.binding,
           authored: { ...entry.authored, enabled: !entry.desired_enabled,
             ...(toggleReference ? { reference: toggleReference } : {}) } })}>
           {tx(entry.desired_enabled ? scope === 'workspace' ? 'resources:plugins.disable-workspace' : 'resources:plugins.disable-global'
             : scope === 'workspace' ? 'resources:plugins.enable-workspace' : 'resources:plugins.enable-global')}
         </Button>
-        <Button variant="outline" disabled={!canRefresh} onClick={() => refresh(false)}>{tx('resources:plugins.check-version')}</Button>
+        <Button variant="outline" size="coss-sm" disabled={!canRefresh} onClick={() => refresh(false)}>{tx('resources:plugins.check-version')}</Button>
         <Menu open={menu} autoFocus items={items} onClose={() => setMenu(false)} onSelect={action => {
           setMenu(false);
           if (action === 'force' && canRefresh) refresh(true);
           else if (action === 'restore' && canEdit) void edit({ unit: 'plugin_package', binding: entry.binding, authored: null });
           else if (action === 'global' && globalSource) global(globalSource);
           else if (action === 'remove' && canRemove) { setRemoveError(false); setRemoving(true); }
-        }} anchor={<Button ref={more} variant="outline" aria-expanded={menu} aria-haspopup="menu" icon={<IconEllipsisOutline16 />}
-          onClick={() => setMenu(value => !value)}>{tx('resources:plugins.more')}</Button>} />
+        }} anchor={<Button ref={more} variant="outline" size="coss-sm" aria-expanded={menu} aria-haspopup="menu"
+          onClick={() => setMenu(value => !value)}><MoreHorizontalIcon className="size-3.5" aria-hidden="true" /><span>{tx('resources:plugins.more')}</span></Button>} />
       </div>
       {details && <>
-        <section className="grid gap-2">
-          <h3 className="m-0">{tx('resources:skills.title')}</h3>
-          {!skills.length && <p className="m-0">{tx('resources:plugins.no-skills')}</p>}
+        <section className="grid gap-2.5">
+          <h3 className="m-0 text-sm font-semibold text-foreground">{tx('resources:skills.title')}</h3>
+          {!skills.length && <p className="m-0 text-[13px] text-muted-foreground">{tx('resources:plugins.no-skills')}</p>}
           {skills.map(skill => <div className={bordered} key={skill.name}>
-            <label className="flex gap-2 items-center">
-              <input type="checkbox" checked={skill.selected === true}
+            <div className="flex gap-2.5 items-center">
+              <Checkbox aria-label={skill.name} checked={skill.selected === true}
                 disabled={!canEdit || skill.selected == null || (skill.selected && page.skill_selection_mode !== 'exact')}
-                onChange={event => void edit({ unit: 'plugin_skill_selected', name: skill.name, selected: event.target.checked })} />
-              {skill.name}
-            </label>
-            <p className="mb-0 mt-1">{tx(skill.selected == null ? 'resources:plugins.selection-unknown' : skill.selected ? 'resources:plugins.selected' : 'resources:plugins.unselected')}</p>
+                onCheckedChange={checked => void edit({ unit: 'plugin_skill_selected', name: skill.name, selected: checked })} />
+              <span className="text-sm font-medium text-foreground">{skill.name}</span>
+            </div>
+            <p className="mb-0 mt-1.5 text-xs text-muted-foreground">{tx(skill.selected == null ? 'resources:plugins.selection-unknown' : skill.selected ? 'resources:plugins.selected' : 'resources:plugins.unselected')}</p>
           </div>)}
           {!!skills.length && page.skill_selection_mode !== 'exact' && page.skill_selection_mode != null
             && <p className={catalogCss.muted}>{tx('resources:plugins.skill-all')}</p>}
         </section>
-        <section className="grid gap-2">
-          <h3 className="m-0">{tx('resources:mcp.title')}</h3>
+        <section className="grid gap-2.5">
+          <h3 className="m-0 text-sm font-semibold text-foreground">{tx('resources:mcp.title')}</h3>
           <p className={catalogCss.muted}>{tx('resources:plugins.transport-help')}</p>
-          {!servers.length && <p className="m-0">{tx('resources:plugins.no-mcp')}</p>}
+          {!servers.length && <p className="m-0 text-[13px] text-muted-foreground">{tx('resources:plugins.no-mcp')}</p>}
           {servers.map(server => <PluginMcp key={server.id} entry={entry} server={server} tools={tools.filter(tool => tool.id === server.id)}
             enabled={canEdit && server.selection_mode != null} edit={edit} loadTools={loadTools} />)}
         </section>
@@ -137,13 +139,13 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
     </div>
     {removing && <Modal open onClose={() => { if (!removePending) setRemoving(false); }} title={tx('resources:plugins.remove')}
       closeLabel={tx('resources:close')} description={tx('resources:plugins.remove-description', { p0: title, p1: scopeLabel })}
-      finalFocus={() => more.current ?? false} footer={<>
-        <Button data-modal-autofocus variant="outline" disabled={removePending} onClick={() => setRemoving(false)}>{tx('resources:cancel')}</Button>
-        <Button variant="danger" disabled={!canRemove || removePending} onClick={async () => {
+      finalFocus={() => more.current ?? false} footer={<div data-coss-surface="" className="flex items-center gap-2">
+        <Button data-modal-autofocus variant="outline" size="coss-sm" disabled={removePending} onClick={() => setRemoving(false)}>{tx('resources:cancel')}</Button>
+        <Button variant="destructive" size="coss-sm" disabled={!canRemove || removePending} onClick={async () => {
           setRemovePending(true);
           if (!await remove()) { setRemoveError(true); setRemovePending(false); }
         }}>{tx('resources:plugins.remove')}</Button>
-      </>}>{removeError && <p role="alert">{tx('resources:plugins.write-failed')}</p>}</Modal>}
+      </div>}>{removeError && <p role="alert" className="m-0 px-6 text-xs text-destructive-foreground">{tx('resources:plugins.write-failed')}</p>}</Modal>}
   </SettingsPageShell>;
 }
 
@@ -165,16 +167,18 @@ function PluginMcp({ entry, server, tools, enabled, edit, loadTools }: {
   const permissions = (name?: string) => <PluginPermissions key={JSON.stringify(name ? policy?.tools?.[name] : policy?.permissions)}
     enabled={enabled && !!entry.authored} value={name ? policy?.tools?.[name]?.permissions : policy?.permissions}
     save={permissions => edit({ unit: 'plugin_mcp_policy', binding: entry.binding, raw_server: server.raw_server, raw_tool: name, permissions })} />;
-  return <section className={`${bordered} grid gap-2`}>
-    <h4 className="m-0">{server.raw_server}</h4>
-    <div><code>{server.id}</code>{' · '}{tx(`resources:plugins.transport-${server.transport}`)}{' · '}{tx(`resources:plugins.${server.runs_on === 'server' ? 'server' : 'execution-client'}`)}</div>
-    <div><span className={pluginBadge}>{tx(`resources:plugins.preparation-${server.preparation}`)}</span>{' '}
-      <span className={pluginBadge}>{tx(`resources:plugins.selection-${server.selection_mode ?? 'unknown'}`)}</span></div>
-    {server.preparation_diagnostic && <p className="m-0">{server.preparation_diagnostic}</p>}
+  return <section className={`${bordered} grid gap-2.5`}>
+    <h4 className="m-0 text-sm font-semibold text-foreground">{server.raw_server}</h4>
+    <div className="text-xs text-muted-foreground"><code className="font-mono text-foreground">{server.id}</code>{' · '}{tx(`resources:plugins.transport-${server.transport}`)}{' · '}{tx(`resources:plugins.${server.runs_on === 'server' ? 'server' : 'execution-client'}`)}</div>
     <div className={actionRow}>
-      {(['all', 'none', 'inherit'] as const).map(kind => <Button key={kind} size="sm" variant="outline" disabled={!enabled}
+      <Badge variant="outline" size="sm">{tx(`resources:plugins.preparation-${server.preparation}`)}</Badge>
+      <Badge variant="secondary" size="sm">{tx(`resources:plugins.selection-${server.selection_mode ?? 'unknown'}`)}</Badge>
+    </div>
+    {server.preparation_diagnostic && <p className="m-0 text-xs text-warning-foreground">{server.preparation_diagnostic}</p>}
+    <div className={actionRow}>
+      {(['all', 'none', 'inherit'] as const).map(kind => <Button key={kind} size="coss-sm" variant="outline" disabled={!enabled}
         onClick={() => void edit({ unit: 'plugin_tool_selection', id: server.id, edit: { kind } })}>{tx(`resources:plugins.tools-${kind}`)}</Button>)}
-      <Button size="sm" variant="outline" disabled={!enabled || loading || !server.probe_revision} onClick={async () => {
+      <Button size="coss-sm" variant="outline" disabled={!enabled || loading || !server.probe_revision} onClick={async () => {
         if (!server.probe_revision || loading) return;
         const revision = server.probe_revision;
         setLoading(true);
@@ -187,23 +191,24 @@ function PluginMcp({ entry, server, tools, enabled, edit, loadTools }: {
         finally { setLoading(false); }
       }}>{tx('resources:plugins.load-tools')}</Button>
     </div>
-    {catalogError && <p className="m-0" role="alert">{catalogError}</p>}
+    {catalogError && <p className="m-0 text-xs text-destructive-foreground" role="alert">{catalogError}</p>}
     {permissions()}
-    {names.map(name => <div className={`${bordered} grid gap-2`} key={name}>
-      <label className="flex gap-2 items-center">
-        <input type="checkbox" checked={selected(name)} disabled={!enabled || server.selection_mode === 'all'}
-          onChange={event => void setTool(name, event.target.checked)} />{name}
-      </label>
+    {names.map(name => <div className="rounded-lg border border-border/70 bg-background/60 p-3 grid gap-2" key={name}>
+      <div className="flex gap-2.5 items-center">
+        <Checkbox aria-label={name} checked={selected(name)} disabled={!enabled || server.selection_mode === 'all'}
+          onCheckedChange={checked => void setTool(name, checked)} />
+        <span className="font-mono text-xs font-medium text-foreground">{name}</span>
+      </div>
       {permissions(name)}
     </div>)}
-    {server.selection_mode !== 'all' && <form className={actionRow} onSubmit={async event => {
+    {server.selection_mode !== 'all' && <form className="flex flex-wrap items-end gap-2" onSubmit={async event => {
       event.preventDefault();
       if (enabled && rawName.trim() && await setTool(rawName.trim(), true)) setRawName('');
     }}>
-      <label className="grid gap-1 flex-1">{tx('resources:plugins.raw-tool')}
-        <input className={pluginInput} value={rawName} disabled={!enabled} onChange={event => setRawName(event.target.value)} />
+      <label className="grid gap-1.5 flex-1 min-w-[180px] text-xs font-medium text-foreground">{tx('resources:plugins.raw-tool')}
+        <Input size="sm" value={rawName} disabled={!enabled} onChange={event => setRawName(event.target.value)} />
       </label>
-      <Button type="submit" size="sm" variant="outline" disabled={!enabled || !rawName.trim()}>{tx('resources:plugins.select-tool')}</Button>
+      <Button type="submit" size="coss-sm" variant="outline" disabled={!enabled || !rawName.trim()}>{tx('resources:plugins.select-tool')}</Button>
     </form>}
   </section>;
 }
@@ -214,15 +219,18 @@ function PluginPermissions({ enabled, value, save }: {
 }) {
   const tx = useTranslation();
   const [draft, setDraft] = useState(value);
-  return <details>
-    <summary className="cursor-pointer w-fit">{tx('resources:mcp.permissions')}</summary>
-    <fieldset disabled={!enabled} className="grid gap-2 m-0 border-0 p-0 pt-2 min-w-0">
+  return <details className="group">
+    <summary className="flex w-fit items-center gap-1.5 rounded-md py-0.5 text-xs font-medium text-muted-foreground cursor-pointer list-none [&::-webkit-details-marker]:hidden hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <ChevronRightIcon className="size-3.5 transition-transform group-open:rotate-90" aria-hidden="true" />
+      {tx('resources:mcp.permissions')}
+    </summary>
+    <fieldset disabled={!enabled} className="grid gap-2.5 m-0 border-0 p-0 pt-2 min-w-0">
       <ResourcePermissionFields value={draft} change={setDraft} />
       <div className={actionRow}>
-        <Button variant="outline" size="sm" disabled={JSON.stringify(draft) === JSON.stringify(value)} onClick={() => void save(draft ?? null)}>{tx('resources:mcp.save-rules')}</Button>
-        <Button variant="outline" size="sm" disabled={!value} onClick={() => void save(null)}>{tx('resources:plugins.restore-permissions')}</Button>
+        <Button variant="outline" size="coss-sm" disabled={JSON.stringify(draft) === JSON.stringify(value)} onClick={() => void save(draft ?? null)}>{tx('resources:mcp.save-rules')}</Button>
+        <Button variant="outline" size="coss-sm" disabled={!value} onClick={() => void save(null)}>{tx('resources:plugins.restore-permissions')}</Button>
       </div>
     </fieldset>
-    {!enabled && <p className="m-0 mt-1">{tx('resources:plugins.permissions-local')}</p>}
+    {!enabled && <p className="m-0 mt-1.5 text-xs text-muted-foreground">{tx('resources:plugins.permissions-local')}</p>}
   </details>;
 }

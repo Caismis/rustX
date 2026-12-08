@@ -1,10 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import type { SourceScope, SourceSettings, WorkflowToolSource } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
 import { CatalogSearch } from '../../../presentation/catalog/CatalogControls';
-import { catalogCss } from '../../../presentation/catalog/catalogCss';
-import { Button } from '../../../presentation/primitives/Button';
 import { documentAuthoring } from '../../settings/projection';
 import type { LoadMcpTools, McpFocus } from '../types';
 import { McpPermissionDetail } from '../shared/McpPermissionDetail';
@@ -63,43 +62,43 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
   const filtered = tools?.filter(tool => !normalized || [tool.name, tool.description].some(value => value?.toLocaleLowerCase().includes(normalized)));
   const loading = listingAvailable && openedListing && !current;
 
-  return <>
-    <Tabs selectedKey={section} onSelectionChange={key => {
+  return (
+    <Tabs value={section} onValueChange={key => {
       const next = key as Section;
       if (next === 'connection') setOpenedConnection(true);
       else setOpenedListing(true);
       setSection(next);
     }}>
-      <TabList aria-label={tx('resources:mcp.detail-tabs')} className={catalogCss.tabs}>
-        <Tab id="tools" className={catalogCss.tab}>{tx('resources:mcp.tools')}</Tab>
-        <Tab id="permissions" className={catalogCss.tab}>{tx('resources:mcp.permissions')}</Tab>
-        <Tab id="connection" className={catalogCss.tab}>{tx('settings:mcp.connection')}</Tab>
-      </TabList>
-      <TabPanel id="tools" className={mcpCss.serverPanel}>
+      <TabsList aria-label={tx('resources:mcp.detail-tabs')}>
+        <TabsTab nativeButton={false} render={<div />} value="tools">{tx('resources:mcp.tools')}</TabsTab>
+        <TabsTab nativeButton={false} render={<div />} value="permissions">{tx('resources:mcp.permissions')}</TabsTab>
+        <TabsTab nativeButton={false} render={<div />} value="connection">{tx('settings:mcp.connection')}</TabsTab>
+      </TabsList>
+      <TabsPanel value="tools" className={mcpCss.serverPanel}>
         <div className={mcpCss.sectionHead}>
-          <h4>{tools ? tx('resources:mcp.tools-count', { count: tools.length }) : tx('resources:mcp.tools')}</h4>
+          <h4 className={mcpCss.sectionTitle}>{tools ? tx('resources:mcp.tools-count', { count: tools.length }) : tx('resources:mcp.tools')}</h4>
           {tools && <div className={mcpCss.toolToolbar}>
             {tools.length > 0 && <CatalogSearch label={tx('resources:mcp.find-tools')} value={query} onChange={setQuery} />}
-            <Button size="sm" variant="outline" onClick={refresh}>{tx('resources:refresh')}</Button>
+            <Button size="coss-sm" variant="outline" onClick={refresh}>{tx('resources:refresh')}</Button>
           </div>}
         </div>
         {loading ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-loading')}</p>
           : !tools ? <div className={mcpCss.toolFeedback}>
             <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-failed')}</p>
-            <Button size="sm" variant="outline" onClick={refresh}>{tx('resources:mcp.tools-retry')}</Button>
+            <Button size="coss-sm" variant="outline" onClick={refresh}>{tx('resources:mcp.tools-retry')}</Button>
           </div>
           : tools.length === 0 ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-empty')}</p>
           : filtered?.length === 0 ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-no-match')}</p>
           : authored && mcp.state === 'structured' && <ul className={mcpCss.toolCards} role="list">
             {filtered?.map(tool => <McpToolCard key={tool.name} tool={tool} server={focus.name} authored={authored} revision={mcp.revision} />)}
           </ul>}
-      </TabPanel>
-      <TabPanel id="permissions" className={mcpCss.serverPanel} shouldForceMount>
+      </TabsPanel>
+      <TabsPanel value="permissions" className={mcpCss.serverPanel} keepMounted>
         <McpPermissionDetail embedded={openedConnection} source={source} scope={scope} revision={revision} name={focus.name} tools={tools} />
-      </TabPanel>
-      {openedConnection && <TabPanel id="connection" className={mcpCss.serverPanel} shouldForceMount>
+      </TabsPanel>
+      {openedConnection && <TabsPanel value="connection" className={mcpCss.serverPanel} keepMounted>
         <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} scopeControl={scopeControl} close={onClose} />
-      </TabPanel>}
+      </TabsPanel>}
     </Tabs>
-  </>;
+  );
 }

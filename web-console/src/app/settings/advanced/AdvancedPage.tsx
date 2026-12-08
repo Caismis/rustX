@@ -4,7 +4,8 @@ import type {
   RuntimeLayer, SourceMutation, SourceScope, SourceSettings, SubagentsLayer,
   TimeoutLayer, ToolDeadlineLayer,
 } from '../../../../../protocol/app-server/v88';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { UnitForm } from '../forms/bridge';
 import { TextField } from '../forms/controls';
 import { Choice } from '../primitives/aria';
@@ -15,7 +16,6 @@ import { SettingsPageShell, SettingsGroup, SettingsRow } from '../../../presenta
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
 import { WorkspaceFollowGlobal } from '../WorkspaceFollowGlobal';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
-import { Input as TextInput } from '@/presentation/primitives/Input';
 
 /** User-adjustable runtime limits and environment values. Source revisions,
  * raw projections and process internals are not settings controls. */
@@ -67,7 +67,7 @@ export function AdvancedPage({
             label={tx('settings:connection-settings.connection')}
             description={tx('settings:connection-settings.connection-settings')}
             control={
-              <Button variant="outline" size="sm" onClick={openConnection}>
+              <Button variant="outline" size="coss-sm" onClick={openConnection}>
                 {tx('settings:connection-settings.connection')}
               </Button>
             }
@@ -80,7 +80,7 @@ export function AdvancedPage({
         : closed}
 
       <SettingsGroup title={tx('settings:advanced-page.advanced')}>
-        <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="flex flex-col gap-3 py-2">
           <AutoRepairSection
             receipt={scope === 'user' ? source.user_repair : source.workspace_repair}
             malformed={!config}
@@ -89,7 +89,7 @@ export function AdvancedPage({
             presented={repairPresented}
           />
           <div>
-            <Button variant="outline" size="sm" disabled={busy || !targetValid} onClick={() => actor.send({ type: 'RECONCILE' })}>
+            <Button variant="outline" size="coss-sm" disabled={busy || !targetValid} onClick={() => actor.send({ type: 'RECONCILE' })}>
               {tx('settings:advanced-page.rescan-configuration-files')}
             </Button>
           </div>
@@ -190,9 +190,9 @@ function AdvancedEditors({ source, scope, document, revision }: {
           mutation={authored => ({ kind: 'config', mutation: { unit: 'capacity', authored } })}
         >
           {(value, change) => (
-            <label>
+            <label className="flex flex-col gap-1.5 min-w-0 text-[13px] font-medium text-foreground">
               {tx('settings:advanced-page.maximum-concurrent-children')}
-              <TextInput
+              <Input
                 type="number"
                 min="1"
                 value={value.max_concurrent ?? ''}
@@ -204,18 +204,20 @@ function AdvancedEditors({ source, scope, document, revision }: {
       </SettingsGroup>
 
       <SettingsGroup title={tx('settings:advanced-page.environment')}>
-        <div style={{ padding: '14px 16px' }}>
-          <div className={settingsContentCss.actions} style={{ marginTop: 0 }}>
-            <TextField label={tx('settings:advanced-page.environment-variable-identity')} value={environment} change={setEnvironment} />
-            <Button size="sm" variant="outline" disabled={!environment} onClick={() => selectEnvironment(environment)}>
+        <div className="flex flex-col gap-3 py-2">
+          <div className="flex flex-wrap items-end gap-2.5">
+            <div className="flex-1 min-w-[200px]">
+              <TextField label={tx('settings:advanced-page.environment-variable-identity')} value={environment} change={setEnvironment} />
+            </div>
+            <Button size="coss-sm" variant="outline" disabled={!environment} onClick={() => selectEnvironment(environment)}>
               {tx('settings:advanced-page.edit-environment-variable')}
             </Button>
           </div>
           {!!reachableEnvironment(scope, document.environment, resolved?.environment).length && (
-            <ul style={{ marginTop: 10 }}>
+            <ul className="m-0 p-0 list-none flex flex-wrap gap-1.5">
               {reachableEnvironment(scope, document.environment, resolved?.environment).map(name => (
                 <li key={name}>
-                  <Button variant="ghost" size="sm" onClick={() => selectEnvironment(name)}>{name}</Button>
+                  <Button variant="secondary" size="coss-sm" onClick={() => selectEnvironment(name)}>{name}</Button>
                 </li>
               ))}
             </ul>

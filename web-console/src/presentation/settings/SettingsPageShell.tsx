@@ -2,11 +2,18 @@ import { useTranslation } from '../../locale/react';
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import clsx from 'clsx';
-import { Button } from '../primitives/Button';
-import { IconChevronLeftOutline14, IconChevronRightOutline14 } from '../primitives/icons';
+import { Button } from '@/components/ui/button';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb';
+import { IconChevronLeftOutline14 } from '../primitives/icons';
 import { settingsPageShellCss } from './settingsPageShellCss';
 
-/** Tactile DSH breadcrumb/back pill button for sub-views and resource detail editors. */
+/** coss Breadcrumb navigation bar for sub-views and resource detail editors. */
 export function SettingsBackButton({
   label,
   current,
@@ -21,28 +28,32 @@ export function SettingsBackButton({
   className?: string;
 }) {
   return (
-    <div className={clsx(settingsPageShellCss.breadcrumbBar, className)}>
-      <button type="button" className={settingsPageShellCss.backButton} disabled={disabled} onClick={onClick}>
-        <span className={settingsPageShellCss.backIcon} aria-hidden="true">
-          <IconChevronLeftOutline14 />
-        </span>
-        <span>{label}</span>
-      </button>
-      {current != null && (
-        <>
-          <span className={settingsPageShellCss.crumbSep} aria-hidden="true">
-            <IconChevronRightOutline14 />
-          </span>
-          <span className={settingsPageShellCss.crumbCurrent}>{current}</span>
-        </>
-      )}
-    </div>
+    <Breadcrumb className={clsx(settingsPageShellCss.breadcrumbBar, className)}>
+      <BreadcrumbList role="presentation">
+        <BreadcrumbItem role="presentation">
+          <button type="button" className={settingsPageShellCss.backButton} disabled={disabled} onClick={onClick}>
+            <span className={settingsPageShellCss.backIcon} aria-hidden="true">
+              <IconChevronLeftOutline14 />
+            </span>
+            <span>{label}</span>
+          </button>
+        </BreadcrumbItem>
+        {current != null && (
+          <>
+            <BreadcrumbSeparator />
+            <BreadcrumbItem role="presentation">
+              <BreadcrumbPage className={settingsPageShellCss.crumbCurrent}>{current}</BreadcrumbPage>
+            </BreadcrumbItem>
+          </>
+        )}
+      </BreadcrumbList>
+    </Breadcrumb>
   );
 }
 
-/** The shared 960px page skeleton every Settings and resource page uses:
- * a fixed head (title, description and toolbar), one scrolling body on a
- * centered canvas, and a fixed footer pinned to the bottom of the shell. */
+/** Shared coss page skeleton every Settings and resource detail page uses:
+ * fixed head (breadcrumb, title, description, toolbar), scrolling canvas, and
+ * optional pinned transaction footer. */
 export function SettingsPageShell({
   title,
   description,
@@ -57,9 +68,7 @@ export function SettingsPageShell({
   description?: ReactNode;
   breadcrumb?: ReactNode;
   toolbar?: ReactNode;
-  /** Defaults to omitting the footer unless a footer node is passed. */
   footer?: ReactNode;
-  /** Disables interactive form controls inside the page canvas without dimming layout opacity. */
   bodyDisabled?: boolean;
   children: ReactNode;
   className?: string;
@@ -88,8 +97,8 @@ export function SettingsPageShell({
   );
 }
 
-/** The fixed footer of a Settings/resource page: status on the left,
- * Cancel / Save on the right, flush at the bottom of SettingsPageShell. */
+/** Pinned footer for transactional settings/resource editors: status left,
+ * ghost Cancel and DeepSeek-Blue Save right. */
 export function SettingsPageFooter({
   dirty,
   cancelEnabled = false,
@@ -100,7 +109,6 @@ export function SettingsPageFooter({
   leading,
 }: {
   dirty: boolean;
-  /** Enables Cancel even when nothing has changed yet (e.g. aborting creation of a new resource). */
   cancelEnabled?: boolean;
   saving?: boolean;
   status?: ReactNode;
@@ -110,9 +118,6 @@ export function SettingsPageFooter({
 }) {
   const tx = useTranslation();
   const buttons = useRef<HTMLDivElement>(null);
-  // While a save is in flight the clicked button disables itself; if the
-  // keyboard sat on it the browser would drop focus to <body>. Keep it inside
-  // the footer instead so the user can continue from there.
   useEffect(() => {
     const el = buttons.current;
     if (saving && el && el.contains(document.activeElement)) el.focus();
@@ -126,14 +131,16 @@ export function SettingsPageFooter({
         </div>
         <div className={settingsPageShellCss.footerButtons} ref={buttons} tabIndex={-1}>
           <Button
-            variant="outline"
+            variant="ghost"
+            size="coss-sm"
             disabled={(!dirty && !cancelEnabled) || !!saving}
             onClick={onCancel}
           >
             {tx('settings:aria.cancel')}
           </Button>
           <Button
-            variant="primary"
+            variant="default"
+            size="coss-sm"
             disabled={!dirty || !!saving}
             aria-busy={!!saving}
             onClick={onSave}
@@ -146,7 +153,7 @@ export function SettingsPageFooter({
   );
 }
 
-/** A titled group of settings rows (DSH `.group`), optionally framed in a card surface. */
+/** A titled group of settings rows separated by clean hairline dividers. */
 export function SettingsGroup({
   title,
   description,
@@ -176,9 +183,8 @@ export function SettingsGroup({
   );
 }
 
-/** One settings row. The default is horizontal: label and description on the
- * left, the control fixed on the right. `vertical` stacks a full-width body
- * (textarea, lists, complex editors) under the same head. */
+/** One settings row separated by a hairline border. Horizontal by default;
+ * `vertical` stacks full-width controls below the label/description head. */
 export function SettingsRow({
   label,
   description,

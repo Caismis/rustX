@@ -454,13 +454,13 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
       }
     }}/>}
     <DocumentTitle client={client} sessionId={home || settingsOpen ? activeSessionId : undefined}/>
-    <OverlayScope className="primary-page" active={settingsOpen}>
+    <OverlayScope className="primary-page" active={settingsOpen} cossSurface>
       <Settings visible={settingsOpen} associations={associations} navigation={navigationActor} connection={connection} client={client} host={workspaceHost} theme={theme} setTheme={setTheme} />
     </OverlayScope>
     {primaryRoute.kind === 'schedules' && <TaskManagerPage client={client} host={workspaceHost} authority={workspaceAuthority} openSession={openTaskSession}/>}
     {primaryRoute.kind === 'workflows' && <WorkflowsSurface surface={workflows} authority={workspaceAuthority} />}
-    {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active><HooksPage client={client} session={activeSummary}/></OverlayScope>}
-    {(['subagents','mcp','skills','plugins'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module}><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}
+    {primaryRoute.kind === 'hooks' && <OverlayScope key={`hooks:${state.authorityRevision}`} className="primary-page" active cossSurface><HooksPage client={client} session={activeSummary}/></OverlayScope>}
+    {(['subagents','mcp','skills','plugins'] as const).map(module=><OverlayScope key={`${module}:${state.authorityRevision}`} className="primary-page" active={primaryRoute.kind===module} cossSurface><ResourceSurface module={module} visible={primaryRoute.kind===module} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} initialWorkspace={workspace} executionSession={activeSummary}
       pluginFocus={primaryRoute.kind === 'plugins' ? primaryRoute.pluginFocus : undefined}
       openPlugin={pluginFocus => shell.send({ type: 'RESOURCES', module: 'plugins', pluginFocus })} /></OverlayScope>)}
     <div className="primary-page" hidden={!home} inert={!home}><FileLinks.Provider value={file => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line); }}><SessionPanelProvider><section className={`session-panel ${conversationCss.root}`} data-phase={activeSessionId ? 'active' : 'hero'} data-shell-route={center.kind} id="session-view" role="region" aria-labelledby={activeSessionId ? 'session-title' : undefined} aria-label={activeSessionId ? undefined : tx('agent:conversation-header.product-title')}>

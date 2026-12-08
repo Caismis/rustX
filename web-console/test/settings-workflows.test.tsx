@@ -1103,15 +1103,16 @@ it('S2-12 no global state framework, router, second design system or form devtoo
   expect(pkg.dependencies['@tanstack/react-form']).toBeDefined();
 });
 
-it('S2-12 React Aria and TanStack Form stay bounded to their declared interaction owners', () => {
-  expect(importers('react-aria-components')).toEqual([
-    'src/app/resources/mcp/McpServerDetail.tsx',
-    'src/app/resources/subagents/AgentEditor.tsx',
-    'src/app/settings/models/ProviderIcon.tsx',
-    'src/app/settings/primitives/aria.tsx',
+it('S2-12 React Aria is removed and Base UI / TanStack Form stay bounded to their declared interaction owners', () => {
+  expect(importers('react-aria-components')).toEqual([]);
+  expect(importers('@base-ui/react/dialog')).toEqual([
+    'src/components/ui/dialog.tsx',
+    'src/presentation/primitives/DialogSurface.tsx',
   ]);
-  expect(importers('@base-ui/react/dialog')).toEqual(['src/presentation/primitives/DialogSurface.tsx']);
-  expect(importers('@base-ui/react/alert-dialog')).toEqual(['src/presentation/primitives/DialogSurface.tsx']);
+  expect(importers('@base-ui/react/alert-dialog')).toEqual([
+    'src/components/ui/alert-dialog.tsx',
+    'src/presentation/primitives/DialogSurface.tsx',
+  ]);
   expect(importers('@tanstack/react-form')).toEqual(['src/app/settings/forms/bridge.tsx']);
   // One Settings page root; transient operation dialogs have separate owners.
   const pageRoots = sources(join(root, 'src')).filter(path => readFileSync(path, 'utf8').includes('data-settings-page'));

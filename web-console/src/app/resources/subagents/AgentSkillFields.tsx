@@ -2,7 +2,7 @@ import { useId } from 'react';
 import type { SourceScope, SourceSettings, SourceToolSelection } from '../../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
-import { Switch } from '../../../presentation/primitives/Switch';
+import { Switch } from '@/components/ui/switch';
 import { useSkillCatalog } from '../skills/useSkillCatalog';
 import { ResourceChoices, ScopedChoices, resourceScopes } from './ScopedChoices';
 import { subagentsCss } from './subagentsCss';
@@ -21,20 +21,20 @@ export function AgentSkillFields({ client, source, scope, active, executionSessi
   const unavailable = catalog && !catalog.error ? selected.filter(name => !names.has(name)) : [];
   return <div className={subagentsCss.choiceGroup} role="group" aria-labelledby={heading}>
     <div className={subagentsCss.sectionHead}>
-      <h3 id={heading}>{tx('settings:extension-detail.skill-prompt-visibility')}</h3>
+      <h3 id={heading} className={subagentsCss.sectionSubtitle}>{tx('settings:extension-detail.skill-prompt-visibility')}</h3>
       <div className={subagentsCss.toolSwitch}>
         <span>{tx('resources:subagents.all-skills')}</span>
-        <Switch label={tx('resources:subagents.all-skills')} checked={value === 'all'}
-          onChange={checked => change(checked ? 'all' : [])} />
+        <Switch aria-label={tx('resources:subagents.all-skills')} checked={value === 'all'}
+          onCheckedChange={checked => change(checked ? 'all' : [])} />
       </div>
     </div>
-    {catalog?.error ? <p role="status">{tx('resources:subagents.skills-failed')}</p>
-      : !catalog && client && active ? <p role="status">{tx('resources:subagents.discovering-skills')}</p>
+    {catalog?.error ? <p role="status" className={subagentsCss.panelHint}>{tx('resources:subagents.skills-failed')}</p>
+      : !catalog && client && active ? <p role="status" className={subagentsCss.panelHint}>{tx('resources:subagents.discovering-skills')}</p>
       : scopes.map(owner => {
         const options = skills.filter(skill => skill.provenance.source === owner).map(skill => skill.catalog);
         return <ScopedChoices key={owner} owner={owner}>
           {options.length ? <ResourceChoices label={tx(owner === 'workspace' ? 'resources:scope.workspace' : 'resources:scope.global')}
-            options={options} selected={selected} change={change} /> : <p>{tx('resources:subagents.no-skills')}</p>}
+            options={options} selected={selected} change={change} /> : <p className={subagentsCss.panelHint}>{tx('resources:subagents.no-skills')}</p>}
         </ScopedChoices>;
       })}
     {!!unavailable.length && <div className={subagentsCss.scopedChoices}>

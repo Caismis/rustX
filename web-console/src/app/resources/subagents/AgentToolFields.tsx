@@ -3,8 +3,8 @@ import { useId, useLayoutEffect, useState } from 'react';
 import type { NamedAgentProfileDocument, SourceScope, SourceSettings, SourceToolSelection, WorkflowToolChoice } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { mcpConnectionIdentity } from '../../../bindings/mcp';
-import { Button } from '../../../presentation/primitives/Button';
-import { Switch } from '../../../presentation/primitives/Switch';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { CheckboxList, Selection, nativeTools } from '../../settings/forms/controls';
 import { McpIcon } from '../mcp/McpIcon';
 import { ResourceChoices, ScopedChoices, resourceScopes } from './ScopedChoices';
@@ -28,8 +28,8 @@ export function AgentToolFields({ source, scope, value, change, loadMcpTools }: 
 
   return <section className={subagentsCss.section} aria-labelledby={heading}>
     <div className={subagentsCss.sectionHead}>
-      <h2 id={heading}>{tx('resources:subagents.tools')}</h2>
-      {!!(tools.builtin?.length || sourceSelections.size) && <Button size="sm"
+      <h2 id={heading} className={subagentsCss.sectionTitle}>{tx('resources:subagents.tools')}</h2>
+      {!!(tools.builtin?.length || sourceSelections.size) && <Button size="coss-sm" variant="outline"
         onClick={() => change({ tools: { builtin: [], sources: {} } })}>{tx('resources:subagents.clear-tools')}</Button>}
     </div>
     <p className={subagentsCss.panelHint}>{tx('resources:subagents.tools-help')}</p>
@@ -38,7 +38,7 @@ export function AgentToolFields({ source, scope, value, change, loadMcpTools }: 
         selected={tools.builtin ?? []} change={builtin => change({ tools: { ...tools, builtin } })} />
     </div>
     <fieldset className={subagentsCss.choiceGroup}>
-      <legend>{tx('resources:subagents.mcp-tools')}</legend>
+      <legend className={subagentsCss.choiceLegend}>{tx('resources:subagents.mcp-tools')}</legend>
       {scopes.map(owner => {
         // An inherited profile still belongs to Global, even if the current
         // Workspace shadows one of its MCP server definitions.
@@ -60,7 +60,7 @@ export function AgentToolFields({ source, scope, value, change, loadMcpTools }: 
                   change({ tools: { ...tools, sources: Object.fromEntries(sources) } });
                 }} />;
             })}
-          </div> : <p>{tx('resources:subagents.no-mcp-tools')}</p>}
+          </div> : <p className={subagentsCss.panelHint}>{tx('resources:subagents.no-mcp-tools')}</p>}
         </ScopedChoices>;
       })}
     </fieldset>
@@ -100,26 +100,26 @@ function McpServerTools({ scope, owner, name, selected, change, loadMcpTools }: 
     <div className={subagentsCss.toolServerHead}>
       <div className={subagentsCss.toolServerIdentity}>
         <span className={subagentsCss.toolServerIcon} aria-hidden="true"><McpIcon /></span>
-        <div>
-          <h3>{name}</h3>
-          {all ? <p>{tx('resources:subagents.mcp-includes-new-tools')}</p>
-            : options.size > 0 && <p>{tx('resources:subagents.mcp-selected-count', { selected: exact.length, total: options.size })}</p>}
+        <div className="min-w-0">
+          <h3 className={subagentsCss.toolServerName}>{name}</h3>
+          {all ? <p className={subagentsCss.toolServerMeta}>{tx('resources:subagents.mcp-includes-new-tools')}</p>
+            : options.size > 0 && <p className={subagentsCss.toolServerMeta}>{tx('resources:subagents.mcp-selected-count', { selected: exact.length, total: options.size })}</p>}
         </div>
       </div>
       <div className={subagentsCss.toolSwitch}>
         <span>{tx('resources:subagents.all-mcp-tools')}</span>
-        <Switch label={tx('resources:subagents.all-mcp-tools-for', { p0: name })} checked={all}
-          onChange={checked => change(checked ? 'all' : undefined)} />
+        <Switch aria-label={tx('resources:subagents.all-mcp-tools-for', { p0: name })} checked={all}
+          onCheckedChange={checked => change(checked ? 'all' : undefined)} />
       </div>
     </div>
     {options.size > 0 && <ResourceChoices compactTools label={tx('resources:subagents.mcp-tool-list', { p0: name })}
       options={[...options.values()]} selected={exact} change={checked => change(checked.length ? checked : undefined)} />}
     {failed ? <div className={subagentsCss.toolStatus}>
-      <p role="status">{tx('resources:subagents.mcp-tools-failed')}</p>
-      <Button size="sm" disabled={!loadMcpTools} aria-label={tx('resources:subagents.retry-mcp-tools-for', { p0: name })}
+      <p role="status" className="m-0">{tx('resources:subagents.mcp-tools-failed')}</p>
+      <Button size="coss-sm" variant="outline" disabled={!loadMcpTools} aria-label={tx('resources:subagents.retry-mcp-tools-for', { p0: name })}
         onClick={() => setAttempt(value => value + 1)}>{tx('resources:subagents.retry-mcp-tools')}</Button>
-    </div> : !current && loadMcpTools ? <div className={subagentsCss.toolStatus}><p role="status">{tx('resources:subagents.loading-mcp-tools')}</p></div>
-      : discovered?.length === 0 && <div className={subagentsCss.toolStatus}><p>{tx('resources:subagents.mcp-empty')}</p></div>}
+    </div> : !current && loadMcpTools ? <div className={subagentsCss.toolStatus}><p role="status" className="m-0">{tx('resources:subagents.loading-mcp-tools')}</p></div>
+      : discovered?.length === 0 && <div className={subagentsCss.toolStatus}><p className="m-0">{tx('resources:subagents.mcp-empty')}</p></div>}
   </section>;
 }
 
@@ -128,12 +128,14 @@ function McpServerTools({ scope, owner, name, selected, change, loadMcpTools }: 
 export function ManagedToolSelections({ tools, change }: { tools?: Tools | null; change: (tools: Tools) => void }) {
   const tx = useTranslation();
   const sources = Object.entries(tools?.sources ?? {}).filter(([id]) => id.startsWith('python:'));
-  return sources.map(([id, selection]) => <div key={id}>
+  return sources.map(([id, selection]) => <div key={id} className="flex flex-col gap-2">
     <Selection label={id} value={selection} change={next => change({ ...tools, sources: { ...tools?.sources, [id]: next } })} />
-    <Button type="button" size="sm" onClick={() => {
-      const next = { ...tools?.sources };
-      delete next[id];
-      change({ ...tools, sources: next });
-    }}>{tx('settings:extension-detail.remove-source-selection')} {id}</Button>
+    <div>
+      <Button type="button" size="coss-sm" variant="outline" onClick={() => {
+        const next = { ...tools?.sources };
+        delete next[id];
+        change({ ...tools, sources: next });
+      }}>{tx('settings:extension-detail.remove-source-selection')} {id}</Button>
+    </div>
   </div>);
 }

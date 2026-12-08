@@ -3,7 +3,10 @@ import { flushSync } from 'react-dom';
 import type { McpWrite, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { mcpTransport } from '../../../bindings/mcp';
-import { Button } from '../../../presentation/primitives/Button';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { DefinitionNotice, UnitOutcomeNotice, usePageTransaction, useUnitEditing } from '../../settings/forms/bridge';
 import { documentAuthoring } from '../../settings/projection';
 import type { McpFieldBuffers, McpFocus } from '../types';
@@ -12,7 +15,6 @@ import { McpFormFields } from './McpFormFields';
 import { formatMcpJson, parseMcpJson } from './json';
 import { JsonCodeEditor } from '../../../presentation/primitives/JsonCodeEditor';
 import { mcpCss } from './mcpCss';
-import { Input as TextInput } from '@/presentation/primitives/Input';
 
 interface EditorProps {
   source: SourceSettings; scope: SourceScope; focus: McpFocus; scopeControl: ReactNode; close: () => void;
@@ -22,7 +24,7 @@ export function McpEditor(props: EditorProps) {
   const { source, scope } = props;
   const tx = useTranslation();
   const document = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
-  if (document.state !== 'structured') return <p role="alert">{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>;
+  if (document.state !== 'structured') return <p role="alert" className={mcpCss.error}>{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>;
   return <Editor {...props} document={document}/>;
 }
 function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
@@ -220,25 +222,36 @@ function Editor({ scope, focus, scopeControl, close, document }: EditorProps & {
       () => commitJsonRef.current());
   }, [setLocal, localDirty, focus.name]);
   return <>
-    <div className={mcpCss.editorHeader}><div><h3 ref={heading} tabIndex={-1}>{title}</h3><p>{tx('settings:mcp.form-help')}</p></div><div className={mcpCss.modes} role="group" aria-label={tx('settings:mcp.form')}>
-      <Button size="sm" disabled={blocked} aria-pressed={mode === 'form'} variant={mode === 'form' ? 'toolbar' : 'ghost'} onClick={() => chooseMode('form')}>{tx('settings:mcp.form')}</Button><Button size="sm" disabled={blocked || duplicate || !validFields || !unit.writable} aria-pressed={mode === 'json'} variant={mode === 'json' ? 'toolbar' : 'ghost'} onClick={() => chooseMode('json')}>JSON</Button></div></div>
+    <div className={mcpCss.editorHeader}>
+      <div className="min-w-0">
+        <h3 ref={heading} tabIndex={-1} className={mcpCss.editorHeading}>{title}</h3>
+        <p className={mcpCss.editorSubheading}>{tx('settings:mcp.form-help')}</p>
+      </div>
+      <SegmentedControl size="sm" role="group" aria-label={tx('settings:mcp.form')}>
+        <SegmentedControlItem type="button" disabled={blocked} aria-pressed={mode === 'form'} onClick={() => chooseMode('form')}>{tx('settings:mcp.form')}</SegmentedControlItem>
+        <SegmentedControlItem type="button" disabled={blocked || duplicate || !validFields || !unit.writable} aria-pressed={mode === 'json'} onClick={() => chooseMode('json')}>JSON</SegmentedControlItem>
+      </SegmentedControl>
+    </div>
     <form ref={card} tabIndex={-1} className={mcpCss.form} aria-label={title} data-definition={unit.definition} onSubmit={event => event.preventDefault()}>
       <fieldset disabled={blocked} className={mcpCss.formBody}>
         <DefinitionNotice unit={unit}/>
-        <div className={mcpCss.sectionHead}><h4>{tx('settings:mcp.connection')}</h4><div className={mcpCss.scope}>{tx('settings:mcp.scope')}{scopeControl}</div></div>
+        <div className={mcpCss.sectionHead}>
+          <h4 className={mcpCss.sectionTitle}>{tx('settings:mcp.connection')}</h4>
+          <div className={mcpCss.scope}><span>{tx('settings:mcp.scope')}</span><Badge variant="outline" size="sm">{scopeControl}</Badge></div>
+        </div>
         {duplicate && <p role="alert" className={mcpCss.error}>{tx('settings:mcp.duplicate')}</p>}
         {mode === 'json' ? <>
           <JsonCodeEditor label={tx('settings:mcp.json')} value={json} allowEmpty={false} minHeight={280}
             error={error ? tx('settings:mcp.invalid-json',{error}) : ''} onChange={updateJson}/>
           <p className={mcpCss.hintCls}>{tx('settings:mcp.json-help')}</p>
-          {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
+          {Object.keys(imports).length > 1 && <div className={mcpCss.actions}>{Object.entries(imports).map(([id,data]) => <Button key={id} variant="outline" size="coss-sm" disabled={reviewNeeded} onClick={() => importValue(id,data)}>{id}</Button>)}</div>}
         </> : <fieldset className={mcpCss.formBody}>
           <McpFormFields key={formReset} value={value} change={unit.edit} invalidFields={invalidFields} validity={validity} disabled={duplicate || !unit.writable}
-            identity={<label>{tx('settings:mcp.name')}<TextInput value={name} placeholder={tx('settings:mcp.name-placeholder')}
+            identity={<label className={`${mcpCss.fieldLabel} ${mcpCss.topIdentity}`}>{tx('settings:mcp.name')}<Input className="text-[13px]" value={name} placeholder={tx('settings:mcp.name-placeholder')}
               disabled={!!focus.name || reviewNeeded} onChange={event => changeName(event.target.value.trim())}/></label>}/>
         </fieldset>}
-        {unit.override && <div className={mcpCss.notice}><p>{tx('settings:mcp.inherited')}</p><Button type="button" onClick={unit.override}>{tx('settings:bridge.override')}</Button></div>}
-        {reviewNeeded && <div className={mcpCss.notice}><p role="status">{tx(unit.committed && !unit.draft && !pendingImport && !jsonEdit ? 'settings:forms.committed-changed-elsewhere' : 'settings:mcp.review')}</p><Button onClick={review}>{tx('settings:bridge.use-reviewed-revision')}</Button></div>}
+        {unit.override && <div className={mcpCss.notice}><p className={mcpCss.hintCls}>{tx('settings:mcp.inherited')}</p><Button type="button" variant="default" size="coss-sm" onClick={unit.override}>{tx('settings:bridge.override')}</Button></div>}
+        {reviewNeeded && <div className={mcpCss.notice}><p role="status" className={mcpCss.hintCls}>{tx(unit.committed && !unit.draft && !pendingImport && !jsonEdit ? 'settings:forms.committed-changed-elsewhere' : 'settings:mcp.review')}</p><Button variant="outline" size="coss-sm" onClick={review}>{tx('settings:bridge.use-reviewed-revision')}</Button></div>}
         <UnitOutcomeNotice title={identityTitle} outcome={unit.outcome}/>
         {error && mode !== 'json' && <p role="alert" className={mcpCss.error}>{tx('settings:mcp.invalid-json',{error})}</p>}
       </fieldset>

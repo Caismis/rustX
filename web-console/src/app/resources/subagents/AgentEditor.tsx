@@ -1,14 +1,16 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted resource controls; see PROVENANCE.md. */
 import { useEffect, useId, useRef, useState } from 'react';
-import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import clsx from 'clsx';
 import type { NamedAgentProfileDocument, SourceSettings } from '../../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
-import { Button } from '../../../presentation/primitives/Button';
 import { IconPicker } from '../../../presentation/primitives/IconPicker';
-import { Switch } from '../../../presentation/primitives/Switch';
 import { SettingsBackButton, SettingsPageShell } from '../../../presentation/settings/SettingsPageShell';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 import { DefinitionNotice, PageTransactionFooter, UnitOutcomeNotice, UnitReset, usePageTransaction, useUnitEditing } from '../../settings/forms/bridge';
@@ -25,8 +27,6 @@ import { subagentsCss } from './subagentsCss';
 import { AgentToolFields, ManagedToolSelections } from './AgentToolFields';
 import { AgentSkillFields } from './AgentSkillFields';
 import { AgentIcon } from './AgentIcon';
-import { Input as TextInput } from '@/presentation/primitives/Input';
-import { Textarea } from '@/components/ui/textarea';
 
 export type AgentDraft = NamedAgentProfileDocument & { name?: string };
 
@@ -132,15 +132,15 @@ export function AgentEditor({
         </span>
       )}
       {unit.reviewNeeded && (
-        <Button size="sm" disabled={!editable || busy} onClick={unit.review}>
+        <Button size="coss-sm" variant="outline" disabled={!editable || busy} onClick={unit.review}>
           {tx('settings:bridge.use-reviewed-revision')}
         </Button>
       )}
       {unit.override && (
         <Button
           type="button"
-          variant="primary"
-          size="sm"
+          variant="default"
+          size="coss-sm"
           aria-label={`${tx('settings:bridge.override')} ${formName} ${tx('settings:bridge.in-this-workspace')}`}
           disabled={!editable || busy}
           onClick={unit.override}
@@ -153,7 +153,7 @@ export function AgentEditor({
 
   const scopeControl = (
     <div className={subagentsCss.scope}>
-      <span>{tx('settings:catalog.scope')}</span>
+      <span className="shrink-0">{tx('settings:catalog.scope')}</span>
       {creating && onScopeChange ? (
         <SettingsScopeMenu
           target={target}
@@ -196,21 +196,21 @@ export function AgentEditor({
           >
             {(unit.definition === 'inherited' || unit.definition === 'overriding' || unit.unparsed) && <DefinitionNotice unit={unit} />}
             <SettingsNotice text={current?.source.diagnostic ?? undefined} />
-            <Tabs selectedKey={section} keyboardActivation="manual" onSelectionChange={key => {
+            <Tabs value={section} onValueChange={key => {
               const next = key as typeof section;
               if (next === 'capabilities') setOpenedCapabilities(true);
               if (next === 'advanced') setOpenedAdvanced(true);
               setSection(next);
             }}>
-              <TabList className={clsx(catalogCss.tabs, subagentsCss.editorTabs)} aria-label={tx('resources:subagents.editor-tabs')}>
-                <Tab id="profile" className={catalogCss.tab}>{tx('resources:subagents.profile')}</Tab>
-                <Tab id="capabilities" className={catalogCss.tab}>{tx('resources:subagents.capabilities')}</Tab>
-                <Tab id="advanced" className={catalogCss.tab}>{tx('resources:subagents.advanced')}</Tab>
-              </TabList>
-              <TabPanel id="profile" className={subagentsCss.editorPanel} shouldForceMount>
+              <TabsList activateOnFocus={false} className={subagentsCss.editorTabs} aria-label={tx('resources:subagents.editor-tabs')}>
+                <TabsTab nativeButton={false} render={<div />} value="profile">{tx('resources:subagents.profile')}</TabsTab>
+                <TabsTab nativeButton={false} render={<div />} value="capabilities">{tx('resources:subagents.capabilities')}</TabsTab>
+                <TabsTab nativeButton={false} render={<div />} value="advanced">{tx('resources:subagents.advanced')}</TabsTab>
+              </TabsList>
+              <TabsPanel value="profile" className={subagentsCss.editorPanel} keepMounted>
                 <fieldset className={subagentsCss.section} disabled={!unit.writable}>
                   <div className={subagentsCss.sectionHead}>
-                    <h2 id={`${sections}-profile`}>{tx('resources:subagents.profile')}</h2>
+                    <h2 id={`${sections}-profile`} className={subagentsCss.sectionTitle}>{tx('resources:subagents.profile')}</h2>
                     <IconPicker value={value.icon ?? ''} onChange={icon => update({ icon })}
                       disabled={!editable || busy || !unit.writable} label={tx('resources:subagents.choose-icon')}
                       onReset={() => update({ icon: undefined })}
@@ -219,10 +219,10 @@ export function AgentEditor({
                     </IconPicker>
                   </div>
                   <div className={subagentsCss.identity}>
-                    <div>
-                      <label>
+                    <div className="min-w-0">
+                      <label className={subagentsCss.fieldLabel}>
                         {tx('resources:subagents.name')}
-                        <TextInput
+                        <Input
                           value={name ?? value.name ?? ''}
                           readOnly={!creating}
                           maxLength={64}
@@ -256,31 +256,31 @@ export function AgentEditor({
                     )}
                   </div>
                   <div className={subagentsCss.prompt}>
-                    <label>
+                    <label className={subagentsCss.fieldLabel}>
                       {tx('settings:extension-detail.description')}
-                      <TextInput value={value.description ?? ''} aria-describedby={`${sections}-description-help`}
+                      <Input value={value.description ?? ''} aria-describedby={`${sections}-description-help`}
                         onChange={event => update({ description: event.target.value })} />
                     </label>
-                    <p id={`${sections}-description-help`}>{tx('resources:subagents.description-help')}</p>
+                    <p id={`${sections}-description-help`} className={subagentsCss.promptHelp}>{tx('resources:subagents.description-help')}</p>
                   </div>
                   <div className={subagentsCss.prompt}>
-                    <label htmlFor={promptId}>{tx('resources:subagents.prompt')}</label>
-                    <Textarea id={promptId} rows={6} aria-describedby={`${sections}-prompt-help`}
+                    <label htmlFor={promptId} className={subagentsCss.fieldLabel}>{tx('resources:subagents.prompt')}</label>
+                    <Textarea id={promptId} rows={6} className="min-h-[120px]" aria-describedby={`${sections}-prompt-help`}
                       value={value.instructions ?? ''} onChange={event => update({ instructions: event.target.value })} />
-                    <p id={`${sections}-prompt-help`}>{tx('resources:subagents.prompt-help')}</p>
+                    <p id={`${sections}-prompt-help`} className={subagentsCss.promptHelp}>{tx('resources:subagents.prompt-help')}</p>
                   </div>
                   <div className={subagentsCss.settingRow}>
                     <span>{tx('resources:subagents.inject-guidance')}</span>
                     <Switch
-                      label={tx('resources:subagents.inject-guidance')}
+                      aria-label={tx('resources:subagents.inject-guidance')}
                       checked={guidance.inherit ?? true}
-                      onChange={inherit => update({ agents_md: { ...guidance, inherit } })}
+                      onCheckedChange={inherit => update({ agents_md: { ...guidance, inherit } })}
                     />
                   </div>
                 </fieldset>
-              </TabPanel>
-              <TabPanel id="capabilities" className={subagentsCss.editorPanel} shouldForceMount>
-                {openedCapabilities && <fieldset disabled={!unit.writable}>
+              </TabsPanel>
+              <TabsPanel value="capabilities" className={subagentsCss.editorPanel} keepMounted>
+                {openedCapabilities && <fieldset className="flex flex-col gap-4 border-0 m-0 p-0 min-w-0" disabled={!unit.writable}>
                   <AgentToolFields
                     source={source}
                     scope={resourceScope}
@@ -303,34 +303,34 @@ export function AgentEditor({
                     <ManagedToolSelections tools={value.tools} change={tools => update({ tools })} />
                   </div>}
                 </fieldset>}
-              </TabPanel>
-              <TabPanel id="advanced" className={subagentsCss.editorPanel} shouldForceMount>
+              </TabsPanel>
+              <TabsPanel value="advanced" className={subagentsCss.editorPanel} keepMounted>
                 {openedAdvanced && <fieldset className={subagentsCss.section} disabled={!unit.writable} onInvalid={() => setSection('advanced')}>
-                  <h2 id={`${sections}-advanced`}>{tx('settings:agent-page.advanced-options')}</h2>
+                  <h2 id={`${sections}-advanced`} className={subagentsCss.sectionTitle}>{tx('settings:agent-page.advanced-options')}</h2>
                   <p className={subagentsCss.panelHint}>{tx('resources:subagents.advanced-help')}</p>
                   {model && <AgentModelOptions value={model} change={next => update({ model: next })} models={models} profiles={profiles} />}
-                  <label className="max-w-[220px]">
+                  <label className={`${subagentsCss.fieldLabel} max-w-[220px]`}>
                     {tx('settings:extension-detail.child-timeout-ms')}
-                    <TextInput type="number" min="1" value={value.timeout_ms ?? ''} onChange={event => update({ timeout_ms: event.target.value || null })} />
+                    <Input type="number" min="1" value={value.timeout_ms ?? ''} onChange={event => update({ timeout_ms: event.target.value || null })} />
                   </label>
                   <fieldset className={subagentsCss.featureGroup}>
-                    <legend>{tx('settings:extension-detail.extensions-default-off')}</legend>
+                    <legend className={subagentsCss.featureLegend}>{tx('settings:extension-detail.extensions-default-off')}</legend>
                     {(['todo', 'agent_status'] as const).map(id => {
                       const label = tx(`resources:subagents.feature-${id}`);
                       return (
                         <div className={subagentsCss.settingRow} key={id}>
                           <span>{label}</span>
                           <Switch
-                            label={label}
+                            aria-label={label}
                             checked={value.plugins?.[id]?.enabled ?? false}
-                            onChange={enabled => update({ plugins: { ...value.plugins, [id]: { ...value.plugins?.[id], enabled } } })}
+                            onCheckedChange={enabled => update({ plugins: { ...value.plugins, [id]: { ...value.plugins?.[id], enabled } } })}
                           />
                         </div>
                       );
                     })}
                   </fieldset>
                 </fieldset>}
-              </TabPanel>
+              </TabsPanel>
             </Tabs>
             <UnitOutcomeNotice title={formName} outcome={unit.outcome} />
             <SettingsNotice text={unit.reviewNeeded && unit.outcome.kind !== 'conflict' ? tx(unit.committed && !unit.draft ? 'settings:forms.committed-changed-elsewhere' : 'settings:forms.changed-elsewhere') : undefined} />

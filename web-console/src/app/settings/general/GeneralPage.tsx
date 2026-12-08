@@ -1,3 +1,4 @@
+import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 import {
   useConversationPreferences, TRANSCRIPT_MODES, COLLAPSE_TIMINGS, FOLDED_REPLIES, PERFORMANCE_USAGE_MODES,
   type TranscriptMode, type CollapseTiming, type FoldedReplies, type PerformanceUsageMode,
@@ -6,14 +7,21 @@ import { useInteractiveHtml } from '../../components/workbench-documents/html/pr
 import { localeController } from '../../../locale/controller';
 import { useTranslation } from '../../../locale/react';
 import type { Theme } from '../../appearance';
-import { Switch } from '../../../presentation/primitives/Switch';
-import { IconChevronUpOutline14, IconChevronDownOutline14 } from '../../../presentation/primitives/icons';
+import {
+  NumberField, NumberFieldDecrement, NumberFieldGroup, NumberFieldIncrement, NumberFieldInput,
+} from '@/components/ui/number-field';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Switch } from '@/components/ui/switch';
 import { Choice } from '../primitives/aria';
 import { useBusyEnter } from '../../composer/preferences';
 import { SettingsPageShell, SettingsGroup, SettingsRow } from '../../../presentation/settings/SettingsPageShell';
 import { PageRefreshButton } from '../ScopeToolbar';
-import { settingsPageShellCss } from '../../../presentation/settings/settingsPageShellCss';
-import { conversationPreferencesCss } from './conversationPreferencesCss';
+
+const themeOptions = [
+  { id: 'light' as const, icon: SunIcon, key: 'settings:copy.light' as const },
+  { id: 'dark' as const, icon: MoonIcon, key: 'settings:copy.dark' as const },
+  { id: 'system' as const, icon: MonitorIcon, key: 'settings:appearance.system' as const },
+];
 
 /** The General product page.
  *
@@ -37,25 +45,55 @@ export function GeneralPage({ theme, setTheme }: { theme: Theme; setTheme?: (the
     <SettingsGroup title={tx('settings:general-page.appearance')}>
       <SettingsRow
         label={tx('settings:general-page.appearance')}
-        control={<div className={settingsPageShellCss.scopeSegment} role="group" aria-label={tx('settings:general-page.appearance')}>
-          {(['light', 'dark', 'system'] as const).map(id => <button key={id} type="button" className={settingsPageShellCss.scopeSegmentButton} aria-pressed={theme === id}
-            onClick={() => setTheme?.(id)}>
-            {tx(id === 'light' ? 'settings:copy.light' : id === 'dark' ? 'settings:copy.dark' : 'settings:appearance.system')}
-          </button>)}
-        </div>} />
+        control={
+          <SegmentedControl role="group" aria-label={tx('settings:general-page.appearance')} size="sm" className="rounded-lg p-1">
+            {themeOptions.map(({ id, icon: Icon, key }) => (
+              <SegmentedControlItem
+                key={id}
+                type="button"
+                aria-pressed={theme === id}
+                onClick={() => setTheme?.(id)}
+              >
+                <Icon className="size-3.5" aria-hidden="true" />
+                <span>{tx(key)}</span>
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        }
+      />
       <SettingsRow label={tx('settings:copy.language')}
         control={<Choice hideLabel label={tx('settings:copy.language')} value={tx.locale}
           options={[['en', 'English'], ['zh', '中文']]} onChange={locale => localeController.setLocale(locale as 'en' | 'zh')} />} />
     </SettingsGroup>
     <SettingsGroup title={tx('settings:general-page.conversation')}>
       <SettingsRow label={tx('settings:general-page.font-size')} description={tx('settings:general-page.font-description')}
-        control={<><div className={conversationPreferencesCss.stepper}>
-          <output className={conversationPreferencesCss.value} aria-label={tx('settings:general-page.font-size')}>{preferences.fontSize}</output>
-          <span className={conversationPreferencesCss.arrows}>
-            <button type="button" className={conversationPreferencesCss.arrow} aria-label={tx('settings:general-page.font-increase')} disabled={preferences.fontSize >= 22} onClick={() => preferenceStore.update({ fontSize: preferences.fontSize + 1 })}><IconChevronUpOutline14 size={9} /></button>
-            <button type="button" className={conversationPreferencesCss.arrow} aria-label={tx('settings:general-page.font-decrease')} disabled={preferences.fontSize <= 10} onClick={() => preferenceStore.update({ fontSize: preferences.fontSize - 1 })}><IconChevronDownOutline14 size={9} /></button>
-          </span>
-        </div><span className={conversationPreferencesCss.unit}>{tx('settings:general-page.font-unit')}</span></>} />
+        control={
+          <div className="inline-flex items-center gap-2">
+            <NumberField
+              size="sm"
+              min={10}
+              max={22}
+              step={1}
+              value={preferences.fontSize}
+              onValueChange={next => {
+                if (next !== null && Number.isFinite(next)) preferenceStore.update({ fontSize: next });
+              }}
+            >
+              <NumberFieldGroup>
+                <NumberFieldDecrement
+                  aria-label={tx('settings:general-page.font-decrease')}
+                  disabled={preferences.fontSize <= 10}
+                />
+                <NumberFieldInput aria-label={tx('settings:general-page.font-size')} className="w-11" />
+                <NumberFieldIncrement
+                  aria-label={tx('settings:general-page.font-increase')}
+                  disabled={preferences.fontSize >= 22}
+                />
+              </NumberFieldGroup>
+            </NumberField>
+            <span className="text-[13px] text-muted-foreground">{tx('settings:general-page.font-unit')}</span>
+          </div>
+        } />
       <SettingsRow label={tx('settings:general-page.work-details')} description={tx('settings:general-page.work-description')}
         control={<Choice hideLabel label={tx('settings:general-page.work-details')} value={preferences.transcriptMode}
           options={TRANSCRIPT_MODES.map(mode => [mode, tx(`settings:general-page.${mode}`)] as const)}
@@ -75,7 +113,7 @@ export function GeneralPage({ theme, setTheme }: { theme: Theme; setTheme?: (the
           options={PERFORMANCE_USAGE_MODES.map(mode => [mode, tx(mode === 'compact' ? 'settings:general-page.performance-compact' : 'settings:general-page.performance-detailed')] as const)}
           onChange={(performanceUsage: PerformanceUsageMode) => preferenceStore.update({ performanceUsage })} />} />
       <SettingsRow label={tx('settings:general-page.coding-view')} description={tx('settings:general-page.coding-description')}
-        control={<Switch label={tx('settings:general-page.coding-view')} checked={preferences.codingView} onChange={codingView => preferenceStore.update({ codingView })} />} />
+        control={<Switch aria-label={tx('settings:general-page.coding-view')} checked={preferences.codingView} onCheckedChange={codingView => preferenceStore.update({ codingView })} />} />
       <SettingsRow label={tx('artifacts:workbench.html-interactive')} description={tx('artifacts:workbench.html-description')}
         control={<Choice hideLabel label={tx('artifacts:workbench.html-interactive')} value={interactiveHtml ? 'on' : 'off'}
           options={[['on', tx('artifacts:workbench.html-enabled')], ['off', tx('artifacts:workbench.html-static')]]}

@@ -1,12 +1,14 @@
 import { useState, type ReactNode } from 'react';
+import { MoreHorizontalIcon, PlusIcon, ShieldIcon } from 'lucide-react';
 import type { ResourceDefinition, SourceScope, SourceSettings, TransferOperation } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { CardMenu } from '../../../presentation/catalog/CardMenu';
 import { transferActions } from '../shared/ResourceTransfer';
-import { Button } from '../../../presentation/primitives/Button';
 import { Menu } from '../../../presentation/primitives/Menu';
-import { IconDownloadOutline16, IconEditOutline16, IconEllipsisOutline16, IconPlusOutline16, IconShieldOutline16 } from '../../../presentation/primitives/icons';
+import { IconDownloadOutline16, IconEditOutline16 } from '../../../presentation/primitives/icons';
 import { resourceCapability } from '../../settings/capability';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { documentAuthoring } from '../../settings/projection';
@@ -29,13 +31,16 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   const tx = useTranslation();
   const [menu, setMenu] = useState(false);
   return <div className={mcpCss.actions}>
-    <Button variant="primary" icon={<IconPlusOutline16 />} disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
-      aria-label={`＋ ${tx('settings:mcp.new')}`}>{tx('settings:mcp.new')}</Button>
+    <Button variant="default" size="coss-sm" disabled={disabled} onClick={() => onFocus({kind:'mcp'})}
+      aria-label={`＋ ${tx('settings:mcp.new')}`}>
+      <PlusIcon className="size-3.5" aria-hidden="true" />
+      <span>{tx('settings:mcp.new')}</span>
+    </Button>
     <Menu open={menu} onClose={() => setMenu(false)} autoFocus
       items={[{id:'import', label:tx('settings:mcp.import'), icon:<IconDownloadOutline16 />}]}
       onSelect={() => { setMenu(false); onFocus({kind:'mcp',mode:'json'}); }}
-      anchor={<button className={catalogCss.dots} type="button" disabled={disabled} aria-label={tx('settings:mcp.more')}
-        aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}><IconEllipsisOutline16 /></button>} />
+      anchor={<Button variant="outline" size="icon-sm" disabled={disabled} aria-label={tx('settings:mcp.more')}
+        aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}><MoreHorizontalIcon className="size-4" aria-hidden="true" /></Button>} />
   </div>;
 }
 
@@ -51,8 +56,8 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
   return <SettingsPageShell title={title} className={`${settingsContentCss.settings} ${settingsContentCss.page}`} data-mcp-page=""
     bodyDisabled={bodyDisabled}
     breadcrumb={<SettingsBackButton label={tx('settings:mcp.back')} current={title} onClick={() => guard.guard(onClose)} />}
-    toolbar={scopeControl} footer={entry?.plugin ? null : <PageTransactionFooter cancelAlwaysEnabled={!focus.name} />}>
-    {entry?.diagnostics.map((message, index) => <p role="alert" key={index}>{message}</p>)}
+    toolbar={<Badge variant="outline" size="sm">{scopeControl}</Badge>} footer={entry?.plugin ? null : <PageTransactionFooter cancelAlwaysEnabled={!focus.name} />}>
+    {entry?.diagnostics.map((message, index) => <p role="alert" className={mcpCss.error} key={index}>{message}</p>)}
     <div className={mcpCss.page}>
       {entry?.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : focus.name ? <McpServerDetail key={`${scope}:${focus.name}`} source={source} scope={scope} revision={revision}
         focus={{ ...focus, name: focus.name }} scopeControl={scopeControl} onClose={onClose}
@@ -108,10 +113,10 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
         else if (document.state === 'structured') onTransfer?.(scope, entry.name, document.revision, action === 'copy-scope' ? 'copy' : 'move');
       }} />}
     actions={entry.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : <>
-      <Button size="sm" variant="outline" disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
+      <Button size="coss-sm" variant="outline" disabled={!probeAvailable || entry.valid === false || probeStates[entry.name] === 'checking'}
         aria-label={`${tx('settings:mcp.test-connection')} ${entry.name}`} onClick={() => testConnection?.(entry.name)}>{tx('settings:mcp.test-connection')}</Button>
-      {onFocus && <Button size="sm" variant="ghost" aria-label={`${tx('resources:mcp.permissions')} ${entry.name}`}
-        onClick={() => onFocus({kind:'mcp', name:entry.name, mode:'permissions'})}><IconShieldOutline16 /></Button>}
+      {onFocus && <Button size="icon-sm" variant="ghost" aria-label={`${tx('resources:mcp.permissions')} ${entry.name}`}
+        onClick={() => onFocus({kind:'mcp', name:entry.name, mode:'permissions'})}><ShieldIcon className="size-3.5 text-muted-foreground" aria-hidden="true" /></Button>}
     </>} />;
 
   if (group && needle && !matches.length) return null;
@@ -119,7 +124,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
     {pluginsTruncated && <p className={catalogCss.banner} role="status">{tx('resources:plugins.mcp-truncated')}</p>}
     {document.state !== 'structured' && <p className={catalogCss.banner} role="alert">{document.state === 'malformed' ? document.diagnostic : tx('settings:source.not-loaded')}</p>}
     <ResourceGroup label={group ?? tx('settings:mcp.installed')} count={matches.length} view={view}
-      empty={<><p>{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p>{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>
+      empty={<><p className="m-0">{tx(needle ? 'settings:catalog.no-results' : 'settings:mcp.empty')}</p><p className="m-0">{tx(needle ? 'settings:catalog.no-results-description' : 'settings:mcp.empty-help')}</p></>}>
       {matches.map(renderCard)}
     </ResourceGroup>
   </div>;

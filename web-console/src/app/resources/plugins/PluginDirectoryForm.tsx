@@ -1,7 +1,9 @@
 import { useId, useState } from 'react';
+import { ChevronDownIcon } from 'lucide-react';
 import type { PluginBindingKey, PluginDirectorySource } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
-import { Button } from '../../../presentation/primitives/Button';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Modal } from '../../../presentation/primitives/Modal';
 
 export interface PluginClientSource { directory: string; session: string; label: string }
@@ -18,11 +20,11 @@ export function PluginDirectoryForm({ scope, clientSource, busy, editable, submi
   const [failed, setFailed] = useState(false);
   const dismiss = () => { if (!busy) close(); };
   return <Modal open onClose={dismiss} title={tx('resources:plugins.import')} closeLabel={tx('resources:close')}
-    description={tx('resources:plugins.destination', { p0: scope })} footer={<>
-      <Button variant="outline" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
-      <Button variant="primary" type="submit" form={form} disabled={!editable || busy || !path.trim() || !binding.trim() || (machine === 'client' && !clientSource)}>{tx('resources:plugins.import')}</Button>
-    </>}>
-    <form id={form} className="grid min-w-0 gap-3" onSubmit={event => {
+    description={tx('resources:plugins.destination', { p0: scope })} footer={<div data-coss-surface="" className="flex items-center gap-2">
+      <Button variant="outline" size="coss-sm" disabled={busy} onClick={dismiss}>{tx('resources:cancel')}</Button>
+      <Button variant="default" size="coss-sm" type="submit" form={form} disabled={!editable || busy || !path.trim() || !binding.trim() || (machine === 'client' && !clientSource)}>{tx('resources:plugins.import')}</Button>
+    </div>}>
+    <form data-coss-surface="" id={form} className="grid min-w-0 gap-3.5 px-6" onSubmit={event => {
       event.preventDefault();
       if (!editable || busy || !path.trim() || !binding.trim()) return;
       const source: PluginDirectorySource | undefined = machine === 'server' ? { kind: 'server', directory: path.trim() }
@@ -32,25 +34,28 @@ export function PluginDirectoryForm({ scope, clientSource, busy, editable, submi
         void submit(binding.trim(), source).catch(() => setFailed(true));
       }
     }}>
-      <label className="grid gap-1">{tx('resources:plugins.source-machine')}
-        <select className={pluginInput} disabled={busy} value={machine} onChange={event => {
-          setMachine(event.target.value === 'client' ? 'client' : 'server');
-          setPath('');
-        }}>
-          <option value="server">{tx('resources:plugins.server')}</option>
-          <option value="client" disabled={!clientSource}>{tx('resources:plugins.execution-client')}</option>
-        </select>
+      <label className="grid gap-1.5 text-[13px] font-medium text-foreground">{tx('resources:plugins.source-machine')}
+        <div className="relative w-full">
+          <select className={pluginSelect} disabled={busy} value={machine} onChange={event => {
+            setMachine(event.target.value === 'client' ? 'client' : 'server');
+            setPath('');
+          }}>
+            <option value="server">{tx('resources:plugins.server')}</option>
+            <option value="client" disabled={!clientSource}>{tx('resources:plugins.execution-client')}</option>
+          </select>
+          <ChevronDownIcon className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" aria-hidden="true" />
+        </div>
       </label>
-      {machine === 'client' && clientSource && <p className="m-0 wrap-anywhere">{tx('resources:plugins.source-workspace', { p0: clientSource.label })}</p>}
-      <label className="grid gap-1">{tx(machine === 'server' ? 'resources:plugins.server-path' : 'resources:plugins.client-path')}
-        <input className={pluginInput} required value={path} disabled={busy} onChange={event => setPath(event.target.value)} />
+      {machine === 'client' && clientSource && <p className="m-0 text-xs text-muted-foreground wrap-anywhere">{tx('resources:plugins.source-workspace', { p0: clientSource.label })}</p>}
+      <label className="grid gap-1.5 text-[13px] font-medium text-foreground">{tx(machine === 'server' ? 'resources:plugins.server-path' : 'resources:plugins.client-path')}
+        <Input required value={path} disabled={busy} onChange={event => setPath(event.target.value)} />
       </label>
-      <label className="grid gap-1">{tx('resources:plugins.binding')}
-        <input className={pluginInput} required value={binding} disabled={busy} onChange={event => setBinding(event.target.value)} />
+      <label className="grid gap-1.5 text-[13px] font-medium text-foreground">{tx('resources:plugins.binding')}
+        <Input required value={binding} disabled={busy} onChange={event => setBinding(event.target.value)} />
       </label>
-      {failed && <p role="alert">{tx('resources:plugins.write-failed')}</p>}
+      {failed && <p role="alert" className="m-0 text-xs text-destructive-foreground">{tx('resources:plugins.write-failed')}</p>}
     </form>
   </Modal>;
 }
 
-export const pluginInput = 'min-w-0 w-full rounded-md border border-[var(--dsw-alias-border-l2)] bg-[var(--dsw-alias-bg-layer-1)] text-[var(--dsw-alias-label-primary)] px-2 py-1 focus-visible:outline-2 focus-visible:outline-[var(--dsw-focus-ring-color)]';
+const pluginSelect = 'appearance-none h-8 w-full rounded-lg border border-input bg-card px-2.5 pe-8 text-[13px] font-normal text-foreground shadow-xs/5 outline-none transition-shadow focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 disabled:opacity-60 disabled:cursor-not-allowed color-scheme-light [body[data-ds-dark-theme]_&]:color-scheme-dark';

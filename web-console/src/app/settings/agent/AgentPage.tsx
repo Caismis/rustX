@@ -1,14 +1,14 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from '../../../locale/react';
 import type { AgentProjectInstructionsDocument, RuntimeLayer, SourceMutation, SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
-import { Switch } from '../../../presentation/primitives/Switch';
+import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
 import { UnitForm } from '../forms/bridge';
 import { SettingsNotice } from '../SettingsFeedback';
 import { SettingsPageShell, SettingsGroup } from '../../../presentation/settings/SettingsPageShell';
 import { PageScopeToolbar, PageRefreshButton } from '../ScopeToolbar';
 import { WorkspaceFollowGlobal } from '../WorkspaceFollowGlobal';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
-import { Textarea } from '@/components/ui/textarea';
 
 /** The Agent product page: the AGENTS.md instruction document and the
  * project-guidance inherit switch. Both stage into the shared page
@@ -37,7 +37,7 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
       toolbar={<><PageScopeToolbar /><PageRefreshButton /></>}
     >
       {globalGuidance && (
-        <SettingsGroup title={instructions} description={<code>{globalGuidance.path}</code>}>
+        <SettingsGroup title={instructions} description={<code className="font-mono text-xs text-muted-foreground wrap-anywhere">{globalGuidance.path}</code>}>
           <UnitForm<string> immediate
             title={instructions}
             legendHidden
@@ -48,8 +48,9 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
             mutation={value => ({ kind: 'global_guidance', document: value ?? '' })}
           >
             {(value, change) => (
-              <div className="grid gap-[8px] [&_code]:[color:var(--dsw-alias-label-secondary)] [&_code]:text-[12px] [&_code]:wrap-anywhere [&_textarea]:min-h-[180px]">
+              <div className="grid gap-2">
                 <Textarea
+                  className="min-h-[180px]"
                   aria-label={instructions}
                   value={value}
                   disabled={!!globalGuidance.diagnostic}
@@ -79,11 +80,14 @@ export function AgentPage({ scope = 'user', config, globalGuidance, closed, body
               mutation={authored => ({ kind: 'config', mutation: { unit: 'project_guidance', authored } })}
             >
               {(value, change) => (
-                <Switch
-                  label={tx('settings:agent-page.automatic-guidance')}
-                  checked={value.inherit ?? true}
-                  onChange={inherit => change({ inherit })}
-                />
+                <div className="flex items-center justify-between gap-4 py-1">
+                  <span className="text-sm font-medium text-foreground">{tx('settings:agent-page.automatic-guidance')}</span>
+                  <Switch
+                    aria-label={tx('settings:agent-page.automatic-guidance')}
+                    checked={value.inherit ?? true}
+                    onCheckedChange={inherit => change({ inherit })}
+                  />
+                </div>
               )}
             </UnitForm>
           </SettingsGroup>

@@ -1,11 +1,13 @@
 import { SettingsNotice } from '../SettingsFeedback';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { EyeIcon, EyeOffIcon } from 'lucide-react';
 import type { ProviderView, ProviderWrite, SourceScope } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
-import { Button } from '../../../presentation/primitives/Button';
-import { Input } from '../../../presentation/primitives/Input';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import { Switch } from '@/components/ui/switch';
 import { Menu } from '../../../presentation/primitives/Menu';
-import { Switch } from '../../../presentation/primitives/Switch';
 import { IconEditOutline16, IconEllipsisOutline16, IconTrashOutline16 } from '../../../presentation/primitives/icons';
 import { UnitOutcomeNotice, usePageTransaction, useUnitEditing } from '../forms/bridge';
 import { Choice, ConfirmAction } from '../primitives/aria';
@@ -102,9 +104,9 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
       event.preventDefault();
     }}>
     <div className={modelsCss.detailHeader}>
-      <h3 title={name} aria-label={title}>
+      <h3 title={name} aria-label={title} className={modelsCss.detailHeading}>
         <ProviderIcon icon={value.icon} size={18}/>
-        {renaming ? <Input ref={nameInput} className={modelsCss.providerRename} type="text" defaultValue={name}
+        {renaming ? <Input ref={nameInput} size="sm" className={modelsCss.providerRename} type="text" defaultValue={name}
           aria-label={tx('settings:models.provider-display-name')}
           onCompositionStart={() => { nameEditing.current.composing = true; }}
           onCompositionEnd={() => { nameEditing.current.composing = false; }}
@@ -117,10 +119,10 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
             nameEditing.current.cancelled = event.key === 'Escape';
             actionsTrigger()?.focus();
           }}/>
-          : <span>{name}</span>}
+          : <span className={modelsCss.detailHeadingText}>{name}</span>}
       </h3>
-      {!creating && <Switch checked={!value.hidden} label={tx('settings:models.show-provider', { p0: name })}
-        disabled={!authored || locked || endpointError || credentialError} onChange={checked => edit({ ...value, hidden: !checked })}/>}
+      {!creating && <Switch checked={!value.hidden} aria-label={tx('settings:models.show-provider', { p0: name })}
+        disabled={!authored || locked || endpointError || credentialError} onCheckedChange={checked => edit({ ...value, hidden: !checked })}/>}
       <ConfirmAction
         label={tx('settings:bridge.remove-value', { p0: title })}
         title={restores ? tx('settings:bridge.use-the-global-default-for-value', { p0: title }) : tx('settings:bridge.remove-value-from-value-configuration', { p0: title, p1: tx(scope === 'workspace' ? 'settings:extension-detail.workspace' : 'settings:extension-detail.user') })}
@@ -131,8 +133,8 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
           unit.submit(true);
         }}
         renderTrigger={(open, ref) => <Menu open={menu} align="end" compact autoFocus onClose={() => setMenu(false)}
-          anchor={<button type="button" ref={ref} className={modelsCss.iconButton} aria-label={tx('settings:models.provider-actions')} aria-haspopup="menu" aria-expanded={menu}
-            aria-disabled={locked} onClick={() => { if (!locked) setMenu(!menu); }}><IconEllipsisOutline16/></button>}
+          anchor={<Button ref={ref} variant="ghost" size="icon-sm" aria-label={tx('settings:models.provider-actions')} aria-haspopup="menu" aria-expanded={menu}
+            aria-disabled={locked} onClick={() => { if (!locked) setMenu(!menu); }}><IconEllipsisOutline16/></Button>}
           items={inspecting
             ? [{ id: 'customize', label: tx('settings:forms.customize') }]
             : [
@@ -161,7 +163,7 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
       finalFocus={() => actionsTrigger() ?? false}/>}
     {inspecting && <p className={modelsCss.inherited}>{tx('settings:forms.using-global')}</p>}
     <fieldset disabled={inspecting} className={modelsCss.connectionFields}>
-      <label>{tx('settings:models-page.endpoint')}
+      <label className={modelsCss.fieldLabel}>{tx('settings:models-page.endpoint')}
         <Input type="url" required value={value.base_url} readOnly={unit.awaitingObservation} aria-invalid={attempted > 0 && endpointError}
           placeholder={/* i18n-raw: example URL */ 'https://api.example.com/v1'}
           onChange={event => edit({ ...value, base_url: event.target.value })}/>
@@ -171,35 +173,37 @@ export function ProviderConnection({ id, scope, revision, authored, inherited, h
         ['openai_responses', tx('settings:models.api-responses')],
         ['anthropic_messages', tx('settings:models.api-anthropic')],
       ]} onChange={protocol => edit({ ...value, protocol })}/>
-      {credential.kind === 'environment' ? <label>{tx('settings:models-page.environment-variable')}
+      {credential.kind === 'environment' ? <label className={modelsCss.fieldLabel}>{tx('settings:models-page.environment-variable')}
         <Input required value={credential.variable} readOnly={unit.awaitingObservation} aria-invalid={attempted > 0 && credentialError}
           onChange={event => changeCredential({ kind: 'environment', variable: event.target.value })}/>
-      </label> : <div ref={keyEditor} className={modelsCss.secret}>
+      </label> : <div ref={keyEditor} className="flex flex-col gap-1.5 min-w-0">
         <div className={modelsCss.keyHeading}>
           <label htmlFor={keyId}>{tx('settings:models-page.new-literal-credential')}</label>
-          {getKey && !authored && <a href={getKey} target="_blank" rel="noreferrer">{tx('settings:models.get-key')}</a>}
+          {getKey && !authored && <a href={getKey} target="_blank" rel="noreferrer" className={modelsCss.keyLink}>{tx('settings:models.get-key')}</a>}
         </div>
-        <Input id={keyId} type={keyVisible ? 'text' : 'password'} autoComplete="new-password" spellCheck={false}
-          value={key} readOnly={unit.awaitingObservation} aria-invalid={attempted > 0 && credentialError}
-          placeholder={credential.kind === 'retain' || inspecting ? tx('settings:models.saved-key-placeholder') : tx('settings:models.enter-key')}
-          onChange={event => {
-            if (!key) setShowKey(false);
-            changeCredential(event.target.value === '' && authored?.credential.type === 'literal'
-              ? { kind: 'retain' } : { kind: 'literal', value: event.target.value });
-          }}/>
-        <Button size="sm" className={modelsCss.iconButton} disabled={!key} aria-pressed={keyVisible}
-          aria-label={tx(keyVisible ? 'settings:models.hide-key' : 'settings:models.show-key')} onClick={() => setShowKey(!keyVisible)}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-            <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>{keyVisible && <path d="m3 3 18 18"/>}
-          </svg>
-        </Button>
+        <InputGroup>
+          <InputGroupInput id={keyId} type={keyVisible ? 'text' : 'password'} autoComplete="new-password" spellCheck={false}
+            value={key} readOnly={unit.awaitingObservation} aria-invalid={attempted > 0 && credentialError}
+            placeholder={credential.kind === 'retain' || inspecting ? tx('settings:models.saved-key-placeholder') : tx('settings:models.enter-key')}
+            onChange={event => {
+              if (!key) setShowKey(false);
+              changeCredential(event.target.value === '' && authored?.credential.type === 'literal'
+                ? { kind: 'retain' } : { kind: 'literal', value: event.target.value });
+            }}/>
+          <InputGroupAddon align="inline-end">
+            <Button size="icon-xs" variant="ghost" disabled={!key} aria-pressed={keyVisible}
+              aria-label={tx(keyVisible ? 'settings:models.hide-key' : 'settings:models.show-key')} onClick={() => setShowKey(!keyVisible)}>
+              {keyVisible ? <EyeOffIcon className="size-3.5" aria-hidden="true" /> : <EyeIcon className="size-3.5" aria-hidden="true" />}
+            </Button>
+          </InputGroupAddon>
+        </InputGroup>
       </div>}
     </fieldset>
     <SettingsNotice occurrence={invalidName} text={invalidName ? tx('settings:models.invalid-provider-display-name') : undefined}/>
     <SettingsNotice occurrence={attempted} text={attempted ? endpointError ? tx('settings:models.invalid-endpoint') : credentialError ? tx('settings:models.invalid-key') : undefined : undefined}/>
     <UnitOutcomeNotice title={title} outcome={unit.outcome}/>
     {unit.reviewNeeded && <div className={modelsCss.connectionActions}>
-      <Button size="sm" disabled={locked || !unit.admitted || endpointError || credentialError} onClick={() => unit.review()}>{tx('settings:models.apply-provider-changes')}</Button>
+      <Button size="coss-sm" variant="outline" disabled={locked || !unit.admitted || endpointError || credentialError} onClick={() => unit.review()}>{tx('settings:models.apply-provider-changes')}</Button>
     </div>}
   </form>;
 }
