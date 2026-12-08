@@ -75,10 +75,18 @@ for (const replacement of ['reattach', 'switch'] as const) test(`real native ${r
     expect(owner.snapshot()?.text).toBe(replacement === 'switch' ? 'Composer identity 1' : '');
     expect(owner.snapshot()?.incarnation).toBe(editor.incarnation);
     if (replacement === 'switch') expect(owner.snapshot()?.revision).toBe(revision);
-    // Native summary invalidation can race the held acknowledgement. Only
-    // exact metadata repair for this Session may appear in the same interval.
+    // Native summary invalidation can race the held acknowledgement. Trace
+    // invalidation is asynchronous too: the Journal publishes `trace_changed`
+    // independently of the attempt-settled checkpoint, so the detach window or
+    // its post-reattach replay can legitimately start one asynchronous head
+    // repair (`before: null`, targeted at this Session's exact attachment).
+    // Neither invalidation is caused by delivering the held inbound
+    // acknowledgement — the server committed that input before the reply was
+    // held — so only these two exact repairs for this Session may appear in
+    // the same interval; no protocol wait could rule their timing out.
     expect(requests.slice(before).filter(request =>
-      request.method !== 'session/summary' || request.params.session_id !== sessionId)).toEqual([]);
+      (request.method !== 'session/summary' || request.params.session_id !== sessionId)
+      && (request.method !== 'session/trace' || request.params.target.session_id !== sessionId || request.params.before !== null))).toEqual([]);
     expect(requests.filter(request => request.method === 'inbound/queue')).toHaveLength(2);
     expect(requests.filter(request => request.method === 'thread/resume')).toHaveLength(2);
     expect(requests.filter(request => request.method === 'session/switchNode')).toHaveLength(replacement === 'switch' ? 1 : 0);
