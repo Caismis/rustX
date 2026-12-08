@@ -2317,7 +2317,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "fac6e8a25f82a2a5af973220d589a25f3cddba263e0409bf383203af981e2414"
+      "local_sha256": "d282406afb7d57120af732bbcb3113bade75fa1f2630911995c6e4a011b0f612"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2355,7 +2355,7 @@
         "Cordis slots and stores",
         "Harness schedule mutation and delivery authority"
       ],
-      "local_sha256": "ebb1296a8f445f0b639e21b92bbfb913425375b395212db850dedfc3e04c65f0"
+      "local_sha256": "8d6df0760a3ea9bd267861020b13c2a63a6fdd22fada6a7ea3121a8aa66f6297"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -2591,7 +2591,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "51a14007b4f83c8d690c579136a0f10c399a8d2eb76dbc01a4dd01876e5aa431"
+      "local_sha256": "7babb018225b3be6ae5717a4f895e1b2eb3221eb67a5f57276b4bb9ebf067e0e"
     },
     {
       "upstream": "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
@@ -3393,7 +3393,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "b8a165111c7c1b1f4c219cee3244fd8a7e4e94b9d730c6b8378d6ab635e01fc8"
+      "local_sha256": "a754feeb686e5c229f21f7640e7d6ebbeed302c58cbef077a7f21fbcee581c79"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",

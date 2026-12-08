@@ -425,6 +425,10 @@ body[data-ds-dark-theme] [data-coss-surface] {
     gap: 12px;
     padding: 0;
     border: 0;
+    /* Stacked cards are narrow: unbreakable identifiers (tool ids, paths)
+       must wrap instead of widening the card beyond the container. */
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .coss-responsive-table td::before {
     content: attr(data-label);

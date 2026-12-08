@@ -175,6 +175,31 @@ it('submits exact member and permission edits and keeps the three refresh action
   await waitFor(() => expect(request.mock.calls.filter(([op]) => op.method === 'plugin/list').length).toBeGreaterThan(reads));
 });
 
+it('clicking the visible skill or tool name toggles its checkbox through its label', async () => {
+  const { request } = await open();
+  await detail();
+  // The visible name is a real <label> for its Checkbox: activating the text
+  // toggles the control, as in the pre-refactor labelled input.
+  fireEvent.click(screen.getByText('cad:check'));
+  await screen.findByText('Unselected by the Agent');
+  await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
+    { mutation: { mutation: { unit: 'plugin_skill_selected', name: 'cad:check', selected: false } } },
+  ]));
+});
+
+it('clicking the visible tool name submits the matching selection edit', async () => {
+  const { request } = await open();
+  await detail();
+  // The visible tool name is the label for its Checkbox: activating the text
+  // toggles the control through the associated input.
+  const tool = await screen.findByRole('checkbox', { name: 'measure' });
+  await waitFor(() => expect(tool.getAttribute('aria-checked')).toBe('true'));
+  fireEvent.click(screen.getByText('measure'));
+  await waitFor(() => expect(request.mock.calls.map(([op]) => op).filter(op => op.method === 'configuration/sourceWrite').map(op => op.params)).toMatchObject([
+    { mutation: { mutation: { unit: 'plugin_tool_selection', id: 'plugin:cad:tools', edit: { kind: 'tool', raw_tool: 'measure', selected: false } } } },
+  ]));
+});
+
 it('confirms server directory changes and restores focus after removal', async () => {
   const { request } = await open();
   await detail();

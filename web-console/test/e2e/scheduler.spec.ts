@@ -193,3 +193,110 @@ for (const locale of ['en', 'zh']) test(`uncertain Workbench commands remain rec
   await expect(pane.getByText(zh ? '有未保存的修改' : 'Unsaved changes', { exact: true })).toHaveCount(0);
   const commands = await page.evaluate(() => window.schedulerRecovery.commands()); expect(commands[2].command_id).not.toBe(commands[0].command_id);
 });
+
+// ── Drawer contract (PR #644 regression coverage) ───────────────────────────
+// The Scheduler detail drawer is modal and full-width at narrow widths and a
+// non-modal inset panel on larger screens. Each behavior below regressed in
+// the original refactor and is pinned to its contract here.
+
+for (const width of [1440, 390]) test(`detail drawer returns focus to its opening row at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
+  await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
+  const row = page.getByRole('button', { name: /Review repository changes/ });
+  await row.click();
+  await expect(page.locator('[data-slot="drawer-popup"]')).toBeVisible();
+  // Both close paths — the explicit Close button and Escape — must return
+  // focus to the row that opened the drawer, not lose it to document.body.
+  await page.getByRole('button', { name: 'Close details', exact: true }).click();
+  await expect(page.locator('[data-slot="drawer-popup"]')).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await row.click();
+  await expect(page.locator('[data-slot="drawer-popup"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-slot="drawer-popup"]')).toHaveCount(0);
+  await expect(row).toBeFocused();
+});
+
+test('delete confirmation dialog renders above the drawer and stays operable on a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
+  await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
+  await page.getByRole('button', { name: /Review repository changes/ }).click();
+  const drawer = page.locator('[data-slot="drawer-popup"]');
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole('button', { name: 'Automation task actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete task', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete this task?', exact: true });
+  await expect(confirm).toBeVisible();
+  // Playwright's actionability check rejects a click whose target is covered:
+  // a confirmation stuck below the drawer backdrop fails here rather than
+  // clicking the underlying drawer.
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  await expect(confirm).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole('button', { name: 'Automation task actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Delete task', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Delete this task?', exact: true })).toBeVisible();
+  await page.getByRole('dialog', { name: 'Delete this task?', exact: true }).getByRole('button', { name: 'Delete task', exact: true }).click();
+  await expect(page.locator('[data-toast]').getByText(/Task deleted/)).toBeVisible();
+});
+
+test('desktop detail drawer is a persistent non-modal panel: page interaction neither dismisses it nor loses input state', async ({ page }) => {
+  // Wide enough that the overlay drawer does not cover the list-pane search field.
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
+  await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
+  await page.getByRole('button', { name: /Review repository changes/ }).click();
+  const drawer = page.locator('[data-slot="drawer-popup"]');
+  await expect(drawer).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Search tasks', exact: true });
+  await search.click();
+  await expect(search).toBeFocused();
+  await page.keyboard.type('Weekly');
+  // A non-modal panel must not close on outside interaction; typed state survives.
+  await expect(drawer).toBeVisible();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('Weekly');
+});
+
+for (const width of [700, 761]) test(`drawer width contract at ${width}px viewport`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time: new Date('2026-10-27T08:00:00Z') });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en');
+  await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('button', { name: 'Scheduled Tasks', exact: true }).click();
+  await page.getByRole('button', { name: /Review repository changes/ }).click();
+  const drawer = page.locator('[data-slot="drawer-popup"]');
+  await expect(drawer).toBeVisible();
+  const box = await drawer.boundingBox();
+  expect(box).not.toBeNull();
+  // At or below the 760px contract the drawer is a full-width modal sheet
+  // with a backdrop; above it, an inset side panel without one.
+  expect(Math.round(box!.width)).toBe(width <= 760 ? width : 480);
+  await expect(page.locator('[data-slot="drawer-backdrop"]')).toHaveCount(width <= 760 ? 1 : 0);
+});
+
+test('hook rule identities wrap inside the narrow stacked table without overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(origin + '/test/fixtures/scheduler.html?locale=en&hooks');
+  await page.getByRole('button', { name: 'Hooks', exact: true }).click();
+  const scope = page.locator('[data-resource-module="hooks"]');
+  await expect(scope.getByText('review', { exact: true })).toBeVisible();
+  const table = scope.locator('[data-slot="table-container"]');
+  expect(await table.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // Every rule row must contain its unbreakable tool identity inside the card bounds.
+  const ids = await table.locator('tbody tr').evaluateAll(rows => rows.map(row => {
+    const boundary = row.getBoundingClientRect().right;
+    return Array.from(row.querySelectorAll('td, th')).every(cell => cell.getBoundingClientRect().right <= boundary + 1);
+  }));
+  expect(ids).not.toEqual([]);
+  expect(ids.every(Boolean)).toBe(true);
+});

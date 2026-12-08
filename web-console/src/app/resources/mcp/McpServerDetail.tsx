@@ -69,7 +69,8 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
       else setOpenedListing(true);
       setSection(next);
     }}>
-      <TabsList aria-label={tx('resources:mcp.detail-tabs')}>
+      {/* Automatic activation matches the pre-refactor react-aria Tabs behavior: arrow keys move focus and activate the tab at once. */}
+      <TabsList activateOnFocus aria-label={tx('resources:mcp.detail-tabs')}>
         <TabsTab nativeButton={false} render={<div />} value="tools">{tx('resources:mcp.tools')}</TabsTab>
         <TabsTab nativeButton={false} render={<div />} value="permissions">{tx('resources:mcp.permissions')}</TabsTab>
         <TabsTab nativeButton={false} render={<div />} value="connection">{tx('settings:mcp.connection')}</TabsTab>

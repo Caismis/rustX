@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import type { CatalogRule } from '../../../protocol/app-server/v88';
 import { App } from '../../src/app/App';
 import { schedulerFixture, task, workflowFixture } from '../scheduler-fixture';
 import { localeController } from '../../src/locale/controller';
@@ -34,6 +35,14 @@ f.server.workspaceHost.configureWorkspace = async (id, endpoint, operation) => {
 };
 f.server.handlers.set('workflow/scheduled/getRecovery', () => ({ type: 'scheduled_workflow_recovery', recovery: workflow.recovery }));
 f.server.handlers.set('workflow/scheduled/reconcile', () => ({ type: 'scheduled_workflow_recovery', recovery: workflow.recovery }));
+if (params.has('hooks')) {
+  // One unbreakable tool identity exercises the stacked-card table layout.
+  const rules: CatalogRule[] = [
+    { id: 'review', phase: 'pre_tool_use', handler: 'command', tool_id: `mcp:repository:${'long_tool_name_'.repeat(6)}check`, source: 'user', source_file: '/home/me/.config/rustx/hooks/review.hook.toml', status: 'active' },
+    { id: 'unavailable', phase: 'stop', handler: 'mcp_tool', source: 'user', source_file: '/home/me/.config/rustx/hooks/check.hook.toml', status: 'handler_unavailable' },
+  ];
+  f.server.handlers.set('hooks/list', () => ({ type: 'hook_catalog', rules }));
+}
 await f.server.connect();
 localStorage.removeItem('rustx-console-view-v3');
 Object.assign(window, { schedulerFixture: {

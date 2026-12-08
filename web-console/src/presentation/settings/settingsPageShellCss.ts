@@ -7,7 +7,6 @@ export const settingsPageShellCss = {
   breadcrumbBar: 'mb-1',
   backButton: 'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 -ms-1.5 text-[13px] font-medium text-muted-foreground cursor-pointer transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:pointer-events-none',
   backIcon: 'inline-flex items-center justify-center text-current',
-  crumbSep: 'inline-flex items-center text-muted-foreground/64',
   crumbCurrent: 'text-[13px] font-medium text-foreground wrap-anywhere',
   titleCls: 'm-0 text-[22px] leading-[28px] font-semibold tracking-[-0.015em] text-foreground wrap-anywhere',
   descriptionCls: 'm-0 text-[13px] leading-5 text-muted-foreground wrap-anywhere',

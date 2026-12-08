@@ -25,7 +25,6 @@ export const catalogCss = {
   list: 'flex flex-col my-0 p-0 list-none divide-y divide-border/70 border-y border-border/70',
   card: 'ct-card flex flex-col gap-2 min-h-0 px-3.5 py-3 box-border border border-border/70 rounded-xl bg-card/70 relative transition-colors hover:bg-accent/60 hover:border-border has-[.ct-card-open:focus-visible]:ring-2 has-[.ct-card-open:focus-visible]:ring-ring',
   listCard: 'ct-card flex flex-col gap-1.5 min-h-0 px-2.5 py-2.5 box-border border-0 rounded-lg bg-transparent relative transition-colors hover:bg-accent/60 has-[.ct-card-open:focus-visible]:ring-2 has-[.ct-card-open:focus-visible]:ring-ring',
-  fixedCard: '',
   cardBody: 'ct-card-body flex flex-col gap-2 min-w-0',
   cardOpen: 'ct-card-open font-[inherit] flex items-center gap-3 min-w-0 flex-1 p-0 border-0 bg-transparent text-foreground text-left cursor-pointer disabled:cursor-default after:content-[""] after:absolute after:inset-0 after:rounded-[inherit] focus-visible:outline-none',
   cardStatic: 'flex items-center gap-3 min-w-0 flex-1 text-foreground text-left',

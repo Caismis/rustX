@@ -50,10 +50,10 @@ export function TaskManagerPage({ client, host, authority, openSession }: { clie
   const creation = taskCreation(client, host);
   const [creating, setCreating] = useState(false);
   const newTask = () => setCreating(true);
-  const closeDetail = () => {
-    setSelected(undefined);
-    requestAnimationFrame(() => invokerRef.current?.focus());
-  };
+  // Focus restoration is the drawer's contract: finalFocus on the popup below
+  // targets the row that opened it for every close path (close button, Escape,
+  // backdrop, swipe), not only the synchronous click path.
+  const closeDetail = () => setSelected(undefined);
   const [contentMatches, setContentMatches] = useState<{ query: string; keys: ReadonlySet<string> }>();
   const [searching, setSearching] = useState(false), [searchFailed, setSearchFailed] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -158,8 +158,9 @@ export function TaskManagerPage({ client, host, authority, openSession }: { clie
         })}
       </ul>
     </div></div></div>
-    <Drawer open={!!selected} modal={isNarrow} swipeDirection="right" onOpenChange={open => { if (!open) closeDetail(); }}>
-      <DrawerPopup showBackdrop={isNarrow} role={isNarrow ? 'dialog' : 'presentation'} variant={isNarrow ? 'default' : 'inset'} className="p-0" aria-label={isNarrow ? (selected?.title ?? t('detail.label')) : undefined}>
+    <Drawer open={!!selected} modal={isNarrow} disablePointerDismissal={!isNarrow} swipeDirection="right" onOpenChange={open => { if (!open) closeDetail(); }}>
+      <DrawerPopup showBackdrop={isNarrow} role={isNarrow ? 'dialog' : 'presentation'} variant={isNarrow ? 'default' : 'inset'} className="p-0" aria-label={isNarrow ? (selected?.title ?? t('detail.label')) : undefined}
+        finalFocus={() => invokerRef.current ?? false}>
         {selected && <TaskDetail key={selectedKey} client={client} task={selected.ref} title={selected.title} close={closeDetail} openSession={openSession}/>}
       </DrawerPopup>
     </Drawer>

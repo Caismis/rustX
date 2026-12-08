@@ -40,6 +40,7 @@ export function TaskDeleteDialog({ client, record, close, deleted }: {
     } finally { if (mounted.current) setBusy(false); }
   };
   return <Modal open title={t('delete.confirm')} closeLabel={t('action.cancel')} description={t('delete.explanation')} onClose={close}
+    rootClassName="z-[1250]"
     className={taskManagerCss.confirmDialog} footer={<div data-coss-surface="" className={taskManagerCss.confirmActions}><Button variant="outline" size="coss-sm" onClick={close}>{t('action.cancel')}</Button>
       <Button variant="destructive" size="coss-sm" disabled={!connected || busy} onClick={() => void remove()}>{t(busy ? 'delete.pending' : 'action.delete')}</Button></div>}>
     <div data-coss-surface="" className="px-6 flex flex-col gap-2">

@@ -3,7 +3,7 @@ import { waitForSettingsSave } from './settings-harness';
 import {openResourceModule} from './settings-harness';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1106,24 +1106,75 @@ it('S2-12 no global state framework, router, second design system or form devtoo
 it('S2-12 React Aria is removed and Base UI / TanStack Form stay bounded to their declared interaction owners', () => {
   expect(importers('react-aria-components')).toEqual([]);
   expect(importers('@base-ui/react/dialog')).toEqual([
-    'src/components/ui/dialog.tsx',
     'src/presentation/primitives/DialogSurface.tsx',
   ]);
   expect(importers('@base-ui/react/alert-dialog')).toEqual([
-    'src/components/ui/alert-dialog.tsx',
     'src/presentation/primitives/DialogSurface.tsx',
   ]);
   expect(importers('@tanstack/react-form')).toEqual(['src/app/settings/forms/bridge.tsx']);
   // One Settings page root; transient operation dialogs have separate owners.
-  const pageRoots = sources(join(root, 'src')).filter(path => readFileSync(path, 'utf8').includes('data-settings-page'));
-  expect(pageRoots.map(path => relative(root, path))).toEqual(['src/presentation/settings/SettingsRoot.tsx']);
+  const pageRoots = sourceImports.filter(source => source.text.includes('data-settings-page'));
+  expect(pageRoots.map(source => relative(root, source.path))).toEqual(['src/presentation/settings/SettingsRoot.tsx']);
   // Settings keeps no browser storage and no URL state.
-  for (const path of sources(join(root, 'src/app/settings'))) {
-    expect(readFileSync(path, 'utf8'), relative(root, path)).not.toMatch(/localStorage|sessionStorage|history\.pushState|location\.hash|console\.log/);
+  for (const source of sourceImports.filter(candidate => candidate.path.includes('src/app/settings'))) {
+    expect(source.text, relative(root, source.path)).not.toMatch(/localStorage|sessionStorage|history\.pushState|location\.hash|console\.log/);
   }
 });
 
 it('S2-12 no compatibility alias for a removed route survives', () => {
   const settings = sources(join(root, 'src/app/settings')).map(path => readFileSync(path, 'utf8')).join('\n');
   expect(settings).not.toMatch(/'overview'|SettingsSection\b|CatalogEditor|RootEditor|RuntimeEditor|ResourceInventory|Integrations\b/);
+});
+
+it('every scoped coss primitive in src/components/ui is reachable from product code', () => {
+  // A primitive nothing uses ships dead weight; primitives the product needs
+  // are reachable through imports from non-UI product files.
+  const uiDir = join(root, 'src/components/ui');
+  const uiFiles = readdirSync(uiDir).filter(name => name.endsWith('.tsx')).map(name => `src/components/ui/${name}`);
+  const resolveImport = (fromPath: string, specifier: string): string | undefined => {
+    const unresolved = specifier.startsWith('@/')
+      ? join(root, 'src', specifier.slice(2))
+      : specifier.startsWith('.')
+        ? join(fromPath, '..', specifier)
+        : undefined;
+    if (!unresolved) return undefined;
+    for (const candidate of [`${unresolved}.tsx`, `${unresolved}.ts`, join(unresolved, 'index.tsx'), join(unresolved, 'index.ts')]) {
+      if (existsSync(candidate)) return relative(root, candidate);
+    }
+    return undefined;
+  };
+  const graph = new Map(sourceImports.map(source => [relative(root, source.path),
+    Array.from(source.text.matchAll(/from\s+['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]/g))
+      .map(match => resolveImport(source.path, match[1] ?? match[2]))
+      .filter((dep): dep is string => dep !== undefined)]));
+  const entries = [...graph.keys()].filter(path => !path.startsWith('src/components/ui/') && !path.includes('/vendor/'));
+  const reached = new Set(entries);
+  const queue = [...entries];
+  while (queue.length) {
+    for (const dep of graph.get(queue.pop()!) ?? []) {
+      if (!reached.has(dep)) { reached.add(dep); queue.push(dep); }
+    }
+  }
+  expect(uiFiles.filter(file => !reached.has(file))).toEqual([]);
+});
+
+it('CSS module keys orphaned by the refactor stay deleted', () => {
+  // Keys already orphaned before the refactor are pinned as legacy; every key
+  // outside that set must still be referenced by product code, so newly
+  // orphaned keys fail here instead of accumulating again.
+  const legacyDeadKeys: Record<string, string[]> = {
+    'src/presentation/settings/settingsContentCss.ts': ['context', 'contextTitle', 'lifecycle'],
+    'src/presentation/settings/settingsWorkflowCss.ts': ['list', 'row', 'rowTop', 'rowName', 'rowFacts', 'empty', 'selectTrigger', 'popover', 'option', 'menuItem', 'detail', 'detailHead', 'breadcrumb', 'toolbar', 'switchTrack'],
+    'src/presentation/settings/settingsPageShellCss.ts': [],
+    'src/presentation/catalog/catalogCss.ts': ['subtle', 'compact'],
+  };
+  for (const [file, legacy] of Object.entries(legacyDeadKeys)) {
+    const moduleName = file.match(/(\w+)\.ts$/)![1];
+    const source = sourceImports.find(candidate => relative(root, candidate.path) === file)!;
+    const keys = Array.from(source.text.matchAll(/^  (\w+):/gm)).map(match => match[1]);
+    const dead = keys.filter(key =>
+      !legacy.includes(key) &&
+      !sourceImports.some(other => relative(root, other.path) !== file && other.text.includes(`${moduleName}.${key}`)));
+    expect(dead, `${file} has newly orphaned keys`).toEqual([]);
+  }
 });

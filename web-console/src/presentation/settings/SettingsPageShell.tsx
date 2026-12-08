@@ -27,8 +27,11 @@ export function SettingsBackButton({
   disabled?: boolean;
   className?: string;
 }) {
+  // The breadcrumb renders a <nav> landmark, which must carry an accessible
+  // name so it does not collide unlabelled with the "Settings pages" rail.
+  const tx = useTranslation();
   return (
-    <Breadcrumb className={clsx(settingsPageShellCss.breadcrumbBar, className)}>
+    <Breadcrumb aria-label={tx('settings:aria.back-navigation')} className={clsx(settingsPageShellCss.breadcrumbBar, className)}>
       <BreadcrumbList role="presentation">
         <BreadcrumbItem role="presentation">
           <button type="button" className={settingsPageShellCss.backButton} disabled={disabled} onClick={onClick}>

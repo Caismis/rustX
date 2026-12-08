@@ -71,11 +71,13 @@ export function DrawerPopup({
           className={cn(
             "pointer-events-auto relative flex max-h-full flex-col overflow-hidden border border-border bg-card text-card-foreground shadow-xl outline-none transition-transform duration-200 motion-reduce:transition-none",
             position === "right" &&
-              "h-full w-full sm:w-[480px] sm:max-w-[calc(100vw-24px)] data-ending-style:translate-x-full data-starting-style:translate-x-full",
+              "h-full w-full data-ending-style:translate-x-full data-starting-style:translate-x-full",
             position === "left" &&
-              "h-full w-full sm:w-[360px] sm:max-w-[calc(100vw-24px)] data-ending-style:-translate-x-full data-starting-style:-translate-x-full",
+              "h-full w-full data-ending-style:-translate-x-full data-starting-style:-translate-x-full",
             position === "bottom" &&
               "w-full max-w-2xl rounded-t-2xl data-ending-style:translate-y-full data-starting-style:translate-y-full",
+            variant === "inset" && position === "right" && "sm:w-[480px] sm:max-w-[calc(100vw-24px)]",
+            variant === "inset" && position === "left" && "sm:w-[360px] sm:max-w-[calc(100vw-24px)]",
             variant === "inset" && position !== "bottom" && "sm:rounded-2xl",
             className,
           )}

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronRightIcon, MoreHorizontalIcon } from 'lucide-react';
 import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginInventoryPage, PluginSourceId, McpProbeResult, ResourcePermissionSet } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
@@ -53,6 +53,7 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
   global: (binding: string) => void; loadTools: (query: PluginMcpCatalog) => Promise<McpProbeResult>; children?: ReactNode;
 }) {
   const tx = useTranslation();
+  const skillIds = useId();
   const [menu, setMenu] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removePending, setRemovePending] = useState(false);
@@ -117,10 +118,11 @@ export function PluginDetail({ entry, page, details, enabled, scope, scopeLabel,
           {!skills.length && <p className="m-0 text-[13px] text-muted-foreground">{tx('resources:plugins.no-skills')}</p>}
           {skills.map(skill => <div className={bordered} key={skill.name}>
             <div className="flex gap-2.5 items-center">
-              <Checkbox aria-label={skill.name} checked={skill.selected === true}
+              {/* htmlFor+id keeps the visible name a real label: clicking it toggles the checkbox, like the pre-refactor labelled input. */}
+              <Checkbox id={`${skillIds}-skill-${skill.name}`} checked={skill.selected === true}
                 disabled={!canEdit || skill.selected == null || (skill.selected && page.skill_selection_mode !== 'exact')}
                 onCheckedChange={checked => void edit({ unit: 'plugin_skill_selected', name: skill.name, selected: checked })} />
-              <span className="text-sm font-medium text-foreground">{skill.name}</span>
+              <label htmlFor={`${skillIds}-skill-${skill.name}`} className="text-sm font-medium text-foreground">{skill.name}</label>
             </div>
             <p className="mb-0 mt-1.5 text-xs text-muted-foreground">{tx(skill.selected == null ? 'resources:plugins.selection-unknown' : skill.selected ? 'resources:plugins.selected' : 'resources:plugins.unselected')}</p>
           </div>)}
@@ -154,6 +156,7 @@ function PluginMcp({ entry, server, tools, enabled, edit, loadTools }: {
   loadTools: (query: PluginMcpCatalog) => Promise<McpProbeResult>;
 }) {
   const tx = useTranslation();
+  const toolIds = useId();
   const [loaded, setLoaded] = useState<{ revision: string; names: string[] }>();
   const [loading, setLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string>();
@@ -195,9 +198,10 @@ function PluginMcp({ entry, server, tools, enabled, edit, loadTools }: {
     {permissions()}
     {names.map(name => <div className="rounded-lg border border-border/70 bg-background/60 p-3 grid gap-2" key={name}>
       <div className="flex gap-2.5 items-center">
-        <Checkbox aria-label={name} checked={selected(name)} disabled={!enabled || server.selection_mode === 'all'}
+        {/* htmlFor+id keeps the visible tool name a real label: clicking it toggles the checkbox. */}
+        <Checkbox id={`${toolIds}-tool-${name}`} checked={selected(name)} disabled={!enabled || server.selection_mode === 'all'}
           onCheckedChange={checked => void setTool(name, checked)} />
-        <span className="font-mono text-xs font-medium text-foreground">{name}</span>
+        <label htmlFor={`${toolIds}-tool-${name}`} className="font-mono text-xs font-medium text-foreground">{name}</label>
       </div>
       {permissions(name)}
     </div>)}

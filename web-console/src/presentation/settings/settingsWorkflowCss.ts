@@ -28,12 +28,10 @@ export const settingsWorkflowCss = {
   confirmDialog: 'overscroll-contain box-border w-full px-6 py-5 rounded-2xl border border-border outline-none bg-card text-card-foreground shadow-xl text-sm leading-[22px] max-h-full overflow-y-auto wrap-anywhere',
   confirmActions: 'flex gap-2 justify-end mt-5 flex-wrap',
   removal: 'inline-flex items-center',
-  dangerTrigger: '',
   detail: 'flex flex-col gap-1 min-w-0',
   detailHead: 'flex items-center gap-2.5 flex-wrap mb-1',
   breadcrumb: 'sticky top-0 z-2 flex items-center gap-1.5 flex-wrap m-0 py-1.5 text-xs text-muted-foreground bg-background wrap-anywhere',
   toolbar: 'flex items-center gap-2 flex-wrap m-0',
   switchRow: 'flex items-center justify-between gap-3 py-2 text-[13px] text-foreground cursor-pointer',
-  switch: '',
   switchTrack: '',
 };

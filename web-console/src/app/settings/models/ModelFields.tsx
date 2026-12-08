@@ -185,11 +185,13 @@ function ReasoningOrder({ identities, order, appended, change }: {
       : <>
         <ol ref={list} className={modelsCss.reasoningList} aria-label={tx('settings:models-page.reasoning-order')}>
           {order.map((id, index) => <li key={id} data-profile-order={id} className={modelsCss.reasoningItem}>
-            <span className={modelsCss.reasoningItemName}>{id}</span>
-            <Button size="icon-xs" variant="ghost" data-move="up" aria-label={tx('settings:models-page.reasoning-move-up', { p0: id })}
-              aria-disabled={index === 0} className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => move(index, index - 1, 'up')}><ArrowUpIcon className="size-3.5" aria-hidden="true" /></Button>
-            <Button size="icon-xs" variant="ghost" data-move="down" aria-label={tx('settings:models-page.reasoning-move-down', { p0: id })}
-              aria-disabled={index === order.length - 1} className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => move(index, index + 1, 'down')}><ArrowDownIcon className="size-3.5" aria-hidden="true" /></Button>
+            <div className={modelsCss.reasoningItemRow}>
+              <span className={modelsCss.reasoningItemName}>{id}</span>
+              <Button size="icon-xs" variant="ghost" data-move="up" aria-label={tx('settings:models-page.reasoning-move-up', { p0: id })}
+                aria-disabled={index === 0} className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => move(index, index - 1, 'up')}><ArrowUpIcon className="size-3.5" aria-hidden="true" /></Button>
+              <Button size="icon-xs" variant="ghost" data-move="down" aria-label={tx('settings:models-page.reasoning-move-down', { p0: id })}
+                aria-disabled={index === order.length - 1} className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => move(index, index + 1, 'down')}><ArrowDownIcon className="size-3.5" aria-hidden="true" /></Button>
+            </div>
           </li>)}
         </ol>
         <p className={settingsContentCss.hintCls}>{tx('settings:models-page.reasoning-draft-help')}</p>

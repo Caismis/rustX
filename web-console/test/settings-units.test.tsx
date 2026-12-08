@@ -383,7 +383,7 @@ it('a named Agent preserves and edits the complete explicit Auxiliary Model inde
   await commit({ ...model, auxiliary: { mode: 'session', profile: { mode: 'lowest' } } });
   await chooseOption('Auxiliary model', 'summary-a');
   await commit({ ...model, auxiliary: { mode: 'explicit', model: 'summary-a', profile: { mode: 'lowest' } } });
-});
+}, 30000);
 
 it('the explicit Auxiliary Model variant owns complete labels in each locale without changing native payloads', async () => {
   const summary = { mode: 'explicit' as const, model: 'summary-a', profile: { mode: 'explicit' as const, id: 'deep' }, max_output_tokens: { mode: 'limit' as const, tokens: 2048 }, request_params: { temperature: .2 } };

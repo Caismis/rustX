@@ -43,6 +43,16 @@ export function IconPicker({ value, onChange, onClose, finalFocus }: {
   const title = tx('settings:models.choose-icon');
   const select = (key: string) => { onChange(key === 'default' ? undefined : key); onClose(); };
 
+  // Vertical arrows must move by one visual row, like the pre-refactor
+  // react-aria GridList did. The column count is a layout fact, so read it
+  // from the resolved grid template instead of duplicating the CSS math.
+  const columnCount = () => {
+    const grid = gridRef.current;
+    if (!grid) return 1;
+    const tracks = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+    return Math.max(1, tracks);
+  };
+
   const moveFocus = (index: number) => {
     const clamped = Math.max(0, Math.min(items.length - 1, index));
     const target = items[clamped];
@@ -87,12 +97,18 @@ export function IconPicker({ value, onChange, onClose, finalFocus }: {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   select(item.id);
-                } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                } else if (event.key === 'ArrowRight') {
                   event.preventDefault();
                   moveFocus(index + 1);
-                } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                } else if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  moveFocus(index + columnCount());
+                } else if (event.key === 'ArrowLeft') {
                   event.preventDefault();
                   moveFocus(index - 1);
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  moveFocus(index - columnCount());
                 } else if (event.key === 'Home') {
                   event.preventDefault();
                   moveFocus(0);
