@@ -7,7 +7,7 @@ native configuration or Workspace authority. In local mode the browser dials the
 WebUI carrier at the same origin (WebSocket over `wss:` on an HTTPS page, `ws:`
 only on plaintext HTTP), and the carrier relays raw WebSocket bytes to
 the native App Server endpoint. It relays the App Server socket, the short-lived
-upload capability socket and archive capability GET/HEAD the same way, so an SSH
+upload capability socket and archive capability GET the same way, so an SSH
 forward of the WebUI port reaches all three. The native App Server keeps
 authenticating the token or capability; the browser never dials port 7218 directly.
 

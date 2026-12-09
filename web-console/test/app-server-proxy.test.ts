@@ -249,16 +249,14 @@ it('streams the archive capability to the native endpoint and leaves other reque
   expect(ok.headers['x-native']).toBe('archive');
   expect(nativeHosts).toEqual([`127.0.0.1:${nativePort}`]);
 
-  const head = await httpGet(carrierPort, archivePath, { method: 'HEAD', headers: { host } });
-  expect(head.status).toBe(200);
-  expect(head.body).toBe('');
-  expect(nativeHosts).toEqual([`127.0.0.1:${nativePort}`, `127.0.0.1:${nativePort}`]);
+  expect((await httpGet(carrierPort, archivePath, { method: 'HEAD', headers: { host } })).status).toBe(404);
+  expect(nativeHosts).toEqual([`127.0.0.1:${nativePort}`]);
 
   for (const path of ['/session-archive/short', `${archivePath}/x`, uploadPath, '/']) {
     expect((await httpGet(carrierPort, path, { headers: { host } })).body, path).toBe('carrier');
   }
   expect((await httpGet(carrierPort, archivePath, { headers: { host: 'evil.example' } })).status).toBe(403);
-  expect(nativeHosts).toHaveLength(2);
+  expect(nativeHosts).toHaveLength(1);
 });
 
 it('an exclusive carrier upgrade destroys what the relay does not claim', () => {

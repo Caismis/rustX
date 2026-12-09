@@ -73,14 +73,14 @@ export function exclusiveAppServerUpgrade(nativeEndpoint: string) {
   return (request: IncomingMessage, socket: Duplex, head: Buffer): void => { if (!upgrade(request, socket, head)) socket.destroy(); };
 }
 
-/** Proxies the archive capability GET/HEAD to the native endpoint without
+/** Proxies the archive capability GET to the native endpoint without
  * buffering; every other request continues down the carrier chain. */
 export function appServerArchive(nativeEndpoint: string) {
   const native = nativeTarget(nativeEndpoint);
 
   return (request: IncomingMessage, response: ServerResponse, next: () => void): void => {
     const path = request.url ?? '';
-    if (!ARCHIVE_PATH.test(path) || (request.method !== 'GET' && request.method !== 'HEAD')) return next();
+    if (!ARCHIVE_PATH.test(path) || request.method !== 'GET') return next();
     if (!requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress)) {
       response.writeHead(403, { Connection: 'close' }).end();
       return;
