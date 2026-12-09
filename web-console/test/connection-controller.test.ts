@@ -79,6 +79,18 @@ it('local mode dials the Web carrier while retaining the bootstrap authority', a
   expect(server.client.getSnapshot().endpoint).toBe(endpoint);
   await owner.disconnect();
 });
+it('local mode dials wss behind a TLS page and ws on a plaintext page', async () => {
+  const host = location.host;
+  for (const [protocol, scheme] of [['https:', 'wss'], ['http:', 'ws']] as const) {
+    vi.stubGlobal('location', { host, protocol, href: `${protocol}//${host}/`, origin: `${protocol}//${host}` });
+    const server = new Server(), owner = new ConnectionController(server.client, bootstrap);
+    await owner.start();
+    expect(server.dials).toEqual([`${scheme}://${host}/`]);
+    expect(server.client.getSnapshot().endpoint).toBe(endpoint);
+    await owner.disconnect();
+    vi.unstubAllGlobals();
+  }
+});
 it('remote mode dials its exact endpoint', async () => {
   const server = new Server(), owner = new ConnectionController(server.client, bootstrap);
   await owner.connectRemote('wss://remote.example/', TOKEN);

@@ -49,7 +49,7 @@ export class ConnectionController {
       if (!material || typeof material !== 'object' || !('connectionMode' in material) || material.connectionMode !== 'local'
         || !('appServerEndpoint' in material) || typeof material.appServerEndpoint !== 'string'
         || !('appServerTransportToken' in material) || typeof material.appServerTransportToken !== 'string') throw new Error('Invalid local bootstrap response.');
-      if (epoch === this.epoch) await this.connect(material.appServerEndpoint, material.appServerTransportToken, epoch, 'local', `ws://${location.host}/`);
+      if (epoch === this.epoch) await this.connect(material.appServerEndpoint, material.appServerTransportToken, epoch, 'local', `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/`);
     } catch { if (epoch === this.epoch) this.publish({ busy: false, error: message('settings:connection.local-unavailable') }); }
   }
   private async connect(endpoint: string, token: string, epoch: number, mode: ConnectionMode, dial?: string) {
