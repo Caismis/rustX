@@ -17,7 +17,7 @@ Connection authentication, tool permissions, approvals, framing bounds, and exis
 
 ## Wire revision
 
-The base speaks Execution Protocol v12 at `/execution/v10`. The machine change ships as v13 at `/execution/v11`, and the Workspace Product Host subprotocol uses `rustx.product-host.workspace-picker.v2`. Bootstrap and Hello identify the machine pair. The `OpenContext` request adds the Session identity and workspace directory to that pair. Older wire revisions are refused. The Client CLI accepts the machine bootstrap file without a workspace path. The Host skips obsolete registry rows containing `root` or `folder.root`.
+The base speaks Execution Protocol v12 at `/execution/v10`. The machine change ships as v13 at `/execution/v11`, and the Workspace Product Host subprotocol uses `rustx.product-host.workspace-picker.v2`. Bootstrap and Hello identify the machine pair. The `OpenContext` request adds the Session identity and workspace directory to that pair. Older wire revisions are refused. The Client CLI accepts the machine bootstrap file without a workspace path. The Server discards obsolete registry rows containing `root` or `folder.root`.
 
 Server workspace registrations retain the Client environment ID, canonical path and directory identity. The Server opens a management context on demand and reuses it for settings, Skills and MCP draft reads. Automatic configuration repair keeps its private backup on the Server and publishes the candidate in the Client with a source revision check. MCP draft prewarm reads the Client source and shares HTTP discovery with the first Session only when admission still agrees on the Client, registration and exact MCP bindings. Stdio MCP starts in the Session context.
 
@@ -45,10 +45,10 @@ The baseline uses the existing bootstrap test fixture to run v12 with its real
 Client, authenticated Unix data/control pair, metadata lookup, and revision-
 checked directory page. It uses the same small 20-level fixture and compares
 one pair for all levels with reserve, spawn, browse, revoke, and reap for each
-level. The prototype uses the same physical Client executable and production
-record codec over private stdio. Startup reports HOME, cwd, roots, and file
-capabilities before any request. Only the existing `test-support` feature
-exposes this stdio harness. The v12 and prototype measurements include their
+level. The prototype used the same physical Client executable and production
+record codec over private stdio. Startup reported HOME, cwd, roots, and file
+capabilities before any request. The `test-support` feature exposed the stdio
+harness in that checkout. The v12 and prototype measurements include their
 respective transports and have different teardown paths. Neither measures
 browser rendering or a WebSocket hop.
 

@@ -1834,7 +1834,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let [descriptor] = page.data.as_slice() else { panic!("one Skill: {page:?}"); };
         assert_eq!(descriptor.catalog.name, "bound-skill");
         assert_eq!(descriptor.catalog.location, workspace.join(".agents/skills/bound-skill/SKILL.md").display().to_string());
-        assert!(descriptor.operation_revision.is_none());
+        let operation_revision = descriptor.operation_revision.as_ref().expect("Client-owned Skill operation revision");
         let read = |offset, expected_revision| Method::SkillsRead {
             target: source.clone(),
             execution_session: Some(fixture.sessions[0].id.clone()),
@@ -1848,6 +1848,8 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let MethodResult::SkillContent { content: rest } = call(
             &connection, 52, read(first.next_offset.unwrap(), Some(first.revision.clone())),
         ).await else { panic!("last bounded page"); };
+        assert_eq!(first.skill.operation_revision.as_ref(), Some(operation_revision));
+        assert_eq!(rest.skill.operation_revision.as_ref(), Some(operation_revision));
         assert_eq!(rest.revision, first.revision);
         assert!(rest.next_offset.is_none());
         let decoded: Vec<_> = [first.data_base64, rest.data_base64].into_iter()
