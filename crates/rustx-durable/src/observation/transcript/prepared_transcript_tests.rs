@@ -30,8 +30,9 @@ fn row(cursor: u64, bytes: usize) -> PreparedTranscriptRow {
     PreparedTranscriptRow::new(conversation(), (entry(cursor, bytes)).into())
 }
 
-// Original page algorithm, independent of the row-owner replay and its index
-// mapping. Keep the exact failed-row content truncation and frontier ordering.
+// Corrected page algorithm, independent of the row-owner replay and its index
+// mapping. A rejected whole-row copy falls back to an out-of-line message body
+// with the fallback decoration reserve. Keep the exact failed-row truncation.
 fn original(
     capture: &mut Capture,
     entries: &[RuntimeClientTranscriptEntry],
@@ -39,11 +40,7 @@ fn original(
     let mut result = Vec::new();
     for (index, entry) in entries.iter().take(CHECKPOINT_PAGE_ITEMS).enumerate() {
         let before = capture.content.len();
-        let Some(projected) = capture.transcript_entry(
-            entry,
-            &conversation(),
-            &["transcript".into(), "entries".into(), index.to_string()],
-        ) else {
+        let Some(projected) = fallback_row(capture, entry, index) else {
             capture.content.truncate(before);
             break;
         };
@@ -61,6 +58,35 @@ fn original(
         (result.len() < entries.len()).then_some(result.len() as u64),
     );
     result
+}
+
+fn fallback_row(
+    capture: &mut Capture,
+    entry: &RuntimeClientTranscriptEntry,
+    index: usize,
+) -> Option<RuntimeClientTranscriptEntry> {
+    if let Some(copy) = crate::observation::bounded::bounded_clone(entry, CHECKPOINT_ITEM_BYTES) {
+        return Some(copy);
+    }
+    let path = ["transcript".into(), "entries".into(), index.to_string()];
+    let item = match &entry.item {
+        RuntimeClientTranscriptItem::Message { message } => {
+            let mut field = path.to_vec();
+            field.extend(["item".into(), "message".into()]);
+            RuntimeClientTranscriptItem::Message {
+                message: capture.message_out_of_line(message, &conversation(), &field),
+            }
+        }
+        other => crate::observation::bounded::bounded_clone(other, body::FALLBACK_BODY_BYTES)?,
+    };
+    Some(RuntimeClientTranscriptEntry {
+        cursor: entry.cursor,
+        item,
+        response_pending: entry.response_pending,
+        turn_process: body::fallback_field(entry.turn_process.as_ref()),
+        completed_response: body::fallback_field(entry.completed_response.as_ref()),
+        tool_calls: capture.page(&format!("{}/tool_calls", path.join("/")), &entry.tool_calls),
+    })
 }
 fn compare(
     head: &PreparedTranscriptHead,
