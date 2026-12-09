@@ -87,6 +87,24 @@ fn direct_websocket_reservation_rejects_an_unspecified_advertised_ip() {
 }
 
 #[test]
+fn public_url_keeps_the_cleartext_listener_on_loopback() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = Binding::reserve_websocket(
+        reservation(),
+        "0.0.0.0:0".parse().unwrap(),
+        "0.0.0.0".parse().unwrap(),
+        &private.path().join("bootstrap"),
+        Some("wss://203.0.113.7:443/execution/v10"),
+    )
+    .err()
+    .expect("a public URL never exposes its cleartext listener");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!private.path().join("bootstrap").exists());
+}
+
+#[test]
 fn concurrent_hellos_commit_exactly_one_live_connection() {
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);

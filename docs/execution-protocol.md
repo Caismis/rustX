@@ -546,8 +546,8 @@ selects an ephemeral port. The base64 DER certificate travels in the
 owner-only bootstrap and is the Client's only trust anchor for the
 reservation. With `--execution-public-url`, the Client validates the
 operator's public ingress using WebPKI and, optionally, `--tls-ca-file`.
-The operator must secure the trusted cleartext hop from that ingress to
-the listener. The Server authenticates the Client Hello and
+That listener is cleartext, so it must bind a loopback address; the
+operator must secure the hop from that ingress to the listener. The Server authenticates the Client Hello and
 ignores proxy headers. Restrict ingress access to provisioned Client
 hosts and enforce per-source connection limits before forwarding,
 including upgraded WebSockets. Initial pairing and same-instance

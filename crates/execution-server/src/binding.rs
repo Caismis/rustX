@@ -1234,7 +1234,8 @@ impl Binding {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] for an unspecified
-    /// `advertise` without `public_url`, an invalid `public_url`, or an
+    /// `advertise` without `public_url`, a non-loopback `listen` with
+    /// `public_url`, an invalid `public_url`, or an
     /// untrusted bootstrap path; [`io::ErrorKind::AlreadyExists`] when the
     /// bootstrap path already exists; and the underlying OS error for
     /// bind/write failures.
@@ -1252,6 +1253,11 @@ impl Binding {
             if !validated.is_secure() {
                 return Err(invalid_input(
                     "public execution endpoint must be a wss:// URL",
+                ));
+            }
+            if !listen.ip().is_loopback() {
+                return Err(invalid_input(
+                    "the cleartext listener behind a public execution URL must bind a loopback address",
                 ));
             }
         }
