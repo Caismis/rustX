@@ -1,3 +1,264 @@
+use crate::observation::MessageHeader;
+use crate::observation::bounded::CHECKPOINT_PAGE_ITEMS;
+use crate::observation::capture::Capture;
+use crate::observation::content::{CanonicalContentComponent, ContentSource};
+use crate::observation::transcript::{
+    PreparedTranscriptHead, RuntimeClientMessageDescriptor, RuntimeClientTranscriptItem,
+};
+use rustx_types::message::content::TextBlock;
+use rustx_types::message::types::{AssistantContentBlock, ReasoningBlock};
+
+fn boundary_message(id: &str, target: usize) -> MessageBlock {
+    fn value(id: &str, reasoning: String, text: String) -> MessageBlock {
+        MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
+            id: MessageId::new(id),
+            content: vec![
+                AssistantContentBlock::Reasoning(ReasoningBlock {
+                    origin: None,
+                    text: Some(reasoning),
+                    provider_state: None,
+                }),
+                AssistantContentBlock::Text(TextBlock { text }),
+            ],
+        })
+    }
+    fn filler(bytes: usize) -> String {
+        let mut value = "水".repeat(bytes / 3);
+        value.push_str(&"a".repeat(bytes % 3));
+        value
+    }
+    let message = value(id, "reasoning 水😀".into(), "text 水😀".into());
+    let base = serde_json::to_vec(&message).unwrap().len();
+    assert!(target > base, "boundary target must exceed message framing");
+    let padding = target - base;
+    let reasoning = padding / 3;
+    let message = value(
+        id,
+        format!("reasoning 水😀{}", filler(reasoning)),
+        format!("text 水😀{}", filler(padding - reasoning)),
+    );
+    assert_eq!(serde_json::to_vec(&message).unwrap().len(), target);
+    message
+}
+
+fn commit_boundary_message(
+    store: &SqliteConversationStore,
+    attempt: &AttemptId,
+    message: &MessageBlock,
+) {
+    store
+        .append_canonical_with_event(
+            message,
+            envelope(
+                store.conversation_id(),
+                &format!("event-{}", message.id().as_str()),
+                Some(attempt.clone()),
+                RuntimeEvent::AssistantMessageCommitted {
+                    aborted: false,
+                    message_id: message.id().clone(),
+                },
+            ),
+        )
+        .unwrap();
+}
+
+#[allow(clippy::too_many_lines)] // One fixture proves raw, public and prepared read invariants.
+fn boundary_failure(target: usize) -> Option<String> {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let attempt = response_start(&store, &format!("boundary-{target}"));
+    let message = boundary_message(&format!("boundary-{target}"), target);
+    commit_boundary_message(&store, &attempt, &message);
+    response_complete(&store, &attempt);
+
+    let bytes: Vec<u8> = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT header_json FROM entries WHERE message_ordinal=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let header: MessageHeader = serde_json::from_slice(&bytes).unwrap();
+    if header.block_count != 2 {
+        return Some(format!("expected two blocks, header has {}", header.block_count));
+    }
+    let blocks = header.collections.iter().any(|frontier| {
+        frontier.domain
+            == header.ledger_position.map_or_else(
+                || "display/content".to_owned(),
+                |position| format!("messages.ledger:{position}.blocks"),
+            )
+    });
+    let payload = header.content.iter().any(|binding| {
+        matches!(
+            &binding.content_ref.source,
+            ContentSource::CanonicalMessageBlock {
+                component: CanonicalContentComponent::Payload,
+                ..
+            }
+        )
+    });
+    if header.display.is_none() && header.block_count > 0 && !blocks {
+        return Some(format!(
+            "raw header dropped display without a blocks frontier (content bindings {}, collections {:?})",
+            header.content.len(),
+            header
+                .collections
+                .iter()
+                .map(|frontier| frontier.domain.as_str())
+                .collect::<Vec<_>>(),
+        ));
+    }
+    if header.display.is_none() && header.block_count > 0 {
+        let domain = header.ledger_position.map_or_else(
+            || "display/content".to_owned(),
+            |position| format!("messages.ledger:{position}.blocks"),
+        );
+        let frontier = header
+            .collections
+            .iter()
+            .find(|frontier| frontier.domain == domain)
+            .unwrap();
+        if frontier.total != header.block_count
+            || frontier.loaded != 0
+            || frontier.next_offset != Some(0)
+        {
+            return Some(format!(
+                "raw header frontier {frontier:?} does not advertise unloaded blocks"
+            ));
+        }
+    }
+    if header.display.is_none() && !blocks && !payload {
+        return Some("raw header has neither blocks frontier nor payload binding".into());
+    }
+
+    let cut = store.observation_read_cut().unwrap();
+    let head = store
+        .observation_checkpoint_head(&cut, cut.read.journal, 32, &|| false)
+        .unwrap();
+    let id = message.id();
+    let inline = head.transcript.entries.iter().any(|entry| {
+        matches!(
+            &entry.item,
+            RuntimeClientTranscriptItem::Message { message } if message.id() == id
+        )
+    });
+    if !inline {
+        let Some(deferred) = head
+            .transcript
+            .deferred_entries
+            .iter()
+            .find(|item| item.identity == id.as_str())
+        else {
+            return Some("message absent from inline and deferred transcript output".into());
+        };
+        let Some(value) = &deferred.value else {
+            return Some("deferred message descriptor has no value".into());
+        };
+        let descriptor: RuntimeClientMessageDescriptor =
+            serde_json::from_value(value.clone()).unwrap();
+        let descriptor_blocks = descriptor.collections.iter().any(|frontier| {
+            frontier.domain.ends_with(".blocks") || frontier.domain == "display/content"
+        });
+        let descriptor_payload = descriptor.content.iter().any(|binding| {
+            matches!(
+                &binding.content_ref.source,
+                ContentSource::CanonicalMessageBlock {
+                    component: CanonicalContentComponent::Payload,
+                    ..
+                }
+            )
+        });
+        if !descriptor_blocks && !descriptor_payload {
+            return Some(
+                "deferred descriptor has neither blocks frontier nor payload binding".into(),
+            );
+        }
+    }
+
+    let total = head.transcript_rows.len();
+    let header = PreparedTranscriptHead::new(head.transcript_rows.clone());
+    let mut capture = Capture::new(cut.read.journal);
+    let entries = header.capture(&mut capture).0.into_entries();
+    if entries.len() != total {
+        return Some(format!(
+            "prepared head captured {} of {total} rows",
+            entries.len()
+        ));
+    }
+    let Some(frontier) = capture
+        .collections
+        .iter()
+        .find(|frontier| frontier.domain == "transcript.entries")
+    else {
+        return Some("prepared page has no transcript.entries frontier".into());
+    };
+    if frontier.loaded != frontier.total || frontier.total != total as u64 {
+        return Some(format!(
+            "transcript.entries frontier loaded {} total {} rows {total}",
+            frontier.loaded, frontier.total
+        ));
+    }
+    None
+}
+
+#[test]
+fn assistant_message_size_boundary_keeps_body_renderable() {
+    let mut failures = Vec::new();
+    for target in (13_000..=17_500).step_by(37) {
+        if let Some(failure) = boundary_failure(target) {
+            failures.push(format!("{target}: {failure}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "boundary failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn dropped_inline_blocks_advertise_an_unloaded_blocks_frontier() {
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let attempt = response_start(&store, "loaded-frontier-reset");
+    let message = MessageBlock::Assistant(AssistantMessageBlock {
+        aborted: false,
+        id: MessageId::new("loaded-frontier-reset-message"),
+        content: (0..=CHECKPOINT_PAGE_ITEMS)
+            .map(|_| {
+                AssistantContentBlock::Text(TextBlock {
+                    text: "x".repeat(1024),
+                })
+            })
+            .collect(),
+    });
+    commit_boundary_message(&store, &attempt, &message);
+    let bytes: Vec<u8> = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT header_json FROM entries WHERE message_ordinal=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let header: MessageHeader = serde_json::from_slice(&bytes).unwrap();
+    assert!(header.display.is_none());
+    assert_eq!(header.block_count, CHECKPOINT_PAGE_ITEMS as u64 + 1);
+    let frontier = header
+        .collections
+        .iter()
+        .find(|frontier| frontier.domain == "messages.ledger:1.blocks")
+        .unwrap();
+    assert_eq!(frontier.total, header.block_count);
+    assert_eq!(frontier.loaded, 0);
+    assert_eq!(frontier.next_offset, Some(0));
+}
+
 fn checkpoint_head_oracle(
     store: &SqliteConversationStore,
     cut: &ObservationReadCut,

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::observation::tool::ForegroundToolExecution;
 use crate::observation::transcript::{RuntimeClientTranscriptCursor, RuntimeClientTranscriptItem};
-use serde::{Deserialize, Serialize, ser::SerializeStruct};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeStruct};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Value {
@@ -39,6 +39,17 @@ pub struct Decoration {
     #[serde(skip_serializing_if = "Option::is_none")]
     completed_response: Option<crate::observation::turn::CompletedResponseView>,
 }
+pub(super) const DECORATION_FALLBACK_ITEM_BYTES: usize = 2048;
+/// Two optional fields are admitted at 2048 bytes of conservative preflight
+/// budget each; their keys, option wrappers, boolean and separators add 91.
+pub(super) const DECORATION_FALLBACK_BYTES: usize = 4_187;
+pub(super) const FALLBACK_BODY_BYTES: usize =
+    crate::observation::bounded::CHECKPOINT_ITEM_BYTES - DECORATION_FALLBACK_BYTES;
+pub(super) fn fallback_field<T: Serialize + DeserializeOwned>(value: Option<&T>) -> Option<T> {
+    let value = value?;
+    crate::observation::preflight::required_budget(value, DECORATION_FALLBACK_ITEM_BYTES)?;
+    crate::observation::bounded::bounded_clone(value, DECORATION_FALLBACK_ITEM_BYTES)
+}
 impl Decoration {
     pub fn from_entry(value: &RuntimeClientTranscriptEntry) -> Self {
         Self {
@@ -49,14 +60,9 @@ impl Decoration {
     }
     fn fallback(&self) -> Self {
         Self {
-            turn_process: crate::observation::bounded::bounded_clone(&self.turn_process, 2048)
-                .flatten(),
+            turn_process: fallback_field(self.turn_process.as_ref()),
             response_pending: self.response_pending,
-            completed_response: crate::observation::bounded::bounded_clone(
-                &self.completed_response,
-                2048,
-            )
-            .flatten(),
+            completed_response: fallback_field(self.completed_response.as_ref()),
         }
     }
 }
@@ -196,20 +202,17 @@ impl Owner {
                 let mut field = path.to_vec();
                 field.extend(["item".into(), "message".into()]);
                 RuntimeClientTranscriptItem::Message {
-                    message: capture.message(message, &self.conversation, &field),
+                    message: capture.message_out_of_line(message, &self.conversation, &field),
                 }
             }
-            other => crate::observation::bounded::bounded_clone(
-                other,
-                crate::observation::bounded::CHECKPOINT_ITEM_BYTES,
-            )?,
+            other => crate::observation::bounded::bounded_clone(other, FALLBACK_BODY_BYTES)?,
         };
         let value = Value {
             cursor: self.value.cursor,
             item,
             tool_calls: capture.page("transcript/entries/0/tool_calls", &self.value.tool_calls),
         };
-        let measured = measure(&value, crate::observation::bounded::CHECKPOINT_ITEM_BYTES);
+        let measured = measure(&value, FALLBACK_BODY_BYTES);
         Some(Arc::new(Normalized { value, measured }))
     }
 }

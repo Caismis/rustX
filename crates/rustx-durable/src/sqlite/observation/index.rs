@@ -167,6 +167,13 @@ pub struct PublicationHeader {
     pub captured_bindings: usize,
 }
 
+struct CapturedMessageHeader {
+    header: MessageHeader,
+    captured_bindings: usize,
+    inline: bool,
+    bytes: Option<Vec<u8>>,
+}
+
 #[allow(clippy::too_many_lines)] // One native descriptor with its original bounded admission.
 pub fn index_message_capture(
     connection: &Connection,
@@ -183,7 +190,12 @@ pub fn index_message_capture(
         work.set((messages + 1, reused));
     });
     let conversation = identity(connection)?;
-    let (mut header, captured_bindings) = capture_message_header(
+    let CapturedMessageHeader {
+        mut header,
+        captured_bindings,
+        bytes,
+        inline: _,
+    } = capture_message_header(
         connection,
         &conversation,
         message,
@@ -191,8 +203,9 @@ pub fn index_message_capture(
         transcript_cursor,
     )?;
     let (bytes, prepared) = if retain_publication {
-        if let Some(bytes) = bounded_bytes(&header, HEADER_ENCODED_MAX) {
-            // The common path encodes once and moves its exact admitted draft.
+        if let Some(bytes) = bytes {
+            ensure_message_header_renderable(&header)?;
+            // The common path moves its exact admitted draft.
             (
                 bytes,
                 Some(PublicationHeader {
@@ -226,7 +239,10 @@ pub fn index_message_capture(
             None
         };
         let bytes = match original {
-            Some(bytes) => bytes,
+            Some(bytes) => {
+                ensure_message_header_renderable(&header)?;
+                bytes
+            }
             None => message_header_bytes(&mut header)?,
         };
         (bytes, None)
@@ -247,14 +263,43 @@ pub fn index_message_capture(
     Ok(prepared)
 }
 
-#[allow(clippy::too_many_lines)]
 fn capture_message_header(
     connection: &Connection,
     conversation: &ConversationId,
     message: &MessageBlock,
     position: Option<u64>,
     transcript_cursor: Option<crate::TranscriptCursor>,
-) -> Result<(MessageHeader, usize), ConversationStoreError> {
+) -> Result<CapturedMessageHeader, ConversationStoreError> {
+    let captured = captured_message_header(
+        connection,
+        conversation,
+        message,
+        position,
+        transcript_cursor,
+        false,
+    )?;
+    if captured.inline && captured.bytes.is_none() {
+        return captured_message_header(
+            connection,
+            conversation,
+            message,
+            position,
+            transcript_cursor,
+            true,
+        );
+    }
+    Ok(captured)
+}
+
+#[allow(clippy::too_many_lines)]
+fn captured_message_header(
+    connection: &Connection,
+    conversation: &ConversationId,
+    message: &MessageBlock,
+    position: Option<u64>,
+    transcript_cursor: Option<crate::TranscriptCursor>,
+    out_of_line: bool,
+) -> Result<CapturedMessageHeader, ConversationStoreError> {
     let (role, kind, count) = kind(message);
     let mut capture = Capture::new(1);
     // A descriptor must never change a native semantic family when growing
@@ -266,8 +311,17 @@ fn capture_message_header(
         }
         _ => true,
     };
-    let display = (semantic_fits && message.id().as_str().len() <= 256)
-        .then(|| capture.message(message, conversation, &["display".into()]));
+    let mut inline = false;
+    let display = (semantic_fits && message.id().as_str().len() <= 256).then(|| {
+        if out_of_line {
+            capture.message_out_of_line(message, conversation, &["display".into()])
+        } else {
+            let (value, captured_inline) =
+                capture.message_capture(message, conversation, &["display".into()]);
+            inline = captured_inline;
+            value
+        }
+    });
     if display.is_none() && count > 0 {
         capture.frontier("display/content", count as u64, 0, Some(0));
     }
@@ -354,7 +408,13 @@ fn capture_message_header(
             .collections
             .push(crate::observation::delivery::frontier(head));
     }
-    Ok((header, captured_bindings))
+    let bytes = bounded_bytes(&header, HEADER_ENCODED_MAX);
+    Ok(CapturedMessageHeader {
+        header,
+        captured_bindings,
+        inline,
+        bytes,
+    })
 }
 
 pub(super) fn pending_message_header(
@@ -362,14 +422,20 @@ pub(super) fn pending_message_header(
     conversation: &ConversationId,
     message: rustx_types::message::types::UserMessageBlock,
 ) -> Result<MessageHeader, ConversationStoreError> {
-    let (mut header, _) = capture_message_header(
+    let CapturedMessageHeader {
+        mut header, bytes, ..
+    } = capture_message_header(
         connection,
         conversation,
         &MessageBlock::User(message),
         None,
         None,
     )?;
-    message_header_bytes(&mut header)?;
+    if bytes.is_none() {
+        message_header_bytes(&mut header)?;
+    } else {
+        ensure_message_header_renderable(&header)?;
+    }
     Ok(header)
 }
 
@@ -386,8 +452,56 @@ pub fn index_message(
     index_message_capture(connection, message, position, false, cursor, false, false).map(|_| ())
 }
 
+fn message_blocks_domain(header: &MessageHeader) -> String {
+    header.ledger_position.map_or_else(
+        || "display/content".to_owned(),
+        |position| format!("messages.ledger:{position}.blocks"),
+    )
+}
+
+fn message_header_renderable(header: &MessageHeader) -> bool {
+    header.display.is_some()
+        || header.block_count == 0
+        || header
+            .collections
+            .iter()
+            .any(|frontier| frontier.domain == message_blocks_domain(header))
+}
+
+fn ensure_message_header_renderable(header: &MessageHeader) -> Result<(), ConversationStoreError> {
+    if message_header_renderable(header) {
+        Ok(())
+    } else {
+        Err(storage("native message header has no renderable body"))
+    }
+}
+
+fn install_message_blocks_frontier(header: &mut MessageHeader) {
+    if header.display.is_some() || header.block_count == 0 {
+        return;
+    }
+    let domain = message_blocks_domain(header);
+    let frontier = crate::observation::cut::CollectionFrontier {
+        domain,
+        revision: 1,
+        total: header.block_count,
+        loaded: 0,
+        next_offset: Some(0),
+    };
+    if let Some(existing) = header
+        .collections
+        .iter_mut()
+        .find(|existing| existing.domain == frontier.domain)
+    {
+        *existing = frontier;
+        return;
+    }
+    header.collections.push(frontier);
+}
+
 pub fn message_header_bytes(header: &mut MessageHeader) -> Result<Vec<u8>, ConversationStoreError> {
     loop {
+        install_message_blocks_frontier(header);
         if let Some(bytes) = bounded_bytes(&header, HEADER_ENCODED_MAX) {
             return Ok(bytes);
         }
