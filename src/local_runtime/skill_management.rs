@@ -50,6 +50,7 @@ fn descriptor(
     package: &crate::skills::SkillPackage,
     provenance: &SkillProvenance,
     authoring_collection: Option<&Path>,
+    endpoint: Option<&LocalExecutionEndpoint>,
 ) -> Result<Option<SkillDescriptor>, SettingsError> {
     let authoring_collection = authoring_collection.filter(|_| provenance.plugin.is_none());
     let mut skill = SkillDescriptor {
@@ -65,7 +66,16 @@ fn descriptor(
             .and_then(|collection| operations::operation_revision(package, collection)),
         metadata_revision: digest(&package.definition())
             .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?,
-        display: authoring_collection.and_then(|collection| read_display(package, collection)),
+        display: match (authoring_collection, endpoint) {
+            (Some(collection), _) => read_display(package, collection),
+            (None, Some(endpoint))
+                if provenance.plugin.is_none()
+                    && package.source() == crate::skills::SkillSource::Workspace =>
+            {
+                display::read_bound_display(package, endpoint)
+            }
+            _ => None,
+        },
     };
     // Leave room for the surrounding array so every projected descriptor can
     // be paged on its own. Only the WebUI preview is shortened.
@@ -117,6 +127,27 @@ fn bound_discovery(
         ),
     })
     .with_cancellation(configuration.resource_io.clone())
+}
+
+pub(super) fn write_bound_display(
+    configuration: &super::configuration::UserConfigManager,
+    endpoint: &LocalExecutionEndpoint,
+    name: &str,
+    expected: &str,
+    authored: SkillDisplayWrite,
+    upload: Option<&SkillIconUpload>,
+) -> Result<String, SettingsError> {
+    let discovery = bound_discovery(configuration, endpoint)
+        .verify_bound(endpoint)
+        .map_err(|_| SettingsError::ExecutionUnavailable)?;
+    let package = discovery
+        .packages
+        .iter()
+        .find(|package| {
+            package.name() == name && package.source() == crate::skills::SkillSource::Workspace
+        })
+        .ok_or(SettingsError::Invalid)?;
+    display::write_bound_display(package, endpoint, expected, authored, upload)
 }
 
 fn discover(
@@ -271,7 +302,12 @@ impl SessionRuntimeManager {
                     package.source(),
                     endpoint.is_some(),
                 );
-                match descriptor(package, provenance, collection.as_deref())? {
+                match descriptor(
+                    package,
+                    provenance,
+                    collection.as_deref(),
+                    endpoint.as_deref(),
+                )? {
                     Some(descriptor) => descriptors.push(descriptor),
                     None => all_diagnostics.push(SkillDiagnostic::PackageWarning {
                         source: provenance.source,
@@ -371,8 +407,13 @@ impl SessionRuntimeManager {
                 package.source(),
                 endpoint.is_some(),
             );
-            let skill = descriptor(package, provenance, collection.as_deref())?
-                .ok_or(SettingsError::Invalid)?;
+            let skill = descriptor(
+                package,
+                provenance,
+                collection.as_deref(),
+                endpoint.as_deref(),
+            )?
+            .ok_or(SettingsError::Invalid)?;
             let (data_base64, next_offset, revision) = match kind {
                 SkillContentKind::Instructions => {
                     // User instructions come from their authoritative Host package.

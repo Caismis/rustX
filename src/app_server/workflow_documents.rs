@@ -91,6 +91,7 @@ struct CachedRunSnapshot {
 
 #[derive(Default)]
 pub(super) struct WorkflowDocuments {
+    manager: Option<crate::local_runtime::session_runtime_manager::SessionRuntimeManager>,
     documents: Mutex<BTreeMap<String, Arc<Mutex<Document>>>>,
     run_snapshots: Mutex<VecDeque<CachedRunSnapshot>>,
     closed: AtomicBool,
@@ -120,6 +121,31 @@ pub(super) type RunSnapshotPayload = (
 );
 
 impl WorkflowDocuments {
+    pub(super) fn for_manager(
+        manager: crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
+    ) -> Self {
+        Self {
+            manager: Some(manager),
+            ..Self::default()
+        }
+    }
+
+    fn validate_target(&self, target: &SourceTarget) -> Result<(), RpcError> {
+        if let Some(manager) = self
+            .manager
+            .as_ref()
+            .filter(|manager| manager.workspace_machine_enabled())
+            && let Some(path) = target.workspace()
+        {
+            let registered = manager.registered_workspace(path).map_err(io)?;
+            return registered
+                .filter(|row| !row.removing)
+                .map(|_| ())
+                .ok_or_else(|| domain(ErrorData::ExecutionUnavailable));
+        }
+        target.validate().map_err(|_| invalid())
+    }
+
     #[cfg(test)]
     pub(super) fn gate_finish(
         &self,
@@ -228,7 +254,7 @@ impl WorkflowDocuments {
         byte_length: u32,
         sha256: String,
     ) -> Result<WorkflowDocumentRef, RpcError> {
-        target.validate().map_err(|_| invalid())?;
+        self.validate_target(&target)?;
         if byte_length == 0
             || byte_length as usize > MAX_TRANSFER_BYTES
             || sha256.len() != 64
@@ -301,7 +327,7 @@ impl WorkflowDocuments {
         id: &str,
         operation: impl FnOnce(&mut Document) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
-        target.validate().map_err(|_| invalid())?;
+        self.validate_target(target)?;
         let mut documents = self.documents.lock().expect("Workflow documents");
         documents.retain(|_, value| {
             value
@@ -497,7 +523,7 @@ impl WorkflowDocuments {
         target: SourceTarget,
         report: &crate::local_runtime::workflow_authoring::WorkflowCheckReport,
     ) -> Result<WorkflowCheckReportRef, RpcError> {
-        target.validate().map_err(|_| invalid())?;
+        self.validate_target(&target)?;
         let mut reference = WorkflowCheckReportRef {
             report_id: uuid::Uuid::now_v7().to_string(),
             byte_length: 0,

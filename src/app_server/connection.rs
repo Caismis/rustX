@@ -363,7 +363,9 @@ impl AppServerConnection {
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
             mcp_draft: host.manager().mcp_draft_scope(),
-            workflow_documents: Arc::default(),
+            workflow_documents: Arc::new(
+                super::workflow_documents::WorkflowDocuments::for_manager(host.manager().clone()),
+            ),
             service_events: Arc::new(super::service_events::Events::new(host.environment_stop())),
             commands: Arc::default(),
             watches: Arc::default(),

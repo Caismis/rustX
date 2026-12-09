@@ -185,6 +185,21 @@ impl UserConfigManager {
         )
     }
 
+    pub(in crate::local_runtime) fn capture_workspace_application(
+        &self,
+        request: &SessionConfigInput,
+        workspace: &std::sync::Arc<LocalExecutionEndpoint>,
+    ) -> Result<application::CapturedApplication, String> {
+        self.capture_application_with_workspace(
+            request,
+            None,
+            Some(workspace),
+            None,
+            &mut application::BoundSourceReads::default(),
+            || {},
+        )
+    }
+
     /// A Session scope's capture: its source generation, resolved and
     /// validated with the source default, carrying the Session's own
     /// selection unvalidated. Whether the new catalog still admits that

@@ -75,14 +75,8 @@ pub(crate) async fn buffered_scenario() {
         rejected(&connection, 0, Method::CommandExec(params.clone())).await,
         ErrorData::ExecutionUnavailable
     );
-    // With the Client admitted but no environment grant, the workspace
-    // check refuses before anything is dispatched.
+    // The admitted Client supplies authority without configured environment roots.
     let mut execution = fixture.start_execution(0).await;
-    assert_eq!(
-        rejected(&connection, 1, Method::CommandExec(params.clone())).await,
-        ErrorData::EnvironmentUnauthorized
-    );
-    grant(&fixture);
     let MethodResult::CommandExec { result } =
         call(&connection, 2, Method::CommandExec(params)).await
     else {
@@ -1095,8 +1089,8 @@ pub(crate) async fn filesystem_scenario() {
     fixture
         .manager
         .bind_process_policy(crate::local_runtime::app_server_policy::AppServerPolicy::default());
-    assert_eq!(
-        rejected(
+    assert!(matches!(
+        call(
             &connection,
             14,
             Method::FsGetMetadata {
@@ -1105,8 +1099,8 @@ pub(crate) async fn filesystem_scenario() {
             }
         )
         .await,
-        ErrorData::EnvironmentUnauthorized
-    );
+        MethodResult::FileMetadata { .. }
+    ));
     execution.kill().await.unwrap();
     execution_b.kill().await.unwrap();
     connection.close();

@@ -42,12 +42,20 @@ impl SessionRuntimeManager {
     ) -> ModelProbeOutcome {
         let cancellation = CancellationSignal::new();
         let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let Ok(endpoint) = self.workspace_source_endpoint(&target).await else {
+                return ModelProbeOutcome::Unavailable;
+            };
             let owner = self.clone();
             let resolved = tokio::task::spawn_blocking(move || {
-                let (layer, _) = owner
-                    .configuration
-                    .capture_authored_settings(&target, Some(&source))
-                    .ok()?;
+                let (layer, _) = match endpoint {
+                    Some(endpoint) => owner
+                        .configuration
+                        .capture_bound_authored_settings(&endpoint, Some(&source)),
+                    None => owner
+                        .configuration
+                        .capture_authored_settings(&target, Some(&source)),
+                }
+                .ok()?;
                 let catalog = ModelCatalog::from_authoring(
                     super::configuration::semantics::available_catalog(&layer?, |_| true),
                 )

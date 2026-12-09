@@ -74,6 +74,7 @@ fn seed_published_sessions(catalog: &mut SessionCatalog, count: usize) {
             lineage.session_id.clone(),
             PersistedSession {
                 ownership_generation: 0,
+                workspace_id: None,
                 uploads: lineage.uploads.clone(),
                 ordinal: next.next_session_ordinal,
                 id: lineage.session_id.clone(),

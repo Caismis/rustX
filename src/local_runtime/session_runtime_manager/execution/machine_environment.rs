@@ -1,0 +1,528 @@
+//! Owns the machine pair and the durable workspace registrations for the environment.
+
+use super::{EndpointAuthority, LocalExecutionEndpoint, SessionId, SessionRuntimeManager, sibling};
+use crate::local_runtime::environment::workspaces::{WorkspaceRegistration, Workspaces};
+use rustx_execution_protocol::{
+    Capability, EnvironmentId, Generation,
+    machine::{BrowseDirectory, ContextId, MachinePaths},
+    transport::{LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT},
+};
+use rustx_execution_server::{LocalConnection, RecoveryFence};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Instant,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use uuid::Uuid;
+
+const LOCAL_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000000";
+pub(super) const REMOTE_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000001";
+
+pub(super) struct MachineEnvironment {
+    enabled: AtomicBool,
+    local: tokio::sync::Mutex<Option<Arc<LocalExecutionEndpoint>>>,
+    remote: OnceLock<Arc<LocalExecutionEndpoint>>,
+    workspaces: Mutex<Option<Workspaces>>,
+    observations: Mutex<std::collections::HashMap<Uuid, Arc<LocalExecutionEndpoint>>>,
+    tasks: TaskTracker,
+    stop: CancellationToken,
+    shutdown_error: Mutex<Option<String>>,
+    generation: AtomicU64,
+}
+
+impl Default for MachineEnvironment {
+    fn default() -> Self {
+        Self {
+            enabled: AtomicBool::new(false),
+            local: tokio::sync::Mutex::default(),
+            remote: OnceLock::new(),
+            workspaces: Mutex::default(),
+            observations: Mutex::default(),
+            tasks: TaskTracker::new(),
+            stop: CancellationToken::new(),
+            shutdown_error: Mutex::default(),
+            generation: AtomicU64::new(1),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct WorkspaceBrowseInfo {
+    pub(crate) environment_id: EnvironmentId,
+    #[serde(flatten)]
+    pub(crate) paths: MachinePaths,
+    pub(crate) capabilities: Vec<Capability>,
+}
+
+impl MachineEnvironment {
+    fn id(&self) -> EnvironmentId {
+        EnvironmentId::new(if self.remote.get().is_some() {
+            "remote"
+        } else {
+            "local"
+        })
+    }
+
+    fn with_workspaces<T>(
+        &self,
+        root: &Path,
+        operation: impl FnOnce(&mut Workspaces) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut state = self.workspaces.lock().expect("workspace registry");
+        if state.is_none() {
+            *state = Some(Workspaces::open(root)?);
+        }
+        operation(state.as_mut().expect("opened registry"))
+    }
+
+    pub(super) fn generation(&self) -> io::Result<Generation> {
+        let generation = self
+            .generation
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
+                generation.checked_add(1)
+            })
+            .map_err(|_| io::Error::other("execution generation exhausted"))?;
+        Ok(Generation::new(
+            NonZeroU64::new(generation).expect("starts at one"),
+        ))
+    }
+}
+
+impl LocalExecutionEndpoint {
+    pub(super) fn open_machine_context(
+        self: &Arc<Self>,
+        id: &ContextId,
+        registration: &WorkspaceRegistration,
+    ) -> io::Result<Arc<Self>> {
+        let path = &registration.path;
+        let identity = registration.identity;
+        let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+        self.with_bounded_data_connection(deadline, |connection| {
+            let lane = connection.control().ok_or(io::ErrorKind::NotConnected)?;
+            let admission = connection
+                .open_context(id.clone(), path.clone(), Some(identity))?
+                .clone();
+            Ok(Arc::new_cyclic(|endpoint| {
+                let mut context = Self::from_authority(
+                    path.clone(),
+                    EndpointAuthority::Context {
+                        machine: Arc::clone(self),
+                        id: id.clone(),
+                        lane,
+                        workspace_id: registration.id,
+                        endpoint: endpoint.clone(),
+                    },
+                );
+                context.connection_released = self.connection_released.clone();
+                context.data_slots = self.data_slots.clone();
+                context.agent_writer = self.agent_writer.clone();
+                let _ = context.admission.set(admission);
+                let _ = context.user_root.set(connection.user_root().to_owned());
+                let _ = context
+                    .stdio_mcp
+                    .set(connection.supports(Capability::StdioMcp));
+                let _ = context
+                    .managed_output
+                    .set(connection.supports(Capability::ManagedOutput));
+                context
+            }))
+        })
+    }
+}
+
+impl SessionRuntimeManager {
+    pub(crate) fn enable_workspace_machine(&self) {
+        self.execution
+            .machine
+            .enabled
+            .store(true, Ordering::Release);
+    }
+
+    pub(crate) fn workspace_machine_enabled(&self) -> bool {
+        self.execution.machine.enabled.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn workspace_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
+        let environment = &self.execution.machine;
+        if environment.stop.is_cancelled() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        if let Some(remote) = environment.remote.get() {
+            return Ok(remote.clone());
+        }
+        let manager = self.clone();
+        environment
+            .tasks
+            .spawn(async move { manager.start_local_machine().await })
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn start_local_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
+        let environment = &self.execution.machine;
+        let mut local = environment.local.lock().await;
+        if environment.stop.is_cancelled() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        if let Some(machine) = local.as_ref().filter(|machine| machine.control().is_some()) {
+            return Ok(machine.clone());
+        }
+        let runtime = self.configuration.runtime_root().to_path_buf();
+        let generation = environment.generation()?;
+        let environment_id = environment.id();
+        let endpoint = tokio::task::spawn_blocking(move || {
+            // A fixed, private recovery-marker key protects the whole local
+            // domain across Server restarts. It does not open a Session.
+            let marker = SessionId::parse(LOCAL_RECOVERY_KEY).map_err(io::Error::other)?;
+            RecoveryFence::require_session_settled(
+                &runtime,
+                &rustx_execution_protocol::SessionId::new(marker.as_str()),
+            )?;
+            LocalExecutionEndpoint::reserve_local_machine(&marker, environment_id, generation)?
+                .with_recovery_fence(&runtime)
+                .map(Arc::new)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let mut child = sibling::launch_sibling(endpoint.clone())
+            .await
+            .map_err(io::Error::other)?;
+        *local = Some(endpoint.clone());
+        let machine = endpoint.clone();
+        let manager = self.clone();
+        environment.tasks.spawn(async move {
+            let environment = &manager.execution.machine;
+            let exiting = tokio::select! {
+                result = child.wait() => Some(result),
+                () = environment.stop.cancelled() => None,
+            };
+            if let Some(exiting) = exiting {
+                #[cfg(target_os = "linux")]
+                let settlement = Self::retire_dead_local_execution(machine)
+                    .await
+                    .map_err(io::Error::other);
+                #[cfg(not(target_os = "linux"))]
+                let settlement = machine.settle().await;
+                if let Err(error) = settlement {
+                    tracing::warn!(?exiting, %error, "Client exit settlement is unconfirmed");
+                }
+            } else {
+                let result = machine.settle().await;
+                let exited = tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, child.wait()).await;
+                let failure = match exited {
+                    Ok(Ok(status)) if status.success() => {
+                        result.err().map(|error| error.to_string())
+                    }
+                    Ok(Ok(status)) => Some(format!("execution Client exited {status}")),
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => {
+                        let _ = child.terminate().await;
+                        Some("execution Client required forced termination".into())
+                    }
+                };
+                *environment.shutdown_error.lock().expect("machine shutdown") = failure;
+            }
+        });
+        Ok(endpoint)
+    }
+
+    pub(crate) async fn shutdown_workspace_machine(&self) -> Result<(), String> {
+        let environment = &self.execution.machine;
+        environment.stop.cancel();
+        environment.tasks.close();
+        environment.tasks.wait().await;
+        if let Some(remote) = environment.remote.get() {
+            remote
+                .clone()
+                .settle()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        environment
+            .shutdown_error
+            .lock()
+            .expect("machine shutdown")
+            .take()
+            .map_or(Ok(()), Err)
+    }
+
+    async fn machine_file<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut LocalConnection) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let machine = self.workspace_machine().await?;
+        tokio::task::spawn_blocking(move || {
+            let mut operation = Some(operation);
+            machine.with_bounded_data_connection(
+                Instant::now() + PAGE_REQUEST_TIMEOUT,
+                |connection| {
+                    Ok(operation.take().expect("machine request admitted once")(
+                        connection,
+                    ))
+                },
+            )?
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    pub(crate) async fn reserve_remote_workspace_machine(
+        &self,
+        listen: std::net::SocketAddr,
+        advertise: std::net::IpAddr,
+        bootstrap: PathBuf,
+        public_url: Option<String>,
+    ) -> io::Result<Arc<LocalExecutionEndpoint>> {
+        let runtime = self.configuration.runtime_root().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            RecoveryFence::require_session_settled(
+                &runtime,
+                &rustx_execution_protocol::SessionId::new(REMOTE_RECOVERY_KEY),
+            )?;
+            LocalExecutionEndpoint::new_websocket(
+                None,
+                PathBuf::from("/"),
+                listen,
+                advertise,
+                bootstrap,
+                public_url.as_deref(),
+            )?
+            .with_recovery_fence(&runtime)
+            .map(Arc::new)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    pub(crate) async fn settle_remote_workspace_machine(&self) -> io::Result<()> {
+        if let Some(remote) = self.execution.machine.remote.get() {
+            remote.clone().settle().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn use_remote_workspace_machine(
+        &self,
+        endpoint: Arc<LocalExecutionEndpoint>,
+    ) -> Result<(), String> {
+        self.execution
+            .machine
+            .remote
+            .set(endpoint)
+            .map_err(|_| "remote execution environment is already configured".to_string())?;
+        self.enable_workspace_machine();
+        Ok(())
+    }
+
+    pub(crate) async fn workspace_browse_info(&self) -> io::Result<WorkspaceBrowseInfo> {
+        let environment_id = self.execution.machine.id();
+        self.machine_file(move |connection| {
+            Ok(WorkspaceBrowseInfo {
+                environment_id,
+                paths: connection
+                    .machine_paths()
+                    .cloned()
+                    .ok_or(io::ErrorKind::NotConnected)?,
+                capabilities: connection.capabilities().iter().copied().collect(),
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn browse_workspace_directory(
+        &self,
+        path: PathBuf,
+        filter: Option<String>,
+    ) -> io::Result<BrowseDirectory> {
+        self.machine_file(move |connection| connection.list_directory(&path, filter.as_deref()))
+            .await
+    }
+
+    pub(crate) async fn create_workspace_directory(
+        &self,
+        parent: PathBuf,
+        name: String,
+    ) -> io::Result<PathBuf> {
+        self.machine_file(move |connection| connection.create_directory(&parent, &name))
+            .await
+    }
+
+    pub(crate) fn list_workspaces(&self) -> io::Result<Vec<WorkspaceRegistration>> {
+        let environment = &self.execution.machine;
+        environment.with_workspaces(self.configuration.runtime_root(), |records| {
+            Ok(records.list(&environment.id()))
+        })
+    }
+
+    pub(crate) fn registered_workspace(
+        &self,
+        workspace: &Path,
+    ) -> io::Result<Option<WorkspaceRegistration>> {
+        if !self.workspace_machine_enabled() {
+            return Ok(None);
+        }
+        let environment = &self.execution.machine;
+        environment.with_workspaces(self.configuration.runtime_root(), |records| {
+            Ok(records.by_path(&environment.id(), workspace).cloned())
+        })
+    }
+
+    pub(super) fn open_registered_session(
+        &self,
+        machine: &Arc<LocalExecutionEndpoint>,
+        context: &ContextId,
+        registration: &WorkspaceRegistration,
+        slot: &super::Slot,
+    ) -> io::Result<Arc<LocalExecutionEndpoint>> {
+        let environment = &self.execution.machine;
+        environment.with_workspaces(self.configuration.runtime_root(), |records| {
+            let row = records
+                .by_path(&registration.environment_id, &slot.workspace)
+                .filter(|row| row.id == registration.id && !row.removing)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "workspace was removed"))?;
+            self.require_context_workspace_settled(&row.path)?;
+            RecoveryFence::require_session_settled(
+                self.configuration.runtime_root(),
+                &context.session,
+            )?;
+            let endpoint = machine.open_machine_context(context, row)?;
+            if !slot.publish(&endpoint) {
+                endpoint.fence_connection_by(Instant::now() + PAGE_REQUEST_TIMEOUT)?;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(endpoint)
+        })
+    }
+
+    fn require_context_workspace_settled(&self, workspace: &Path) -> io::Result<()> {
+        if RecoveryFence::workspace_pending_except(
+            self.configuration.runtime_root(),
+            workspace,
+            &[LOCAL_RECOVERY_KEY, REMOTE_RECOVERY_KEY],
+        )? {
+            return Err(io::Error::other(
+                "previous Workspace execution owner requires physical settlement",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn workspace_by_id(&self, id: Uuid) -> io::Result<WorkspaceRegistration> {
+        let environment = &self.execution.machine;
+        environment.with_workspaces(self.configuration.runtime_root(), |records| {
+            records
+                .active(&environment.id(), id)
+                .cloned()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown workspace"))
+        })
+    }
+
+    pub(crate) async fn workspace_observation(
+        &self,
+        id: Uuid,
+    ) -> io::Result<super::SessionExecutionScope> {
+        let machine = self.workspace_machine().await?;
+        let manager = self.clone();
+        let owner = SessionId::parse(format!("ses_{id}")).map_err(io::Error::other)?;
+        tokio::task::spawn_blocking(move || {
+            let environment = &manager.execution.machine;
+            environment.with_workspaces(manager.configuration.runtime_root(), |records| {
+                let row = records.active(&environment.id(), id).ok_or(io::ErrorKind::NotFound)?;
+                let mut observations = environment.observations.lock().expect("workspace observations");
+                if let Some(endpoint) = observations.get(&id) {
+                    if endpoint.control().is_some() {
+                        return Ok(super::SessionExecutionScope::for_client(owner, endpoint.clone()));
+                    }
+                    if matches!(&endpoint.authority, EndpointAuthority::Context { machine: previous, .. } if Arc::ptr_eq(previous, &machine)) {
+                        endpoint.fence_connection_by(Instant::now() + PAGE_REQUEST_TIMEOUT)?;
+                    }
+                }
+                manager.require_context_workspace_settled(&row.path)?;
+                let context = ContextId {
+                    session: rustx_execution_protocol::SessionId::new(owner.as_str()),
+                    generation: environment.generation()?,
+                };
+                let endpoint = machine.open_machine_context(&context, row)?;
+                observations.insert(id, endpoint.clone());
+                Ok(super::SessionExecutionScope::for_client(owner, endpoint))
+            })
+        }).await.map_err(io::Error::other)?
+    }
+
+    pub(crate) async fn seed_workspaces(&self, paths: &[PathBuf]) -> io::Result<()> {
+        let environment = &self.execution.machine;
+        let runtime = self.configuration.runtime_root();
+        if paths.is_empty()
+            || environment.with_workspaces(runtime, |records| Ok(records.published()))?
+        {
+            return Ok(());
+        }
+        let paths = paths.to_vec();
+        let directories = self
+            .machine_file(move |connection| {
+                paths
+                    .iter()
+                    .map(|path| connection.resolve_directory(path))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .await?;
+        environment.with_workspaces(runtime, |records| {
+            for directory in directories {
+                records.register(environment.id(), directory, None)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) async fn register_workspace(
+        &self,
+        path: PathBuf,
+        display_name: Option<String>,
+    ) -> io::Result<WorkspaceRegistration> {
+        let resolved = self
+            .machine_file(move |connection| connection.resolve_directory(&path))
+            .await?;
+        let environment = &self.execution.machine;
+        environment.with_workspaces(self.configuration.runtime_root(), |records| {
+            records.register(environment.id(), resolved, display_name)
+        })
+    }
+
+    pub(crate) async fn remove_workspace(&self, id: Uuid) -> io::Result<()> {
+        let environment = &self.execution.machine;
+        let runtime = self.configuration.runtime_root();
+        let registration = environment.with_workspaces(runtime, |records| {
+            records.begin_remove(&environment.id(), id)
+        })?;
+        let mut endpoints = self.execution.close_workspace_admission(&registration.path);
+        if let Some(observation) = environment
+            .observations
+            .lock()
+            .expect("workspace observations")
+            .get(&id)
+        {
+            observation.close_dispatch();
+            endpoints.push(observation.clone());
+        }
+        let results = futures_util::future::join_all(
+            endpoints.into_iter().map(LocalExecutionEndpoint::settle),
+        )
+        .await;
+        for result in results {
+            result?;
+        }
+        environment.with_workspaces(runtime, |records| records.finish_remove(id))?;
+        environment
+            .observations
+            .lock()
+            .expect("workspace observations")
+            .remove(&id);
+        Ok(())
+    }
+}

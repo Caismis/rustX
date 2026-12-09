@@ -508,7 +508,11 @@ fn source_resolution_diagnostic(document: &RuntimeLayer) -> Option<String> {
         Err(failure) => Some(failure.summary()),
     }
 }
-fn view(path: PathBuf, bytes: Option<&[u8]>, workspace: bool) -> SourceView<SourceDocumentView> {
+pub(in crate::local_runtime) fn view(
+    path: PathBuf,
+    bytes: Option<&[u8]>,
+    workspace: bool,
+) -> SourceView<SourceDocumentView> {
     let (authored, diagnostic) =
         match super::super::authoring::parse_runtime_layer(bytes.unwrap_or(b"")) {
             // A document violating its source contract is not editable either:
@@ -601,42 +605,92 @@ pub(crate) fn mcp_document_view(
         diagnostic,
     }
 }
+fn agent_view(path: PathBuf, scope: SourceScope, bytes: Option<&[u8]>) -> Option<AgentSourceView> {
+    let name = crate::runtime::subagent::SubagentName::parse(path.file_stem()?.to_str()?).ok()?;
+    let authored = bytes
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| super::super::agent_resources::parse(text).ok());
+    let diagnostic = authored
+        .is_none()
+        .then(|| "invalid named Agent definition".into());
+    Some(AgentSourceView {
+        scope,
+        name,
+        source: SourceView {
+            path,
+            revision: revision(bytes),
+            authored,
+            diagnostic,
+        },
+    })
+}
+
 fn agent_views(root: &Path, scope: SourceScope) -> Result<Vec<AgentSourceView>, SettingsError> {
     let mut result = Vec::new();
     for path in super::super::resource_directory::files(root, &root.join("agents"), "toml")
         .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?
     {
-        let Some(name) = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .and_then(|name| crate::runtime::subagent::SubagentName::parse(name).ok())
-        else {
-            continue;
-        };
         let bytes = read(&path)?;
-        let parsed = bytes
-            .as_ref()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .map(super::super::agent_resources::parse);
-        let diagnostic = match &parsed {
-            Some(Ok(_)) => None,
-            _ => Some("invalid named Agent definition".into()),
-        };
-        let parsed = parsed.and_then(Result::ok);
-        result.push(AgentSourceView {
-            scope,
-            name,
-            source: SourceView {
-                path,
-                revision: revision(bytes.as_deref()),
-                authored: parsed,
-                diagnostic,
-            },
-        });
+        result.extend(agent_view(path, scope, bytes.as_deref()));
     }
     Ok(result)
 }
-fn mcp_candidate(
+
+pub(in crate::local_runtime) fn bound_agent_views(
+    endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+) -> Result<Vec<AgentSourceView>, SettingsError> {
+    use super::super::resource_directory::BoundDefinitions;
+    let map = |error: crate::runtime::resources::RuntimeResourceLoadError| {
+        SettingsError::Io(std::io::Error::other(error.to_string()))
+    };
+    let catalog = BoundDefinitions::capture_agents(endpoint).map_err(map)?;
+    let mut views = Vec::new();
+    for path in catalog
+        .files(&endpoint.workspace().join(".agents/agents"))
+        .map_err(map)?
+    {
+        let bytes = catalog
+            .read(&path, rustx_bounded_file::MAX_RESOURCE_BYTES)
+            .ok();
+        views.extend(agent_view(path, SourceScope::Workspace, bytes.as_deref()));
+    }
+    catalog.verify().map_err(map)?;
+    Ok(views)
+}
+
+pub(in crate::local_runtime) fn agent_candidate(
+    name: crate::runtime::subagent::SubagentName,
+    path: &Path,
+    profile: &super::super::config::NamedAgentProfileDocument,
+) -> Result<Vec<u8>, SettingsError> {
+    profile
+        .validate_presentation()
+        .map_err(|_| SettingsError::Invalid)?;
+    let resolved = profile.lower().map_err(|_| SettingsError::Invalid)?;
+    crate::runtime::subagent::NamedAgentDefinition::new(name, resolved, path.to_path_buf())
+        .map_err(|_| SettingsError::Invalid)?;
+    crate::toml_authoring::write(profile)
+        .map(String::into_bytes)
+        .map_err(|_| SettingsError::Invalid)
+}
+pub(in crate::local_runtime) fn repair_candidate(
+    path: &Path,
+    original: Option<&[u8]>,
+    document: &str,
+    workspace: bool,
+) -> Result<Vec<u8>, SettingsError> {
+    // Manual repair only replaces a source that fails its own source contract.
+    if super::capture::parse_layer(path, original.unwrap_or_default(), workspace)
+        .is_ok_and(|layer| super::semantics::source_semantics(&layer).is_ok())
+    {
+        return Err(SettingsError::Invalid);
+    }
+    let repaired = super::capture::parse_layer(path, document.as_bytes(), workspace)
+        .map_err(|_| SettingsError::Invalid)?;
+    encode(repaired)
+}
+
+pub(in crate::local_runtime) fn mcp_candidate(
     original: Option<&[u8]>,
     id: crate::runtime::identity::McpServerId,
     authored: Option<McpWrite>,
@@ -1405,6 +1459,65 @@ impl UserConfigManager {
         })
     }
 
+    pub(in crate::local_runtime) fn capture_bound_authored_settings(
+        &self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+        expected: Option<&crate::local_runtime::model_probe::ModelProbeSource>,
+    ) -> Result<(Option<RuntimeLayer>, String), SettingsError> {
+        let relative = Path::new("rustx.toml");
+        let path = endpoint.workspace().join(relative);
+        let workspace = endpoint
+            .workspace_document(relative)
+            .map_err(SettingsError::Io)?;
+        let workspace_bytes = workspace
+            .document
+            .as_ref()
+            .map(|(bytes, _)| bytes.as_slice());
+        let project_revision = revision(workspace_bytes);
+        self.with_source_documents(&SourceTarget::User, |user, _| {
+            let user_bytes = user
+                .read()
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
+            let user_revision = revision(user_bytes.as_deref());
+            if let Some(expected) = expected
+                && (user_revision != expected.user_revision
+                    || Some(&project_revision) != expected.workspace_revision.as_ref())
+            {
+                return Err(SettingsError::Invalid);
+            }
+            let resolved = compose_authored_layers(
+                user.path(),
+                Some(&path),
+                user_bytes.as_deref(),
+                workspace_bytes,
+                &mut BTreeMap::new(),
+                None,
+            );
+            verify_authored_documents(
+                &SourceTarget::User,
+                user,
+                None,
+                user_bytes.as_deref(),
+                None,
+            )?;
+            if endpoint
+                .workspace_document(relative)
+                .map_err(SettingsError::Io)?
+                != workspace
+            {
+                return Err(SettingsError::ExecutionUnavailable);
+            }
+            let manifest = BTreeMap::from([
+                (user.path().to_path_buf(), user_revision),
+                (path.clone(), project_revision.clone()),
+            ]);
+            Ok((
+                resolved.ok(),
+                super::capture::source_manifest_revision(&manifest),
+            ))
+        })
+    }
+
     /// Read only the authored hook declarations and the User grant catalog.
     /// Bound Workspace bytes are obtained from the selected Session Client.
     pub(crate) fn hook_catalog(
@@ -1890,27 +2003,12 @@ impl UserConfigManager {
             }
             let candidate = match mutation {
                 SourceMutation::GlobalGuidance { document } => Some(document.into_bytes()),
-                SourceMutation::RepairConfig { document } => {
-                    // Manual repair exists for documents that fail their own
-                    // source contract, including TOML-parsable ones; it never
-                    // overwrites a valid source.
-                    if super::capture::parse_layer(
-                        &path,
-                        original.as_deref().unwrap_or(b""),
-                        scope == SourceScope::Workspace,
-                    )
-                    .is_ok_and(|layer| super::semantics::source_semantics(&layer).is_ok())
-                    {
-                        return Err(SettingsError::Invalid);
-                    }
-                    let repaired = super::capture::parse_layer(
-                        &path,
-                        document.as_bytes(),
-                        scope == SourceScope::Workspace,
-                    )
-                    .map_err(|_| SettingsError::Invalid)?;
-                    Some(encode(repaired)?)
-                }
+                SourceMutation::RepairConfig { document } => Some(repair_candidate(
+                    &path,
+                    original.as_deref(),
+                    &document,
+                    scope == SourceScope::Workspace,
+                )?),
                 SourceMutation::Mcp { id, authored, .. } => {
                     Some(mcp_candidate(original.as_deref(), id, authored)?)
                 }
@@ -1938,21 +2036,7 @@ impl UserConfigManager {
                     Some(encode(document)?)
                 }
                 SourceMutation::Agent { name, authored, .. } => authored
-                    .map(|profile| {
-                        profile
-                            .validate_presentation()
-                            .map_err(|_| SettingsError::Invalid)?;
-                        let resolved = profile.lower().map_err(|_| SettingsError::Invalid)?;
-                        crate::runtime::subagent::NamedAgentDefinition::new(
-                            name,
-                            resolved,
-                            path.clone(),
-                        )
-                        .map_err(|_| SettingsError::Invalid)?;
-                        crate::toml_authoring::write(&profile)
-                            .map(String::into_bytes)
-                            .map_err(|_| SettingsError::Invalid)
-                    })
+                    .map(|profile| agent_candidate(name, &path, &profile))
                     .transpose()?,
                 SourceMutation::Workflow { id, edit } => {
                     super::super::workflow_authoring::candidate(

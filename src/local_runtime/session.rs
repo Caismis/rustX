@@ -372,6 +372,8 @@ struct CatalogDocument {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct PersistedSession {
     ownership_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<uuid::Uuid>,
     ordinal: u64,
     uploads: uploads::UploadRegistry,
     id: SessionId,
@@ -473,6 +475,13 @@ pub struct SessionCatalog {
 }
 
 impl SessionCatalog {
+    pub(crate) fn workspace_id(&self, session: &SessionId) -> Option<uuid::Uuid> {
+        self.document
+            .sessions
+            .get(session)
+            .and_then(|session| session.workspace_id)
+    }
+
     pub(crate) fn is_published(&self) -> bool {
         self.published.is_some()
     }

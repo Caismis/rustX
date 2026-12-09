@@ -49,7 +49,7 @@ pub(crate) struct AppServerArgs {
     /// Separate Product Host credential; never the browser token.
     #[arg(long)]
     product_host_token_file: Option<PathBuf>,
-    /// Permit the trusted local Product Host to browse configured environment roots through a sibling Client.
+    /// Expose machine workspace management to the authenticated Product Host.
     #[arg(long, requires = "product_host_token_file")]
     local_workspace_picker: bool,
     /// Launch the sibling Execution Client bound to this exact existing
@@ -57,11 +57,11 @@ pub(crate) struct AppServerArgs {
     #[arg(long, requires = "local_execution_workspace")]
     local_execution_session: Option<String>,
     /// Trusted Workspace for local execution. With no Session supplied,
-    /// enrolls a minimal Session under a configured environment root.
+    /// enrolls a minimal Session at this path.
     #[arg(long)]
     local_execution_workspace: Option<PathBuf>,
-    /// Compose one sibling Client per new local Session at an exact root. Descendant Workspaces
-    /// also require a configured environment grant. Repeat for each launcher Workspace.
+    /// Register this initial local Workspace through the Client when creating a workspace registry.
+    /// Repeat for each launcher Workspace.
     #[arg(long, value_name = "WORKSPACE")]
     local_session_root: Vec<PathBuf>,
     /// Reserve this Session's execution binding for a remote Execution
@@ -83,8 +83,9 @@ pub(crate) struct AppServerArgs {
     )]
     execution_workspace: Option<PathBuf>,
     /// The numeric `IP:PORT` the execution WebSocket listener binds. Port
-    /// 0 selects an ephemeral port.
-    #[arg(long)]
+    /// 0 selects an ephemeral port. Without a Session or Workspace flag,
+    /// the listener accepts a machine-level Client.
+    #[arg(long, conflicts_with_all = ["local_execution_workspace", "local_session_root"])]
     execution_ws_listen: Option<std::net::SocketAddr>,
     /// The address a remote Client dials and the certificate IP SAN.
     /// Defaults to the listen IP; required for a wildcard listen unless
@@ -234,7 +235,6 @@ fn compose(options: &Request) -> Result<AppServerHost, String> {
         },
     )
     .map_err(|error| error.to_string())?;
-    manager.configure_local_sessions(options.local_session_roots.clone())?;
     Ok(AppServerHost::new(manager, policy))
 }
 
@@ -504,18 +504,20 @@ async fn run(options: Request) -> Result<(), String> {
         &options.execution_public_url,
     ) {
         (session, workspace, Some(listen), Some(bootstrap), public_url)
-            if session.is_some() ^ workspace.is_some() =>
+            if session.is_none() || workspace.is_none() =>
         {
             let advertise =
                 execution_advertise.expect("a configured listen address resolves an advertised IP");
-            let enrolled;
-            let session = if let Some(id) = session {
-                id
+            let enrolled = if let Some(workspace) = workspace {
+                Some(local_execution::enroll(manager, workspace).await?)
             } else {
-                enrolled =
-                    local_execution::enroll(manager, workspace.expect("enrollment path")).await?;
-                enrolled.as_str()
+                None
             };
+            let session = session.or_else(|| {
+                enrolled
+                    .as_ref()
+                    .map(crate::local_runtime::session::SessionId::as_str)
+            });
             Some(
                 local_execution::launch_remote(
                     manager,
@@ -533,11 +535,20 @@ async fn run(options: Request) -> Result<(), String> {
         (None, None, None, None, None) => None,
         _ => {
             return Err(
-                "remote execution requires a Session or Workspace, --execution-ws-listen and --execution-bootstrap-out"
+                "remote execution requires --execution-ws-listen and --execution-bootstrap-out"
                     .into(),
             );
         }
     };
+    if options.local_workspace_picker || !options.local_session_roots.is_empty() {
+        manager.enable_workspace_machine();
+    }
+    if remote_accept.is_none() {
+        manager
+            .seed_workspaces(&options.local_session_roots)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let transport_host = host.clone();
     let transport_stop = shutdown.clone();
     let stdio_mode = options.listen == "stdio";
@@ -642,10 +653,12 @@ async fn run(options: Request) -> Result<(), String> {
             // cleanup authentication until the binding settlement budget ends.
             if let Some(accept) = remote_accept.take() {
                 let _ = host.settle_execution().await;
+                let settlement = host.manager().settle_remote_workspace_machine().await;
                 remote_stop.cancel();
                 accept
                     .await
                     .map_err(|error| format!("execution listener drain failed: {error}"))?;
+                settlement.map_err(|error| format!("execution machine drain failed: {error}"))?;
             }
             Ok(())
         };

@@ -375,6 +375,10 @@ impl SessionController {
             detail: e.to_string(),
         })?;
         let mut prepared = prepared?;
+        prepared.workspace_id = hook_scope
+            .as_ref()
+            .and_then(|scope| scope.endpoint().ok())
+            .and_then(|endpoint| endpoint.workspace_registration_id());
         prepared.dynamic_tools = dynamic_tools;
         if let Some(paths) = &binding
             && !paths.config.hooks.is_empty()

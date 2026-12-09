@@ -40,7 +40,8 @@ impl Default for LocalSessions {
 pub(in crate::local_runtime::session_runtime_manager) struct PendingClient {
     pub session: SessionId,
     lane: rustx_execution_server::ControlHandle,
-    client: sibling::LocalClient,
+    client: Option<sibling::LocalClient>,
+    endpoint: Arc<LocalExecutionEndpoint>,
     grant: CancellationSignal,
     slot: OwnedSemaphorePermit,
 }
@@ -55,7 +56,7 @@ impl std::fmt::Debug for PendingClient {
 
 impl PendingClient {
     pub fn endpoint(&self) -> &Arc<LocalExecutionEndpoint> {
-        &self.client.endpoint
+        &self.endpoint
     }
 
     pub fn hook_scope(&self) -> super::SessionExecutionScope {
@@ -63,8 +64,8 @@ impl PendingClient {
     }
     pub fn admit(&self) -> Result<(), SessionError> {
         if self.grant.is_cancelled()
+            || !self.endpoint.dispatch_open()
             || self
-                .client
                 .endpoint
                 .with_live_control_lane(&self.lane, || ())
                 .is_none()
@@ -78,6 +79,7 @@ impl PendingClient {
 }
 
 impl SessionRuntimeManager {
+    #[cfg(test)]
     pub(crate) fn configure_local_sessions(&self, roots: Vec<PathBuf>) -> Result<(), String> {
         if roots.is_empty() {
             return Ok(());
@@ -122,11 +124,35 @@ impl SessionRuntimeManager {
             .ok_or_else(|| creation_error("the Workspace is outside the local Session grants"))
     }
 
+    fn session_workspace_lifetime(
+        &self,
+        cwd: &Path,
+        registration: Option<&crate::local_runtime::environment::workspaces::WorkspaceRegistration>,
+    ) -> Result<Option<CancellationSignal>, SessionError> {
+        if let Some(row) = registration {
+            return if row.removing {
+                Err(creation_error("the Workspace is being removed"))
+            } else {
+                Ok(Some(CancellationSignal::new()))
+            };
+        }
+        if self.workspace_machine_enabled() {
+            return Err(creation_error(
+                "the Workspace is not registered with the environment",
+            ));
+        }
+        self.local_workspace_grant(cwd)
+    }
+
     pub(in crate::local_runtime::session_runtime_manager) async fn prepare_local_session(
         &self,
         input: &SessionConfigInput,
     ) -> Result<Option<(PendingClient, AdmittedSessionConfig)>, SessionError> {
-        let Some(grant) = self.local_workspace_grant(&input.cwd)? else {
+        let registration = self
+            .registered_workspace(&input.cwd)
+            .map_err(creation_error)?;
+        let Some(grant) = self.session_workspace_lifetime(&input.cwd, registration.as_ref())?
+        else {
             return Ok(None);
         };
         let slot = self.local_client_slot()?;
@@ -144,13 +170,13 @@ impl SessionRuntimeManager {
             unreachable!("fresh local Session identity already claimed");
         };
         let pending = self
-            .start_claimed_local_client(session, claim, grant, slot, None)
+            .start_claimed_local_client(session, claim, grant, slot, None, registration)
             .await
             .map_err(creation_error)?;
         let configuration = self.configuration.clone();
         let credentials = self.credentials.clone();
         let input = input.clone();
-        let endpoint = pending.client.endpoint.clone();
+        let endpoint = pending.endpoint().clone();
         let captured = tokio::task::spawn_blocking(move || {
             ApplicationState::initial_bound_session(
                 &configuration,
@@ -180,25 +206,28 @@ impl SessionRuntimeManager {
         session: &SessionId,
         cwd: &Path,
     ) -> Result<(), RuntimeManagerError> {
-        if !self
-            .execution
-            .local
-            .roots
-            .get()
-            .is_some_and(|roots| roots.iter().any(|root| cwd.starts_with(root)))
-            || flight
-                .with_admission(self, || self.execution.configuration_endpoint(session))?
-                .is_some()
+        let workspace_id = self.sessions.catalog.lock().await.workspace_id(session);
+        let registration = if let Some(id) = workspace_id {
+            Some(self.workspace_by_id(id).map_err(error)?)
+        } else {
+            self.registered_workspace(cwd).map_err(error)?
+        };
+        if flight
+            .with_admission(self, || self.execution.configuration_endpoint(session))?
+            .is_some()
         {
             return Ok(());
         }
+        let Some(grant) = self
+            .session_workspace_lifetime(cwd, registration.as_ref())
+            .map_err(error)?
+        else {
+            return Ok(());
+        };
         flight
             .local_admission
             .starting
             .store(true, std::sync::atomic::Ordering::Release);
-        let Some(grant) = self.local_workspace_grant(cwd).map_err(error)? else {
-            return Ok(());
-        };
         let slot = self.local_client_slot().map_err(error)?;
         let claim = self
             .claim_persisted_execution(session, ExecutionTransport::Unix, None, Some(cwd))
@@ -212,7 +241,14 @@ impl SessionRuntimeManager {
             tokio::task::block_in_place(move || hooks.reach("before_resumed_client_preparation"));
         }
         let pending = self
-            .start_claimed_local_client(session.clone(), claim, grant, slot, Some(flight))
+            .start_claimed_local_client(
+                session.clone(),
+                claim,
+                grant,
+                slot,
+                Some(flight),
+                registration,
+            )
             .await?;
         let mut owned = flight
             .local_admission
@@ -229,7 +265,7 @@ impl SessionRuntimeManager {
     pub(in crate::local_runtime::session_runtime_manager) fn local_sessions_configured(
         &self,
     ) -> bool {
-        self.execution.local.roots.get().is_some()
+        self.workspace_machine_enabled() || self.execution.local.roots.get().is_some()
     }
 
     #[cfg(test)]
@@ -255,7 +291,13 @@ impl SessionRuntimeManager {
         grant: CancellationSignal,
         slot: OwnedSemaphorePermit,
         flight: Option<&super::super::Flight>,
+        registration: Option<crate::local_runtime::environment::workspaces::WorkspaceRegistration>,
     ) -> Result<PendingClient, RuntimeManagerError> {
+        if let Some(row) = registration {
+            return self
+                .start_registered_session(session, claim, row, grant, slot, flight)
+                .await;
+        }
         let runtime_root = self.configuration.runtime_root().to_path_buf();
         let id = session.clone();
         let reserved = spawn_preparation(claim, move |workspace| {
@@ -305,10 +347,59 @@ impl SessionRuntimeManager {
         Ok(PendingClient {
             session,
             lane,
-            client,
+            client: Some(client),
+            endpoint,
             grant,
             slot,
         })
+    }
+
+    async fn start_registered_session(
+        &self,
+        session: SessionId,
+        claim: Arc<Slot>,
+        row: crate::local_runtime::environment::workspaces::WorkspaceRegistration,
+        grant: CancellationSignal,
+        slot: OwnedSemaphorePermit,
+        flight: Option<&super::super::Flight>,
+    ) -> Result<PendingClient, RuntimeManagerError> {
+        let owner = self.clone();
+        let result = async {
+            let machine = self.workspace_machine().await.map_err(error)?;
+            let id = rustx_execution_protocol::machine::ContextId {
+                session: rustx_execution_protocol::SessionId::new(session.as_str()),
+                generation: self.execution.machine.generation().map_err(error)?,
+            };
+            let endpoint = tokio::task::spawn_blocking(move || {
+                owner.open_registered_session(&machine, &id, &row, &claim)
+            })
+            .await
+            .map_err(error)?
+            .map_err(error)?;
+            let control = || {
+                endpoint
+                    .control()
+                    .ok_or_else(|| error("the admitted Client disconnected"))
+            };
+            let lane =
+                flight.map_or_else(control, |flight| flight.with_admission(self, control))?;
+            Ok(PendingClient {
+                session: session.clone(),
+                lane,
+                endpoint,
+                client: None,
+                grant,
+                slot,
+            })
+        }
+        .await;
+        if result.is_err() {
+            if let Some(endpoint) = self.execution.close_session_admission(&session) {
+                let _ = endpoint.settle().await;
+            }
+            self.execution.retire(&session);
+        }
+        result
     }
 
     pub(super) fn local_workspace_catalog_requires_client(&self, workspace: &Path) -> bool {
@@ -319,20 +410,16 @@ impl SessionRuntimeManager {
             .is_some_and(|roots| roots.iter().any(|root| workspace.starts_with(root)))
     }
 
-    pub(crate) fn local_workspace_catalog_grant(
-        &self,
-        workspace: &Path,
-    ) -> Option<CancellationSignal> {
-        self.local_workspace_grant(workspace).ok().flatten()
-    }
-
     pub(in crate::local_runtime::session_runtime_manager) async fn discard_local_session(
         &self,
         pending: PendingClient,
     ) {
         self.execution.close_session_admission(&pending.session);
-        self.reap_local_client(pending.client, &pending.session)
-            .await;
+        if let Some(client) = pending.client {
+            self.reap_local_client(client, &pending.session).await;
+        } else if let Err(error) = pending.endpoint.settle().await {
+            tracing::warn!(%error, session = %pending.session, "Client context settlement is unconfirmed");
+        }
         self.execution.retire(&pending.session);
     }
 
@@ -356,6 +443,9 @@ impl SessionRuntimeManager {
         &self,
         pending: PendingClient,
     ) {
+        if pending.client.is_none() {
+            return;
+        }
         let owner = self.clone();
         let stop = self.execution.local.stop.child_token();
         self.execution.local.tasks.spawn(async move {
@@ -367,7 +457,11 @@ impl SessionRuntimeManager {
                 ..
             } = pending;
             let _slot = slot;
-            let wait = wait_for_child(owner.clone(), client, stop.clone());
+            let wait = wait_for_child(
+                owner.clone(),
+                client.expect("legacy Client owner"),
+                stop.clone(),
+            );
             tokio::pin!(wait);
             let child = tokio::select! {
                 result = &mut wait => result,

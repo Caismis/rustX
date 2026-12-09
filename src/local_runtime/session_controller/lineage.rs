@@ -334,6 +334,7 @@ impl SessionController {
         };
         prepared.dynamic_tools.clone_from(&node.dynamic_tools);
         if !tree {
+            prepared.workspace_id = snapshot.workspace_id(id);
             snapshot.copy_saved_label(id, &mut prepared)?;
             let claim = self
                 .catalog

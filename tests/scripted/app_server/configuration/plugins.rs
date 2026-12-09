@@ -29,6 +29,15 @@ async fn connection(fixture: &Fixture) -> AppServerConnection {
     connection
 }
 
+async fn register_workspace(fixture: &Fixture) {
+    fixture.manager.enable_workspace_machine();
+    fixture
+        .manager
+        .register_workspace(fixture.workspaces[0].clone(), None)
+        .await
+        .unwrap();
+}
+
 fn plugin(root: &Path, binding: &str) -> PathBuf {
     let directory = root.join(binding);
     let skill = directory.join("skills/check");
@@ -526,10 +535,7 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
 async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture
-            .manager
-            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
-            .unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let user = json!({"kind":"user"});
         let workspace = &fixture.workspaces[0];
@@ -622,7 +628,7 @@ async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
 async fn plug641_p4_remove_vs_restore_vs_disable() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture.manager.configure_local_sessions(vec![fixture.workspaces[0].clone()]).unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let user = json!({"kind":"user"});
         let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
@@ -649,10 +655,7 @@ async fn plug641_p4_remove_vs_restore_vs_disable() {
 async fn plug641_review_workspace_can_enable_a_user_installation() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture
-            .manager
-            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
-            .unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
         let user = json!({"kind":"user"});
@@ -703,10 +706,7 @@ async fn plug641_review_workspace_can_enable_a_user_installation() {
 async fn plug641_review_force_refresh_preserves_scope_authoring() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture
-            .manager
-            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
-            .unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let user = json!({"kind":"user"});
         let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});

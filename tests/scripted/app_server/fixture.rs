@@ -526,6 +526,7 @@ impl Fixture {
                     .unwrap();
             }
         }
+        self.manager.shutdown_workspace_machine().await.unwrap();
     }
 }
 

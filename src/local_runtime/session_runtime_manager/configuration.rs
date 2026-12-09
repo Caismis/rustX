@@ -512,10 +512,9 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let target = target.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            if target
-                .workspace()
-                .is_some_and(|path| owner.execution.reserves_workspace(path))
-                || target.validate().is_err()
+            if target.workspace().is_some_and(|path| {
+                owner.workspace_machine_enabled() || owner.execution.reserves_workspace(path)
+            }) || target.validate().is_err()
             {
                 return;
             }
@@ -537,9 +536,15 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
-            let authored = !target
-                .workspace()
-                .is_some_and(|path| owner.execution.reserves_workspace(path));
+            let authored = match target.workspace() {
+                Some(path) if owner.workspace_machine_enabled() => {
+                    if owner.registered_workspace(path).map_err(|source| SourceSettingsError::Source(super::super::configuration::settings::SettingsError::Io(source)))?.is_none_or(|row| row.removing) {
+                        return Err(SourceSettingsError::Source(super::super::configuration::settings::SettingsError::ExecutionUnavailable));
+                    }
+                    false
+                }
+                _ => !target.workspace().is_some_and(|path| owner.execution.reserves_workspace(path)),
+            };
             if authored {
                 target.validate().map_err(SourceSettingsError::Source)?;
                 owner.repair_sources(&target);
@@ -1113,6 +1118,290 @@ impl SessionRuntimeManager {
         Ok(rows)
     }
 
+    pub(in crate::local_runtime) async fn workspace_source_endpoint(
+        &self,
+        target: &super::super::configuration::settings::SourceTarget,
+    ) -> Result<
+        Option<Arc<super::LocalExecutionEndpoint>>,
+        super::super::configuration::settings::SettingsError,
+    > {
+        use super::super::configuration::settings::SettingsError;
+        let Some(path) = target
+            .workspace()
+            .filter(|_| self.workspace_machine_enabled())
+        else {
+            return Ok(None);
+        };
+        let registration = self
+            .registered_workspace(path)
+            .map_err(SettingsError::Io)?
+            .ok_or(SettingsError::ExecutionUnavailable)?;
+        let context = self
+            .workspace_observation(registration.id)
+            .await
+            .map_err(SettingsError::Io)?;
+        context.endpoint().map(Some).map_err(SettingsError::Io)
+    }
+
+    pub(crate) async fn read_registered_workspace_settings(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<super::super::configuration::settings::SourceSettings, SourceSettingsError> {
+        use super::super::configuration::settings::{
+            self, SessionModelsView, SettingsError, SourceTarget,
+        };
+        let owner = self.clone();
+        let observation = self
+            .workspace_observation(id)
+            .await
+            .map_err(|error| SourceSettingsError::Source(SettingsError::Io(error)))?;
+        let endpoint = observation
+            .endpoint()
+            .map_err(|error| SourceSettingsError::Source(SettingsError::Io(error)))?;
+        Self::blocking(move || {
+            let directory = endpoint.workspace().to_path_buf();
+            let target = SourceTarget::Workspace {
+                directory: directory.clone(),
+            };
+            let mut result = owner
+                .configuration
+                .read_source_settings(&SourceTarget::User)?;
+            let snapshot = endpoint
+                .workspace_document(std::path::Path::new("rustx.toml"))
+                .map_err(SettingsError::Io)?;
+            result.workspace = Some(settings::view(
+                directory.join("rustx.toml"),
+                snapshot
+                    .document
+                    .as_ref()
+                    .map(|(bytes, _)| bytes.as_slice()),
+                true,
+            ));
+            let mcp = super::super::configuration::capture::read_bound_mcp(&endpoint)
+                .map_err(SettingsError::Io)?;
+            result.workspace_mcp = Some(settings::mcp_document_view(
+                directory.join(".agents/mcp.toml"),
+                mcp.as_deref(),
+            ));
+            result.workspace_resource_root = Some(directory.join(".agents"));
+            result
+                .agents
+                .extend(settings::bound_agent_views(&endpoint)?);
+            result.target = target.clone();
+            result.global_guidance = None;
+            result.process_bindings = Some(owner.process_policy());
+            result.application = owner.applications.lock().view(&target.application_scope());
+            result.resolved = None;
+            result.provenance.clear();
+            result.prospective_approval_mode = None;
+            result.prospective_resources = None;
+            let credentials = &owner.credentials;
+            let input = super::super::configuration::SessionConfigInput::new(directory);
+            let capture = owner
+                .configuration
+                .capture_session_application(&input, credentials, Some(&endpoint))
+                .and_then(|captured| captured.context);
+            let models = capture.and_then(|capture| {
+                result.resolved = Some(settings::redact(capture.effective));
+                result.provenance = capture.provenance;
+                result.prospective_approval_mode = Some(capture.config.approval_mode);
+                result.prospective_resources = Some(capture.inspection);
+                result.prospective_diagnostic = None;
+                result.resource_revisions.extend(capture.source_revisions);
+                let model = capture
+                    .config
+                    .agent
+                    .model
+                    .clone()
+                    .ok_or("No default model configured")?;
+                let catalog = capture
+                    .models
+                    .resolve(credentials)
+                    .map_err(|error| error.to_string())?;
+                let catalog = crate::model::invocation::ModelBindingRegistry::new(catalog)
+                    .map_err(|error| error.to_string())?
+                    .catalog_view();
+                Ok(SessionModelsView::Available {
+                    catalog,
+                    default_model: Box::new(model),
+                })
+            });
+            result.session_models = Some(models.unwrap_or_else(|diagnostic| {
+                result.prospective_diagnostic = Some(diagnostic.clone());
+                SessionModelsView::Unavailable { diagnostic }
+            }));
+            Ok(result)
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_lines)] // One conditional write from snapshot to application handoff.
+    pub(crate) async fn write_registered_workspace_settings(
+        &self,
+        id: uuid::Uuid,
+        expected: String,
+        mutation: super::super::configuration::settings::SourceMutation,
+    ) -> Result<super::super::configuration::observation::SourceWriteReceipt, SourceSettingsError>
+    {
+        use super::super::configuration::{
+            capture::parse_layer,
+            settings::{self, ConfigMutation, SettingsError, SourceMutation, SourceTarget},
+        };
+        use crate::local_runtime::plugin_management::directory;
+        use std::path::Path;
+        let observation = self
+            .workspace_observation(id)
+            .await
+            .map_err(|error| SourceSettingsError::Source(SettingsError::Io(error)))?;
+        let endpoint = observation
+            .endpoint()
+            .map_err(|error| SourceSettingsError::Source(SettingsError::Io(error)))?;
+        let owner = self.clone();
+        Self::blocking(move || {
+            let target = SourceTarget::Workspace {
+                directory: endpoint.workspace().to_path_buf(),
+            };
+            if let SourceMutation::SkillDisplay {
+                name,
+                authored,
+                upload,
+            } = mutation
+            {
+                return super::super::skill_management::write_bound_display(
+                    &owner.configuration,
+                    &endpoint,
+                    &name,
+                    &expected,
+                    authored,
+                    upload.as_ref(),
+                )
+                .map(|revision| {
+                    super::super::configuration::observation::SourceWriteReceipt {
+                        revision,
+                        configuration_revision: owner
+                            .applications
+                            .lock()
+                            .view(&target.application_scope())
+                            .map(|view| view.version),
+                    }
+                });
+            }
+            let resource_file;
+            let file = match &mutation {
+                SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {
+                    Path::new("rustx.toml")
+                }
+                SourceMutation::Mcp { .. } => Path::new(".agents/mcp.toml"),
+                SourceMutation::Agent { name, .. } => {
+                    resource_file = std::path::PathBuf::from(format!(".agents/agents/{name}.toml"));
+                    &resource_file
+                }
+                SourceMutation::Workflow { id, .. } => {
+                    resource_file =
+                        std::path::PathBuf::from(format!(".agents/workflows/{id}.yaml"));
+                    &resource_file
+                }
+                _ => return Err(SettingsError::Invalid),
+            };
+            let path = endpoint.workspace().join(file);
+            let byte_limit = if matches!(mutation, SourceMutation::Workflow { .. }) {
+                crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64
+            } else {
+                rustx_bounded_file::MAX_RESOURCE_BYTES
+            };
+            let source = endpoint
+                .workspace_document_with_limit(file, byte_limit)
+                .map_err(directory::source_io)?;
+            let bytes = source.document.as_ref().map(|(bytes, _)| bytes.as_slice());
+            let current = super::super::settings::revision(bytes);
+            if current != expected {
+                return Err(directory::conflict(&target, &expected, &current));
+            }
+            let candidate = match mutation {
+                SourceMutation::Config {
+                    mutation: ConfigMutation::AppServer { .. },
+                } => return Err(SettingsError::Invalid),
+                SourceMutation::Config { mutation } => {
+                    let mut layer = parse_layer(&path, bytes.unwrap_or_default(), true)
+                        .map_err(|_| SettingsError::Invalid)?;
+                    super::super::configuration::semantics::source_semantics(&layer)
+                        .map_err(|_| SettingsError::Invalid)?;
+                    let inherited = owner
+                        .configuration
+                        .plugin_document(&SourceTarget::User, None)?
+                        .layer
+                        .agent;
+                    if !settings::apply(&mut layer, mutation, inherited.as_ref())? {
+                        return owner.finish_plugin_transaction(
+                            &target,
+                            true,
+                            owner.applications.lock(),
+                            Ok(current),
+                        );
+                    }
+                    Some(settings::encode(layer)?)
+                }
+                SourceMutation::RepairConfig { document } => {
+                    Some(settings::repair_candidate(&path, bytes, &document, true)?)
+                }
+                SourceMutation::Mcp { id, authored }
+                    if !id
+                        .as_str()
+                        .starts_with(crate::tools::mcp::names::PLUGIN_MCP_NAMESPACE) =>
+                {
+                    if bytes.is_none() && authored.is_none() {
+                        return owner.finish_plugin_transaction(
+                            &target,
+                            true,
+                            owner.applications.lock(),
+                            Ok(current),
+                        );
+                    }
+                    Some(settings::mcp_candidate(bytes, id, authored)?)
+                }
+                SourceMutation::Agent { name, authored } => authored
+                    .as_ref()
+                    .map(|profile| settings::agent_candidate(name, &path, profile))
+                    .transpose()?,
+                SourceMutation::Workflow { id, edit } => {
+                    super::super::workflow_authoring::candidate_from_source(
+                        &id,
+                        edit,
+                        bytes,
+                        &path,
+                        target.scope(),
+                        |name| {
+                            Ok(endpoint
+                                .workspace_document_with_limit(
+                                    &file.with_file_name(name),
+                                    byte_limit,
+                                )
+                                .map_err(directory::source_io)?
+                                .document
+                                .map(|(bytes, _)| bytes))
+                        },
+                    )?
+                }
+                _ => return Err(SettingsError::Invalid),
+            };
+            let original = source
+                .document
+                .as_ref()
+                .map(|(_, stamp)| stamp.revision.as_str());
+            let write = match (candidate.as_deref(), original) {
+                (Some(bytes), _) => endpoint
+                    .write_workspace_document(&path, bytes, original)
+                    .map(|_| ()),
+                (None, Some(original)) => endpoint.remove_workspace_document(&path, original),
+                (None, None) => Ok(()),
+            }
+            .map(|()| super::super::settings::revision(candidate.as_deref()))
+            .map_err(directory::source_io);
+            owner.finish_plugin_transaction(&target, true, owner.applications.lock(), write)
+        })
+        .await
+    }
+
     /// Reads the current source configuration.
     /// # Errors
     /// Returns the source authority's diagnostic when its observation cannot be captured.
@@ -1120,6 +1409,22 @@ impl SessionRuntimeManager {
         &self,
         target: &super::super::configuration::settings::SourceTarget,
     ) -> Result<super::super::configuration::settings::SourceSettings, SourceSettingsError> {
+        if let Some(directory) = target.workspace()
+            && let Some(registration) = self.registered_workspace(directory).map_err(|error| {
+                SourceSettingsError::Source(
+                    super::super::configuration::settings::SettingsError::Io(error),
+                )
+            })?
+        {
+            return self
+                .read_registered_workspace_settings(registration.id)
+                .await;
+        }
+        if target.workspace().is_some() && self.workspace_machine_enabled() {
+            return Err(SourceSettingsError::Source(
+                super::super::configuration::settings::SettingsError::ExecutionUnavailable,
+            ));
+        }
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
@@ -1164,8 +1469,18 @@ impl SessionRuntimeManager {
         &self,
         target: super::super::configuration::settings::SourceTarget,
     ) -> Result<super::super::workflow_authoring::WorkflowLibrary, SourceSettingsError> {
+        let endpoint = self
+            .workspace_source_endpoint(&target)
+            .await
+            .map_err(SourceSettingsError::Source)?;
         let owner = self.clone();
-        Self::blocking(move || owner.configuration.workflow_library(&target)).await
+        Self::blocking(move || match endpoint {
+            Some(endpoint) => owner
+                .configuration
+                .bound_workflow_library(&target, &endpoint),
+            None => owner.configuration.workflow_library(&target),
+        })
+        .await
     }
 
     /// The complete authorized source of one exact Workflow file.
@@ -1176,8 +1491,18 @@ impl SessionRuntimeManager {
         target: super::super::configuration::settings::SourceTarget,
         id: crate::runtime::workflow::WorkflowId,
     ) -> Result<super::super::workflow_authoring::WorkflowSource, SourceSettingsError> {
+        let endpoint = self
+            .workspace_source_endpoint(&target)
+            .await
+            .map_err(SourceSettingsError::Source)?;
         let owner = self.clone();
-        Self::blocking(move || owner.configuration.workflow_source(&target, &id)).await
+        Self::blocking(move || match endpoint {
+            Some(endpoint) => owner
+                .configuration
+                .bound_workflow_source(&target, &endpoint, &id),
+            None => owner.configuration.workflow_source(&target, &id),
+        })
+        .await
     }
 
     /// Read one bounded page of registered Workflow Model/Profile choices.
@@ -1189,8 +1514,23 @@ impl SessionRuntimeManager {
         query: super::super::workflow_authoring::WorkflowModelChoicesQuery,
         expected_revision: Option<String>,
     ) -> Result<super::super::workflow_authoring::WorkflowModelChoices, SourceSettingsError> {
+        let endpoint = self
+            .workspace_source_endpoint(&target)
+            .await
+            .map_err(SourceSettingsError::Source)?;
         let owner = self.clone();
         Self::blocking(move || {
+            if let Some(endpoint) = endpoint {
+                let captured = owner
+                    .configuration
+                    .capture_bound_authored_settings(&endpoint, None)?;
+                return super::super::workflow_authoring::captured_model_choices(
+                    captured,
+                    target.scope(),
+                    query,
+                    expected_revision.as_deref(),
+                );
+            }
             owner
                 .configuration
                 .workflow_model_choices(&target, query, expected_revision.as_deref())
@@ -1209,11 +1549,27 @@ impl SessionRuntimeManager {
         context: Option<std::path::PathBuf>,
         explain: bool,
     ) -> Result<super::super::workflow_authoring::WorkflowCheckReport, SourceSettingsError> {
+        let dependency_target = if target.workspace().is_none() {
+            context.clone().map(|directory| {
+                super::super::configuration::settings::SourceTarget::Workspace { directory }
+            })
+        } else {
+            None
+        };
+        let endpoint = self
+            .workspace_source_endpoint(dependency_target.as_ref().unwrap_or(&target))
+            .await
+            .map_err(SourceSettingsError::Source)?;
         let owner = self.clone();
         Self::blocking(move || {
-            owner
-                .configuration
-                .check_workflow(&target, &id, document, context.as_deref(), explain)
+            owner.configuration.check_workflow_at(
+                &target,
+                &id,
+                document,
+                context.as_deref(),
+                explain,
+                endpoint.as_ref(),
+            )
         })
         .await
     }
@@ -1231,6 +1587,22 @@ impl SessionRuntimeManager {
     ) -> Result<super::super::workflow_authoring::WorkflowAnalysisReport, SourceSettingsError> {
         let owner = self.clone();
         Self::blocking(move || {
+            use super::super::configuration::settings::SettingsError;
+            if let Some(path) = target
+                .workspace()
+                .filter(|_| owner.workspace_machine_enabled())
+            {
+                if owner
+                    .registered_workspace(path)
+                    .map_err(SettingsError::Io)?
+                    .is_none_or(|row| row.removing)
+                {
+                    return Err(SettingsError::ExecutionUnavailable);
+                }
+                return super::super::workflow_authoring::analyze_candidate(
+                    &target, &id, &document, generation, query,
+                );
+            }
             owner
                 .configuration
                 .analyze_workflow(&target, &id, &document, generation, query)
@@ -1289,6 +1661,7 @@ impl SessionRuntimeManager {
     /// never from a subsequent current-state read.
     /// # Errors
     /// Stale/invalid sources and unconfirmed durable commitment remain explicit.
+    #[allow(clippy::too_many_lines)] // One source edit and publication transaction.
     pub async fn write_source_settings(
         &self,
         target: &super::super::configuration::settings::SourceTarget,
@@ -1296,6 +1669,22 @@ impl SessionRuntimeManager {
         mutation: super::super::configuration::settings::SourceMutation,
     ) -> Result<super::super::configuration::observation::SourceWriteReceipt, SourceSettingsError>
     {
+        if let Some(directory) = target.workspace()
+            && let Some(registration) = self.registered_workspace(directory).map_err(|error| {
+                SourceSettingsError::Source(
+                    super::super::configuration::settings::SettingsError::Io(error),
+                )
+            })?
+        {
+            return self
+                .write_registered_workspace_settings(registration.id, expected, mutation)
+                .await;
+        }
+        if target.workspace().is_some() && self.workspace_machine_enabled() {
+            return Err(SourceSettingsError::Source(
+                super::super::configuration::settings::SettingsError::ExecutionUnavailable,
+            ));
+        }
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {

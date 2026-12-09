@@ -788,8 +788,10 @@ async fn installed_grant_retirement_removes_the_settled_local_client_claim() {
             }).await else { panic!("a grant cannot substitute for the exact Session's Client"); };
             assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
         }
+        f.manager.enable_workspace_machine();
+        f.manager.register_workspace(workspace.clone(), None).await.unwrap();
         let MethodResult::Skills { page, authority } = super::protocol::call(&connection, 61, list(None)).await else {
-            panic!("an unscoped catalog with a valid grant can use a private Client");
+            panic!("an unscoped catalog can use the registered workspace on the shared Client");
         };
         assert_eq!(authority, WorkspaceCatalogAuthority::Client);
         let [skill] = page.data.as_slice() else { panic!("one Workspace Skill: {page:?}"); };
@@ -797,6 +799,7 @@ async fn installed_grant_retirement_removes_the_settled_local_client_claim() {
         assert!(!f.manager.execution.reserves_workspace(workspace));
         assert!(!rustx_execution_server::RecoveryFence::workspace_pending(&f.archive_root, workspace).unwrap());
         drop(runtime);
+        f.manager.shutdown_workspace_machine().await.unwrap();
         assert_eq!(f.host.drain().await, Vec::<String>::new());
         assert_eq!(f.provider.request_bodies(), Vec::<String>::new());
     }))

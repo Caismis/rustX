@@ -108,6 +108,10 @@ impl AppServerConnection {
     /// change; a reader between its check and its wait keeps the stored
     /// permit. Re-addressing an admitted source changes nothing it delivers.
     pub(super) async fn observe_repair_source(&self, method: &Method) {
+        // Client-backed workspaces surface their own source diagnostics.
+        if self.host.manager().workspace_machine_enabled() {
+            return;
+        }
         let directory = match method {
             Method::McpCatalog {
                 target,

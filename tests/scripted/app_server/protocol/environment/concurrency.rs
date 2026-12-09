@@ -25,11 +25,9 @@ pub(crate) async fn watch_terminal_order() {
     let queued = connection.watch_retirement_for_test(watch_id);
     std::fs::write(&path, b"changed").unwrap();
     bounded(entered).await.unwrap();
-    // Identity validation has finished, and the callback holds no I/O or
-    // publication lock. Complete root revocation before allowing it to emit.
-    fixture
-        .manager
-        .bind_process_policy(crate::local_runtime::app_server_policy::AppServerPolicy::default());
+    // The callback holds no I/O or publication lock. Retire its watched file
+    // before allowing it to emit.
+    std::fs::remove_file(&path).unwrap();
     bounded(queued).await.unwrap();
     release.send(()).unwrap();
     bounded(completed).await.unwrap();
@@ -77,7 +75,7 @@ pub(crate) async fn watch_terminal_order() {
     assert_eq!(fixture.host.file_observers().available_permits(), 32);
     // The terminal incarnation releases its identity and native resources;
     // the same client can register and observe its successor normally.
-    grant(&fixture);
+    std::fs::write(&path, b"new watch target").unwrap();
     call(
         &connection,
         2,
@@ -125,7 +123,7 @@ pub(crate) async fn revocation_before_start() {
     }
     for start_first in [false, true] {
         for tty in [false, true] {
-            for revocation in ["root", "connection", "host"] {
+            for revocation in ["context", "connection", "host"] {
                 let fixture = Fixture::with_session_count(None, 1).await;
                 grant(&fixture);
                 let marker = fixture.workspaces[0].join("business-started");
@@ -166,9 +164,12 @@ pub(crate) async fn revocation_before_start() {
                     assert!(marker.exists(), "START won before revocation");
                 }
                 match revocation {
-                    "root" => fixture.manager.bind_process_policy(
-                        crate::local_runtime::app_server_policy::AppServerPolicy::default(),
-                    ),
+                    "context" => fixture
+                        .manager
+                        .execution_endpoint(&fixture.sessions[0].id)
+                        .unwrap()
+                        .workspace_lifetime()
+                        .cancel(),
                     "connection" => connection.close(),
                     "host" => fixture.host.begin_drain(),
                     _ => unreachable!(),
@@ -265,10 +266,9 @@ pub(crate) async fn watch_immediate_successor() {
         std::fs::write(&path, b"changed").unwrap();
         bounded(entered).await.unwrap();
         if let Some(queued) = queued {
-            fixture.manager.bind_process_policy(
-                crate::local_runtime::app_server_policy::AppServerPolicy::default(),
-            );
+            std::fs::remove_file(&path).unwrap();
             bounded(queued).await.unwrap();
+            std::fs::write(&path, b"new watch target").unwrap();
         }
         call(
             &connection,
@@ -278,7 +278,6 @@ pub(crate) async fn watch_immediate_successor() {
             },
         )
         .await;
-        grant(&fixture);
         // Reuse the identity before the old native callback or retirement owner
         // can finish. Neither is allowed to publish or remove this successor.
         call(

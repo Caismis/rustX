@@ -1,0 +1,163 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use rustx_execution_protocol::{
+    EnvironmentId,
+    machine::{DirectoryIdentity, ResolvedDirectory},
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkspaceRegistration {
+    pub(crate) id: Uuid,
+    pub(crate) environment_id: EnvironmentId,
+    pub(crate) path: PathBuf,
+    pub(crate) display_name: String,
+    pub(crate) identity: DirectoryIdentity,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removing: bool,
+}
+
+pub(crate) struct Workspaces {
+    path: PathBuf,
+    records: Vec<WorkspaceRegistration>,
+}
+
+impl Workspaces {
+    pub(crate) fn open(runtime: &Path) -> io::Result<Self> {
+        let path = runtime.join("workspaces.json");
+        let records = match fs::read(&path) {
+            Ok(bytes) => {
+                let values: Vec<serde_json::Value> = serde_json::from_slice(&bytes)?;
+                values
+                    .into_iter()
+                    .filter(|row| {
+                        row.get("root").is_none() && row.pointer("/folder/root").is_none()
+                    })
+                    .map(serde_json::from_value)
+                    .collect::<Result<_, _>>()?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        Ok(Self { path, records })
+    }
+
+    pub(crate) fn published(&self) -> bool {
+        self.path.exists()
+    }
+
+    pub(crate) fn list(&self, environment: &EnvironmentId) -> Vec<WorkspaceRegistration> {
+        self.records
+            .iter()
+            .filter(|row| !row.removing && &row.environment_id == environment)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn by_path(
+        &self,
+        environment: &EnvironmentId,
+        path: &Path,
+    ) -> Option<&WorkspaceRegistration> {
+        self.records
+            .iter()
+            .find(|row| &row.environment_id == environment && row.path == path)
+    }
+
+    pub(crate) fn active(
+        &self,
+        environment: &EnvironmentId,
+        id: Uuid,
+    ) -> Option<&WorkspaceRegistration> {
+        self.records
+            .iter()
+            .find(|row| &row.environment_id == environment && row.id == id && !row.removing)
+    }
+
+    pub(crate) fn register(
+        &mut self,
+        environment_id: EnvironmentId,
+        directory: ResolvedDirectory,
+        display_name: Option<String>,
+    ) -> io::Result<WorkspaceRegistration> {
+        if let Some(existing) = self
+            .records
+            .iter()
+            .find(|row| row.environment_id == environment_id && row.identity == directory.identity)
+        {
+            return if existing.removing {
+                Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "workspace removal is still settling",
+                ))
+            } else {
+                Ok(existing.clone())
+            };
+        }
+        if self.by_path(&environment_id, &directory.path).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "registered directory was replaced",
+            ));
+        }
+        let display_name = display_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| {
+                directory
+                    .path
+                    .file_name()
+                    .unwrap_or(directory.path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        let registration = WorkspaceRegistration {
+            id: Uuid::now_v7(),
+            environment_id,
+            path: directory.path,
+            display_name,
+            identity: directory.identity,
+            removing: false,
+        };
+        let mut records = self.records.clone();
+        records.push(registration.clone());
+        self.publish(records)?;
+        Ok(registration)
+    }
+
+    pub(crate) fn begin_remove(
+        &mut self,
+        environment: &EnvironmentId,
+        id: Uuid,
+    ) -> io::Result<WorkspaceRegistration> {
+        let mut records = self.records.clone();
+        let row = records
+            .iter_mut()
+            .find(|row| row.id == id && &row.environment_id == environment)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown workspace"))?;
+        row.removing = true;
+        let registration = row.clone();
+        self.publish(records)?;
+        Ok(registration)
+    }
+
+    pub(crate) fn finish_remove(&mut self, id: Uuid) -> io::Result<()> {
+        let mut records = self.records.clone();
+        records.retain(|row| row.id != id);
+        self.publish(records)
+    }
+
+    fn publish(&mut self, records: Vec<WorkspaceRegistration>) -> io::Result<()> {
+        let directory = self.path.parent().expect("workspace registry has a parent");
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(file.as_file_mut(), &records)?;
+        file.as_file().sync_all()?;
+        file.persist(&self.path)?;
+        self.records = records;
+        fs::File::open(directory)?.sync_all()
+    }
+}

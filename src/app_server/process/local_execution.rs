@@ -31,9 +31,6 @@ pub(super) async fn enroll(
     if !is_normalized_absolute_path(workspace) {
         return Err("execution: workspace must be a normalized absolute path".into());
     }
-    if manager.environment.retirement(workspace).is_none() {
-        return Err("execution: workspace is outside configured environment roots".into());
-    }
     let session = manager
         .session_controller()
         .create_session(
@@ -104,7 +101,7 @@ pub(super) async fn launch(
 #[allow(clippy::too_many_arguments)] // one remote reservation's fixed flag set
 pub(super) async fn launch_remote(
     manager: &SessionRuntimeManager,
-    id: &str,
+    id: Option<&str>,
     listen: std::net::SocketAddr,
     advertise: std::net::IpAddr,
     bootstrap: std::path::PathBuf,
@@ -112,7 +109,10 @@ pub(super) async fn launch_remote(
     settlement_grant: Option<std::path::PathBuf>,
     stop: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
-    let session = SessionId::parse(id).map_err(|error| format!("execution: {error}"))?;
+    let session = id
+        .map(SessionId::parse)
+        .transpose()
+        .map_err(|error| format!("execution: {error}"))?;
     // The operator-facing bundle directory is created owner-only when it
     // does not exist; an existing one must already be private — the
     // server's own require_private_child enforces the exact check again
@@ -132,10 +132,17 @@ pub(super) async fn launch_remote(
             }
         }
     }
-    let endpoint = manager
-        .reserve_websocket_execution(&session, listen, advertise, bootstrap, public_url)
-        .await
-        .map_err(|error| format!("execution: {error}"))?;
+    let endpoint = if let Some(session) = &session {
+        manager
+            .reserve_websocket_execution(session, listen, advertise, bootstrap, public_url)
+            .await
+            .map_err(|error| format!("execution: {error}"))?
+    } else {
+        manager
+            .reserve_remote_workspace_machine(listen, advertise, bootstrap, public_url)
+            .await
+            .map_err(|error| format!("execution: {error}"))?
+    };
     if let Some(path) = settlement_grant {
         let owner = endpoint.clone();
         let published =
@@ -155,6 +162,7 @@ pub(super) async fn launch_remote(
             };
         }
     }
+    manager.use_remote_workspace_machine(endpoint.clone())?;
     let ExecutionListener::WebSocket(std_listener) = endpoint.listener() else {
         return Err("execution: the Session's endpoint is not a WebSocket listener".into());
     };

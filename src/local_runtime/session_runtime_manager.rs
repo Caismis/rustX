@@ -58,11 +58,10 @@ pub use configuration::SourceSettingsError;
 pub(crate) use configuration::plugins::{PluginRefreshError, client_import, is_plugin_config};
 pub(crate) use model_selection::ModelSelectionError;
 
-/// Execution authority for a source catalog read. A private probe has no
-/// durable Session and its owner remains alive for the entire read.
+/// Execution authority for a catalog read from a Session or workspace context.
 pub(crate) enum SourceCatalogExecution {
     Session(Option<SessionId>),
-    Private(SessionExecutionScope),
+    Workspace(SessionExecutionScope),
 }
 
 impl SourceCatalogExecution {
@@ -73,7 +72,7 @@ impl SourceCatalogExecution {
     ) -> Result<Option<SessionExecutionScope>, RuntimeManagerError> {
         match self {
             Self::Session(session) => manager.source_catalog_scope(session.as_ref(), workspace),
-            Self::Private(scope) => Ok(Some(scope.clone())),
+            Self::Workspace(scope) => Ok(Some(scope.clone())),
         }
     }
 }

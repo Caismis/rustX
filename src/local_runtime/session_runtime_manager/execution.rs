@@ -15,6 +15,7 @@
 //! never queued.
 
 pub(super) mod local_sessions;
+mod machine_environment;
 mod mcp;
 mod output;
 mod sibling;
@@ -71,10 +72,11 @@ pub(crate) use package_sync::RetainedPlugin;
 /// and dispatches through [`read_range`](Self::read_range).
 pub struct LocalExecutionEndpoint {
     authority: EndpointAuthority,
+    lifetime: crate::runtime::CancellationSignal,
     /// The data lane of the one admitted Client. A recovered pair replaces
     /// only an already-detached lane of the same authorized instance.
     connection: Mutex<Option<LocalConnection>>,
-    connection_released: tokio::sync::Notify,
+    connection_released: Arc<tokio::sync::Notify>,
     accept_stop: tokio_util::sync::CancellationToken,
     settlement: Mutex<SettlementState>,
     settlement_changed: std::sync::Condvar,
@@ -280,6 +282,13 @@ pub(crate) struct CancelMutationFenceTest {
 
 enum EndpointAuthority {
     Reserved(Box<ReservedExecutionEndpoint>),
+    Context {
+        machine: Arc<LocalExecutionEndpoint>,
+        id: rustx_execution_protocol::machine::ContextId,
+        lane: rustx_execution_server::ControlHandle,
+        workspace_id: uuid::Uuid,
+        endpoint: std::sync::Weak<LocalExecutionEndpoint>,
+    },
     Delegated {
         control: rustx_execution_server::ControlHandle,
         shutdown: rustx_execution_transport::ChannelShutdown,
@@ -290,6 +299,7 @@ enum EndpointAuthority {
 struct ReservedExecutionEndpoint {
     binding: Binding,
     context: rustx_execution_protocol::Admission,
+    machine_only: bool,
     listener: ExecutionListener,
     bootstrap: PathBuf,
     /// The fd-and-dirfd proof of the bundle `create_new` wrote at
@@ -374,6 +384,30 @@ impl LocalExecutionEndpoint {
         workspace: PathBuf,
         generation: Generation,
     ) -> io::Result<Self> {
+        Self::reserve_local(
+            session,
+            workspace,
+            generation,
+            EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
+            false,
+        )
+    }
+
+    fn reserve_local_machine(
+        session: &SessionId,
+        environment: EnvironmentId,
+        generation: Generation,
+    ) -> io::Result<Self> {
+        Self::reserve_local(session, PathBuf::from("/"), generation, environment, true)
+    }
+
+    fn reserve_local(
+        session: &SessionId,
+        workspace: PathBuf,
+        generation: Generation,
+        environment: EnvironmentId,
+        machine_only: bool,
+    ) -> io::Result<Self> {
         if !is_normalized_absolute_path(&workspace) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -388,7 +422,7 @@ impl LocalExecutionEndpoint {
         // bundle must be normalized absolute children for `reserve_local`.
         let root = private.path().canonicalize()?;
         let reservation = Reservation {
-            environment: EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
+            environment,
             instance: ClientInstanceId::new(uuid::Uuid::now_v7().to_string()),
             generation,
             required_capabilities: BTreeSet::from([Capability::Connection]),
@@ -405,6 +439,7 @@ impl LocalExecutionEndpoint {
             ReservedExecutionEndpoint {
                 binding,
                 context,
+                machine_only,
                 listener: ExecutionListener::Unix(listener),
                 bootstrap: root.join("b"),
                 bundle,
@@ -425,7 +460,7 @@ impl LocalExecutionEndpoint {
     /// ingress endpoint published in the bundle instead of the binding's
     /// dedicated pinned TLS address.
     fn new_websocket(
-        session: &SessionId,
+        session: Option<&SessionId>,
         workspace: PathBuf,
         listen: std::net::SocketAddr,
         advertise: std::net::IpAddr,
@@ -439,7 +474,10 @@ impl LocalExecutionEndpoint {
             ));
         }
         let reservation = Reservation {
-            environment: EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
+            environment: session.map_or_else(
+                || EnvironmentId::new("remote"),
+                |_| EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
+            ),
             instance: ClientInstanceId::new(uuid::Uuid::now_v7().to_string()),
             generation: Generation::new(NonZeroU64::MIN),
             required_capabilities: BTreeSet::from([Capability::Connection]),
@@ -447,7 +485,9 @@ impl LocalExecutionEndpoint {
         let (binding, listener, bundle) =
             Binding::reserve_websocket(reservation, listen, advertise, &bootstrap, public_url)?;
         let context = binding.admission().session(
-            rustx_execution_protocol::SessionId::new(session.as_str()),
+            rustx_execution_protocol::SessionId::new(
+                session.map_or(machine_environment::REMOTE_RECOVERY_KEY, SessionId::as_str),
+            ),
             Generation::new(NonZeroU64::MIN),
             workspace.clone(),
         );
@@ -456,6 +496,7 @@ impl LocalExecutionEndpoint {
             ReservedExecutionEndpoint {
                 binding,
                 context,
+                machine_only: session.is_none(),
                 listener: ExecutionListener::WebSocket(listener),
                 bootstrap,
                 bundle,
@@ -465,10 +506,18 @@ impl LocalExecutionEndpoint {
     }
 
     fn from_reservation(workspace: PathBuf, reservation: ReservedExecutionEndpoint) -> Self {
+        Self::from_authority(
+            workspace,
+            EndpointAuthority::Reserved(Box::new(reservation)),
+        )
+    }
+
+    fn from_authority(workspace: PathBuf, authority: EndpointAuthority) -> Self {
         Self {
-            authority: EndpointAuthority::Reserved(Box::new(reservation)),
+            authority,
+            lifetime: crate::runtime::CancellationSignal::new(),
             connection: Mutex::new(None),
-            connection_released: tokio::sync::Notify::new(),
+            connection_released: Arc::default(),
             accept_stop: tokio_util::sync::CancellationToken::new(),
             settlement: Mutex::default(),
             settlement_changed: std::sync::Condvar::new(),
@@ -497,8 +546,8 @@ impl LocalExecutionEndpoint {
     fn reservation(&self) -> &ReservedExecutionEndpoint {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation,
-            EndpointAuthority::Delegated { .. } => {
-                unreachable!("delegated endpoints never reserve")
+            EndpointAuthority::Context { .. } | EndpointAuthority::Delegated { .. } => {
+                unreachable!("only pair owners reserve")
             }
         }
     }
@@ -643,7 +692,7 @@ impl LocalExecutionEndpoint {
                         rustx_execution_protocol::Reject::RecoveryRequired,
                     ));
                 }
-                let admission = if self.dispatch_open() {
+                let admission = if self.dispatch_open() && !self.reservation().machine_only {
                     let context = &self.reservation().context;
                     Some(
                         connection
@@ -748,13 +797,34 @@ impl LocalExecutionEndpoint {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => {
                 reservation.binding.control().map(|handle| {
-                    handle.for_context(rustx_execution_protocol::machine::ContextId::from(
-                        &reservation.context,
-                    ))
+                    if reservation.machine_only {
+                        handle
+                    } else {
+                        handle.for_context(rustx_execution_protocol::machine::ContextId::from(
+                            &reservation.context,
+                        ))
+                    }
                 })
             }
+            EndpointAuthority::Context {
+                machine, id, lane, ..
+            } => machine
+                .control()
+                .filter(|live| !self.lifetime.is_cancelled() && live.same_pair(lane))
+                .map(|live| live.for_context(id.clone())),
             EndpointAuthority::Delegated { control, .. } => Some(control.clone()),
         }
+    }
+
+    pub(crate) fn workspace_registration_id(&self) -> Option<uuid::Uuid> {
+        match self.authority {
+            EndpointAuthority::Context { workspace_id, .. } => Some(workspace_id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn workspace_lifetime(&self) -> crate::runtime::CancellationSignal {
+        self.lifetime.clone()
     }
 
     /// The committed pair's admission — the complete identity source
@@ -820,7 +890,7 @@ impl LocalExecutionEndpoint {
                 EndpointAuthority::Reserved(reserved) => {
                     reserved.binding.may_recover() || reserved.binding.control().is_some()
                 }
-                EndpointAuthority::Delegated { .. } => false,
+                EndpointAuthority::Context { .. } | EndpointAuthority::Delegated { .. } => false,
             }
     }
 
@@ -910,6 +980,14 @@ impl LocalExecutionEndpoint {
         &self,
         relative: &Path,
     ) -> io::Result<WorkspaceDocumentSnapshot> {
+        self.workspace_document_with_limit(relative, rustx_bounded_file::MAX_RESOURCE_BYTES)
+    }
+
+    pub(crate) fn workspace_document_with_limit(
+        &self,
+        relative: &Path,
+        byte_limit: u64,
+    ) -> io::Result<WorkspaceDocumentSnapshot> {
         const CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
         let deadline = Instant::now() + CAPTURE_BUDGET;
         self.with_bounded_data_connection(deadline, |connection| {
@@ -917,12 +995,7 @@ impl LocalExecutionEndpoint {
             if root.kind != EntryKind::Directory {
                 return Err(io::Error::other("Client Workspace root is not a directory"));
             }
-            let document = connection.read_bounded_file(
-                relative,
-                rustx_bounded_file::MAX_RESOURCE_BYTES,
-                deadline,
-                || Ok(()),
-            );
+            let document = connection.read_bounded_file(relative, byte_limit, deadline, || Ok(()));
             let document = match document {
                 Ok(document) => Some(document),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -1005,10 +1078,59 @@ impl LocalExecutionEndpoint {
         deadline: Instant,
         mut read: impl FnMut(&mut LocalConnection, &Path) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.with_bounded_data_connection(deadline, |connection| {
-            let relative = workspace_entry(self.workspace(), path)?;
-            read(connection, &relative)
-        })
+        let relative = workspace_entry(self.workspace(), path)?;
+        // Retry lane admission only. The dispatched callback can commit a write.
+        self.with_bounded_data_connection(deadline, |connection| Ok(read(connection, &relative)))?
+    }
+
+    pub(crate) fn write_workspace_document(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        expected: Option<&str>,
+    ) -> io::Result<FileStamp> {
+        let lifetime = self.workspace_lifetime();
+        self.read_workspace_source(
+            path,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
+            |connection, relative| {
+                let authorize = || {
+                    if lifetime.is_cancelled() {
+                        Err(io::ErrorKind::NotConnected.into())
+                    } else {
+                        Ok(())
+                    }
+                };
+                connection.write_file(relative, bytes, expected, |_| authorize())
+            },
+        )
+    }
+
+    pub(crate) fn remove_workspace_document(
+        &self,
+        path: &Path,
+        expected_revision: &str,
+    ) -> io::Result<()> {
+        let lifetime = self.workspace_lifetime();
+        self.read_workspace_source(
+            path,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
+            |connection, relative| {
+                connection.mutate_tree(
+                    TreeMutation::RemoveFile {
+                        path: relative.to_path_buf(),
+                        expected_revision: expected_revision.into(),
+                    },
+                    || {
+                        if lifetime.is_cancelled() {
+                            Err(io::ErrorKind::NotConnected.into())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+            },
+        )
     }
 
     pub(crate) fn client_user_root(&self) -> io::Result<&Path> {
@@ -1365,7 +1487,9 @@ impl LocalExecutionEndpoint {
         self.with_connection(None, false, |connection| {
             let workspace = self.workspace();
             match &mut mutation {
-                TreeMutation::CreateDirectory { path, .. } | TreeMutation::Remove { path, .. } => {
+                TreeMutation::CreateDirectory { path, .. }
+                | TreeMutation::Remove { path, .. }
+                | TreeMutation::RemoveFile { path, .. } => {
                     *path = confined_relative(workspace, path, |byte| *byte == 0)?;
                 }
                 TreeMutation::Copy {
@@ -1422,6 +1546,7 @@ impl LocalExecutionEndpoint {
     fn revocation_confirmed(&self) -> bool {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.revocation_confirmed(),
+            EndpointAuthority::Context { machine, .. } => machine.revocation_confirmed(),
             EndpointAuthority::Delegated { .. } => false,
         }
     }
@@ -1471,6 +1596,14 @@ impl LocalExecutionEndpoint {
             EndpointAuthority::Reserved(reserved) => {
                 reserved.binding.with_control_lane(lane, publish)
             }
+            EndpointAuthority::Context {
+                machine,
+                lane: admitted,
+                ..
+            } => admitted
+                .same_pair(lane)
+                .then(|| machine.with_control_lane(lane, publish))
+                .flatten(),
             EndpointAuthority::Delegated { control, .. } => control.same_pair(lane).then(publish),
         }
     }
@@ -1484,6 +1617,14 @@ impl LocalExecutionEndpoint {
             EndpointAuthority::Reserved(reserved) => {
                 reserved.binding.with_live_control_lane(lane, publish)
             }
+            EndpointAuthority::Context {
+                machine,
+                lane: admitted,
+                ..
+            } => admitted
+                .same_pair(lane)
+                .then(|| machine.with_live_control_lane(lane, publish))
+                .flatten(),
             EndpointAuthority::Delegated { control, .. } => {
                 (control.same_pair(lane) && control.is_live()).then(publish)
             }
@@ -1762,6 +1903,41 @@ impl LocalExecutionEndpoint {
         wait: bool,
         dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
     ) -> io::Result<T> {
+        if let EndpointAuthority::Context {
+            machine, id, lane, ..
+        } = &self.authority
+        {
+            return machine.with_pair_slot(wait, |connection| {
+                if self.lifetime.is_cancelled()
+                    || !self.dispatch_open()
+                    || !connection
+                        .control()
+                        .is_some_and(|current| current.same_pair(lane))
+                {
+                    return Err(io::ErrorKind::NotConnected.into());
+                }
+                // The pair's data lock covers both selection and dispatch.
+                connection.select_context(id)?;
+                dispatch(connection)
+            });
+        }
+        self.with_pair_slot(wait, |connection| {
+            if let EndpointAuthority::Reserved(reservation) = &self.authority
+                && !reservation.machine_only
+            {
+                connection.select_context(&rustx_execution_protocol::machine::ContextId::from(
+                    &reservation.context,
+                ))?;
+            }
+            dispatch(connection)
+        })
+    }
+
+    fn with_pair_slot<T>(
+        &self,
+        wait: bool,
+        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut guard = if wait {
             self.connection
                 .lock()
@@ -1863,17 +2039,23 @@ impl LocalExecutionEndpoint {
     }
 
     fn close_dispatch(&self) {
+        self.lifetime.cancel();
         let mut settlement = self.settlement.lock().expect("execution settlement");
         if matches!(settlement.phase, Settlement::Open) {
-            self.reservation().binding.begin_revocation();
+            if let EndpointAuthority::Reserved(reservation) = &self.authority {
+                reservation.binding.begin_revocation();
+            }
             settlement.phase = Settlement::Closing;
         }
         self.connection_released.notify_waiters();
     }
 
     fn close_dispatch_by(&self, cutoff: Instant) {
+        self.lifetime.cancel();
         let mut settlement = self.settlement.lock().expect("execution settlement");
-        self.reservation().binding.begin_revocation_by(cutoff);
+        if let EndpointAuthority::Reserved(reservation) = &self.authority {
+            reservation.binding.begin_revocation_by(cutoff);
+        }
         if matches!(settlement.phase, Settlement::Open) {
             settlement.phase = Settlement::Closing;
         }
@@ -1935,6 +2117,9 @@ impl LocalExecutionEndpoint {
         let attempt = tokio::task::spawn_blocking(move || endpoint.fence_connection_by(deadline))
             .await
             .map_err(io::Error::other)?;
+        if matches!(self.authority, EndpointAuthority::Context { .. }) {
+            return attempt;
+        }
         let Err(attempt) = attempt else { return Ok(()) };
         loop {
             let changed = self.connection_released.notified();
@@ -1961,10 +2146,54 @@ impl LocalExecutionEndpoint {
             .map_err(io::Error::other)?
     }
 
+    fn settle_machine_context(
+        &self,
+        machine: &Self,
+        id: &rustx_execution_protocol::machine::ContextId,
+        lane: &rustx_execution_server::ControlHandle,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        self.lifetime.cancel();
+        let mut state = self
+            .settlement
+            .lock()
+            .expect("execution context settlement");
+        match &state.phase {
+            Settlement::Finished(result) => return settlement_result(result),
+            Settlement::Revoking => return self.wait_for_settlement(state, deadline),
+            Settlement::Open | Settlement::Closing => state.phase = Settlement::Revoking,
+        }
+        drop(state);
+        let result = machine
+            .with_bounded_data_connection(deadline, |connection| {
+                if connection
+                    .control()
+                    .is_none_or(|live| !live.same_pair(lane))
+                {
+                    return Err(io::ErrorKind::NotConnected.into());
+                }
+                Ok(connection.close_context(id))
+            })
+            .and_then(std::convert::identity)
+            .map_err(Arc::new);
+        let outcome = settlement_result(&result);
+        self.settlement
+            .lock()
+            .expect("execution context settlement")
+            .phase = Settlement::Finished(result);
+        self.settlement_changed.notify_all();
+        outcome
+    }
+
     /// Own or join this incarnation's terminal settlement. The result
     /// survives deletion cancellation and remains available to Host drain.
-    /// No caller holds a registry lock while waiting for this receipt.
     pub(super) fn fence_connection_by(&self, deadline: Instant) -> io::Result<()> {
+        if let EndpointAuthority::Context {
+            machine, id, lane, ..
+        } = &self.authority
+        {
+            return self.settle_machine_context(machine, id, lane, deadline);
+        }
         {
             let binding = &self.reservation().binding;
             let cutoff = || {
@@ -2375,11 +2604,23 @@ impl LocalExecutionEndpoint {
         Some(done)
     }
 
-    /// Fences the binding and shuts its sockets without taking the data lock:
-    /// a wedged exchange fails on its own read, and the pair cannot be reused.
+    /// Fence the current execution owner without taking the data lock.
     pub(crate) fn cut_pair(&self) {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.fence().shutdown(),
+            EndpointAuthority::Context { endpoint, .. } => {
+                self.lifetime.cancel();
+                self.connection_released.notify_waiters();
+                if let Some(endpoint) = endpoint.upgrade()
+                    && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                {
+                    runtime.spawn(async move {
+                        if let Err(error) = endpoint.settle().await {
+                            tracing::warn!(%error, "execution context settlement is unconfirmed");
+                        }
+                    });
+                }
+            }
             EndpointAuthority::Delegated { shutdown, .. } => shutdown.shutdown(),
         }
     }
@@ -2389,6 +2630,10 @@ impl LocalExecutionEndpoint {
     /// abort cannot be delivered — capacity is never advertised as free
     /// while a ticket may still be stranded on the Client.
     pub fn retire_connection(&self) {
+        if matches!(self.authority, EndpointAuthority::Context { .. }) {
+            self.cut_pair();
+            return;
+        }
         let mut guard = self
             .connection
             .lock()
@@ -3645,6 +3890,7 @@ fn spawn_preparation(
 pub(super) struct SessionExecutionRegistry {
     slots: Mutex<HashMap<SessionId, Arc<Slot>>>,
     local: local_sessions::LocalSessions,
+    machine: machine_environment::MachineEnvironment,
 }
 
 /// The explicitly local Agent entry owns a single Session and its sibling Client.
@@ -3869,6 +4115,16 @@ impl SessionExecutionRegistry {
             .close_admission(None)
     }
 
+    fn close_workspace_admission(&self, path: &Path) -> Vec<Arc<LocalExecutionEndpoint>> {
+        self.slots
+            .lock()
+            .expect("execution slots")
+            .values()
+            .filter(|slot| slot.workspace == path)
+            .filter_map(|slot| slot.close_admission(None))
+            .collect()
+    }
+
     pub(super) fn close_admission(&self, cutoff: Instant) -> Vec<Arc<LocalExecutionEndpoint>> {
         self.slots
             .lock()
@@ -3908,20 +4164,6 @@ impl SessionExecutionRegistry {
 }
 
 impl SessionRuntimeManager {
-    /// A private binding for a trusted local Workspace observation. The caller
-    /// owns it through shutdown. It has no durable Session or Agent identity.
-    pub(crate) async fn start_local_workspace_probe(
-        &self,
-        root: PathBuf,
-    ) -> Result<StandaloneExecution, String> {
-        StandaloneExecution::start(
-            SessionId::generate(),
-            root,
-            self.configuration.runtime_root().to_path_buf(),
-        )
-        .await
-    }
-
     /// Reserves the Session's process-owned local execution endpoint for the
     /// trusted native composer.
     ///
@@ -4042,7 +4284,7 @@ impl SessionRuntimeManager {
             None,
             move |session, workspace| {
                 LocalExecutionEndpoint::new_websocket(
-                    session,
+                    Some(session),
                     workspace,
                     listen,
                     advertise,
