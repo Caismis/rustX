@@ -619,12 +619,14 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
             assert!(!workspace.join(locator).exists());
         }
         std::fs::create_dir(bin.path().join("tmp")).unwrap();
+        symlink(&workspace, bin.path().join("workspace")).unwrap();
         std::fs::write(&launcher, r#"#!/bin/sh
 set -eu
 bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
 export TMPDIR="$bin/tmp"
 unset RUSTX_CLIENT_DOMAIN_STAGING
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$4" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@"
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$workspace" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@"
 "#).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::create_dir(physical.join("commands")).unwrap();
@@ -995,13 +997,15 @@ def echo() -> str:
         let launch = if isolated_mount {
             assert!(!workspace.join(".agents/tools").exists());
             std::fs::create_dir(bin.path().join("tmp")).unwrap();
+            std::os::unix::fs::symlink(&workspace, bin.path().join("workspace")).unwrap();
             // This fixture introduces a second mount launcher. Run the
             // actual Client with a private mount-owned temporary root.
             // The native case keeps the guardian's admitted PID and proves
             // the independent Store settlement protocol.
-            r#"export TMPDIR="$bin/tmp"
+            r#"workspace=$(readlink "$bin/workspace")
+export TMPDIR="$bin/tmp"
 unset RUSTX_CLIENT_DOMAIN_STAGING
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$4" --bind "$HOME" "$HOME" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@""#
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$workspace" --bind "$HOME" "$HOME" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@""#
         } else {
             r#"exec "$bin/client-real" "$@""#
         };
@@ -3074,13 +3078,20 @@ async fn explicit_composition_reads_from_client_mount_namespace() {
         // required: the owner-only snapshot check needs POSIX permissions.
         let scratch = bin.join("tmp");
         std::fs::create_dir(&scratch).unwrap();
-        // The test-only launcher: `$4` is the Server's explicit trusted
-        // `--workspace` value; the real Client still rechecks it byte for
-        // byte against the bootstrap record.
+        // The fixture owns the bind mount destination. The Client is
+        // launched with its machine bootstrap and opens the Workspace later.
         let launcher = bin.join("rustx-execution-client");
+        std::os::unix::fs::symlink(&workspace, bin.join("workspace")).unwrap();
         std::fs::write(
             &launcher,
-            "#!/bin/sh\nset -eu\nbin=${0%/*}\nexport TMPDIR=\"$bin/tmp\"\nunset RUSTX_CLIENT_DOMAIN_STAGING\nexec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind \"$bin/physical\" \"$4\" --tmpfs \"$bin/tmp\" -- \"$bin/client-real\" \"$@\"\n",
+            r#"#!/bin/sh
+set -eu
+bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
+export TMPDIR="$bin/tmp"
+unset RUSTX_CLIENT_DOMAIN_STAGING
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$workspace" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@"
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();

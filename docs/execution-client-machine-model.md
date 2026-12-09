@@ -176,16 +176,16 @@ filter. These are functional bounds, with no production RSS estimate.
 
 ### E5. Isolated Web flow
 
-The installed Linux development bundle completed the local and
-bubblewrap Web loops using the production launcher and browser carrier. Both
-started at Client HOME, created and registered a directory, wrote Workspace
-settings before any Session, and ran Read, Bash and Write in the resulting
-Session. The Skills view then read the Client's Workspace Skill. In the isolated
-case, the Client-only directory was invisible to the Server and the Server's
-same-path configuration decoy stayed byte-for-byte unchanged. After the Client
-stopped, the browser issued one mkdir request, displayed the unavailable state,
-and created nothing in either filesystem. The release conformance fixture runs
-these checks against the extracted archives.
+The extracted Linux x86-64 version 0.1.0 archives (`rustx`, `rustx-server`
+and `rustx-client`) completed the fresh, isolated remote, local, and resumed
+flows using the production launcher and browser carrier. The fresh and remote
+flows started at Client HOME, created and registered a directory, wrote
+Workspace settings before any Session, and ran Read, Bash and Write in the
+resulting Session. The Skills view then read the Client's Workspace Skill. In
+the isolated bubblewrap case, the Client-only directory was invisible to the
+Server and the Server's same-path configuration decoy stayed byte-for-byte
+unchanged. After the Client stopped, the browser issued one mkdir request,
+displayed the unavailable state, and created nothing in either filesystem.
 
 ### E6. HOME semantics
 

@@ -61,7 +61,7 @@ HOST_CASES = (
     "host_effect_is_unknown_after_process_death_and_is_never_automatically_replayed",
 )
 LINUX_HOST_CASES = (
-    "generation::deleted_session_recovers_only_for_cleanup_in_the_original_client",
+    "generation::session_deletion_waits_for_machine_reconnection_and_closes_only_its_context",
     "generation::a_published_host_output_cannot_cross_a_local_client_generation",
     "generation::host_result_after_client_death_at_private_save_cuts",
     "generation::client_death_after_canonical_host_result_cannot_rewrite_saved_history",
@@ -293,19 +293,24 @@ def tui_create(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Non
                 raise RuntimeError(f"Installed TUI did not render {expected!r}: {bytes(screen[-8192:])!r}")
 
             def bindings():
-                return {state["session"]: state for path in (native / "execution-pending").glob("*.json")
-                        if (state := json.loads(path.read_text()))["workspace"] == str(workspace)}
+                return [json.loads(path.read_text())
+                        for path in sorted((native / "execution-pending").glob("*.json"))]
+
+            def sessions():
+                return set(json.loads((native / "sessions/catalog.json").read_text())["sessions"])
 
             try:
                 observe(b"Enter Send")
-                first = bindings()
-                require(len(first) == 1, "TUI startup has no exact Client")
+                machine = bindings()
+                require(len(machine) == 1 and machine[0]["workspace"] == "/",
+                        "TUI startup has no machine Client")
+                first = sessions()
+                require(len(first) == 1, "TUI startup did not publish a Session")
                 os.write(master, b"/new\r")
                 observe(b"created session")
-                second = bindings()
-                require(len(second) == 2 and second.keys() > first.keys(), "TUI /new reused the startup binding")
-                require(len({state["instance"] for state in second.values()}) == 2,
-                        "TUI Sessions share an execution Client instance")
+                second = sessions()
+                require(len(second) == 2 and second > first, "TUI /new did not publish a second Session")
+                require(bindings() == machine, "TUI /new replaced or duplicated the machine Client")
                 os.write(master, b"exercise terminal-session\r")
                 observe(b"Installed tools complete for terminal-session")
                 require((workspace / "written.txt").read_text() == "write-terminal-session\n" and
@@ -314,7 +319,7 @@ def tui_create(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Non
                 tail = stop_terminal(terminal, master, timeout=30)
                 remaining = bindings()
                 require(not remaining,
-                        f"Installed TUI left Session execution unsettled {sorted(remaining)}: {tail!r}")
+                        f"Installed TUI left machine execution unsettled: {tail!r}")
             finally:
                 if terminal.poll() is None:
                     os.killpg(terminal.pid, signal.SIGTERM)

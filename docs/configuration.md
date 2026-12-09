@@ -1452,8 +1452,15 @@ Repair runs only at native source boundaries:
 - `configuration/reconcile` repairs the User source and, for a Workspace target,
   that Workspace before it captures them.
 
-A boundary that has selected a Workspace admits it before either source is
-touched. The Workspace must be a canonical directory disjoint from the bound
+For a registered machine Workspace, the admitted Client context reads
+`rustx.toml` and publishes the repair against the captured source revision. The
+private backup lives under the Server's runtime root. A disconnected Client
+leaves the Workspace source unavailable. Workspace registration and browsing
+can include paths that overlap the Server's runtime root, but Session
+configuration still requires disjoint canonical paths.
+
+A Server-authored Workspace boundary admits its directory before either source
+is touched. The Workspace must be a canonical directory disjoint from the bound
 runtime root under the rule Session resolution applies (neither contains the
 other, checked on the canonical paths), and then physically: both are observed
 as no-follow directory handles and neither may lie within the other. Admission

@@ -296,13 +296,17 @@ if sys.argv[2] == 'stay':
     if cut != ProcessCut::Registered {
         assert_eq!(failure.error.data, Some(ErrorData::OutcomeUnknown));
     }
-    let replacement = new_started.await.unwrap();
+    let runtime = root.path().join("runtime");
+    let (replacement_session, replacement) = tokio::join!(
+        admit_replacement_session(&mut peer, &runtime, &workspace),
+        async { new_started.await.unwrap() },
+    );
     assert_ne!(replacement.pid, original.pid);
-    assert_eq!(replacement.admission.generation.get(), 2);
+    assert!(replacement.admission.generation.get() > original.admission.generation.get());
     assert_ne!(replacement.admission.instance, original.admission.instance);
     assert!(!original.scratch.exists());
 
-    assert_replacement_reads_workspace(&mut peer, &session, &probe).await;
+    assert_replacement_reads_workspace(&mut peer, &replacement_session, &probe).await;
     if crossed {
         assert_eq!(
             std::fs::read(&marker).unwrap(),

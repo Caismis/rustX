@@ -1538,20 +1538,25 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
 }
 
 #[cfg(target_os = "linux")]
-fn workspace_overlay_launcher(mount: &std::path::Path) -> std::path::PathBuf {
+fn workspace_overlay_launcher(
+    mount: &std::path::Path,
+    workspace: &std::path::Path,
+) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let launcher = mount.join("client");
     let staged = std::env::current_exe()
         .unwrap()
         .with_file_name("rustx-execution-client");
     std::os::unix::fs::symlink(staged, mount.join("client-real")).unwrap();
+    std::os::unix::fs::symlink(workspace, mount.join("workspace")).unwrap();
     std::fs::write(
         &launcher,
         r#"#!/bin/sh
 set -eu
 bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
 unset RUSTX_CLIENT_DOMAIN_STAGING
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${4%/*}" --bind "$bin/physical" "$4" -- "$bin/client-real" "$@"
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${workspace%/*}" --bind "$bin/physical" "$workspace" -- "$bin/client-real" "$@"
 "#,
     ).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1785,7 +1790,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         std::fs::create_dir_all(&package).unwrap();
         let skill_document = b"---\nname: bound-skill\ndescription: Client-only Skill\n---\nClient-only body\n";
         std::fs::write(package.join("SKILL.md"), skill_document).unwrap();
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         assert!(!workspace.exists());
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
@@ -1967,7 +1972,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         write_role(&user_agents, "User reviewer");
         write_role(&workspace_agents, "Workspace reviewer");
         write_role(&server_decoy, "Server decoy reviewer");
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
@@ -2391,7 +2396,7 @@ async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registrat
             &replacement_package.join("SKILL.md"),
             "Intermediate retarget",
         );
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         assert!(!workspace.exists());
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
@@ -2597,7 +2602,7 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         write_marker(&original, "Original");
         std::fs::write(replacement.join("SKILL.md"), "broken frontmatter").unwrap();
         std::os::unix::fs::symlink("../../targets/a", collection.join("foo")).unwrap();
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
         let id = &fixture.sessions[0].id;
@@ -2702,7 +2707,7 @@ async fn isolate_bound_skill_workspace(
         .unwrap();
     }
     std::os::unix::fs::symlink("../../targets/a", collection.join("foo")).unwrap();
-    let launcher = workspace_overlay_launcher(mount.path());
+    let launcher = workspace_overlay_launcher(mount.path(), &fixture.workspaces[0]);
     let child = fixture.start_execution_via(0, Some(&launcher)).await;
     fixture.load(0).await.unwrap().unwrap();
     (mount, physical, child)
@@ -3268,15 +3273,17 @@ async fn replacing_a_skill_refreshes_the_catalog_while_native_watch_retirement_i
         }
         std::os::unix::fs::symlink("../../physical-skill", skills.join("watched")).unwrap();
         std::os::unix::fs::symlink(test_client, mount.path().join("fixture-client")).unwrap();
+        std::os::unix::fs::symlink(workspace, mount.path().join("workspace")).unwrap();
         let retirement = tokio::net::UnixListener::bind(mount.path().join("retirement")).unwrap();
         let launcher = mount.path().join("client");
         std::fs::write(&launcher, r#"#!/bin/sh
 set -eu
 bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
 unset RUSTX_CLIENT_DOMAIN_STAGING
 export RUSTX_TEST_WATCH_RETIREMENT_PATH=physical-skill
 export RUSTX_TEST_WATCH_RETIREMENT_SOCKET="$bin/retirement"
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${4%/*}" --bind "$bin/physical" "$4" -- "$bin/fixture-client" "$@"
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${workspace%/*}" --bind "$bin/physical" "$workspace" -- "$bin/fixture-client" "$@"
 "#).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
@@ -3354,7 +3361,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
         let resources = overlay.join(".agents");
         std::fs::create_dir_all(&resources).unwrap();
         std::fs::write(resources.join("mcp.toml"), &document).unwrap();
-        let launcher = workspace_overlay_launcher(physical.path());
+        let launcher = workspace_overlay_launcher(physical.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -3584,13 +3591,14 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
         std::fs::write(host_mcp, "[mcp_servers.inventory]\nurl = 'http://127.0.0.1:9/mcp'\nsensitive_headers = { Authorization = '$RUSTX_612_HOST_TOKEN' }\n").unwrap();
-        let launcher = workspace_overlay_launcher(physical.path());
+        let launcher = workspace_overlay_launcher(physical.path(), workspace);
         std::fs::write(&launcher, format!(r#"#!/bin/sh
 set -eu
 bin=${{0%/*}}
+workspace=$(readlink "$bin/workspace")
 export RUSTX_612_CLIENT_TOKEN='{sentinel}'
 export RUSTX_612_UNREFERENCED='unused-client-value'
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}}" --bind "$bin/physical" "$4" -- "$bin/client-real" "$@" --mcp-env inventory '{origin}' RUSTX_612_CLIENT_TOKEN
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{workspace%/*}}" --bind "$bin/physical" "$workspace" -- "$bin/client-real" "$@" --mcp-env inventory '{origin}' RUSTX_612_CLIENT_TOKEN
 "#)).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
