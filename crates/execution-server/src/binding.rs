@@ -494,15 +494,12 @@ impl FencedHandles {
 impl Binding {
     /// Reserves a binding and issues its credential from OS randomness.
     ///
-    /// The returned [`BindingCredential`] is the only copy; the `Binding`
-    /// stores only its SHA-256 verifier. The workspace must already be a
-    /// normalized absolute path — it is validated lexically and never
-    /// touched on disk.
+    /// The returned [`BindingCredential`] is the only copy. The `Binding`
+    /// stores its SHA-256 verifier.
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] if the workspace is not a
-    /// normalized absolute path, or an OS error if randomness fails.
+    /// Returns an OS error if randomness fails.
     pub fn reserve(reservation: Reservation) -> io::Result<(Self, BindingCredential)> {
         let mut secret = [0u8; BindingCredential::LENGTH];
         getrandom::fill(&mut secret).map_err(io::Error::other)?;
@@ -584,12 +581,9 @@ impl Binding {
         }
     }
 
-    /// The shared identity gate both lanes pass: the credential verifier
-    /// is checked first so no identity field can be probed without valid
-    /// authentication; then every field must match the reservation
-    /// exactly — the workspace by literal `OsStr` bytes, so
-    /// `/work//root` never aliases `/work/root`. The data lane
-    /// additionally proves the required capability subset.
+    /// Both lanes authenticate the credential before checking the reserved
+    /// machine identity. The data lane also checks the startup paths and
+    /// required capabilities.
     ///
     /// # Errors
     ///
@@ -735,7 +729,7 @@ impl Binding {
         // never superseded — a second authenticated data claim while a
         // negotiation is underway is refused outright, so the honest
         // pair's half cannot be evicted and at most one pending attempt
-        // (and one watchdog) ever exists per Session.
+        // (and one watchdog) exists per binding.
         if self.inner.pending_alive(&mut inner) {
             return Ok(Err(Reject::AlreadyConnected));
         }
@@ -1221,10 +1215,9 @@ impl Binding {
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for untrusted paths or an
-    /// invalid workspace, [`io::ErrorKind::AlreadyExists`] when the socket
-    /// or bootstrap path already exists, and the underlying OS error for
-    /// bind/write failures.
+    /// Returns [`io::ErrorKind::InvalidInput`] for untrusted paths,
+    /// [`io::ErrorKind::AlreadyExists`] when the socket or bootstrap path
+    /// already exists, and the underlying OS error for bind/write failures.
     pub fn reserve_local(
         reservation: Reservation,
         socket_path: &Path,

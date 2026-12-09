@@ -10,6 +10,31 @@ The [EXEC-04 evidence](exec-04-evidence.md) tracks independent installation and
 installed-product tests. See [the installation guide](installation.md) for
 package contents and startup commands.
 
+## Machine admission in v13
+
+The paired Client authenticates as an execution environment. Its data Hello
+reports the Client instance, environment, generation, capabilities, startup
+cwd, HOME, browse roots, and User resource root. The private bootstrap names
+the machine pair and carries its credentials. The WebSocket route is
+`/execution/v11`. Both Unix handshake lanes explicitly reject older revisions.
+
+The Server opens a Session context on the pair using a Session ID, generation,
+and physical workspace path. It can also supply the directory identity from
+workspace registration. Scoped requests carry the context ID. The context owns
+processes, stdin and output, mutation tickets, watches, and MCP and Python state.
+The same pair can host multiple contexts. Closing a context cancels and settles
+its resources. The control lane continues to carry process and mutation
+cancellation independently of data delivery.
+
+`ListDirectory` and `CreateDirectory` take absolute paths in the authenticated
+Client's filesystem and require only the machine pair. Listings contain at most
+1,000 sorted directories, include HOME and breadcrumbs, and indicate whether
+the entry or encoded-byte limit shortened the result. Filtering runs across the
+full scan. Directory paths and entry names use the protocol's UTF-8 JSON
+strings. Existing Session enrollment opens its initial context during App
+Server admission. See [Machine-level Execution Client](execution-client-machine-model.md)
+for the phased rollout and benchmark observations.
+
 This ADR grounds its decisions in the verified server/client separation
 plan `rustx-server-client-development-plan-v1.3-2026-11-16.md`
 (SHA-256 `563462bf8da10b626491316b57143e9baeae95d1c5f899d2326e38a4dd90c9bc`)
@@ -140,47 +165,36 @@ partial body — is a truncation error, never a silent end.
 
 ### Negotiation (implemented)
 
-The Client opens a pair with a revision 10 Hello. It retains
-`physical_settlement_proven` in terminal process snapshots and requires the
-same-instance recovery handshake after a transport loss. Managed Python
-source capture and generic stdio launch carry exact binding identity in
-this revision. Older revisions
-are rejected during bootstrap or Hello, before execution admission:
+The Client opens a pair with a revision 13 Hello. The negotiated identity
+belongs to the machine pair. Managed Python and stdio launch carry their
+Session context. Terminal process snapshots retain `physical_settlement_proven`,
+and recovery after a transport loss requires the same Client instance.
 
 ```rust
 pub struct Hello {
     pub version: u16,
-    pub session: SessionId,
     pub environment: EnvironmentId,
     pub instance: ClientInstanceId,
     pub generation: Generation,
-    pub workspace: PathBuf,
-    pub user_root: PathBuf,
+    pub paths: MachinePaths,
     pub capabilities: BTreeSet<Capability>,
     pub credential: BindingCredential,
 }
 ```
 
 `Binding::reserve(reservation) -> io::Result<(Binding, BindingCredential)>`
-fixes the full expected identity — Session, Environment, Client instance,
-generation, the exact normalized absolute workspace, and the required
-capabilities — and issues the credential from OS randomness. The `Binding`
-stores only the SHA-256 verifier of the credential; the credential itself
-is returned once, for delivery through the trusted channel. The workspace
-check is purely lexical (`is_normalized_absolute_path`): absolute, root
-plus normal components only, no `.`/`..`, redundant, or trailing
-separators, and the filesystem is never touched.
+fixes the expected environment, Client instance, machine generation and
+required capabilities. The binding retains a SHA-256 verifier of the
+random credential. The issuer delivers the credential through a trusted
+channel.
 
-Every lane's Hello passes the same checks, under one mutex hold, in
-this order: the credential verifier first in constant time — no identity
-field may be probed without valid authentication — then `version` equals
-`PROTOCOL_VERSION` (incompatible versions are explicitly rejected; no
-implicit downgrade), then session, environment, instance, and generation
-each equal the reservation, then the workspace by literal `OsStr` bytes
-(so `/work//root` and `/work/./root` never alias `/work/root`), then —
-the data lane only — the advertised capabilities cover the required set.
-A `Hello` is never trusted to select required capabilities or the
-expected instance — those come only from the reservation.
+Both lanes read the revision before decoding the current Hello shape and
+return `UnsupportedVersion` for incompatible revisions. For that revision,
+they check the credential first in constant time, then the environment,
+instance and generation. Data admission validates the Client's reported
+absolute paths and checks the capabilities required by the reservation. Recovery
+requires the same paths and capabilities. Workspace examination happens
+when the Server opens a Session context.
 
 `Reject` carries machine-stable codes only. No reject, error, log, or
 `Debug` output echoes a submitted credential or any secret-bearing field.
@@ -202,10 +216,9 @@ Control}`.
   the absolute pairing deadline — the same ~5-second budget the accept
   armed, covering every lane's wait. Issuing a challenge consumes
   nothing: `phase` stays `Reserved` and the attempt is not dispatchable.
-- **One attempt per Session, never superseded.** A second authenticated
-  data `Hello` while an attempt is live is refused `AlreadyConnected` —
-  a parallel claim cannot evict the honest pair's half, and at most one
-  pending attempt (and one watchdog) exists per Session.
+- A second authenticated data `Hello` while the binding has a pending
+  attempt receives `AlreadyConnected`. Each binding has at most one
+  pending attempt and one watchdog.
 - **Challenge then store.** The `DataAdmission{admission, challenge}`
   reply goes on the wire before the channel is stored into the attempt.
   A correct nonce can only be learned from that reply, yet scheduling
@@ -246,7 +259,7 @@ request}` must echo both before its request counts. Idle polls pace by
 a bounded period under per-frame deadlines — no busy-spin, and a
 delivered command's receipt arrives on the very next poll.
 
-- `ControlRequest::{Health{nonce}, CancelMutation{ticket}, Revoke}` map
+- `ControlRequest::{Health{nonce}, CancelMutation{context, ticket}, Revoke}` map
   to exact `ControlReply` receipts — `Healthy{nonce}`,
   `MutationCancelled{ticket, disposition}`, `Revoked` — each verified
   for the exact echo by the `ControlHandle` caller.
@@ -529,7 +542,7 @@ not discharge it.
 
 The Execution Client validates the bootstrap URL before any connect. It
 requires `wss://`, a literal IPv4 or bracketed IPv6 address, and the
-exact `/execution/v10` path. The directory-page entry limit has a distinct
+exact `/execution/v11` path. The directory-page entry limit has a distinct
 wire error from a permission denial or revision conflict. A port may be
 omitted to use 443. Userinfo,
 queries, fragments, hostnames, and non-ASCII or overlong URLs are refused.
@@ -538,7 +551,7 @@ lanes. The upgrade rejects a wrong path and browser `Origin` headers.
 
 `Binding::reserve_websocket(reservation, listen, advertise, bootstrap_path,
 public_url)` binds `listen` — any numeric IP, including a wildcard — and
-publishes `wss://<advertise>:<bound port>/execution/v10`. `advertise` is
+publishes `wss://<advertise>:<bound port>/execution/v11`. `advertise` is
 the address a Client dials and the IP SAN of the fresh certificate the
 direct reservation generates; it defaults to the listen IP and is
 required when the listener binds an unspecified address. Port `0`
@@ -594,13 +607,13 @@ revocation and protocol failure close abruptly by the same design.
 The operator entry point is `rustx app-server --execution-session
 SESSION --execution-ws-listen IP:PORT [--execution-advertise-ip IP]
 --execution-bootstrap-out /private/dir/bundle
-[--execution-public-url wss://…/execution/v10]`,
+[--execution-public-url wss://…/execution/v11]`,
 which conflicts with the local `--local-execution-*` composition flags
 and never launches a Client: the Session's workspace is resolved only
 from the trusted catalog, the reservation is published, and management
 keeps serving while the accept loop waits. The operator privately
 provisions the bundle (and any `--tls-ca-file`) to an independently
-started `rustx-execution-client --binding-file … --workspace …`; no
+started `rustx-execution-client --binding-file …`; no
 Server environment or credential material is transmitted to it.
 
 ### Workspace confinement and range reads (implemented)
@@ -909,14 +922,13 @@ explicitly; a dropped owner arranges bounded cleanup without blocking
 async code. No Server-local physical mutation remains for these
 tools.
 
-`rustx-execution-client --binding-file PATH --workspace PATH` is the
+`rustx-execution-client --binding-file PATH` is the
 physical Client:
 
-- Argv carries only paths; the environment is unused; the credential
-  never appears in argv or env.
-- The bootstrap record's `version` must equal `PROTOCOL_VERSION` before
-  the workspace is opened or the socket touched; a foreign version is
-  refused before any connection work.
+- The credential stays in the binding file. The Client captures its
+  startup cwd, HOME and User resource root once before pairing.
+- The Client rejects an unsupported bootstrap version before opening
+  the socket.
 - The bootstrap file is opened `O_NOFOLLOW | O_NONBLOCK`, then proven to
   be a regular file, singly linked, euid-owned, and exactly `0600`.
   The direct parents of both the binding file and the socket path must
@@ -925,13 +937,9 @@ physical Client:
   as a real socket, not a symlink.
 - The file must contain exactly one framed record — trailing bytes are
   corruption — and all errors are static redacted messages.
-- The workspace is local policy, never a server request: `--workspace`
-  must equal the bootstrap workspace byte for byte (`OsStr` equality on
-  a normalized absolute path) or the client refuses to connect at all —
-  it never silently follows a path the server named.
-- The workspace root is opened with `PackageDirectory::open` before
-  connecting and its descriptor is held for the whole session; every
-  read re-verifies the retained ancestor identities.
+- When the Server opens a Session context, the Client opens the workspace
+  with `PackageDirectory::open`. The context retains the root descriptor
+  for confined Session operations.
 - Before the Hello — and therefore before the credential — is sent, the
   connected peer's euid must equal this process's euid (`SO_PEERCRED`
   on Linux, `getpeereid` on macOS): a socket planted by another user
@@ -942,16 +950,12 @@ physical Client:
   covering the Hello write, the `HelloReply` read, admission
   verification, and `finish()` restoring blocking mode before the client
   enters its serving loop — never re-armed on a partial record.
-- The Hello advertises `version: PROTOCOL_VERSION` and the fixed
-  capability set `{Connection, ReadRange, DirectoryMetadata, TreeMutations,
-  ConditionalWrite, ConditionalEdit, ReadLines, DocumentPages,
-  BoundedSearch}` — the
-  operations this build physically implements — constructed by the
-  client, never read from the mutable bundle.
-- After sending the Hello it reads one `HelloReply`; a reject is
-  reported by its stable code, and a matching `Admission` must echo
-  exactly this binding's fields — protocol version included — before
-  the client proceeds.
+- The Hello advertises `version: PROTOCOL_VERSION` and the capabilities
+  implemented by this Client, including `BrowseDirectories`.
+- The data and control replies confirm the same `MachineAdmission`.
+  The Client checks the pair's version and identity before dispatching
+  machine requests. Session operations use the context named by
+  `MachineRequest::Session`.
 - The client then serves only typed requests until a clean EOF before a
   record ends it: `Ping` → `Pong`, `ReadRange` answered through the
   retained `PackageDirectory` via `rustx_confined_fs::read_range`,

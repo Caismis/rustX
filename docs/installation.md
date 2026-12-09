@@ -58,8 +58,7 @@ wildcard address such as `0.0.0.0:0`, also pass `--execution-advertise-ip
 Use the private bootstrap with the separately installed Client.
 
 ```sh
-/path/to/rustx-client/bin/rustx-client --binding-file /private/directory/execution.json \
-  --workspace /absolute/workspace
+/path/to/rustx-client/bin/rustx-client --binding-file /private/directory/execution.json
 ```
 
 See `rustx-client --help` and the [Execution Protocol](execution-protocol.md)
@@ -194,14 +193,9 @@ python3 release/conformance.py /absolute/path/to/packages/*.tar.gz \
 ```
 
 See the [installed-product evidence](exec-04-evidence.md) for tested boundaries
-and outstanding acceptance gates. The paired Linux I/O probe takes the unpacked Client and reports selected
-bytes, bounded framed traffic, RPC counts, memory high-water marks, and
-startup, scan, and settlement times.
-
-```sh
-python3 test-support/measure_execution_reads.py /path/to/rustx-client/bin/rustx-client
-```
-
+and outstanding acceptance gates. Its Linux execution I/O measurements record
+an older wire revision. The [machine-level Client ADR](execution-client-machine-model.md)
+includes the current directory RPC benchmark.
 
 The macOS packager builds the optimized Server with 16 Cargo codegen units
 for the `rustx` package. The partitioning bounds the native runner's single

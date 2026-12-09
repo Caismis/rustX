@@ -25,7 +25,17 @@ Use the real Execution Client binary under one build profile. Measure a 20-level
 
 Check distinct A/B file targets and HOME independently of the User resource root. Shared execution and control settlement require two live Session contexts on one paired Client. The remote correctness check requires the actual Web entry point, an isolated Client filesystem, and a Server-side path decoy. Record any unavailable observations explicitly.
 
-## Reproduction
+## Production benchmark
+
+Run the current directory implementation through the real Client binary and
+an authenticated Unix data/control pair. The driver reports per-request timings
+and the returned count and truncation flag for each directory.
+
+```sh
+python3 -B benchmarks/app-server/machine_client.py /usr/lib /proc --samples 120
+```
+
+## Phase A reproduction
 
 The baseline uses the existing bootstrap test fixture to run v12 with its real
 Client, authenticated Unix data/control pair, metadata lookup, and revision-
@@ -38,7 +48,7 @@ exposes this stdio harness. The v12 and prototype measurements include their
 respective transports and have different teardown paths. Neither measures
 browser rendering or a WebSocket hop.
 
-From the repository root, with the real `web-console/node_modules` installed
+From the repository root at `da5d9efe3`, with the real `web-console/node_modules` installed
 and the Debian-based `postgres:16` image cached locally:
 
 ```sh

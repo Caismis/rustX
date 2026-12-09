@@ -752,7 +752,7 @@ pub struct Admission {
     pub instance: ClientInstanceId,
     /// The bound generation.
     pub generation: Generation,
-    /// The exact workspace the binding is fixed to.
+    /// The workspace opened for this context.
     pub workspace: PathBuf,
 }
 
@@ -760,7 +760,7 @@ pub struct Admission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WorkspacePythonStatus {
-    /// This binding has scheduled no preparation.
+    /// This context has scheduled no preparation.
     Unscheduled,
     /// A supervised probe or preparation is still running.
     Preparing,

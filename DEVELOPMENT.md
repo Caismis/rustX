@@ -106,12 +106,11 @@ rustx app-server \
 # A wildcard --execution-ws-listen (0.0.0.0:0 or [::]:0) requires
 # --execution-advertise-ip <IP>: the address Clients dial and the
 # certificate IP SAN.
-# Optionally add --execution-public-url wss://IP:PORT/execution/v10 when a
+# Optionally add --execution-public-url wss://IP:PORT/execution/v11 when a
 # trusted ingress terminates TLS and forwards to the listener.
 
 # On the Client host, out of band:
 rustx-execution-client --binding-file /private/dir/bootstrap \
-  --workspace /independently/trusted/workspace \
   [--tls-ca-file /private/dir/ca.pem]
 ```
 
@@ -125,7 +124,7 @@ certificate as its only trust anchor. With `--execution-public-url`, the
 operator provides and secures the ingress and its cleartext hop to the
 listener; `--execution-advertise-ip` conflicts with it. The Client may use
 `--tls-ca-file` for that ingress. It validates the numeric IP and the
-exact `/execution/v10` path and completes TLS before sending a credential.
+exact `/execution/v11` path and completes TLS before sending a credential.
 
 
 **TUI** — existing TUI composition root and `AppServerHost.spawnLocal`:
