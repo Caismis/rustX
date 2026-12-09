@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import { workspaceHandler } from '../host/http';
 import { observeNativeDelivery } from '../host/native-file-observation';
 import { createServer } from 'node:http';
@@ -39,15 +39,15 @@ function fixture() {
   const root = join(directory, 'registered'); mkdirSync(root);
   const other = join(directory, 'possible'); mkdirSync(other);
   GatedSocket.instances = []; vi.stubGlobal('WebSocket', GatedSocket);
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', nativeFilesystem: 'shared', transportToken: 'browser-token', productHostToken: 'private-token', metadataFile: join(directory, 'registrations.json'), picker: true, roots: [{ id: 'a', cwd: root, displayName: 'A' }, { id: 'b', cwd: other, displayName: 'B' }] });
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', nativeFilesystem: 'shared', transportToken: 'browser-token', productHostToken: 'private-token', metadataFile: join(directory, 'registrations.json'), picker: true, registrations: [{ id: 'a', cwd: root, displayName: 'A' }, { id: 'b', cwd: other, displayName: 'B' }] });
   const read = { target: { session_id: 'ses_00000000-0000-7000-8000-000000000001', conversation_id: 'conv_00000000-0000-7000-8000-000000000001', runtime_incarnation: '1', attachment_id: 'attachment' }, locator: {type:'by_message_id' as const,message_id:'canonical-result'}, delivery_index: 0 };
   return { host, read, root: realpathSync(root), other: realpathSync(other) };
 }
-it('only registrations authorize files; picker/classification roots alone do not', async () => {
+it('passes the current Server-registered paths to native delivery', async () => {
   const { host, read, root, other } = fixture();
   const scope = await host.listWorkspaces();
   await host.removeWorkspace(scope, scope.workspaces[1].id);
-  expect(await host.classifyLocations([other], scope.endpoint)).toEqual([{ authorized: true }]);
+  expect(await host.classifyLocations([other], scope.endpoint)).toEqual([{ authorized: false, reason: 'denied' }]);
   const pending = host.readDelivery(scope, read); const socket = GatedSocket.instances[0]; socket.open();
   expect(socket.payload?.roots).toEqual([root]);
   expect(socket.protocols).toEqual(['rustx.product-host.file-read.v5', 'rustx-product-host.private-token']);
@@ -57,44 +57,30 @@ it('only registrations authorize files; picker/classification roots alone do not
   await host.removeWorkspace(scope, scope.workspaces[0].id);
   await expect(host.readDelivery(scope, read)).rejects.toThrow('roots unavailable');
   expect(GatedSocket.instances).toHaveLength(1);
-  await host.adoptWorkspace(scope, 'a');
+  await host.registerClientWorkspace(scope, root);
   const adopted = host.readDelivery(scope, read); const next = GatedSocket.instances[1]; next.open(); expect(next.payload?.roots).toEqual([root]); next.complete(); await adopted;
   host.close();
 });
-it.each(['registration removal', 'host close', 'caller abort'] as const)('%s retires a gated native read and ignores its later bytes', async action => {
+it.each(['host close', 'caller abort'] as const)('%s retires a gated native read and ignores its later bytes', async action => {
   const { host, read } = fixture(); const scope = await host.listWorkspaces(); const abort = new AbortController();
   const pending = host.readDelivery(scope, read, abort.signal); const rejected = expect(pending).rejects.toThrow('revoked');
   const socket = GatedSocket.instances[0]; socket.open(); expect(socket.payload).toBeDefined();
-  if (action === 'registration removal') await host.removeWorkspace(scope, scope.workspaces[0].id);
-  else if (action === 'host close') host.close(); else abort.abort();
+  if (action === 'host close') host.close(); else abort.abort();
   expect(socket.closed).toBe(true); socket.complete(); await rejected;
   host.close();
 });
-it('joins a successful native preview open when post-open Workspace validation fails', async () => {
+it('publishes a native preview without inspecting the registered path in the Host namespace', async () => {
   const { host, read, root } = fixture(), scope = await host.listWorkspaces();
-  let finished = false;
   const work = host.openDeliveryPreview(scope, read, new AbortController().signal);
-  const outcome = work.then(() => undefined, error => error).finally(() => { finished = true; });
   const socket = GatedSocket.instances[0];
   socket.open();
   expect(socket.payload).toMatchObject({ operation: 'open', request: { roots: [root, expect.any(String)] } });
   rmSync(root, { recursive: true });
   socket.completePreviewOpen();
-  try {
-    await expect.poll(() => socket.closed, { timeout: 1_000 }).toBe(true);
-    expect(finished).toBe(false);
-    let stopped = false;
-    const closing = host.close().then(() => { stopped = true; });
-    await Promise.resolve();
-    expect(stopped).toBe(false);
-    socket.acknowledge();
-    expect(await outcome).toMatchObject({ code: 'ENOENT' });
-    await closing;
-    expect(socket.closeCalls).toBe(1);
-  } finally {
-    socket.acknowledge();
-    await host.close();
-  }
+  expect((await work).version).toBe('v1');
+  const closing = host.close();
+  socket.acknowledge();
+  await closing;
 });
 it('browser paths/root lists and replaced scopes fail before socket admission', async () => {
   const { host, read } = fixture(); const scope = await host.listWorkspaces();

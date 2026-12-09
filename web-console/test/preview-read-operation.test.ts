@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import { openNativeDeliveryPreview } from '../host/file-read';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import { workspaceHandler } from '../host/http';
@@ -62,7 +62,7 @@ it.each([true, false])('cancellation retains both native reads until physical cl
 });
 async function workspace() {
   const root = mkdtempSync(join(tmpdir(), 'rustx-preview-operation-')); roots.push(root); writeFileSync(join(root, 'part.stl'), '0123456789');
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:1234/', metadataFile: join(root, 'registry.json'), picker: false, roots: [{ id: 'root', cwd: root, displayName: 'Root' }] });
+  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', endpoint: 'ws://localhost:1234/', metadataFile: join(root, 'registry.json'), picker: false, registrations: [{ id: 'root', cwd: root, displayName: 'Root' }] });
   const scope = await host.listWorkspaces(), target = { workspace_id: scope.workspaces[0].id };
   const call = { target, request: { kind: 'preview' as const, path: 'part.stl', read: { kind: 'bytes' as const } } };
   return { root, host, scope, call };
@@ -115,7 +115,7 @@ it('reports unknown settlement when the abort acknowledgement carrier is lost', 
 
 it.each(['clean', 'unknown', 'failure'] as const)('acknowledges native cancellation only after physical settlement (%s)', async outcome => {
   const { host, root, scope } = await workspace();
-  const nativeHost = new LocalWorkspaceHost({ endpoint: scope.endpoint, productHostToken: 'private', metadataFile: join(root, 'native-registry.json'), picker: false, roots: [{ id: 'root', cwd: root, displayName: 'Root' }] });
+  const nativeHost = new LocalWorkspaceHost({ nativeFilesystem: 'shared', endpoint: scope.endpoint, productHostToken: 'private', metadataFile: join(root, 'native-registry.json'), picker: false, registrations: [{ id: 'root', cwd: root, displayName: 'Root' }] });
   const nativeScope = await nativeHost.listWorkspaces(), http = await previewHttp(nativeHost), abort = new AbortController();
   const previous = Socket.current;
   vi.stubGlobal('WebSocket', Socket);
@@ -223,7 +223,7 @@ it.each([true, false])('Host retains two page permits until native retirement an
   const { host, scope, call } = await workspace(), abort = new AbortController(); vi.stubGlobal('WebSocket', Socket);
   // Supply native access through a separate Host configuration with the same real root.
   const root = roots.at(-1)!;
-  const nativeHost = new LocalWorkspaceHost({ endpoint: scope.endpoint, productHostToken: 'private', metadataFile: join(root, 'native-registry.json'), picker: false, roots: [{ id: 'root', cwd: root, displayName: 'Root' }] });
+  const nativeHost = new LocalWorkspaceHost({ nativeFilesystem: 'shared', endpoint: scope.endpoint, productHostToken: 'private', metadataFile: join(root, 'native-registry.json'), picker: false, registrations: [{ id: 'root', cwd: root, displayName: 'Root' }] });
   const nativeScope = await nativeHost.listWorkspaces(), workspaceCall = { ...call, target: { workspace_id: nativeScope.workspaces[0].id } };
   const opening = nativeHost.openDeliveryPreview(nativeScope, read, abort.signal), socket = Socket.current; socket.opened(); socket.json(0, { identity, version: 'v1', bytes: 6, file: reference });
   const operation = await opening;

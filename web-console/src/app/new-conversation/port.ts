@@ -17,11 +17,8 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
   let opened: ReturnType<typeof preparePublication> | undefined;
   const current = () => {
     const state = client.getSnapshot();
-    // Existing-Session sends embed no workspace authority: admission re-checks
-    // the Session's cwd at every dispatch, so the gesture-time authority
-    // revision must not pin this port — a configuration observation landing
-    // during attach is churn, not a replay hazard. The create path keeps the
-    // pinned revision because its submission embeds the observed authority.
+    // Existing Sessions keep the workspace assigned by App Server. The create
+    // path pins the revision because its submission embeds the observed authority.
     return navigation() && state.endpoint === endpoint && state.connection === 'connected' && state.generation === generation && (existing || state.authorityRevision === authorityRevision)
       && (!target || sameTarget(state.views[target.session_id]?.target, target));
   };
@@ -55,14 +52,13 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
     },
     async create(draft, acknowledged) {
       opened = preparePublication();
-      if (!endpoint || !draft.workspaceId) throw new Error('Choose a registered Workspace first.');
+      const { workspaceId } = draft;
+      if (!endpoint || !workspaceId) throw new Error('Choose a registered Workspace first.');
       const catalog = await host.listWorkspaces();
-      if (!sameEndpoint(catalog.endpoint, endpoint) || !catalog.workspaces.some(workspace => workspace.id === draft.workspaceId)) throw new Error('Workspace authority changed before submission.');
+      if (!sameEndpoint(catalog.endpoint, endpoint) || !catalog.workspaces.some(workspace => workspace.id === workspaceId)) throw new Error('Workspace authority changed before submission.');
       const submission = draft.preparation ?? { draft_id: randomUuid(), generation: 1, host_authority: catalog.authorityId };
       if (submission.host_authority !== catalog.authorityId) throw new Error('Workspace Host authority changed before submission.');
-      const { cwd } = await host.resolveWorkspace(draft.workspaceId, endpoint);
-      const [initialLocation] = await host.classifyLocations([cwd], endpoint, catalog.authorityId);
-      if (!initialLocation?.authorized) throw new RequestNotDispatched('Session cwd is not authorized by this Product Host. No operation was sent.');
+      const { cwd } = await host.resolveWorkspace(workspaceId, endpoint);
       requireCurrent();
       const result = await client.request({ method: 'thread/start', params: { submission, settings: { cwd, ...(draft.model ? { model: draft.model } : {}) } } }, 'session_transition', result => {
         acknowledged({ id: result.session.id, node: result.session.active_node, conversation: result.session.active_conversation_id, diagnostic: result.durability_diagnostic ?? undefined });
@@ -71,9 +67,8 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
       }, { current, validate: async signal => {
         const fresh = await host.listWorkspaces(signal);
         if (!current() || fresh.authorityId !== submission.host_authority || !sameEndpoint(fresh.endpoint, endpoint)) return false;
-        const [location] = await host.classifyLocations([cwd], endpoint, fresh.authorityId, signal);
-        if (!location?.authorized) throw new RequestNotDispatched(`Session cwd is no longer authorized by this Product Host (${location?.reason ?? 'unavailable'}). No operation was sent.`);
-        const resolved = await host.resolveWorkspace(draft.workspaceId, endpoint);
+        if (!fresh.workspaces.some(workspace => workspace.id === workspaceId)) throw new RequestNotDispatched('Workspace registration was removed before submission.');
+        const resolved = await host.resolveWorkspace(workspaceId, endpoint);
         return current() && resolved.cwd === cwd;
       } });
       // Native receipt of this actual Send already armed the shared deadline,

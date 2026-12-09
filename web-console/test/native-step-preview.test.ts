@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Mesh, MeshStandardMaterial, Vector3, type Object3D } from 'three';
 import { workspaceHandler } from '../host/http';
 import { NativeStepPreview } from '../host/step-preview';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import { readGeometrySource } from '../src/client/geometry-source';
 import { importGlb } from '../src/app/components/documents/geometry/glb';
 import { disposeScene, modelScene } from '../src/app/components/documents/geometry/scene-resources';
@@ -67,7 +67,7 @@ if (input.startsWith('wait')) {
 describe.runIf(process.platform === 'linux')('Workbench native STEP carrier', () => {
   it('delivers an admitted GLB for STEP/STP with the original file version', async () => {
     const f = await fixture();
-    const host = new LocalWorkspaceHost({ stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', roots: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json'), picker: false });
+    const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', registrations: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json'), picker: false });
     const server = createServer(workspaceHandler(host));
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
@@ -169,7 +169,7 @@ describe.runIf(process.platform === 'linux')('Workbench native STEP carrier', ()
 
   it('settles a running converter when the owning Product Host retires', async () => {
     const f = await fixture();
-    const host = new LocalWorkspaceHost({ stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', roots: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json'), picker: false });
+    const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', registrations: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json'), picker: false });
     try {
       await writeFile(f.source, 'wait indefinitely');
       const scope = await host.listWorkspaces();

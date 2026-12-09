@@ -8,7 +8,7 @@ import { expect, it, vi } from 'vitest';
 import type { Request1, WorkflowToolSource } from '../../protocol/app-server/v88';
 import { BaseTransport } from '../../tui/src/app-server/transport.ts';
 import { workspaceHandler } from '../host/http';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { ToolCatalogProvider, useToolCatalog } from '../src/app/workflows/ui/editor/toolCatalog';
@@ -45,7 +45,7 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'workflow-tool-transport-')));
   const endpoint = 'ws://127.0.0.1:8080/', authorityId = 'fixture-native';
   const host = new LocalWorkspaceHost({ endpoint, picker: true, transportToken: 'transport-token',
-    metadataFile: join(root, 'workspaces.json'), roots: [{ id: 'location', cwd: root, displayName: 'Location' }] });
+    metadataFile: join(root, 'workspaces.json'), registrations: [{ id: 'location', cwd: root, displayName: 'Location' }] });
   const server = createServer(workspaceHandler(host));
   const listings = new Map<string, () => void>();
   const requests: CatalogParams[] = [];

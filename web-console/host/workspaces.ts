@@ -76,7 +76,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly readSession: typeof readDesktopSession;
   private readonly observeTerminals: typeof observeTerminalOwnership;
   private readonly pickerLifetime = new AbortController();
-  constructor(config: LocalHostConfig, desktop = new DesktopAdapter(), readSession = readDesktopSession, observeTerminals = observeTerminalOwnership) {
+  constructor(config: LocalHostConfig, desktop = new DesktopAdapter(), readSession = readDesktopSession,
+    observeTerminals = observeTerminalOwnership, private readonly workspaceExchange = workspaceRequest) {
     this.observeTerminals = observeTerminals;
     this.terminals = new WorkspaceTerminals(config.terminalSupervisor);
     this.desktop = desktop; this.readSession = readSession;
@@ -104,7 +105,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private requestWorkspace<T>(request: { operation: string } & Record<string, unknown>, signal?: AbortSignal) {
     if (!this.config.productHostToken) throw new WorkspaceHostError('Workspace management is unavailable', 'unavailable');
     const lifetime = AbortSignal.any([this.pickerLifetime.signal, AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]);
-    return workspaceRequest<T>(this.config.endpoint, this.config.productHostToken, request, lifetime);
+    return this.workspaceExchange<T>(this.config.endpoint, this.config.productHostToken, request, lifetime);
   }
   private async refreshRegistrations(signal?: AbortSignal) {
     const rows = this.config.productHostToken ? await this.requestWorkspace<ClientWorkspace[]>({ operation: 'list-workspaces' }, signal) : [];
@@ -220,7 +221,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     let settled = true;
     try {
       const value = await work(); this.mutationScope(scope); signal.throwIfAborted();
-      for (const row of this.registrations) this.cwd(row.location);
       return value;
     } catch (error) {
       if (error instanceof WorkspaceHostError && error.kind === 'file_settlement_unknown') settled = false;
@@ -269,7 +269,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     try {
       const source = await open(owner.signal, work => this.physicalPreview(scope, owner.signal, async () => {
         const opened = await work();
-        // The resource belongs to this owner before physicalPreview revalidates scope and roots.
+        // The resource belongs to this owner before physicalPreview revalidates the scope.
         operation = opened;
         return opened;
       }), workspace => this.previewOwners.set(owner, workspace));
@@ -385,8 +385,6 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       const bytes = await readNativeDelivery(this.config.endpoint, this.config.productHostToken, read, roots, operation.signal, maxBytes);
       this.mutationScope(scope);
       operation.signal.throwIfAborted();
-      // Recheck root availability after asynchronous native work too.
-      for (const row of this.registrations) this.cwd(row.location);
       return bytes;
     } catch (cause) {
       if (cause instanceof WorkspaceHostError && cause.kind === 'file_settlement_unknown') settled = false;
@@ -566,6 +564,9 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       this.mutationScope(scope);
       const location = this.classifyLocation(cwd);
       if (!location.authorized) throw new Error(`Workspace directory is ${location.reason}; it cannot be opened`);
+      // The desktop application runs in the explicitly shared Host namespace.
+      try { withWorkspacePath(cwd, '', true, () => {}); }
+      catch (cause) { throw new Error('Workspace directory is unavailable', { cause }); }
       return await launch(cwd);
     } finally { this.desktopPending = false; }
   }

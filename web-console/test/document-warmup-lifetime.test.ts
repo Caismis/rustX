@@ -15,7 +15,7 @@ vi.mock('../host/documents/office-macos.ts', () => ({ startMacOfficeSandbox: (di
 vi.mock('../host/file-read.ts', async original => ({ ...await original<typeof import('../host/file-read.ts')>(), readNativeSource: boundary.read }));
 
 import { deferred } from '../host/documents/deferred';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 
 const cleanup: (() => Promise<void>)[] = [];
 beforeEach(() => { boundary.worker.mockReset(); boundary.sandbox.mockReset(); boundary.read.mockReset(); });
@@ -33,7 +33,7 @@ function parser() {
 
 async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-document-warmup-'));
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), picker: true, roots: [{ id: 'a', cwd: directory, displayName: 'A' }] });
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), picker: true, registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
   const started = deferred<void>(), stopping = deferred<void>(), retired = deferred<void>(), closed = deferred<void>();
   const input = new PassThrough(), output = new PassThrough();
   let owner!: AbortSignal, privateDirectory!: string, disposal: Promise<void> | undefined;

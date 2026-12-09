@@ -7,12 +7,12 @@ const boundary = vi.hoisted(() => ({ read: vi.fn(), sandbox: vi.fn() }));
 vi.mock('../host/file-read.ts', async original => ({ ...await original<typeof import('../host/file-read.ts')>(), readNativeSource: boundary.read }));
 vi.mock('../host/documents/converter.ts', () => ({ OfficeConverter: class { warm = async () => {}; render = boundary.sandbox; dispose = async () => {}; } }));
 import { OfficeSettlementError } from '../host/documents/office-cgroup.ts';
-import { LocalWorkspaceHost } from '../host/workspaces.ts';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 function gate() { let release!: () => void; const promise = new Promise<void>(r => { release = r; }); return { promise, release }; }
 it('Host capacity spans converter settlement and cleanup; cancellation cannot publish and unknown retirement blocks replacement', async () => {
   boundary.read.mockReset(); boundary.sandbox.mockReset();
   const directory = mkdtempSync(join(tmpdir(), 'document-host-'));
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), picker: true, roots: [{ id: 'a', cwd: directory, displayName: 'A' }] });
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), picker: true, registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
   const entered = gate(), closed = gate(), cleaning = gate(), cleaned = gate();
   const bytes = readFileSync(new URL('./fixtures/documents/sample.docx', import.meta.url));
   boundary.read.mockResolvedValue({ data: Uint8Array.from(bytes) });

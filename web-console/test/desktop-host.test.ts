@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopAdapter, macOSDesktop, desktopEnvironment, launchDesktop, type DesktopProcess, type DesktopSystem } from '../host/desktop';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import type { DesktopTarget } from '../src/workspaces/desktop';
 const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })); });
@@ -18,22 +18,24 @@ function fixture(read?: (endpoint: string, token: string, target: DesktopTarget)
   const executable = vi.fn((path: string): string | undefined => path === '/bin/xdg-open' ? path : undefined);
   const system: DesktopSystem = { platform: 'linux', env: { PATH: '/bin', DISPLAY: ':0', RUSTX_TOKEN: 'secret', API_KEY: 'secret' }, executable, launch };
   const adapter = new DesktopAdapter(system);
-  const config = { nativeFilesystem: 'shared' as const, endpoint: 'ws://localhost:8080/', transportToken: 'private', picker: true, metadataFile: join(directory, 'registrations.json'), roots: [{ id: 'a', cwd: a, displayName: 'A' }, { id: 'b', cwd: b, displayName: 'B' }] };
+  const config = { nativeFilesystem: 'shared' as const, endpoint: 'ws://localhost:8080/', transportToken: 'private', picker: true, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'a', cwd: a, displayName: 'A' }, { id: 'b', cwd: b, displayName: 'B' }] };
   const readSession = vi.fn(read ?? (async () => a));
   const host = new LocalWorkspaceHost(config, adapter, async (...args) => ({ cwd: await readSession(...args), ownershipGeneration: '1' }));
   return { directory, a, b, host, config, readSession, launch, executable, adapter, system };
 }
-it('uses only exact native Session coordinates and canonical authorized cwd, independent of registration', async () => {
+it('uses exact native Session coordinates and the Server-registered cwd', async () => {
   const f = fixture(), scope = await f.host.listWorkspaces();
-  await f.host.removeWorkspace(scope, scope.workspaces[0].id);
   expect(await f.host.desktopCatalog(scope)).toEqual({ available: true, applications: [{ id: 'files', label: 'File manager' }] });
   expect(await f.host.openWorkspace(scope, target, 'files')).toEqual({ status: 'spawned' });
   expect(f.readSession).toHaveBeenCalledExactlyOnceWith(f.config.endpoint, 'private', target);
   expect(f.launch).toHaveBeenCalledExactlyOnceWith({ command: '/bin/xdg-open', args: [f.a], cwd: f.a, env: { PATH: '/bin', DISPLAY: ':0' } });
+  await f.host.removeWorkspace(scope, scope.workspaces[0].id);
+  await expect(f.host.openWorkspace(scope, target, 'files')).rejects.toThrow('denied');
+  expect(f.launch).toHaveBeenCalledTimes(1);
 });
-it('native-selected second workspace wins over the first registered workspace and resolves aliases canonically', async () => {
-  const f = fixture(); const alias = join(f.directory, 'alias'); symlinkSync(f.b, alias);
-  f.readSession.mockResolvedValue(alias);
+it('uses the registered directory returned by the native Session', async () => {
+  const f = fixture();
+  f.readSession.mockResolvedValue(f.b);
   await f.host.openWorkspace(await f.host.listWorkspaces(), target, 'files');
   expect(f.launch.mock.calls[0][0].args).toEqual([f.b]);
 });
@@ -47,7 +49,7 @@ it('missing, unauthorized and replaced directories have no launch effect', async
   await expect(f.host.openWorkspace(scope, target, 'files')).rejects.toThrow('unavailable');
   rmSync(f.a);
   symlinkSync(f.b, f.a);
-  await expect(f.host.openWorkspace(scope, target, 'files')).rejects.toThrow('denied');
+  await expect(f.host.openWorkspace(scope, target, 'files')).rejects.toThrow('unavailable');
   expect(f.launch).not.toHaveBeenCalled();
 });
 it('rejects malformed paths, commands, applications, wrong endpoint and stale authority before native work', async () => {

@@ -3,17 +3,15 @@ import { settingsReceipt } from './fixture';
 // @vitest-environment node
 /** Final operation admission against a real Product Host process (Node only). */
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalWorkspaceHost } from '../host/workspaces';
-import { CommandSession } from '../src/app/commands/native';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
 import { RequestNotDispatched } from '../src/client/errors';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { WorkspaceSessionAdmission } from '../src/workspaces/session-admission';
-import type { ProductHostWorkspaces, SessionLocation } from '../src/workspaces/host';
-import type { MethodResult } from '../../protocol/app-server/v88';
+import type { ProductHostWorkspaces } from '../src/workspaces/host';
 import { Server, endpoint, snapshot } from './fixture';
 
 function deferred<T>() {
@@ -24,17 +22,17 @@ function deferred<T>() {
 const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { force: true, recursive: true })); });
 
-/** A real Product Host process. Its Nth catalog read can be held; classification is never faked. */
+/** Product Host backed by a fixture Server registry. Its Nth catalog read can be held. */
 function realHost(server: Server) {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-admission-')); directories.push(directory);
   const root = join(directory, 'A'); mkdirSync(root);
   const cwd = realpathSync(root);
-  const createLocal = () => new LocalWorkspaceHost({ endpoint, picker: false, metadataFile: join(directory, 'registrations.json'), roots: [{ id: 'a', cwd: root, displayName: 'A' }] });
+  const createLocal = () => new LocalWorkspaceHost({ endpoint, picker: false, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'a', cwd: root, displayName: 'A' }] });
   let local = createLocal();
   let calls = 0;
   const holds = new Map<number, { entered: () => void; released: Promise<void> }>();
   const lists: string[] = [];
-  const classified: { authorityId?: string; locations: SessionLocation[] }[] = [];
+  const classifyLocations = vi.fn(async () => { throw new Error('Host must not classify paths for execution'); });
   const unused = async () => { throw new Error('unused'); };
   const host: ProductHostWorkspaces = {
     listWorkspaces: async () => {
@@ -42,9 +40,7 @@ function realHost(server: Server) {
       if (hold) { hold.entered(); await hold.released; }
       const catalog = await local.listWorkspaces(); lists.push(catalog.authorityId); return catalog;
     },
-    classifyLocations: async (cwds, target, authorityId) => {
-      const locations = await local.classifyLocations(cwds, target, authorityId); classified.push({ authorityId, locations }); return locations;
-    },
+    classifyLocations,
     adoptWorkspace: unused, renameWorkspace: unused, selectWorkspace: async () => {}, reorderWorkspace: unused, removeWorkspace: unused,
     resolveWorkspace: (id, endpoint) => local.resolveWorkspace(id, endpoint),
   };
@@ -53,8 +49,9 @@ function realHost(server: Server) {
   const authority = new WorkspaceAuthority(host);
   const accepted = vi.fn(); authority.subscribe(accepted);
   server.client.setSessionAdmission(new WorkspaceSessionAdmission(authority, server.client).admit);
-  return { root, directory, authority, accepted, lists, classified, host, calls: () => calls,
+  return { root, authority, accepted, lists, classifyLocations, host, calls: () => calls,
     replaceHost: () => { local = createLocal(); },
+    removeWorkspace: async () => { const scope = await local.listWorkspaces(); await local.removeWorkspace(scope, scope.workspaces[0].id); },
     workspaceId: async () => (await local.listWorkspaces()).workspaces[0].id,
     /** Hold catalog read number `at` (1-based) until released. */
     holdList: (at: number) => {
@@ -79,7 +76,6 @@ async function holdSixAttachments(server: Server) {
   const requests = server.requests.filter(row => row.request.method === 'thread/resume');
   expect(requests).toHaveLength(6);
   const settings = server.requests.filter(row => row.request.method === 'session/settings');
-  expect(new Set(settings.map(row => 'session_id' in row.request.params ? row.request.params.session_id : undefined))).toEqual(new Set(['A', 'B', 'C', 'D', 'E', 'F']));
   expect(server.client.getSnapshot().views.A.nodeId).toBe('node-A');
   expect(server.loaded.size).toBe(0);
   return { openings, requests, settingsCount: settings.length, reads: server.requests.filter(row => row.request.method === 'session/read').length };
@@ -105,14 +101,10 @@ it.each(['known', 'unknown'] as const)('bounded metadata admission for a %s node
     expect(intent.params).toEqual({ session_id: id, node_id: `node-${id}` });
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
     expect(server.loaded.size).toBe(0); // No attachment response released to free a slot.
-    expect(requests.mock.calls.filter(([request]) => request.method === 'session/settings')).toHaveLength(1);
-    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount + 1);
-    expect(f.classified.at(-1)?.locations).toEqual([expect.objectContaining({ authorized: true })]);
-    const settings = server.requests.filter(row => row.request.method === 'session/settings').at(-1)!;
-    expect(settings.request.params).toEqual({ session_id: id });
+    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount);
+    expect(f.classifyLocations).not.toHaveBeenCalled();
     expect(requests.mock.calls.filter(([request]) => request.method === 'session/read')).toHaveLength(selection === 'known' ? 0 : 1);
     expect(server.requests.filter(row => row.request.method === 'session/read')).toHaveLength(held.reads + (selection === 'known' ? 0 : 1));
-    expect(server.requests.indexOf(settings)).toBeLessThan(server.requests.findIndex(row => row.request === intent));
 
     // A previously unseen Session can begin attachment after its intent has
     // reached Native; its separate lifecycle position does not consume ordinary RPCs.
@@ -132,7 +124,7 @@ it.each(['known', 'unknown'] as const)('bounded metadata admission for a %s node
   }
 });
 
-it.each([false, true])('first-submit create and attachment remain reachable with six cold peers; root replacement=%s', async replaced => {
+it.each([false, true])('first-submit creation with six cold peers; registration removed=%s', async removed => {
   const server = new Server(); await server.connect();
   const f = realHost(server);
   let held: Awaited<ReturnType<typeof holdSixAttachments>> | undefined;
@@ -153,10 +145,10 @@ it.each([false, true])('first-submit create and attachment remain reachable with
     await final.entered;
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
     expect(server.requests.filter(row => row.request.method === 'thread/start')).toEqual([]);
-    if (replaced) rootChanges['replaced by a symlink'].apply(f);
+    if (removed) await f.removeWorkspace();
     final.release();
-    if (replaced) {
-      expect(await outcome).toMatchObject({ message: expect.stringContaining('no longer authorized by this Product Host (denied)') });
+    if (removed) {
+      expect(await outcome).toMatchObject({ message: expect.stringContaining('Workspace registration was removed') });
       expect(acknowledged).not.toHaveBeenCalled();
       expect(server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'inbound/queue'].includes(row.request.method))).toEqual([]);
       expect(server.loaded.size).toBe(0);
@@ -187,7 +179,7 @@ it.each([false, true])('first-submit create and attachment remain reachable with
   }
 });
 
-it('Workspace revocation after create receipt preserves its acknowledgement and refuses subsequent attachment', async () => {
+it('a Session with a confirmed create receipt remains attachable after its registration is removed', async () => {
   const server = new Server(); await server.connect();
   const f = realHost(server); const acknowledged = vi.fn();
   try {
@@ -195,74 +187,14 @@ it('Workspace revocation after create receipt preserves its acknowledgement and 
     const port = firstSubmitPort(server.client, f.host, () => true, () => () => {});
     const creating = port.create({ workspaceId: await f.workspaceId(), text: 'task', files: [] }, acknowledged);
     const request = await server.waitFor('thread/start', 1);
-    rmSync(f.root, { recursive: true }); server.reply(request);
+    await f.removeWorkspace();
+    server.reply(request);
     const session = await creating;
     expect(acknowledged).toHaveBeenCalledTimes(1);
-    await expect(port.attach(session)).rejects.toThrow('not authorized by this Product Host');
-    expect(server.requests.filter(row => ['session/submissionIntent', 'thread/resume', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
+    await port.attach(session);
+    expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+    expect(f.classifyLocations).not.toHaveBeenCalled();
   } finally { server.client.disconnect(); }
-});
-
-it.each(['new', 'existing'] as const)('%s Session submission intent rechecks Host authorization in its reserved dispatch slot', async kind => {
-  const server = new Server(); await server.connect();
-  const f = realHost(server);
-  try {
-    const final = f.holdList(2);
-    const port = firstSubmitPort(server.client, f.host, () => true, () => () => {}, kind === 'existing');
-    const submitting = kind === 'new'
-      ? port.create({ workspaceId: await f.workspaceId(), text: 'task', files: [] }, () => {})
-      : port.readExisting!('A');
-    const refused = expect(submitting).rejects.toThrow('no longer authorized by this Product Host (denied)');
-    await final.entered;
-    expect(f.classified.at(-1)?.locations).toEqual([expect.objectContaining({ authorized: true })]);
-    expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(0);
-    rootChanges['replaced by a symlink'].apply(f);
-    final.release();
-    await refused;
-    expect(server.requests.filter(row => ['session/submissionIntent', 'thread/resume', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
-    expect(server.client.getSnapshot().uncertain).toEqual([]);
-  } finally { server.client.disconnect(); }
-});
-
-const rootChanges = {
-  // The configured directory disappears: fresh classification is unavailable.
-  deleted: { reason: 'unavailable', apply: (f: RealHost) => rmSync(f.root, { recursive: true }) },
-  // The configured path now resolves to another physical directory: denied.
-  'replaced by a symlink': { reason: 'denied', apply: (f: RealHost) => {
-    const other = join(f.directory, 'other'); mkdirSync(other);
-    rmSync(f.root, { recursive: true }); symlinkSync(other, f.root);
-  } },
-} as const;
-
-it.each(Object.keys(rootChanges) as (keyof typeof rootChanges)[])('with six held attachments, bounded metadata admission still refuses a root %s at final Host validation', async change => {
-  const server = new Server(); await server.connect();
-  const f = realHost(server);
-  let held: Awaited<ReturnType<typeof holdSixAttachments>> | undefined;
-  let final: ReturnType<RealHost['holdList']> | undefined;
-  let submitting: Promise<unknown> | undefined;
-  try {
-    held = await holdSixAttachments(server);
-    const requests = vi.spyOn(server.client, 'request');
-    final = f.holdList(f.calls() + 2);
-    const port = firstSubmitPort(server.client, f.host, () => true, () => () => {}, true);
-    submitting = port.readExisting!('A');
-    const refused = submitting.catch(error => error);
-    await final.entered;
-    expect(f.classified.at(-1)?.locations).toEqual([expect.objectContaining({ authorized: true })]);
-    rootChanges[change].apply(f);
-    final.release();
-    expect(await refused).toMatchObject({ message: expect.stringContaining(`no longer authorized by this Product Host (${rootChanges[change].reason})`) });
-    expect(requests.mock.calls.filter(([request]) => request.method === 'session/settings')).toHaveLength(1);
-    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount + 1);
-    expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
-    expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
-    expect(server.loaded.size).toBe(0);
-    expect(server.client.getSnapshot().uncertain).toEqual([]);
-  } finally {
-    final?.release();
-    server.client.disconnect();
-    await Promise.allSettled([...(held?.openings ?? []), ...(submitting ? [submitting] : [])]);
-  }
 });
 
 it('with six held attachments, Host authority replacement retires final submission-intent admission', async () => {
@@ -273,21 +205,19 @@ it('with six held attachments, Host authority replacement retires final submissi
   let submitting: Promise<unknown> | undefined;
   try {
     held = await holdSixAttachments(server);
-    const requests = vi.spyOn(server.client, 'request');
     final = f.holdList(f.calls() + 2);
     const port = firstSubmitPort(server.client, f.host, () => true, () => () => {}, true);
     submitting = port.readExisting!('A');
     const refused = submitting.catch(error => error);
     await final.entered;
     const initial = f.lists.at(-1);
-    expect(f.classified.at(-1)?.locations).toEqual([expect.objectContaining({ authorized: true })]);
+    expect(f.classifyLocations).not.toHaveBeenCalled();
     f.replaceHost();
     final.release();
     expect(await refused).toBeInstanceOf(RequestNotDispatched);
     expect(f.lists.at(-1)).not.toBe(initial);
     expect(f.accepted).toHaveBeenCalledTimes(2);
-    expect(requests.mock.calls.filter(([request]) => request.method === 'session/settings')).toHaveLength(1);
-    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount + 1);
+    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(held.settingsCount);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual(held.requests);
     expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
     expect(server.loaded.size).toBe(0);
@@ -297,53 +227,4 @@ it('with six held attachments, Host authority replacement retires final submissi
     server.client.disconnect();
     await Promise.allSettled([...(held?.openings ?? []), ...(submitting ? [submitting] : [])]);
   }
-});
-
-it.each(Object.keys(rootChanges) as (keyof typeof rootChanges)[])('same Host process: a root %s after initial admission refuses the final attach', async change => {
-  const server = new Server(); await server.connect();
-  const f = realHost(server);
-  try {
-    // Hold the final validation's Host observation: dispatch capacity is reserved, nothing is sent.
-    const final = f.holdList(2);
-    const attach = server.client.attach('A');
-    await final.entered;
-    expect(f.classified).toEqual([{ authorityId: f.lists[0], locations: [expect.objectContaining({ authorized: true })] }]);
-    expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(0);
-    rootChanges[change].apply(f);
-    final.release();
-    await expect(attach).rejects.toThrow(`no longer authorized by this Product Host (${rootChanges[change].reason})`);
-    // Same Product Host process throughout: its identity alone would have admitted this.
-    expect(f.lists).toEqual([f.lists[0], f.lists[0]]);
-    expect(f.accepted).toHaveBeenCalledTimes(1);
-    const catalog = change === 'deleted' ? { clientCatalogWorkspaceId: await f.workspaceId() } : {};
-    expect(f.classified[1]).toEqual({ authorityId: f.lists[0], locations: [{ authorized: false, reason: rootChanges[change].reason, ...catalog }] });
-    expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(0);
-    expect(server.client.getSnapshot().uncertain).toEqual([]);
-  } finally { server.client.disconnect(); }
-});
-
-it.each(Object.keys(rootChanges) as (keyof typeof rootChanges)[])('Fork uses the same final authorization: a root %s after admission sends no session/fork', async change => {
-  const server = new Server(); await server.connect();
-  const f = realHost(server);
-  try {
-    await server.client.attach('A');
-    const { conversation_id } = server.client.target('A');
-    server.handlers.set('session/boundaries', () => ({ type: 'boundaries', surface_revision: '1', boundaries: [{ surface_revision: '1', locator:{type:'by_message_id',message_id:'user-1'}, block_count:'1',content:[],collections:[], message: { id: 'user-1', kind: 'message', source: 'human', content: [{ type: 'text', text: 'hi' }] } }] }) as MethodResult);
-    server.handlers.set('session/tree', () => ({ type: 'tree', nodes: [{ id: 'node-A', conversation_id, ordinal: '1', origin: { type: 'new' } }] }) as MethodResult);
-    const scope = new CommandSession(server.client, 'A', () => true);
-    const [selection] = (await scope.boundaries()).selections;
-    // Fork admission reads the Host once, then its final validation reads it again.
-    const final = f.holdList(f.calls() + 2);
-    const fork = scope.transition('fork', selection);
-    await final.entered;
-    expect(f.classified.at(-1)?.locations).toEqual([expect.objectContaining({ authorized: true })]);
-    rootChanges[change].apply(f);
-    final.release();
-    await expect(fork).rejects.toThrow(`no longer authorized by this Product Host (${rootChanges[change].reason})`);
-    expect(new Set(f.lists).size).toBe(1);
-    const catalog = change === 'deleted' ? { clientCatalogWorkspaceId: await f.workspaceId() } : {};
-    expect(f.classified.at(-1)?.locations).toEqual([{ authorized: false, reason: rootChanges[change].reason, ...catalog }]);
-    expect(server.requests.filter(row => row.request.method === 'thread/fork')).toHaveLength(0);
-    expect(server.client.getSnapshot().uncertain).toEqual([]);
-  } finally { server.client.disconnect(); }
 });
