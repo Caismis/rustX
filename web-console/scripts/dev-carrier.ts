@@ -1,7 +1,8 @@
 /** Normal Vite carrier, with an owner IPC handshake instead of log scraping. */
 import { createServer } from 'vite';
 import { readFileSync } from 'node:fs';
-import { browserAuth } from '../host/browser-auth.ts';
+import { appServerUpgrade } from '../host/app-server-proxy.ts';
+import { browserAuth, type WebBootstrapConfig } from '../host/browser-auth.ts';
 
 function webPort(): number {
   const raw = process.env.RUSTX_WEB_PORT;
@@ -19,9 +20,10 @@ process.on('message', message => {
 process.on('disconnect', requestStop);
 process.on('SIGINT', requestStop);
 process.on('SIGTERM', requestStop);
-const auth = browserAuth(JSON.parse(readFileSync(process.env.RUSTX_WEB_BOOTSTRAP_CONFIG!, 'utf8')));
+const bootstrap: WebBootstrapConfig = JSON.parse(readFileSync(process.env.RUSTX_WEB_BOOTSTRAP_CONFIG!, 'utf8'));
+const auth = browserAuth(bootstrap);
 const port = webPort();
-const server = await createServer({ plugins: [{ name: 'local-browser-auth', enforce: 'pre', configureServer(server) { server.middlewares.use(auth); } }], server: { host: '127.0.0.1', port, strictPort: true } });
+const server = await createServer({ plugins: [{ name: 'local-browser-auth', enforce: 'pre', configureServer(server) { server.middlewares.use(auth); server.httpServer?.on('upgrade', appServerUpgrade(bootstrap.appServerEndpoint)); } }], server: { host: '127.0.0.1', port, strictPort: true } });
 try {
   if (!stopping) {
     try {

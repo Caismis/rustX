@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { browserAuth } from '../host/browser-auth.ts';
+import { appServerUpgrade } from '../host/app-server-proxy.ts';
+import { browserAuth, type WebBootstrapConfig } from '../host/browser-auth.ts';
 import { workspaceHandler } from '../host/http.ts';
 import { LocalWorkspaceHost } from '../host/workspaces.ts';
 
@@ -31,7 +32,8 @@ const assets = new Map(readdirSync(dist, { recursive: true, withFileTypes: true 
 const index = assets.get('/index.html');
 if (!index || !process.send) throw new Error('Start the installed Web console with rustx web');
 assets.set('/', index);
-const auth = browserAuth(JSON.parse(readFileSync(process.env.RUSTX_WEB_BOOTSTRAP_CONFIG!, 'utf8')));
+const bootstrap: WebBootstrapConfig = JSON.parse(readFileSync(process.env.RUSTX_WEB_BOOTSTRAP_CONFIG!, 'utf8'));
+const auth = browserAuth(bootstrap);
 const host = new LocalWorkspaceHost(JSON.parse(readFileSync(process.env.RUSTX_WORKSPACE_HOST_CONFIG!, 'utf8')));
 const workspaces = workspaceHandler(host);
 const server = createServer((request, response) => {
@@ -59,6 +61,7 @@ const server = createServer((request, response) => {
     });
   } catch { fail(); }
 });
+server.on('upgrade', appServerUpgrade(bootstrap.appServerEndpoint));
 const controller = new AbortController();
 const stopped = new Promise<void>(resolve => controller.signal.addEventListener('abort', () => resolve(), { once: true }));
 const stop = () => controller.abort();
