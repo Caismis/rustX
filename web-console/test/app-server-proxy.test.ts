@@ -56,9 +56,9 @@ interface Attempt {
   payload?: string;
 }
 
-function attempt(port: number, request: Attempt): Promise<Buffer> {
+function attempt(port: number, request: Attempt, host = '127.0.0.1'): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const socket = connect(port, '127.0.0.1');
+    const socket = connect(port, host);
     clients.push(socket);
     let received = Buffer.alloc(0);
     let sent = false;
@@ -135,6 +135,38 @@ it('accepts an IPv6 loopback Host and connects to the bracketed native endpoint'
   expect(response).toContain('ipv6-echo');
   expect(native.upgrades).toHaveLength(1);
   expect(native.upgrades[0].headers.host).toBe(`[::1]:${nativePort}`);
+});
+
+it('canonicalizes Host and Origin before relaying and rejects bracketed IPv4', async () => {
+  const native = nativeAppServer();
+  const nativePort = await listen(native.server);
+  const webPort = await listen(webServer(`ws://127.0.0.1:${nativePort}/`));
+  const rejected = await attempt(webPort, {
+    host: `[127.0.0.1]:${webPort}`, origin: `http://127.0.0.1:${webPort}`, protocols: 'rustx.app-server.v88',
+  });
+  expect(rejected.toString()).toContain('403 Forbidden');
+  const accepted = await attempt(webPort, {
+    host: '127.0.0.1:80', origin: 'http://127.0.0.1:80', protocols: 'rustx.app-server.v88', payload: 'canonical-echo',
+  });
+  expect(accepted.toString()).toMatch(/^HTTP\/1\.1 101/);
+  expect(accepted.toString()).toContain('canonical-echo');
+  expect(native.upgrades).toHaveLength(1);
+  expect(native.upgrades[0].headers.origin).toBe('http://127.0.0.1');
+});
+
+it('accepts an expanded IPv6 Host on a ::1 socket', async () => {
+  const native = nativeAppServer();
+  let nativePort: number;
+  try { nativePort = await listenAt(native.server, '::1'); } catch { return; }
+  let webPort: number;
+  try { webPort = await listenAt(webServer(`ws://[::1]:${nativePort}/`), '::1'); } catch { return; }
+  const expanded = `[0:0:0:0:0:0:0:1]:${webPort}`;
+  const response = (await attempt(webPort, {
+    host: expanded, origin: `http://${expanded}`, protocols: 'rustx.app-server.v88', payload: 'expanded-echo',
+  }, '::1')).toString();
+  expect(response).toMatch(/^HTTP\/1\.1 101/);
+  expect(response).toContain('expanded-echo');
+  expect(native.upgrades).toHaveLength(1);
 });
 
 it('leaves upgrades without the App Server subprotocol to the carrier', async () => {

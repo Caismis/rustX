@@ -36,6 +36,19 @@ describe('requestAuthority', () => {
     }
   });
 
+  it('canonicalizes the Host with the URL parser, including mapped and expanded IPv6', () => {
+    expect(requestAuthority('[0:0:0:0:0:0:0:1]:7217', undefined, '::1')).toBe('http://[::1]:7217');
+    expect(requestAuthority('[::ffff:127.0.0.1]:7217', undefined, '127.0.0.1')).toBe(new URL('http://[::ffff:127.0.0.1]:7217').origin);
+    expect(requestAuthority('127.0.0.1:80', undefined, '127.0.0.1')).toBe('http://127.0.0.1');
+    expect(requestAuthority('127.0.0.1:80', 'http://127.0.0.1', '127.0.0.1')).toBe('http://127.0.0.1');
+  });
+
+  it('rejects bracketed IPv4 and Host values the URL parser would reinterpret as a path or userinfo', () => {
+    for (const host of ['[127.0.0.1]:7217', 'user@127.0.0.1:7217', '127.0.0.1:7217/path', '127.0.0.1:7217?x', '127.0.0.1:7217#x']) {
+      expect(requestAuthority(host, undefined, '127.0.0.1'), host).toBeUndefined();
+    }
+  });
+
   it('requires an exact Origin when present, and on upgrades always', () => {
     expect(requestAuthority('127.0.0.1:7217', 'http://127.0.0.1:7218', '127.0.0.1')).toBeUndefined();
     expect(requestAuthority('127.0.0.1:7217', 'https://127.0.0.1:7217', '127.0.0.1')).toBeUndefined();

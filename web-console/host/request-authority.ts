@@ -1,57 +1,49 @@
 /** Exact browser authority for carrier requests: an IP literal for this socket, never a DNS name. */
 import { isIP } from 'node:net';
 
-function hostname(header: string): string | undefined {
-  let value: string, rest: string;
-  if (header.startsWith('[')) {
-    const end = header.indexOf(']');
-    if (end === -1) return undefined;
-    value = header.slice(1, end);
-    rest = header.slice(end + 1);
-  } else {
-    const separator = header.lastIndexOf(':');
-    if (separator === -1) { value = header; rest = ''; }
-    else {
-      if (header.indexOf(':') !== separator) return undefined; // unbracketed IPv6
-      value = header.slice(0, separator);
-      rest = header.slice(separator);
-    }
-  }
-  if (!value) return undefined;
-  if (rest !== '') {
-    const port = /^:(\d+)$/.exec(rest);
-    if (!port || Number(port[1]) > 65535) return undefined;
-  }
-  return value.toLowerCase();
-}
-
-function address(value: string): string {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(value);
-  return (mapped ? mapped[1] : value).toLowerCase();
+/** Canonical IP literal: IPv4-mapped IPv6 becomes its IPv4, IPv6 is compressed. */
+function ipLiteral(value: string): string | undefined {
+  if (isIP(value) === 4) return value;
+  if (isIP(value) !== 6) return undefined;
+  const canonical = new URL(`http://[${value}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+  if (!mapped) return canonical;
+  const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
 }
 
 function loopback(value: string): boolean {
   return value === '::1' || /^127\./.test(value);
 }
 
+function host(header: string): { name: string; origin: string } | undefined {
+  if (header.endsWith(':')) return undefined;
+  let url: URL;
+  try { url = new URL(`http://${header}`); } catch { return undefined; }
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return undefined;
+  return { name: url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname, origin: url.origin };
+}
+
+function origin(value: string, expected: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  return url.protocol === 'http:' && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash
+    && url.origin === expected;
+}
+
 /**
- * Returns the exact origin `http://<Host header>` when the Host names this
- * socket, otherwise undefined. `Origin`, when present or required, must match
- * byte for byte. Ports are deliberately not compared: SSH forwarding may
- * publish a different local port.
+ * Returns the canonical origin `http://<Host header>` when the Host names this
+ * socket, otherwise undefined. `Origin`, when present or required, must name
+ * the same canonical origin. Ports are deliberately not compared for the
+ * socket: SSH forwarding may publish a different local port.
  */
 export function requestAuthority(hostHeader: string | undefined, originHeader: string | undefined, localAddress: string | undefined, requireOrigin = false): string | undefined {
   if (!hostHeader || !localAddress) return undefined;
-  const name = hostname(hostHeader);
-  if (!name) return undefined;
-  const local = address(localAddress);
-  if (isIP(name) === 0) {
-    if (name !== 'localhost' || !loopback(local)) return undefined;
-  } else {
-    const normalized = address(name);
-    if (normalized !== local && !(loopback(local) && ['localhost', '127.0.0.1', '::1'].includes(normalized))) return undefined;
-  }
-  const origin = `http://${hostHeader}`;
-  if (originHeader === undefined ? requireOrigin : originHeader !== origin) return undefined;
-  return origin;
+  const target = host(hostHeader);
+  const local = ipLiteral(localAddress);
+  if (!target || !local) return undefined;
+  const name = ipLiteral(target.name);
+  if (name === undefined ? !(target.name === 'localhost' && loopback(local)) : name !== local && !(loopback(local) && ['127.0.0.1', '::1'].includes(name))) return undefined;
+  if (originHeader === undefined) return requireOrigin ? undefined : target.origin;
+  return origin(originHeader, target.origin) ? target.origin : undefined;
 }

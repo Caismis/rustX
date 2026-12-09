@@ -23,7 +23,8 @@ Every carrier HTTP request must name the listening socket in its Host: an IP
 literal equal to the connection's local address (`::ffff:a.b.c.d` normalized to
 `a.b.c.d`), or `localhost`/`127.0.0.1`/`::1` on a loopback socket. The port is not
 compared, so SSH forwarding may publish a different local port. An Origin, if
-present, must equal `http://<Host>` exactly; WebSocket upgrades must carry it.
+present, must name the same canonical origin (`http://<Host>` after URL
+normalization); WebSocket upgrades must carry it.
 DNS names are refused (DNS-rebinding defense), so a TLS reverse proxy must
 preserve an IP-literal Host. The carrier and App Server bind loopback by default;
 non-loopback binds are plaintext and print a warning.

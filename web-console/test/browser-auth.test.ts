@@ -107,6 +107,24 @@ it('accepts an SSH-forwarded Host and Origin port that differs from the local so
   }
 });
 
+it('accepts a default-port Host whose canonical origin matches the socket', async () => {
+  const c = await carrier();
+  const exchange = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
+    const req = request(`${c.url}/?token=${launch}`, { headers: { host: '127.0.0.1:80' } }, res => {
+      let body = ''; res.on('data', chunk => { body += String(chunk); }); res.on('end', () => resolve({ status: res.statusCode, body }));
+    }); req.on('error', reject); req.end();
+  });
+  expect(exchange.status).toBe(200);
+  const script = exchange.body.match(/<script>(.*?)<\/script>/)![1];
+  const stored = new Map<string, string>();
+  runInNewContext(script, { sessionStorage: { setItem: (key: string, value: string) => stored.set(key, value) }, location: { replace: () => {} } });
+  const bootstrap = await new Promise<number | undefined>((resolve, reject) => {
+    const req = request(`${c.url}/__rustx/bootstrap`, { headers: { host: '127.0.0.1:80', origin: 'http://127.0.0.1', [BROWSER_SESSION_HEADER]: stored.get(BROWSER_SESSION_STORAGE)! } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject); req.end();
+  });
+  expect(bootstrap).toBe(200);
+});
+
 it('even a shared validator instance rejects its other-port proof', async () => {
   const a = await carrier(), proof = await a.login();
   const shared = createServer(servers[0].listeners('request')[0] as Parameters<typeof createServer>[0]); servers.push(shared);

@@ -24,7 +24,8 @@ export function appServerUpgrade(nativeEndpoint: string) {
   return (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!offeredProtocols(request).includes(APP_SERVER_PROTOCOL)) return;
 
-    if (request.url !== '/' || !requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress, true)) {
+    const origin = requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress, true);
+    if (request.url !== '/' || !origin) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => socket.destroy());
       return;
     }
@@ -38,9 +39,9 @@ export function appServerUpgrade(nativeEndpoint: string) {
     upstream.on('connect', () => {
       upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
       for (let index = 0; index < request.rawHeaders.length; index += 2) {
-        const name = request.rawHeaders[index];
-        const value = name.toLowerCase() === 'host' ? nativeAuthority : request.rawHeaders[index + 1];
-        upstream.write(`${name}: ${value}\r\n`);
+        const name = request.rawHeaders[index].toLowerCase();
+        const value = name === 'host' ? nativeAuthority : name === 'origin' ? origin : request.rawHeaders[index + 1];
+        upstream.write(`${request.rawHeaders[index]}: ${value}\r\n`);
       }
       upstream.write('\r\n');
       if (head.length > 0) upstream.write(head);
