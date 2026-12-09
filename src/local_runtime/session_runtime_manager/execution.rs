@@ -27,9 +27,7 @@ pub(crate) fn standing_plugin_authority(home: &Path) -> io::Result<[u8; 32]> {
 pub(crate) use mcp::{ReceiveExchange, StdioMcpBinding};
 pub(crate) use output::OutputBinding;
 use sibling::SiblingClient;
-#[cfg(target_os = "linux")]
-pub(crate) use sibling::maintain as maintain_local_client;
-pub(crate) use sibling::{LocalClient, launch_sibling};
+pub(crate) use sibling::launch_sibling;
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
@@ -485,9 +483,10 @@ impl LocalExecutionEndpoint {
         let (binding, listener, bundle) =
             Binding::reserve_websocket(reservation, listen, advertise, &bootstrap, public_url)?;
         let context = binding.admission().session(
-            rustx_execution_protocol::SessionId::new(
-                session.map_or(machine_environment::REMOTE_RECOVERY_KEY, SessionId::as_str),
-            ),
+            rustx_execution_protocol::SessionId::new(session.map_or(
+                crate::local_runtime::environment::workspaces::REMOTE_RECOVERY_KEY,
+                SessionId::as_str,
+            )),
             Generation::new(NonZeroU64::MIN),
             workspace.clone(),
         );
@@ -1417,8 +1416,8 @@ impl LocalExecutionEndpoint {
         limit: u32,
         expected_revision: Option<&str>,
     ) -> io::Result<rustx_confined_fs::DirectoryPage> {
+        let relative = workspace_entry(self.workspace(), path)?;
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(self.workspace(), path)?;
             connection
                 .directory_page(&relative, offset, limit, expected_revision)
                 .map(project_page)
@@ -1507,7 +1506,12 @@ impl LocalExecutionEndpoint {
                 | TreeMutation::RetireSkill { path, .. } => {
                     *path = confined_relative(workspace, path, |byte| *byte == 0)?;
                 }
-                TreeMutation::Copy {
+                TreeMutation::PublishDirectory {
+                    source,
+                    destination,
+                    ..
+                }
+                | TreeMutation::Copy {
                     source,
                     destination,
                     ..
@@ -2909,6 +2913,7 @@ fn project_stamp(stamp: FileStamp) -> rustx_confined_fs::FileMetadata {
         is_directory: false,
         is_file: true,
         is_symlink: false,
+        mode: 0,
         size: stamp.size.get(),
         revision: stamp.revision,
         identity: stamp.identity,
@@ -2923,6 +2928,7 @@ fn project_metadata(entry: EntryStamp) -> rustx_confined_fs::FileMetadata {
         is_directory: entry.kind == EntryKind::Directory,
         is_file: entry.kind == EntryKind::RegularFile,
         is_symlink: entry.kind == EntryKind::Symlink,
+        mode: entry.mode,
         size: entry.stamp.size.get(),
         revision: entry.stamp.revision,
         identity: entry.stamp.identity,
@@ -3939,11 +3945,16 @@ impl StandaloneExecution {
         {
             let product_root = product_root.clone();
             let session = rustx_execution_protocol::SessionId::new(session.as_str());
+            let workspace = workspace.clone();
             tokio::task::spawn_blocking(move || {
-                rustx_execution_server::RecoveryFence::require_session_settled(
-                    &product_root,
-                    &session,
-                )
+                use crate::local_runtime::environment::workspaces::Workspaces;
+                use rustx_execution_server::RecoveryFence;
+                RecoveryFence::require_session_settled(&product_root, &session)?;
+                let registrations = Workspaces::open(&product_root)?;
+                for owner in registrations.machine_owners(&workspace, None) {
+                    RecoveryFence::require_session_settled(&product_root, &owner)?;
+                }
+                Ok::<_, io::Error>(())
             })
             .await
             .map_err(|error| error.to_string())?
@@ -4536,12 +4547,17 @@ impl SessionRuntimeManager {
         &self,
         workspace: &Path,
     ) -> Result<(), RuntimeManagerError> {
-        if rustx_execution_server::RecoveryFence::workspace_pending(
-            self.configuration.runtime_root(),
-            workspace,
-        )
-        .map_err(error)?
-        {
+        use crate::local_runtime::environment::workspaces::Workspaces;
+        use rustx_execution_server::RecoveryFence;
+        let runtime = self.configuration.runtime_root();
+        let registrations = Workspaces::open(runtime).map_err(error)?;
+        let machine_pending = registrations
+            .machine_owners(workspace, None)
+            .try_fold(false, |pending, owner| {
+                Ok::<_, io::Error>(pending || RecoveryFence::session_pending(runtime, &owner)?)
+            })
+            .map_err(error)?;
+        if machine_pending || RecoveryFence::workspace_pending(runtime, workspace).map_err(error)? {
             return Err(error(
                 "the selected Workspace has an unsettled execution binding",
             ));
@@ -4900,6 +4916,7 @@ mod tests {
             &mut client,
             &ClientReply::Metadata {
                 metadata: EntryStamp {
+                    mode: 0o700,
                     kind: EntryKind::Symlink,
                     stamp: FileStamp {
                         size: DecimalU64::new(0),
@@ -4928,6 +4945,7 @@ mod tests {
         };
         assert_eq!((relative_path.as_path(), offset, limit), (expected, 0, 16));
         let stamp = |revision: char, identity: &str| EntryStamp {
+            mode: 0o700,
             kind: EntryKind::RegularFile,
             stamp: FileStamp {
                 size: DecimalU64::new(1),
@@ -6257,6 +6275,7 @@ mod tests {
                 let files = peer_files.lock().unwrap().clone();
                 let revision = crate::runtime::hooks::lifecycle::fingerprint(&files);
                 let stamp = |kind, bytes: &[u8], identity: &str| EntryStamp {
+                    mode: 0o700,
                     kind,
                     stamp: FileStamp {
                         size: DecimalU64::new(bytes.len() as u64),
@@ -6504,6 +6523,7 @@ mod tests {
                             ClientReply::ResourceEntry {
                                 relative_path,
                                 metadata: rustx_execution_protocol::EntryStamp {
+                                    mode: 0o700,
                                     kind: rustx_execution_protocol::EntryKind::RegularFile,
                                     stamp: FileStamp {
                                         size: DecimalU64::new(mcp_toml.len() as u64),
@@ -6546,6 +6566,7 @@ mod tests {
                     {
                         ClientReply::Metadata {
                             metadata: rustx_execution_protocol::EntryStamp {
+                                mode: 0o700,
                                 kind: rustx_execution_protocol::EntryKind::Directory,
                                 stamp: FileStamp {
                                     size: DecimalU64::new(0),

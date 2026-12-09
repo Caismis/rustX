@@ -1735,6 +1735,7 @@ fn stamp(metadata: &rustx_confined_fs::FileMetadata) -> EntryStamp {
         } else {
             EntryKind::Other
         },
+        mode: metadata.mode,
         stamp: FileStamp {
             size: DecimalU64::new(metadata.size),
             revision: metadata.revision.clone(),

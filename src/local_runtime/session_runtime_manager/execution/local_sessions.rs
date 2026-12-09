@@ -262,6 +262,34 @@ impl SessionRuntimeManager {
         Ok(())
     }
 
+    pub(crate) async fn open_initial_workspace_session(
+        &self,
+        session: SessionId,
+        registration: crate::local_runtime::environment::workspaces::WorkspaceRegistration,
+    ) -> Result<(), RuntimeManagerError> {
+        let slot = self.local_client_slot().map_err(error)?;
+        let claim = self
+            .claim_persisted_execution(
+                &session,
+                ExecutionTransport::Unix,
+                None,
+                Some(&registration.path),
+            )
+            .await?;
+        if let Claim::Create(claim) = claim {
+            self.start_registered_session(
+                session,
+                claim,
+                registration,
+                CancellationSignal::new(),
+                slot,
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(in crate::local_runtime::session_runtime_manager) fn local_sessions_configured(
         &self,
     ) -> bool {

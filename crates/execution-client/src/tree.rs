@@ -120,6 +120,12 @@ fn execute(
             instruction_revision,
             authority,
         ),
+        TreeMutation::PublishDirectory {
+            source,
+            destination,
+            root_mode,
+            modes,
+        } => publish_directory(root, source, destination, *root_mode, modes, authority),
         TreeMutation::Copy {
             source,
             destination,
@@ -142,6 +148,47 @@ fn execute(
             )
         }
     }
+}
+
+fn publish_directory(
+    root: &PackageDirectory,
+    source: &Path,
+    destination: &Path,
+    root_mode: u32,
+    modes: &[(std::path::PathBuf, u32)],
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    if source.parent() != destination.parent() || modes.len() > TREE_ENTRIES {
+        return Err(invalid("invalid directory publication"));
+    }
+    let (directory, source_leaf) = parent(root, source)?;
+    let destination_leaf = leaf_path(destination)?;
+    let staged = directory.child(&source_leaf)?;
+    for (path, mode) in modes {
+        authority.check()?;
+        let (parent, leaf) = parent(&staged, path)?;
+        let file = open(&parent, &leaf)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(invalid("invalid stage entry"));
+        }
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode & 0o777))?;
+        file.sync_all()?;
+    }
+    authority.commit(|| {
+        staged.verify()?;
+        rustix::fs::fchmod(staged.descriptor(), Mode::from_raw_mode(root_mode & 0o777))?;
+        rustix::fs::renameat_with(
+            directory.descriptor(),
+            &source_leaf,
+            directory.descriptor(),
+            destination_leaf,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        Ok(())
+    })?;
+    rustix::fs::fsync(staged.descriptor())?;
+    rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
 }
 
 fn remove_file(

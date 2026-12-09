@@ -13,7 +13,7 @@ afterEach(() => { boundary.read.mockReset(); boundary.derive.mockReset(); for (c
 function gate<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'rustx-workbench-admission-')); roots.push(root);
-  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', endpoint: 'ws://localhost:8080', productHostToken: 'private', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], picker: false, metadataFile: join(root, 'registry.json') });
+  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', endpoint: 'ws://localhost:8080', productHostToken: 'private', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'registry.json') });
   const scope = await host.listWorkspaces(), target = { workspace_id: scope.workspaces[0].id };
   return { host, scope, target };
 }

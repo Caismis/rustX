@@ -37,7 +37,25 @@ def web_console_dogfood() -> Scenario:
     )
 
 
-SCENARIOS = {"web_console_dogfood": web_console_dogfood}
+def web_workspace_picker() -> Scenario:
+    def workspace_step(prompt: str, reply: str, skill: str, other: str) -> Step:
+        return Step(
+            Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
+                   body_contains=(prompt, f"{skill} workspace only"), body_excludes=(f"{other} workspace only",)),
+            Stream(Text(reply), Finish()),
+        )
+
+    return Scenario(
+        "web_workspace_picker",
+        workspace_step("Check Workspace A", "Workspace A is ready.", "picker-a", "picker-b"),
+        workspace_step("Check Workspace B", "Workspace B is ready.", "picker-b", "picker-a"),
+    )
+
+
+SCENARIOS = {
+    "web_console_dogfood": web_console_dogfood,
+    "web_workspace_picker": web_workspace_picker,
+}
 
 
 def web_chat_history() -> Scenario:

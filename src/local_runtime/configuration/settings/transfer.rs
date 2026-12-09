@@ -3,8 +3,9 @@ use super::{
 };
 use crate::capabilities::{ToolSourceId, selection::SourceToolSelection};
 use crate::local_runtime::{
-    agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument, resource_directory,
-    workflow_authoring, workflow_resources,
+    agent_resources, config::resolve_mcp_entry, mcp_resources::McpDocument,
+    plugin_management::directory, resource_directory, resource_directory::BoundDefinitions,
+    session_runtime_manager::LocalExecutionEndpoint, workflow_authoring, workflow_resources,
 };
 use crate::runtime::{
     identity::McpServerId,
@@ -237,6 +238,307 @@ fn enabled_programs<'a>(
 }
 
 impl UserConfigManager {
+    /// Transfer authored resources using the User writer and the admitted Workspace Client.
+    #[allow(clippy::too_many_lines)] // Both snapshots and the durable destination precede source removal.
+    pub(in crate::local_runtime) fn transfer_bound_resource(
+        &self,
+        endpoint: &LocalExecutionEndpoint,
+        from: SourceScope,
+        operation: TransferOperation,
+        resource: &ResourceTransfer,
+        expected: &str,
+    ) -> Result<String, SettingsError> {
+        let moving = operation == TransferOperation::Move;
+        if !moving && resource.same_name() {
+            return Err(SettingsError::TransferRejected(
+                TransferRejection::NameTaken,
+            ));
+        }
+        if let ResourceTransfer::Skill {
+            source,
+            destination,
+        } = resource
+        {
+            return self.transfer_bound_skill(
+                endpoint,
+                from,
+                operation,
+                source,
+                destination,
+                expected,
+            );
+        }
+        let user = SourceTarget::User;
+        let to_workspace = from == SourceScope::User;
+        let workspace = SourceTarget::Workspace {
+            directory: endpoint.workspace().to_path_buf(),
+        };
+        let target = if to_workspace { &workspace } else { &user };
+        let capacity = match (resource, to_workspace) {
+            (ResourceTransfer::Workflow { destination, .. }, false) => Some((
+                workflow_authoring::Capacity::lock(self, &user)?,
+                destination,
+            )),
+            _ => None,
+        };
+        let user_path = resource.path(self, &user, !to_workspace);
+        let project_path = resource.path(self, &workspace, to_workspace);
+        let source_path = if to_workspace {
+            &user_path
+        } else {
+            &project_path
+        };
+        let user_leaf = user_path.file_name().ok_or(SettingsError::Invalid)?;
+        let project_relative = |path: &Path| {
+            path.strip_prefix(endpoint.workspace())
+                .map(Path::to_path_buf)
+                .map_err(|_| SettingsError::Invalid)
+        };
+        let byte_limit = if matches!(resource, ResourceTransfer::Workflow { .. }) {
+            crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64
+        } else {
+            rustx_bounded_file::MAX_RESOURCE_BYTES
+        };
+        let user_dir = if to_workspace {
+            SourceDirectory::open(&user_path)
+                .map_err(SettingsError::Io)?
+                .ok_or(SettingsError::Invalid)?
+        } else {
+            SourceDirectory::create(&user_path).map_err(SettingsError::Io)?
+        }
+        .with_byte_limit(byte_limit);
+        let _user_lock = user_dir.lock(user_leaf).map_err(SettingsError::Io)?;
+        let read_user = |name| {
+            user_dir
+                .read(name)
+                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
+        };
+        let read_project = |path: &Path| {
+            endpoint
+                .workspace_document_with_limit(&project_relative(path)?, byte_limit)
+                .map_err(directory::source_io)
+        };
+        let project_parent = project_path.parent().ok_or(SettingsError::Invalid)?;
+        let project_identity = endpoint
+            .read_workspace_source(
+                project_parent,
+                directory::deadline(),
+                |connection, relative| match connection.entry_metadata(relative) {
+                    Ok(entry) => Ok(Some(entry.stamp.identity)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                },
+            )
+            .map_err(directory::source_io)?;
+        let (device, inode) = user_dir.identity();
+        if project_identity.as_deref() == Some(&format!("{device}:{inode}")) {
+            return Err(SettingsError::TransferRejected(
+                TransferRejection::SameDirectory,
+            ));
+        }
+        let user_bytes = read_user(user_leaf)?;
+        let project = read_project(&project_path)?;
+        let project_bytes = project.document.as_ref().map(|(bytes, _)| bytes.as_slice());
+        let (original, existing) = if to_workspace {
+            (user_bytes.as_deref(), project_bytes)
+        } else {
+            (project_bytes, user_bytes.as_deref())
+        };
+        let actual = revision(original);
+        if actual != expected {
+            return Err(SettingsError::Conflict {
+                scope: from,
+                expected: expected.into(),
+                actual,
+            });
+        }
+        let original = original.ok_or(SettingsError::Invalid)?;
+        let (remainder, candidate) =
+            resource.candidates(original, existing, source_path, target.scope(), moving)?;
+        let destination_leaf = if to_workspace {
+            project_path.file_name()
+        } else {
+            Some(user_leaf)
+        }
+        .ok_or(SettingsError::Invalid)?;
+        if source_path.file_name() != Some(destination_leaf) {
+            let taken = if to_workspace {
+                read_user(destination_leaf)?.is_some()
+            } else {
+                read_project(&project_path.with_file_name(destination_leaf))?
+                    .document
+                    .is_some()
+            };
+            if taken {
+                return Err(SettingsError::TransferRejected(
+                    TransferRejection::NameTaken,
+                ));
+            }
+        }
+        if let Some((capacity, id)) = capacity {
+            capacity.admit(id)?;
+        }
+        self.admit_bound_transfer(endpoint, resource, to_workspace, moving)?;
+        let read_source_again = if to_workspace {
+            read_user(user_leaf)?
+        } else {
+            read_project(&project_path)?
+                .document
+                .map(|(bytes, _)| bytes)
+        };
+        let actual = revision(read_source_again.as_deref());
+        if actual != expected {
+            return Err(SettingsError::Conflict {
+                scope: from,
+                expected: expected.into(),
+                actual,
+            });
+        }
+        let write_project = |bytes: Option<&[u8]>| {
+            let prior = project
+                .document
+                .as_ref()
+                .map(|(_, stamp)| stamp.revision.as_str());
+            match (bytes, prior) {
+                (Some(bytes), _) => endpoint
+                    .write_workspace_document(&project_path, bytes, prior)
+                    .map(|_| ()),
+                (None, Some(prior)) => endpoint.remove_workspace_document(&project_path, prior),
+                (None, None) => Err(std::io::ErrorKind::NotFound.into()),
+            }
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    SettingsError::TransferRejected(TransferRejection::NameTaken)
+                } else {
+                    directory::source_io(error)
+                }
+            })
+        };
+        let write_user = |bytes: Option<&[u8]>| {
+            self.publish_locked(
+                &user_dir,
+                user_leaf,
+                SourceScope::User,
+                &revision(user_bytes.as_deref()),
+                bytes,
+                user_bytes.is_some(),
+            )
+        };
+        if to_workspace {
+            write_project(Some(&candidate))?;
+        } else {
+            write_user(Some(&candidate))?;
+        }
+        if moving {
+            let retired = if to_workspace {
+                write_user(remainder.as_deref())
+            } else {
+                write_project(remainder.as_deref())
+            };
+            retired.map_err(|_| SettingsError::Committed)?;
+        }
+        Ok(revision(Some(&candidate)))
+    }
+
+    fn admit_bound_transfer(
+        &self,
+        endpoint: &LocalExecutionEndpoint,
+        resource: &ResourceTransfer,
+        to_workspace: bool,
+        moving: bool,
+    ) -> Result<(), SettingsError> {
+        use resource_directory::MAX_RESOURCE_FILES;
+        let user_root = self.resource_root(&SourceTarget::User);
+        let workspace = endpoint.workspace();
+        let captured = BoundDefinitions::capture(endpoint).map_err(|_| SettingsError::Invalid)?;
+        let (collection, extension, maximum) = match resource {
+            ResourceTransfer::Agent { .. } => (
+                "agents",
+                "toml",
+                crate::runtime::subagent::MAX_SUBAGENT_DEFINITIONS,
+            ),
+            ResourceTransfer::Workflow { .. } => (
+                "workflows",
+                "yaml",
+                crate::runtime::workflow::MAX_WORKFLOW_DEFINITIONS,
+            ),
+            _ => ("", "", 0),
+        };
+        if maximum != 0 {
+            let user =
+                resource_directory::files(&user_root, &user_root.join(collection), extension)
+                    .map_err(|_| SettingsError::Invalid)?;
+            let project = captured
+                .files(&workspace.join(".agents").join(collection))
+                .map_err(|_| SettingsError::Invalid)?;
+            let target = if to_workspace { &project } else { &user };
+            let definition_count = user
+                .iter()
+                .chain(&project)
+                .filter_map(|path| path.file_stem())
+                .collect::<BTreeSet<_>>()
+                .len();
+            if target.len() >= MAX_RESOURCE_FILES || definition_count >= maximum {
+                return Err(SettingsError::Invalid);
+            }
+        }
+        if moving {
+            return Ok(());
+        }
+        let config = endpoint
+            .workspace_document(Path::new("rustx.toml"))
+            .map_err(directory::source_io)?;
+        let workspace_layer = super::super::capture::parse_layer(
+            &workspace.join("rustx.toml"),
+            config
+                .document
+                .as_ref()
+                .map_or(&[], |(bytes, _)| bytes.as_slice()),
+            true,
+        )
+        .map_err(|_| SettingsError::Invalid)?;
+        let (user_layer, _) = self.capture_authored_settings(&SourceTarget::User, None)?;
+        let user_layer = user_layer.ok_or(SettingsError::Invalid)?;
+        let user_agents = agent_resources::load_authorized(None, &user_root.join("agents"))
+            .map_err(|_| SettingsError::Invalid)?;
+        let project_agents =
+            agent_resources::load(Some(workspace), &user_root.join("agents"), Some(&captured))
+                .map_err(|_| SettingsError::Invalid)?;
+        let user_workflows =
+            workflow_resources::load(None, &user_root).map_err(|_| SettingsError::Invalid)?;
+        let project_workflows =
+            workflow_resources::load_sources(Some(workspace), &user_root, Some(&captured))
+                .map_err(|_| SettingsError::Invalid)?;
+        let user_selected = user_layer
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.workflows.as_deref())
+            .unwrap_or_default();
+        let project_selected = workspace_layer
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.workflows.as_deref())
+            .unwrap_or_default();
+        for (layer, agents, workflows) in [
+            (&user_layer, &user_agents.0, &user_workflows),
+            (&workspace_layer, &project_agents.0, &project_workflows),
+        ] {
+            if resource.selected(layer)
+                || Self::scope_consumers_select(
+                    layer,
+                    agents,
+                    &enabled_programs(workflows, user_selected, project_selected),
+                    resource,
+                )
+            {
+                return Err(SettingsError::TransferRejected(
+                    TransferRejection::NameEnabled,
+                ));
+            }
+        }
+        captured.verify().map_err(|_| SettingsError::Invalid)
+    }
+
     fn admit_agent_transfer(
         &self,
         workspace: &SourceTarget,

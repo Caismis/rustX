@@ -44,7 +44,7 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
   connect.mockClear();
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'workflow-tool-transport-')));
   const endpoint = 'ws://127.0.0.1:8080/', authorityId = 'fixture-native';
-  const host = new LocalWorkspaceHost({ endpoint, picker: true, transportToken: 'transport-token',
+  const host = new LocalWorkspaceHost({ endpoint, transportToken: 'transport-token',
     metadataFile: join(root, 'workspaces.json'), registrations: [{ id: 'location', cwd: root, displayName: 'Location' }] });
   const server = createServer(workspaceHandler(host));
   const listings = new Map<string, () => void>();

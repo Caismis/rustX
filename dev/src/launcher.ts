@@ -118,15 +118,14 @@ export class Launcher {
       do { productHostToken = randomBytes(32).toString('base64url'); } while (productHostToken === transportToken);
       const productHostTokenFile = this.#write('product-host-token', productHostToken);
       const metadataFile = workspacePreferencesFile(args.workspaces, args.forwarded, this.#stateDirectory);
-      const seeds = args.explicitWebExecution || args.remoteWebExecution
-        ? [] : args.workspaces.flatMap(path => ['--local-session-root', path]);
       const appServerHost = args.hosts['app-server'];
       const announced = await this.#ready(this.#child({ component: 'app-server', command: args.binary,
-        args: ['app-server', ...args.forwarded, ...seeds, '--listen', `ws://${formatHost(appServerHost)}:${args.ports['app-server']}`, '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
+        args: ['app-server', ...args.forwarded, '--listen', `ws://${formatHost(appServerHost)}:${args.ports['app-server']}`, '--token-file', tokenFile, '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
       const endpoint = dialableEndpoint(announced);
       if (!isLoopbackHost(appServerHost)) process.stderr.write(warning(services['app-server'].label, appServerHost, new URL(endpoint).port, 'WebSocket'));
       const config: LocalHostConfig = { nativeFilesystem: args.remoteWebExecution ? undefined : 'shared',
-        terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, picker: true, metadataFile };
+        terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, metadataFile,
+        initialWorkspaces: args.workspaces.length ? args.workspaces : undefined };
       const hostConfigFile = this.#write('host-config.json', JSON.stringify(config));
       let browserLaunchToken: string;
       do { browserLaunchToken = randomBytes(32).toString('base64url'); } while ([transportToken, productHostToken].includes(browserLaunchToken));

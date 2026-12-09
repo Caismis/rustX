@@ -331,6 +331,13 @@ impl SessionRuntimeManager {
             }
             _ => {}
         }
+        let workspace = self
+            .execution_session_workspace(session)
+            .await
+            .map_err(error)?;
+        self.require_workspace_retirement_authority(&workspace)
+            .await
+            .map_err(error)?;
         let (residents, endpoint) = {
             let mut registry = self.registry.0.lock().expect("registry mutex");
             if !registry.retiring_sessions.insert(session.clone()) {
@@ -351,10 +358,18 @@ impl SessionRuntimeManager {
                 .await;
         }
         if let Some(endpoint) = endpoint
-            && let Err(failure) = endpoint.settle().await
+            && let Err(failure) = endpoint.clone().settle().await
         {
-            // The catalog may publish logical deletion after native writers
-            // stop. Physical cleanup checks the durable execution fence.
+            if endpoint.workspace_registration_id().is_some() {
+                self.registry
+                    .0
+                    .lock()
+                    .expect("registry mutex")
+                    .retiring_sessions
+                    .remove(session);
+                return Err(error(failure));
+            }
+            // Exclusive endpoints retain a durable Session fence for cleanup.
             tracing::warn!(%session, %failure, "Client revocation is unconfirmed during deletion");
         }
         for id in residents {

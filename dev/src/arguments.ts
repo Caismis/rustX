@@ -9,7 +9,7 @@ export const services: Record<Service, { label: string; flag: string; hostFlag: 
 };
 const serviceByFlag = new Map(Object.entries(services).map(([service, { flag }]) => [flag, service as Service]));
 const serviceByHostFlag = new Map(Object.entries(services).map(([service, { hostFlag }]) => [hostFlag, service as Service]));
-export interface Arguments { mode: Mode; binary: string; forwarded: string[]; workspaces: string[]; noOpen: boolean; explicitWebExecution: boolean; remoteWebExecution: boolean; ports: Record<Service, number>; hosts: Record<Service, string> }
+export interface Arguments { mode: Mode; binary: string; forwarded: string[]; workspaces: string[]; noOpen: boolean; remoteWebExecution: boolean; ports: Record<Service, number>; hosts: Record<Service, string> }
 export interface ParsedIp { canonical: string; family: 4 | 6; loopback: boolean; wildcard: boolean; linkLocal: boolean }
 
 /** One canonical IP literal: IPv4-mapped IPv6 becomes its IPv4, IPv6 is compressed. */
@@ -62,7 +62,7 @@ export function parseArguments(argv: readonly string[], root: string): Arguments
   if (mode !== 'app-server' && mode !== 'tui' && mode !== 'web') throw new Error('Expected app-server, tui, or web');
   if (input[0] === '--') input.shift(); // pnpm run's separator
   let binary: string | undefined;
-  let noOpen = false, explicitWebExecution = false, remoteWebExecution = false;
+  let noOpen = false, remoteWebExecution = false;
   const forwarded: string[] = [], workspaces: string[] = [];
   const ports: Record<Service, number> = { web: services.web.default, 'app-server': services['app-server'].default };
   const hosts: Record<Service, string> = { web: services.web.defaultHost, 'app-server': services['app-server'].defaultHost };
@@ -98,7 +98,6 @@ export function parseArguments(argv: readonly string[], root: string): Arguments
       if (mode === 'web') {
         if (['--listen', '--token-file', '--product-host-token-file'].includes(name)) throw new Error(`${name} is owned by the Web composition`);
         if (name === '--execution-ws-listen') remoteWebExecution = true;
-        if (['--local-session-root', '--local-execution-workspace', '--execution-workspace', '--execution-session'].includes(name)) explicitWebExecution = true;
       }
       forwarded.push(flag);
       // Native App Server options are pairs. Preserve opaque values even when
@@ -106,5 +105,5 @@ export function parseArguments(argv: readonly string[], root: string): Arguments
       if (mode !== 'tui' && !(mode === 'web' && flag.includes('=')) && i + 1 < input.length) forwarded.push(input[++i]);
     }
   }
-  return { mode, binary: binary ?? resolve(root, 'target/debug/rustx'), forwarded, workspaces, noOpen, explicitWebExecution, remoteWebExecution, ports, hosts };
+  return { mode, binary: binary ?? resolve(root, 'target/debug/rustx'), forwarded, workspaces, noOpen, remoteWebExecution, ports, hosts };
 }

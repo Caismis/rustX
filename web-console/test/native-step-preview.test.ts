@@ -67,7 +67,7 @@ if (input.startsWith('wait')) {
 describe.runIf(process.platform === 'linux')('Workbench native STEP carrier', () => {
   it('delivers an admitted GLB for STEP/STP with the original file version', async () => {
     const f = await fixture();
-    const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', registrations: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json'), picker: false });
+    const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', registrations: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json') });
     const server = createServer(workspaceHandler(host));
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
@@ -169,7 +169,7 @@ describe.runIf(process.platform === 'linux')('Workbench native STEP carrier', ()
 
   it('settles a running converter when the owning Product Host retires', async () => {
     const f = await fixture();
-    const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', registrations: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json'), picker: false });
+    const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', stepPreviewConverter: f.config, endpoint: 'ws://127.0.0.1:8080', registrations: [{ id: 'root', cwd: f.root, displayName: 'Root' }], metadataFile: join(f.root, 'registry.json') });
     try {
       await writeFile(f.source, 'wait indefinitely');
       const scope = await host.listWorkspaces();

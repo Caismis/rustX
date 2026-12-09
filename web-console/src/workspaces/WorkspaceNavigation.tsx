@@ -15,7 +15,7 @@ import { Modal } from '../presentation/primitives/Modal';
 import { WorkspaceBrowser } from '../presentation/workspace/WorkspaceBrowser';
 import type { DraftConversation, SessionNode, GroupNode } from '../presentation/workspace/types';
 import { sameEndpoint } from './endpoint';
-import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog } from './host';
+import { WorkspaceHostError, type ProductHostWorkspaces } from './host';
 import { SessionPins } from './session-pins';
 import { RenameSession } from './RenameSession';
 import { WorkspaceFolderDialog } from './WorkspaceFolderDialog';
@@ -74,7 +74,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
   const pinned = useSyncExternalStore(pins.subscribe, pins.getSnapshot);
   const runningSessions = useMemo(() => clientSelectorStore(client, selectRunningSessions, sameValue), [client]);
   useEffect(() => client.subscribeSessionDeletion(id => pins.remove(id)), [client, pins]);
-  const [dialog, setDialog] = useState<{ kind: 'workspace' | 'remove' | 'add'; id: string; name: string; mutation: WorkspaceMutation; catalog: WorkspaceCatalog }>();
+  const [dialog, setDialog] = useState<{ kind: 'workspace' | 'remove' | 'add'; id: string; name: string; mutation: WorkspaceMutation }>();
   const [name, setName] = useState('');
   const connected = state.connection === 'connected';
   const route = state.endpoint ?? endpoint;
@@ -95,7 +95,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
     if (kind === 'session') { setRenaming({ id, title, returnFocus }); return; }
     const mutation = catalog ? associations.captureMutation(catalog) : undefined;
     if (!mutation || !catalog) { setError(String(new WorkspaceHostError('Workspace Host authority replaced', 'authority_replaced'))); return; }
-    setDialog({ kind, id, name: title, mutation, catalog });
+    setDialog({ kind, id, name: title, mutation });
   };
   const mutate = async (action: () => Promise<unknown>, mutation?: WorkspaceMutation, removed?: string) => {
     const current = capture();
@@ -131,23 +131,22 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
     <WorkspaceBrowser draft={bound && !selected && catalog?.workspaces.some(row => row.id === draft?.workspaceId) ? draft : undefined} runningSessions={runningSessions} renderSession={(node, render) => <LiveSessionNode key={node.id} client={client} node={node} transition={transition?.sessionId === node.id ? transition.action : undefined}>{render}</LiveSessionNode>} groups={groupNodes} sessions={sessions.map(toNode)} selected={selected} closeView={closeView} closeAllViews={openViews.length ? closeAllViews : undefined}
       unclassified={state.sessions.filter(session => { const entry = associationState.entries.get(session.id); return !entry || entry.cwd !== session.cwd || (!entry.confirmed && entry.status !== 'revoked'); }).map(session => session.id)} query={query} search={text => connected && search(text)} open={id => connected && openSession(id)} rename={(id, returnFocus) => edit('session', id, state.sessions.find(session => session.id === id)?.name ?? state.sessions.find(session => session.id === id)?.generated_title?.text ?? state.sessions.find(session => session.id === id)?.preview ?? '', returnFocus)} pin={id => pins.toggle(id)} copyId={id => { const generation = client.getSnapshot().generation; void writeClipboard(id).then(copied => { if (generation === client.getSnapshot().generation) setToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, copied })); }); }} fork={forkSession} remove={deleteSession}
       workspaceSettings={workspaceSettings} selectWorkspace={selectWorkspace} create={id => connected && createSession(id)} renameWorkspace={(id, title) => edit('workspace', id, title)} removeWorkspace={(id, title) => edit('remove', id, title)}
-      addWorkspace={bound && (catalog?.picker.kind === 'configured' || catalog?.picker.kind === 'browser' && host.browseWorkspace && host.registerWorkspaceFolder)
-        ? () => edit('add', '', '') : undefined}
+      addWorkspace={bound && catalog?.workspaceManagement ? () => edit('add', '', '') : undefined}
       refresh={() => { associations.refresh(); search(query, offset); }} previous={connected && offset > 0 ? () => search(query, Math.max(0, offset - 32)) : undefined}
       next={connected && state.nextOffset != null ? () => search(query, state.nextOffset!) : undefined}
       notices={<>{status === 'unavailable' && <p role="status">{tx('workspace:association.unavailable')}</p>}{catalog && !bound && <p role="status">{tx('workspace:workspace-navigation.this-workspace-host-belongs-to')}{' '}{catalog.endpoint}.</p>}</>} />
     {!dialog && error && <Toast key={notice?.sequence} text={error} holdMs={6000} icon={<IconWarningOutline16/>} onDone={() => setError('')}/>}
     {renaming && <RenameSession key={renaming.id} client={client} id={renaming.id} title={renaming.title} finalFocus={() => renaming.returnFocus ?? false} close={() => setRenaming(undefined)}/>}
     {toast && <Toast key={toast.sequence} anchor={null} tone={toast.copied ? 'success' : undefined} text={tx(toast.copied ? 'workspace:toast.sessionIdCopied' : 'workspace:toast.sessionIdCopyFailed')} icon={toast.copied ? <IconCheckOutline16/> : <IconWarningOutline16/>} onDone={() => setToast(undefined)}/>}
-    {dialog?.kind === 'add' && dialog.catalog.picker.kind === 'browser' ? <WorkspaceFolderDialog host={host} scope={dialog.mutation.scope}
-      locations={dialog.catalog.picker.locations} busy={busy} error={error} close={() => setDialog(undefined)}
-      add={(location, selection) => void mutate(() => selection
-        ? host.registerWorkspaceFolder!(dialog.mutation.scope, location, selection)
-        : host.adoptWorkspace(dialog.mutation.scope, location), dialog.mutation)} />
-      : dialog && <Modal closeLabel={tx('workspace:workspace-navigation.close-dialog')} open title={dialog.kind === 'add' ? tx('workspace:workspace-navigation.add-workspace') : dialog.kind === 'remove' ? tx('workspace:workspace-navigation.unregister-value', { p0: dialog.name }) : tx('workspace:rename.workspace')} onClose={() => { if (!busy) setDialog(undefined); }}>
+    {dialog?.kind === 'add' ? <WorkspaceFolderDialog host={host} scope={dialog.mutation.scope} close={() => setDialog(undefined)}
+      added={async (id, signal) => {
+        if (!await associations.commitRegistration(dialog.mutation, id, signal)) return false;
+        selectWorkspace(id);
+        return true;
+      }} />
+      : dialog && <Modal closeLabel={tx('workspace:workspace-navigation.close-dialog')} open title={dialog.kind === 'remove' ? tx('workspace:workspace-navigation.unregister-value', { p0: dialog.name }) : tx('workspace:rename.workspace')} onClose={() => { if (!busy) setDialog(undefined); }}>
       {error && <p role="alert">{error}</p>}
-      {dialog.kind === 'add' ? <><p>{tx('workspace:workspace-navigation.choose-a-location-authorized-by-this-product-host')}</p>{dialog.catalog.picker.kind === 'configured' && dialog.catalog.picker.locations.map(location => <Button key={location.id} disabled={busy} onClick={() => void mutate(() => host.adoptWorkspace(dialog.mutation.scope, location.id), dialog.mutation)}>{location.displayName}</Button>)}</>
-          : dialog.kind === 'remove' ? <><p>{tx('workspace:workspace-navigation.only-the-navigation-registration-is-removed-sessions-cwd-history')}</p><Button disabled={busy} onClick={() => void mutate(() => host.removeWorkspace(dialog.mutation.scope, dialog.id), dialog.mutation, dialog.id)}>{tx('workspace:workspace-navigation.unregister')}</Button></>
+      {dialog.kind === 'remove' ? <><p>{tx('workspace:workspace-navigation.only-the-navigation-registration-is-removed-sessions-cwd-history')}</p><Button disabled={busy} onClick={() => void mutate(() => host.removeWorkspace(dialog.mutation.scope, dialog.id), dialog.mutation, dialog.id)}>{tx('workspace:workspace-navigation.unregister')}</Button></>
             : <form onSubmit={event => { event.preventDefault(); void mutate(async () => {
               await host.renameWorkspace(dialog.mutation.scope, dialog.id, name);
             }, dialog.mutation); }}><Input autoFocus disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }} aria-label={tx('workspace:workspace-navigation.name')} value={name} onChange={event => setName(event.target.value)} /><Button type="submit" disabled={busy || !name.trim()}>{tx('workspace:workspace-navigation.save-name')}</Button></form>}

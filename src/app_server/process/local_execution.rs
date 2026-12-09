@@ -1,13 +1,4 @@
-//! Explicit one-Session Execution Client composition — opt-in, never discovered.
-//!
-//! Only explicit trusted execution flags reach this module. Bare
-//! `app-server` launches nothing. A minimal Session can be enrolled
-//! before configuration and Client startup. A supplied Session identity
-//! is resolved through the catalog claim, and the workspace must equal
-//! the endpoint's reserved logical workspace byte-for-byte, and the Client
-//! executable is only ever the trusted sibling of the running Server —
-//! never PATH, HOME, or a caller-chosen path. On Linux a reaped local
-//! domain can be replaced only after independent physical settlement.
+//! Explicit workspace selection after machine Client admission.
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
@@ -20,88 +11,77 @@ use tokio_util::sync::CancellationToken;
 
 use crate::local_runtime::session::SessionId;
 use crate::local_runtime::session_runtime_manager::{
-    ExecutionListener, LocalClient, LocalExecutionEndpoint, SessionRuntimeManager,
+    EndpointAdmission, ExecutionListener, LocalExecutionEndpoint, SessionRuntimeManager,
 };
 
-/// Publish just the durable Session identity for an explicit process owner.
-pub(super) async fn enroll(
-    manager: &SessionRuntimeManager,
-    workspace: &Path,
-) -> Result<SessionId, String> {
-    if !is_normalized_absolute_path(workspace) {
-        return Err("execution: workspace must be a normalized absolute path".into());
-    }
-    let session = manager
-        .session_controller()
-        .create_session(
-            crate::local_runtime::session::SessionPersistentState::from_input(
-                &crate::local_runtime::SessionConfigInput::new(workspace.to_path_buf()),
-            ),
-        )
-        .await
-        .map_err(|error| format!("execution: {error}"))?
-        .session
-        .id;
-    eprintln!("rustx app-server enrolled execution Session {session}");
-    Ok(session)
+pub(super) struct InitialWorkspace {
+    path: std::path::PathBuf,
+    session: Option<SessionId>,
 }
 
-/// Reserves the Session's local execution binding and launches the sibling
-/// Execution Client, returning the live child only after real admission.
-///
-/// Every gate runs before transport readiness, in a fail-fast order that
-/// spawns nothing until each earlier check passed: Session resolution and
-/// catalog claim, normalized-absolute workspace validation, byte-exact
-/// equality with the endpoint's reserved workspace, sibling presence, then
-/// spawn and one bounded admission. The accept deadline is the shared
-/// handshake budget; the handshake's own absolute deadline still applies
-/// inside admission.
-///
-/// # Errors
-///
-/// Returns a static-prefixed `local execution:` message for a malformed or
-/// unknown Session, a workspace that is not normalized absolute or not the
-/// Session's reserved workspace, a missing sibling executable, a spawn or
-/// accept failure, an early Client exit, a deadline lapse, or a refused
-/// admission. A spawned child is always killed and reaped before `Err`.
-pub(super) async fn launch(
-    manager: &SessionRuntimeManager,
-    id: &str,
-    workspace: &Path,
-) -> Result<LocalClient, String> {
-    let session = SessionId::parse(id).map_err(|error| format!("local execution: {error}"))?;
-    if !is_normalized_absolute_path(workspace) {
-        return Err("local execution: workspace must be a normalized absolute path".into());
+impl InitialWorkspace {
+    pub(super) async fn resolve(
+        manager: &SessionRuntimeManager,
+        id: Option<&str>,
+        workspace: Option<&Path>,
+    ) -> Result<Option<Self>, String> {
+        let session = id
+            .map(SessionId::parse)
+            .transpose()
+            .map_err(|error| format!("execution: {error}"))?;
+        let path = if let Some(session) = &session {
+            let recorded = manager
+                .execution_session_workspace(session)
+                .await
+                .map_err(|error| format!("execution: {error}"))?;
+            if workspace.is_some_and(|workspace| workspace != recorded) {
+                return Err("execution: Workspace does not match the Session's Workspace".into());
+            }
+            recorded
+        } else if let Some(path) = workspace {
+            path.to_path_buf()
+        } else {
+            return Ok(None);
+        };
+        if !is_normalized_absolute_path(&path) {
+            return Err("execution: workspace must be a normalized absolute path".into());
+        }
+        Ok(Some(Self { path, session }))
     }
-    let endpoint = manager
-        .reserve_local_execution_for(&session, Some(workspace))
-        .await
-        .map_err(|error| format!("local execution: {error}"))?;
-    LocalClient::launch(session, endpoint)
-        .await
-        .map_err(|error| error.to_string())
+
+    pub(super) async fn open(self, manager: &SessionRuntimeManager) -> Result<(), String> {
+        let row = manager
+            .register_workspace(self.path, None, CancellationToken::new())
+            .await
+            .map_err(|error| format!("execution: {error}"))?;
+        if let Some(session) = self.session {
+            manager
+                .open_initial_workspace_session(session, row)
+                .await
+                .map_err(|error| format!("execution: {error}"))?;
+        } else {
+            let session = manager
+                .create_thread(
+                    crate::local_runtime::session::SessionPersistentState::from_input(
+                        &crate::local_runtime::SessionConfigInput::new(row.path),
+                    ),
+                    Vec::new(),
+                )
+                .await
+                .map_err(|error| format!("execution: {error}"))?
+                .session
+                .id;
+            eprintln!("rustx app-server enrolled execution Session {session}");
+        }
+        Ok(())
+    }
 }
 
-/// Reserves the Session's WebSocket execution binding — publishing the
-/// `0600` bootstrap bundle for the operator — and returns the bounded
-/// accept task that runs until the first real admission or drain.
-///
-/// No Client is launched: the operator independently provisions the
-/// bundle and starts `rustx-execution-client` on the remote host. The
-/// reservation itself resolves the Session's workspace from the trusted
-/// catalog, identical to the local path — nothing remote ever supplies
-/// workspace authority.
-///
-/// # Errors
-///
-/// Returns a static-prefixed `execution:` message for a malformed Session,
-/// a fenced or conflicting claim, an unspecified advertised IP without a
-/// public URL, an invalid public URL, or an untrusted/colliding bootstrap
-/// path.
+/// Publish the private remote machine bundle and accept data/control lanes.
 #[allow(clippy::too_many_arguments)] // one remote reservation's fixed flag set
 pub(super) async fn launch_remote(
     manager: &SessionRuntimeManager,
-    id: Option<&str>,
+    initial: Option<InitialWorkspace>,
     listen: std::net::SocketAddr,
     advertise: std::net::IpAddr,
     bootstrap: std::path::PathBuf,
@@ -109,10 +89,6 @@ pub(super) async fn launch_remote(
     settlement_grant: Option<std::path::PathBuf>,
     stop: CancellationToken,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
-    let session = id
-        .map(SessionId::parse)
-        .transpose()
-        .map_err(|error| format!("execution: {error}"))?;
     // The operator-facing bundle directory is created owner-only when it
     // does not exist; an existing one must already be private — the
     // server's own require_private_child enforces the exact check again
@@ -132,17 +108,10 @@ pub(super) async fn launch_remote(
             }
         }
     }
-    let endpoint = if let Some(session) = &session {
-        manager
-            .reserve_websocket_execution(session, listen, advertise, bootstrap, public_url)
-            .await
-            .map_err(|error| format!("execution: {error}"))?
-    } else {
-        manager
-            .reserve_remote_workspace_machine(listen, advertise, bootstrap, public_url)
-            .await
-            .map_err(|error| format!("execution: {error}"))?
-    };
+    let endpoint = manager
+        .reserve_remote_workspace_machine(listen, advertise, bootstrap, public_url)
+        .await
+        .map_err(|error| format!("execution: {error}"))?;
     if let Some(path) = settlement_grant {
         let owner = endpoint.clone();
         let published =
@@ -164,7 +133,7 @@ pub(super) async fn launch_remote(
     }
     manager.use_remote_workspace_machine(endpoint.clone())?;
     let ExecutionListener::WebSocket(std_listener) = endpoint.listener() else {
-        return Err("execution: the Session's endpoint is not a WebSocket listener".into());
+        return Err("execution: the machine endpoint is not a WebSocket listener".into());
     };
     let std_listener = std_listener
         .try_clone()
@@ -174,7 +143,24 @@ pub(super) async fn launch_remote(
         .map_err(|error| format!("execution: {error}"))?;
     let listener = tokio::net::TcpListener::from_std(std_listener)
         .map_err(|error| format!("execution: {error}"))?;
-    Ok(tokio::spawn(accept_remote(endpoint, listener, stop)))
+    let connected = Arc::new(tokio::sync::Notify::new());
+    let accept = accept_remote(endpoint, listener, stop.clone(), connected.clone());
+    let manager = manager.clone();
+    Ok(tokio::spawn(async move {
+        let initial = async {
+            if let Some(initial) = initial {
+                tokio::select! {
+                    () = stop.cancelled() => {},
+                    () = connected.notified() => {
+                        if let Err(error) = initial.open(&manager).await {
+                            eprintln!("rustx app-server: initial Workspace unavailable ({error})");
+                        }
+                    }
+                }
+            }
+        };
+        tokio::join!(accept, initial);
+    }))
 }
 
 /// The accept loop: keeps accepting after a failed or invalid handshake
@@ -187,6 +173,7 @@ async fn accept_remote(
     endpoint: Arc<LocalExecutionEndpoint>,
     listener: tokio::net::TcpListener,
     stop: CancellationToken,
+    connected: Arc<tokio::sync::Notify>,
 ) {
     // A handful of concurrent upgrades is plenty for a real Client and
     // bounds a flood of half-open handshakes.
@@ -211,6 +198,7 @@ async fn accept_remote(
                 };
                 let endpoint = endpoint.clone();
                 let stopping = stop.clone();
+                let connected = connected.clone();
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     // Accepted before drain but still queued: a drain that
@@ -219,7 +207,9 @@ async fn accept_remote(
                         return;
                     }
                     let Ok(stream) = stream.into_std() else { return };
-                    let _ = endpoint.admit_websocket_stream_deadline(stream, deadline);
+                    if matches!(endpoint.admit_websocket_stream_deadline(stream, deadline), Ok(EndpointAdmission::Live)) {
+                        connected.notify_one();
+                    }
                 });
             }
         }

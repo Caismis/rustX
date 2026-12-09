@@ -131,7 +131,10 @@ export function App({ client, workspaceHost = defaultWorkspaceHost, connection: 
     const executionSession = sessionId ? (snapshot.views[sessionId]?.summary ?? snapshot.sessions.find(session => session.id === sessionId)) : undefined;
     return createWorkflowPort({ client, host: () => workspaceHost, hostAuthority: workspaceAuthority.capture(), scope, executionSession });
   } } });
-  const navigation = useActorRef(shellNavigationMachine, { input: { drafts, client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: savedRoute?.kind === 'session' && !client.isAttachmentControlCurrent(savedRoute.sessionId, client.getSnapshot().views[savedRoute.sessionId]?.attachmentObservation) ? undefined : savedRoute } });
+  // Restore a draft's Workspace once the current Host catalog is available.
+  const initialRoute = savedRoute?.kind === 'new-conversation' ? { kind: 'new-conversation' as const }
+    : savedRoute?.kind === 'session' && !client.isAttachmentControlCurrent(savedRoute.sessionId, client.getSnapshot().views[savedRoute.sessionId]?.attachmentObservation) ? undefined : savedRoute;
+  const navigation = useActorRef(shellNavigationMachine, { input: { drafts, client, settings, host: workspaceHost, workspaces: workspaceAuthority, workflows, route: initialRoute } });
   shellForCatalogs.current = navigation;
   return <AppSurface composerDraft={composerDraft} client={client} workspaceHost={workspaceHost} workspaceAuthority={workspaceAuthority} connection={connection} navigation={navigation} repairAcknowledgements={repairAcknowledgements} workflows={workflows}/>;
 }
@@ -327,7 +330,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     else if (!sameValue(owner.route, route)) {
       if (route.kind === 'workflows') shell.send({ type: 'WORKFLOWS' });
       else if (route.kind === 'schedules') shell.send({ type: 'SCHEDULES' });
-      else if (route.kind === 'new-conversation') shell.send({ type: 'DRAFT', workspaceId: route.workspaceId });
+      else if (route.kind === 'new-conversation') shell.send({ type: 'DRAFT' });
       else shell.send({ type: 'RESOURCES', module: route.kind });
     }
   }, [client, shell, endpoint, preferences, state.connection, settingsOpen, preferencesApplied]);
@@ -338,9 +341,11 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     if (!endpoint || state.connection !== 'connected' || settingsOpen || !preferencesApplied) return;
     const context = shell.getSnapshot().context;
     if (context.control !== routeState.context.control || context.route.kind !== 'new-conversation' || context.route.workspaceId || context.pending) return;
-    const workspaceId = preferredWorkspace(associations.getSnapshot(), client.getSnapshot(), context.draftWorkspaceSession, workspaceSelection.read(client.getSnapshot().endpoint));
+    const saved = restoreRoute(preferences, client.getSnapshot());
+    const remembered = workspaceSelection.read(endpoint) ?? (saved?.kind === 'new-conversation' ? saved.workspaceId : undefined);
+    const workspaceId = preferredWorkspace(associations.getSnapshot(), client.getSnapshot(), context.draftWorkspaceSession, remembered);
     if (workspaceId) shell.send({ type: 'DRAFT.WORKSPACE', workspaceId });
-  }, [associations, workspaceAssociations, workspaceSelection, client, shell, routeState.context.control, center, endpoint, state.connection, settingsOpen, preferencesApplied]);
+  }, [associations, workspaceAssociations, workspaceSelection, client, shell, routeState.context.control, center, endpoint, state.connection, settingsOpen, preferences, preferencesApplied]);
   useEffect(() => {
     try {
       // Initialization cannot overwrite the saved route before restoration has
@@ -499,7 +504,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
           if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
             nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
         }}/>
-      <ConversationSeat visible={home} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} associations={associations} sessionId={view?.id}
+      <ConversationSeat visible={home} intakeCommitted={center.kind !== 'session-draft'} draftOwner={composerDraft} client={client} host={workspaceHost} authority={workspaceAuthority} sessionId={view?.id}
         initialWorkspace={workspace ?? (center.kind === 'new-conversation' ? center.workspaceId : undefined)}
         workspacePicked={id => { if (newConversationCurrent()) { shell.send({ type: 'DRAFT.WORKSPACE', workspaceId: id }); rememberWorkspace(id); } }}
         transitioning={!!routeState.context.retry} binding={String(draftBinding)} current={center.kind !== 'session' && routeState.context.draftSession ? startupCurrent : newConversationCurrent} executable={home && center.kind === 'session'} consumed={consumed} restored={restored}

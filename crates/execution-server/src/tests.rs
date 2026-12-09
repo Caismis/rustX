@@ -1414,6 +1414,7 @@ fn entry(name: &str) -> PageEntry {
     PageEntry {
         name: name.into(),
         metadata: EntryStamp {
+            mode: 0o700,
             kind: EntryKind::RegularFile,
             stamp: FileStamp {
                 size: DecimalU64::new(1),

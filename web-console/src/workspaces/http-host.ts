@@ -170,14 +170,17 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   listClientDirectory: NonNullable<ProductHostWorkspaces['listClientDirectory']> = (scope, path, filter, signal) =>
     this.call('list-directory', { scope, path, filter }, signal);
   createClientDirectory: NonNullable<ProductHostWorkspaces['createClientDirectory']> = (scope, parent, name, signal) =>
-    this.call('create-directory', { scope, parent, name }, signal);
-  registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName) =>
-    this.call('register-workspace', { scope, path, displayName });
-  adoptWorkspace = (scope: WorkspaceAuthorityScope, location: string) => this.call<void>('adopt', { scope, location });
-  browseWorkspace = (scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal) =>
-    this.call<import('./host.ts').WorkspaceFolderListing>('browse-workspace', { scope, location, path }, signal);
-  registerWorkspaceFolder = (scope: WorkspaceAuthorityScope, location: string, selection: import('./host.ts').WorkspaceFolderSelection) =>
-    this.call<string>('register-workspace-folder', { scope, location, selection });
+    this.workspaceMutation('create-directory', { scope, parent, name }, signal);
+  registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName, signal) =>
+    this.workspaceMutation('register-workspace', { scope, path, displayName }, signal);
+  private async workspaceMutation(method: string, body: unknown, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    try { return await this.call(method, body, signal); }
+    catch (error) {
+      if (error instanceof WorkspaceHostError) throw error;
+      throw new WorkspaceHostError('Workspace mutation acknowledgement lost', 'unavailable', true);
+    }
+  }
   renameWorkspace = (scope: WorkspaceAuthorityScope, id: string, displayName: string) => this.call<void>('rename', { scope, id, displayName });
   reorderWorkspace = (scope: WorkspaceAuthorityScope, id: string, before?: string) => this.call<void>('reorder', { scope, id, before });
   selectWorkspace = (scope: WorkspaceAuthorityScope, id: string, intent: import('./host.ts').WorkspaceSelectionIntent) => this.call<void>('select', { scope, id, intent }, undefined, true);

@@ -21,7 +21,7 @@ it('rejects a delayed Host observation and attaches a historical Session with an
     expect(new URL(url).pathname).toMatch(/\/list$/);
     const authorityId = hostId;
     if (++reads === 2) { entered.resolve(); await release.promise; }
-    return Response.json({ authorityId, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+    return Response.json({ authorityId, endpoint, workspaces: [] } satisfies WorkspaceCatalog);
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   server.client.setSessionAdmission(new WorkspaceSessionAdmission(authority, server.client).admit);
@@ -52,7 +52,7 @@ it.each(['host', 'callback'] as const)('queued attach rechecks %s authority at t
     expect(new URL(url).pathname).toMatch(/\/list$/);
     const authorityId = hostId;
     if (++lists === 1) { verifying.resolve(); await verification.promise; }
-    return Response.json({ authorityId, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } });
+    return Response.json({ authorityId, endpoint, workspaces: [] });
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const navigation = new WorkspaceSessionAdmission(authority, server.client);
@@ -113,7 +113,7 @@ it.each(['host', 'callback', 'native', 'unavailable'] as const)('final in-flight
       entered.resolve(); await release.promise;
       if (replacement === 'unavailable') throw new Error('Host unavailable');
     }
-    return Response.json({ authorityId: captured, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } });
+    return Response.json({ authorityId: captured, endpoint, workspaces: [] });
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const navigation = new WorkspaceSessionAdmission(authority, server.client);
@@ -148,7 +148,7 @@ async function stalledFinalValidations(retirement: 'navigation' | 'callback' | '
       if (retirement === 'host') init.signal!.addEventListener('abort', () => release.resolve());
       await release.promise; init.signal!.throwIfAborted();
     }
-    return Response.json({ authorityId: captured, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+    return Response.json({ authorityId: captured, endpoint, workspaces: [] } satisfies WorkspaceCatalog);
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   // One callback object for the whole fixture: reinstalling it must still be a new owner.
@@ -250,7 +250,7 @@ it.each(['a different callback', 'the same callback reinstalled'] as const)('a s
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (!new URL(url).pathname.endsWith('/list')) return Response.json([{ authorized: true }]);
     if (++lists === 2) { entered.resolve(init.signal!); await release.promise; }
-    return Response.json({ authorityId: 'host', endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+    return Response.json({ authorityId: 'host', endpoint, workspaces: [] } satisfies WorkspaceCatalog);
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const admit = new WorkspaceSessionAdmission(authority, server.client).admit;
@@ -323,7 +323,7 @@ it.each([['another endpoint', 'ws://127.0.0.1:9090/', false], ['a normalized-equ
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (new URL(url).pathname.endsWith('/list')) {
       if (++lists === 2) { entered.resolve(); await release.promise; }
-      return Response.json({ authorityId: 'host', endpoint: catalogEndpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+      return Response.json({ authorityId: 'host', endpoint: catalogEndpoint, workspaces: [] } satisfies WorkspaceCatalog);
     }
     classified.push(JSON.parse(init.body as string).endpoint);
     return Response.json([{ authorized: true }]);

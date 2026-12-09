@@ -44,8 +44,8 @@ function fixture() {
 test('composition grammar consumes only owned options; native values remain opaque', () => {
   const result = parseArguments(['app-server', '--', '--binary', nativeBinary, '--config', '/a b', '--model', '--binary', '--runtime-root', '/r'], root);
   assert.equal(result.binary, nativeBinary);
-  assert.equal(parseArguments(['web', '--model', '--execution-session', '--workspace', '/w'], root).explicitWebExecution, false);
-  assert.equal(parseArguments(['web', '--execution-session=session', '--workspace', '/w'], root).explicitWebExecution, true);
+  assert.deepEqual(parseArguments(['web', '--model', '--execution-session', '--workspace', '/w'], root).forwarded, ['--model', '--execution-session']);
+  assert.deepEqual(parseArguments(['web', '--execution-session=session', '--workspace', '/w'], root).forwarded, ['--execution-session=session']);
   assert.deepEqual(result.forwarded, ['--config', '/a b', '--model', '--binary', '--runtime-root', '/r']);
   assert.equal(parseArguments(['app-server'], root).binary, join(root, 'target/debug/rustx'));
   for (const argv of [[], ['invalid'], ['web', '--workspace'], ['web', '--workspace', 'relative'], ['web', '--listen', 'ws://x'], ['web', '--token-file', '/x'], ['app-server', '--binary'], ['app-server', '--binary', '/a', '--binary', '/b']]) {
@@ -281,7 +281,7 @@ test('Web creates one token/config, passes the bound endpoint, and cleanup waits
   const scratch = dirname(tokenFile);
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   assert.equal(app.spec.component, 'app-server');
-  assert.deepEqual(app.spec.args, ['app-server', ...f.args.forwarded, '--local-session-root', f.a, '--local-session-root', f.b, '--listen', 'ws://127.0.0.1:7218', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile]);
+  assert.deepEqual(app.spec.args, ['app-server', ...f.args.forwarded, '--listen', 'ws://127.0.0.1:7218', '--token-file', tokenFile, '--product-host-token-file', productHostTokenFile]);
   assert.match(readFileSync(tokenFile, 'utf8'), /^[A-Za-z0-9_-]{43}$/);
   assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
   assert.equal(statSync(productHostTokenFile).mode & 0o777, 0o600);
@@ -293,7 +293,7 @@ test('Web creates one token/config, passes the bound endpoint, and cleanup waits
   await h.count(2);
   const web = h.calls[1], configFile = web.spec.env!.RUSTX_WORKSPACE_HOST_CONFIG!;
   const config = JSON.parse(readFileSync(configFile, 'utf8'));
-  assert.deepEqual(config, { nativeFilesystem: 'shared' as const, terminalSupervisor: join(nativeDirectory, 'interactive-supervisor'), endpoint: 'ws://127.0.0.1:4242/', transportToken: readFileSync(tokenFile, 'utf8'), productHostToken: readFileSync(productHostTokenFile, 'utf8'), picker: true, metadataFile: workspacePreferencesFile(f.args.workspaces, f.args.forwarded, join(f.directory, 'state')) });
+  assert.deepEqual(config, { nativeFilesystem: 'shared' as const, terminalSupervisor: join(nativeDirectory, 'interactive-supervisor'), endpoint: 'ws://127.0.0.1:4242/', transportToken: readFileSync(tokenFile, 'utf8'), productHostToken: readFileSync(productHostTokenFile, 'utf8'), metadataFile: workspacePreferencesFile(f.args.workspaces, f.args.forwarded, join(f.directory, 'state')), initialWorkspaces: [f.a, f.b] });
   assert.deepEqual(readdirSync(scratch).sort(), ['host-config.json', 'product-host-token', 'transport-token', 'web-bootstrap.json']);
   const bootstrapFile = web.spec.env!.RUSTX_WEB_BOOTSTRAP_CONFIG!;
   const bootstrap = JSON.parse(readFileSync(bootstrapFile, 'utf8'));
@@ -344,9 +344,7 @@ test('installed Web starts with an empty Client registry and enables the private
   const web = h.calls[1];
   const config = JSON.parse(readFileSync(web.spec.env!.RUSTX_WORKSPACE_HOST_CONFIG!, 'utf8'));
   assert.deepEqual(web.spec.args, [join(root, 'web-console/scripts/installed-carrier.ts')]);
-  assert.ok(h.calls[0].spec.args.includes('--local-workspace-picker'));
   assert.ok(!h.calls[0].spec.args.includes('--local-session-root'));
-  assert.equal(config.picker, true);
   assert.equal(config.roots, undefined);
   web.ready.resolve('http://127.0.0.1:4243/'); await starting;
   const stopping = launcher.settle(0);

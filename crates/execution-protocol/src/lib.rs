@@ -1066,6 +1066,14 @@ pub enum TreeMutation {
         directory_revision: String,
         instruction_revision: String,
     },
+    /// Publish a staged directory without replacing an existing entry.
+    PublishDirectory {
+        source: PathBuf,
+        destination: PathBuf,
+        root_mode: u32,
+        /// Descendant paths relative to the stage, children before parents.
+        modes: Vec<(PathBuf, u32)>,
+    },
     /// Copy a file or directory without overwriting an existing entry.
     Copy {
         source: PathBuf,
@@ -1676,6 +1684,8 @@ pub enum EntryKind {
 pub struct EntryStamp {
     /// What the entry is.
     pub kind: EntryKind,
+    /// Unix permission bits of the verified entry.
+    pub mode: u32,
     /// The entry's size, revision, `dev:ino` identity, and mtime.
     pub stamp: FileStamp,
 }

@@ -565,6 +565,7 @@ impl SessionRuntimeManager {
                 self.configuration_endpoint_for_admission(flight, session)?
             };
             if endpoint.is_none() {
+                self.require_workspace_settled(&input.cwd)?;
                 self.repair_session_sources(&input);
             }
             let mut application = self.applications.lock();

@@ -35,7 +35,7 @@ function fixture(endpoint = 'ws://localhost:8080/') {
       default: throw new Error(`Unexpected workspace operation ${request.operation}`);
     }
   });
-  const config = { endpoint, picker: true, productHostToken: 'private', metadataFile: join(directory, 'preferences.json') };
+  const config = { endpoint, productHostToken: 'private', metadataFile: join(directory, 'preferences.json') };
   writeFileSync(config.metadataFile, '[]');
   return { config, directory, host: new LocalWorkspaceHost(config) };
 }
@@ -156,11 +156,11 @@ it.each(['different', 'equivalent'] as const)('mutation scope compares %s normal
 });
 
 it.each([
-  ['adopt', { location: 'a' }], ['rename', { id: 'W', displayName: 'renamed' }],
+  ['register-workspace', { path: '/a' }], ['rename', { id: 'W', displayName: 'renamed' }],
   ['reorder', { id: 'W' }], ['remove', { id: 'W' }],
   ['select', { id: 'W', intent: { client: '11111111-1111-4111-8111-111111111111', sequence: 1 } }],
 ] as const)('HTTP %s refuses missing or malformed scope before calling the Host', async (method, params) => {
-  const f = fixture(), call = vi.spyOn(f.host, `${method}Workspace`);
+  const f = fixture(), call = vi.spyOn(f.host, method === 'register-workspace' ? 'registerClientWorkspace' : `${method}Workspace`);
   const server = createServer(workspaceHandler(f.host));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();

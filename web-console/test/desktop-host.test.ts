@@ -18,7 +18,7 @@ function fixture(read?: (endpoint: string, token: string, target: DesktopTarget)
   const executable = vi.fn((path: string): string | undefined => path === '/bin/xdg-open' ? path : undefined);
   const system: DesktopSystem = { platform: 'linux', env: { PATH: '/bin', DISPLAY: ':0', RUSTX_TOKEN: 'secret', API_KEY: 'secret' }, executable, launch };
   const adapter = new DesktopAdapter(system);
-  const config = { nativeFilesystem: 'shared' as const, endpoint: 'ws://localhost:8080/', transportToken: 'private', picker: true, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'a', cwd: a, displayName: 'A' }, { id: 'b', cwd: b, displayName: 'B' }] };
+  const config = { nativeFilesystem: 'shared' as const, endpoint: 'ws://localhost:8080/', transportToken: 'private', metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'a', cwd: a, displayName: 'A' }, { id: 'b', cwd: b, displayName: 'B' }] };
   const readSession = vi.fn(read ?? (async () => a));
   const host = new LocalWorkspaceHost(config, adapter, async (...args) => ({ cwd: await readSession(...args), ownershipGeneration: '1' }));
   return { directory, a, b, host, config, readSession, launch, executable, adapter, system };

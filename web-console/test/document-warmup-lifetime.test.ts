@@ -33,7 +33,7 @@ function parser() {
 
 async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-document-warmup-'));
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), picker: true, registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
   const started = deferred<void>(), stopping = deferred<void>(), retired = deferred<void>(), closed = deferred<void>();
   const input = new PassThrough(), output = new PassThrough();
   let owner!: AbortSignal, privateDirectory!: string, disposal: Promise<void> | undefined;

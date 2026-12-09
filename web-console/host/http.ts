@@ -185,47 +185,26 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
           break;
         }
         case 'list': value = await host.listWorkspaces(); break;
-        case 'browse-info': {
-          if (!host.workspaceBrowseInfo) throw new Error('Workspace browsing is unavailable');
-          value = await host.workspaceBrowseInfo(scope()); break;
-        }
-        case 'list-directory': {
-          if (!host.listClientDirectory) throw new Error('Workspace browsing is unavailable');
-          const abort = new AbortController();
-          const closed = () => { if (!response.writableFinished) abort.abort(); };
-          response.on('close', closed);
-          if (response.destroyed) abort.abort();
-          try { value = await host.listClientDirectory(scope(), string('path'), body.filter === undefined ? undefined : string('filter'), abort.signal); }
-          finally { response.off('close', closed); }
-          break;
-        }
-        case 'create-directory': {
-          if (!host.createClientDirectory) throw new Error('Directory creation is unavailable');
-          value = await host.createClientDirectory(scope(), string('parent'), string('name')); break;
-        }
+        case 'browse-info':
+        case 'list-directory':
+        case 'create-directory':
         case 'register-workspace': {
-          if (!host.registerClientWorkspace) throw new Error('Workspace registration is unavailable');
-          value = await host.registerClientWorkspace(scope(), string('path'), body.displayName === undefined ? undefined : string('displayName')); break;
-        }
-        case 'browse-workspace': {
-          if (!host.browseWorkspace || Object.keys(body).some(key => !['scope', 'location', 'path'].includes(key))) throw new Error('Invalid directory browser request');
           const abort = new AbortController();
           const closed = () => { if (!response.writableFinished) abort.abort(); };
-          response.on('close', closed);
-          if (response.destroyed) abort.abort();
-          try { value = await host.browseWorkspace(scope(), string('location'), string('path'), abort.signal); }
-          finally { response.off('close', closed); }
+          response.once('close', closed);
+          if (response.destroyed) closed();
+          try {
+            const captured = scope(), signal = abort.signal;
+            switch (request.url.slice('/product-host/'.length)) {
+              case 'browse-info': value = await host.workspaceBrowseInfo?.(captured, signal); break;
+              case 'list-directory': value = await host.listClientDirectory?.(captured, string('path'), body.filter === undefined ? undefined : string('filter'), signal); break;
+              case 'create-directory': value = await host.createClientDirectory?.(captured, string('parent'), string('name'), signal); break;
+              case 'register-workspace': value = await host.registerClientWorkspace?.(captured, string('path'), body.displayName === undefined ? undefined : string('displayName'), signal); break;
+            }
+            if (value === undefined) throw new WorkspaceHostError('Workspace management is unavailable', 'unavailable');
+          } finally { response.off('close', closed); }
           break;
         }
-        case 'register-workspace-folder': {
-          const selection = body.selection;
-          if (!host.registerWorkspaceFolder || Object.keys(body).some(key => !['scope', 'location', 'selection'].includes(key))
-            || !selection || typeof selection !== 'object' || Array.isArray(selection)
-            || Object.keys(selection).some(key => !['path', 'revision'].includes(key))
-            || typeof selection.path !== 'string' || typeof selection.revision !== 'string') throw new Error('Invalid workspace folder selection');
-          value = await host.registerWorkspaceFolder(scope(), string('location'), selection); break;
-        }
-        case 'adopt': value = await host.adoptWorkspace(scope(), string('location')); break;
         case 'rename': value = await host.renameWorkspace(scope(), string('id'), string('displayName')); break;
         case 'reorder': value = await host.reorderWorkspace(scope(), string('id'), body.before === undefined ? undefined : string('before')); break;
         case 'select': value = await host.selectWorkspace(scope(), string('id'), body.intent); break;

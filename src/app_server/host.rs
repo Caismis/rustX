@@ -49,7 +49,6 @@ struct HostInner {
     #[cfg(test)]
     file_read_probe: Arc<super::product_host::ReadProbe>,
     product_host: Mutex<Option<super::product_host::Authority>>,
-    workspace_picker_enabled: AtomicBool,
     revocations: Arc<super::delivery_access::Revocations>,
     authority_id: String,
     manager: SessionRuntimeManager,
@@ -188,16 +187,6 @@ impl AppServerHost {
         authority.as_ref()?.authenticate(offered)
     }
 
-    pub(crate) fn enable_workspace_picker(&self) {
-        self.0
-            .workspace_picker_enabled
-            .store(true, Ordering::Release);
-    }
-
-    pub(crate) fn workspace_picker_enabled(&self) -> bool {
-        self.0.workspace_picker_enabled.load(Ordering::Acquire)
-    }
-
     /// One authority transition of a credential slot, linearized in the
     /// exclusive side of [`Self::revocations`] and the slot's own mutex.
     ///
@@ -316,7 +305,6 @@ impl AppServerHost {
             file_previews: Arc::new(tokio::sync::Semaphore::new(2)),
             file_routes: Mutex::default(),
             file_observers: Arc::new(tokio::sync::Semaphore::new(FILE_OBSERVERS as usize)),
-            workspace_picker_enabled: AtomicBool::new(false),
             unconfirmed_file_observer: AtomicBool::new(false),
         }))
     }

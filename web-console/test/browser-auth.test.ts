@@ -22,7 +22,7 @@ async function carrier() {
   const tokenFile = join(directory, 'token'); writeFileSync(tokenFile, transport, { mode: 0o600 });
   const config = { appServerEndpoint: 'ws://127.0.0.1:3456/', transportTokenFile: tokenFile, browserLaunchToken: launch };
   let auth = browserAuth(config);
-  const host = workspaceHandler(new LocalWorkspaceHost({ endpoint: config.appServerEndpoint, metadataFile: join(directory, 'workspaces.json'), picker: true, registrations: [{ id: 'root', cwd: directory, displayName: 'Root' }] }));
+  const host = workspaceHandler(new LocalWorkspaceHost({ endpoint: config.appServerEndpoint, metadataFile: join(directory, 'workspaces.json'), registrations: [{ id: 'root', cwd: directory, displayName: 'Root' }] }));
   const server = createServer((req, res) => auth(req, res, () => { void host(req, res, () => res.end('application')); }));
   servers.push(server);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

@@ -167,6 +167,7 @@ impl AppServerConnection {
                                 is_directory: false,
                                 is_file: true,
                                 is_symlink: false,
+                                mode: 0,
                                 size: range.metadata.size.get(),
                                 revision: range.metadata.revision,
                                 identity: range.metadata.identity,

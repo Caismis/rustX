@@ -1,7 +1,9 @@
 //! Owns the machine pair and the durable workspace registrations for the environment.
 
 use super::{EndpointAuthority, LocalExecutionEndpoint, SessionId, SessionRuntimeManager, sibling};
-use crate::local_runtime::environment::workspaces::{WorkspaceRegistration, Workspaces};
+use crate::local_runtime::environment::workspaces::{
+    LOCAL_RECOVERY_KEY, REMOTE_RECOVERY_KEY, WorkspaceRegistration, Workspaces,
+};
 use rustx_execution_protocol::{
     Capability, EnvironmentId, Generation,
     machine::{BrowseDirectory, ContextId, MachinePaths},
@@ -20,9 +22,6 @@ use std::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
-
-const LOCAL_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000000";
-pub(super) const REMOTE_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000001";
 
 pub(super) struct MachineEnvironment {
     enabled: AtomicBool,
@@ -133,6 +132,14 @@ impl LocalExecutionEndpoint {
                 context
             }))
         })
+    }
+}
+
+fn check_cancelled(cancelled: &CancellationToken) -> io::Result<()> {
+    if cancelled.is_cancelled() {
+        Err(io::ErrorKind::Interrupted.into())
+    } else {
+        Ok(())
     }
 }
 
@@ -320,9 +327,13 @@ impl SessionRuntimeManager {
         Ok(())
     }
 
-    pub(crate) async fn workspace_browse_info(&self) -> io::Result<WorkspaceBrowseInfo> {
+    pub(crate) async fn workspace_browse_info(
+        &self,
+        cancelled: CancellationToken,
+    ) -> io::Result<WorkspaceBrowseInfo> {
         let environment_id = self.execution.machine.id();
         self.machine_file(move |connection| {
+            check_cancelled(&cancelled)?;
             Ok(WorkspaceBrowseInfo {
                 environment_id,
                 paths: connection
@@ -339,18 +350,26 @@ impl SessionRuntimeManager {
         &self,
         path: PathBuf,
         filter: Option<String>,
+        cancelled: CancellationToken,
     ) -> io::Result<BrowseDirectory> {
-        self.machine_file(move |connection| connection.list_directory(&path, filter.as_deref()))
-            .await
+        self.machine_file(move |connection| {
+            check_cancelled(&cancelled)?;
+            connection.list_directory(&path, filter.as_deref())
+        })
+        .await
     }
 
     pub(crate) async fn create_workspace_directory(
         &self,
         parent: PathBuf,
         name: String,
+        cancelled: CancellationToken,
     ) -> io::Result<PathBuf> {
-        self.machine_file(move |connection| connection.create_directory(&parent, &name))
-            .await
+        self.machine_file(move |connection| {
+            check_cancelled(&cancelled)?;
+            connection.create_directory(&parent, &name)
+        })
+        .await
     }
 
     pub(crate) fn list_workspaces(&self) -> io::Result<Vec<WorkspaceRegistration>> {
@@ -386,7 +405,7 @@ impl SessionRuntimeManager {
                 .by_path(&registration.environment_id, &slot.workspace)
                 .filter(|row| row.id == registration.id && !row.removing)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "workspace was removed"))?;
-            self.require_context_workspace_settled(&row.path)?;
+            self.require_context_workspace_settled(records, row)?;
             RecoveryFence::require_session_settled(
                 self.configuration.runtime_root(),
                 &context.session,
@@ -400,10 +419,18 @@ impl SessionRuntimeManager {
         })
     }
 
-    fn require_context_workspace_settled(&self, workspace: &Path) -> io::Result<()> {
+    fn require_context_workspace_settled(
+        &self,
+        records: &Workspaces,
+        row: &WorkspaceRegistration,
+    ) -> io::Result<()> {
+        let runtime = self.configuration.runtime_root();
+        for owner in records.machine_owners(&row.path, Some(&row.environment_id)) {
+            RecoveryFence::require_session_settled(runtime, &owner)?;
+        }
         if RecoveryFence::workspace_pending_except(
-            self.configuration.runtime_root(),
-            workspace,
+            runtime,
+            &row.path,
             &[LOCAL_RECOVERY_KEY, REMOTE_RECOVERY_KEY],
         )? {
             return Err(io::Error::other(
@@ -411,6 +438,28 @@ impl SessionRuntimeManager {
             ));
         }
         Ok(())
+    }
+
+    pub(in crate::local_runtime::session_runtime_manager) async fn require_workspace_retirement_authority(
+        &self,
+        workspace: &Path,
+    ) -> io::Result<()> {
+        let environment = &self.execution.machine;
+        let owns_machine = environment.remote.get().is_some()
+            || environment
+                .local
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|endpoint| endpoint.control().is_some());
+        let current = owns_machine.then(|| environment.id());
+        let runtime = self.configuration.runtime_root();
+        environment.with_workspaces(runtime, |records| {
+            for owner in records.machine_owners(workspace, current.as_ref()) {
+                RecoveryFence::require_session_settled(runtime, &owner)?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn workspace_by_id(&self, id: Uuid) -> io::Result<WorkspaceRegistration> {
@@ -443,7 +492,7 @@ impl SessionRuntimeManager {
                         endpoint.fence_connection_by(Instant::now() + PAGE_REQUEST_TIMEOUT)?;
                     }
                 }
-                manager.require_context_workspace_settled(&row.path)?;
+                manager.require_context_workspace_settled(records, row)?;
                 let context = ContextId {
                     session: rustx_execution_protocol::SessionId::new(owner.as_str()),
                     generation: environment.generation()?,
@@ -453,6 +502,15 @@ impl SessionRuntimeManager {
                 Ok(super::SessionExecutionScope::for_client(owner, endpoint))
             })
         }).await.map_err(io::Error::other)?
+    }
+
+    pub(crate) async fn execution_session_workspace(
+        &self,
+        session: &SessionId,
+    ) -> io::Result<PathBuf> {
+        let catalog = self.sessions.catalog.lock().await;
+        let (_, settings) = catalog.lineage(session, None).map_err(io::Error::other)?;
+        Ok(settings.input().cwd)
     }
 
     pub(crate) async fn seed_workspaces(&self, paths: &[PathBuf]) -> io::Result<()> {
@@ -484,12 +542,18 @@ impl SessionRuntimeManager {
         &self,
         path: PathBuf,
         display_name: Option<String>,
+        cancelled: CancellationToken,
     ) -> io::Result<WorkspaceRegistration> {
+        let pending = cancelled.clone();
         let resolved = self
-            .machine_file(move |connection| connection.resolve_directory(&path))
+            .machine_file(move |connection| {
+                check_cancelled(&pending)?;
+                connection.resolve_directory(&path)
+            })
             .await?;
         let environment = &self.execution.machine;
         environment.with_workspaces(self.configuration.runtime_root(), |records| {
+            check_cancelled(&cancelled)?;
             records.register(environment.id(), resolved, display_name)
         })
     }

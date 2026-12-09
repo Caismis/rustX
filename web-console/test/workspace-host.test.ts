@@ -13,7 +13,7 @@ afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { force: tr
 function fixture(endpoint = 'ws://127.0.0.1:8080/') {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-host-')); directories.push(directory);
   const a = '/client/A', b = '/client/B';
-  const config = { endpoint, picker: true, metadataFile: join(directory, 'preferences.json'),
+  const config = { endpoint, metadataFile: join(directory, 'preferences.json'),
     registrations: [{ id: 'a', cwd: a, displayName: 'Alpha' }, { id: 'b', cwd: b, displayName: 'Beta' }] };
   return { config, a, b, host: new FixtureWorkspaceHost(config), endpoint };
 }
@@ -53,7 +53,7 @@ it('disables browsing without the private management credential', async () => {
   const { config } = fixture();
   const host = new LocalWorkspaceHost(config);
   const catalog = await host.listWorkspaces();
-  expect(catalog.picker.kind).toBe('unavailable');
+  expect(catalog.workspaceManagement).toBeUndefined();
   expect(catalog.workspaces).toEqual([]);
   await expect(host.workspaceBrowseInfo(catalog)).rejects.toMatchObject({ kind: 'unavailable' });
 });

@@ -601,7 +601,389 @@ fn clear_owned_directory(fd: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
+fn bound_tree(
+    endpoint: &LocalExecutionEndpoint,
+    root: &Path,
+) -> io::Result<Vec<(PathBuf, EntryStamp)>> {
+    let deadline = std::time::Instant::now() + PAGE_REQUEST_TIMEOUT;
+    endpoint.read_workspace_source(root, deadline, |client, root| {
+        let mut folders = vec![PathBuf::new()];
+        let mut entries = Vec::new();
+        let mut bytes = 0_u64;
+        while let Some(folder) = folders.pop() {
+            let mut offset = 0;
+            let mut revision = None;
+            loop {
+                let page = client.directory_page_until(
+                    &root.join(&folder),
+                    offset,
+                    u32::try_from(rustx_execution_protocol::MAX_DIRECTORY_PAGE_ENTRIES)
+                        .expect("directory page limit"),
+                    revision.as_deref(),
+                    deadline,
+                )?;
+                revision = Some(page.revision);
+                for entry in page.entries {
+                    let path = folder.join(entry.name);
+                    if entries.len() >= MAX_ENTRIES || path.components().count() > 32 {
+                        return Err(io::ErrorKind::FileTooLarge.into());
+                    }
+                    match entry.metadata.kind {
+                        EntryKind::Directory => folders.push(path.clone()),
+                        EntryKind::RegularFile => {
+                            bytes = bytes.saturating_add(entry.metadata.stamp.size.get());
+                            if bytes > MAX_BYTES {
+                                return Err(io::ErrorKind::FileTooLarge.into());
+                            }
+                        }
+                        _ => return Err(io::ErrorKind::InvalidData.into()),
+                    }
+                    entries.push((path, entry.metadata));
+                }
+                let Some(next) = page.next_offset else { break };
+                offset = next;
+            }
+        }
+        Ok(entries)
+    })
+}
+
+fn mutate_bound_skill(endpoint: &LocalExecutionEndpoint, mutation: TreeMutation) -> io::Result<()> {
+    let lifetime = endpoint.workspace_lifetime();
+    endpoint.mutate_tree(mutation, || {
+        if lifetime.is_cancelled() {
+            Err(io::ErrorKind::NotConnected.into())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn bound_skill_copy_selection(
+    manager: &UserConfigManager,
+    endpoint: &LocalExecutionEndpoint,
+    name: &str,
+) -> Result<(), SettingsError> {
+    use crate::local_runtime::{
+        agent_resources, configuration::capture::parse_layer, resource_directory::BoundDefinitions,
+    };
+    let (user, _) = manager.capture_authored_settings(&SourceTarget::User, None)?;
+    let user = user.ok_or(SettingsError::Invalid)?;
+    let loaded = endpoint
+        .workspace_document(Path::new("rustx.toml"))
+        .map_err(SettingsError::Io)?;
+    let workspace = parse_layer(
+        &endpoint.workspace().join("rustx.toml"),
+        loaded
+            .document
+            .as_ref()
+            .map_or(&[], |(bytes, _)| bytes.as_slice()),
+        true,
+    )
+    .map_err(|_| SettingsError::Invalid)?;
+    let root = manager.resource_root(&SourceTarget::User).join("agents");
+    let captured =
+        BoundDefinitions::capture_agents(endpoint).map_err(|_| SettingsError::Invalid)?;
+    let (global, _) =
+        agent_resources::load_authorized(None, &root).map_err(|_| SettingsError::Invalid)?;
+    let (project, _) = agent_resources::load(Some(endpoint.workspace()), &root, Some(&captured))
+        .map_err(|_| SettingsError::Invalid)?;
+    let selected = [user, workspace]
+        .into_iter()
+        .filter_map(|layer| layer.agent?.skills)
+        .any(|selection| selection.names().iter().any(|selected| selected == name))
+        || global
+            .definitions()
+            .chain(project.definitions())
+            .any(|agent| agent.skills().iter().any(|selected| selected == name));
+    if selected {
+        return Err(SettingsError::TransferRejected(
+            TransferRejection::NameEnabled,
+        ));
+    }
+    Ok(())
+}
+
 impl UserConfigManager {
+    #[allow(clippy::too_many_lines)] // One transfer owns its snapshots, staging, durable publication and retirement.
+    pub(in crate::local_runtime) fn transfer_bound_skill(
+        &self,
+        endpoint: &LocalExecutionEndpoint,
+        from: SourceScope,
+        operation: TransferOperation,
+        source_name: &str,
+        destination_name: &str,
+        expected: &str,
+    ) -> Result<String, SettingsError> {
+        use crate::local_runtime::plugin_management::directory::source_io;
+        validate_skill_name(source_name).map_err(|_| SettingsError::Invalid)?;
+        validate_skill_name(destination_name).map_err(|_| SettingsError::Invalid)?;
+        let user = SourceTarget::User;
+        let user_collection = self.skill_collection(&user);
+        let project_collection = endpoint.workspace().join(".agents").join(SKILLS_ROOT);
+        let to_project = from == SourceScope::User;
+        let moving = operation == TransferOperation::Move;
+        let rewrite = !moving || source_name != destination_name;
+        let user_dir = if to_project {
+            SourceDirectory::observe(&user_collection)
+                .map_err(SettingsError::Io)?
+                .ok_or(SettingsError::Invalid)?
+        } else {
+            SourceDirectory::create_directory(&user_collection).map_err(SettingsError::Io)?
+        };
+        let _lock = user_dir
+            .lock(OsStr::new(SKILLS_ROOT))
+            .map_err(SettingsError::Io)?;
+        let client_identity = endpoint
+            .read_workspace_source(
+                &project_collection,
+                std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
+                |client, path| match client.entry_metadata(path) {
+                    Ok(entry) => Ok(Some(entry.stamp.identity)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                },
+            )
+            .map_err(source_io)?;
+        let (device, inode) = user_dir.identity();
+        if client_identity.as_deref() == Some(&format!("{device}:{inode}")) {
+            return Err(SettingsError::TransferRejected(
+                TransferRejection::SameDirectory,
+            ));
+        }
+        let read_project = || {
+            SkillDiscovery::with_config(SkillDiscoveryConfig {
+                automatic: vec![AutomaticSkillRoot {
+                    source: SkillSource::Workspace,
+                    root: project_collection.clone(),
+                }],
+            })
+            .with_cancellation(self.resource_io.clone())
+            .verify_bound(endpoint)
+            .map_err(source_io)
+        };
+        let users = self.discover_skill_scope(&user, &user_collection);
+        let projects = read_project()?;
+        for (catalog, source) in [(&users, to_project), (&projects, !to_project)] {
+            if !(source && source_name == destination_name && moving)
+                && catalog
+                    .provenance
+                    .iter()
+                    .chain(&catalog.invalid)
+                    .any(|row| row.name == destination_name)
+            {
+                return Err(SettingsError::TransferRejected(
+                    TransferRejection::NameTaken,
+                ));
+            }
+        }
+        if !moving {
+            bound_skill_copy_selection(self, endpoint, destination_name)?;
+        }
+        let missing = || SettingsError::Conflict {
+            scope: from,
+            expected: expected.into(),
+            actual: "missing".into(),
+        };
+        if to_project {
+            let package =
+                self.skill_for_operation(&user, &user_collection, source_name, expected)?;
+            let source = managed_root(&package, &user_collection).ok_or(SettingsError::Invalid)?;
+            let source_dir = PackageDirectory::open(source).map_err(SettingsError::Io)?;
+            let snapshot =
+                Tree::scan(&source_dir, &self.resource_io, true).map_err(SettingsError::Io)?;
+            let local = tempfile::tempdir().map_err(SettingsError::Io)?;
+            snapshot
+                .copy_to(&source_dir, local.path(), &self.resource_io, || {})
+                .map_err(SettingsError::Io)?;
+            if rewrite {
+                crate::skills::frontmatter::rewrite(
+                    &local.path().join(SKILL_MARKDOWN_FILE),
+                    destination_name,
+                    !moving,
+                    &self.resource_io,
+                )
+                .map_err(SettingsError::Io)?;
+            }
+            let stage = project_collection.join(format!(".rustx-skill-{}", uuid::Uuid::new_v4()));
+            mutate_bound_skill(
+                endpoint,
+                TreeMutation::CreateDirectory {
+                    path: stage.clone(),
+                    recursive: true,
+                },
+            )
+            .map_err(source_io)?;
+            let transfer = (|| {
+                for entry in &snapshot.entries {
+                    let path = stage.join(&entry.path);
+                    if entry.directory {
+                        mutate_bound_skill(
+                            endpoint,
+                            TreeMutation::CreateDirectory {
+                                path,
+                                recursive: false,
+                            },
+                        )
+                        .map_err(source_io)?;
+                    } else {
+                        let bytes = rustx_bounded_file::read_with_limit_io(
+                            &local.path().join(&entry.path),
+                            rustx_execution_protocol::MAX_WRITE_BYTES as u64,
+                        )
+                        .map_err(SettingsError::Io)?;
+                        endpoint
+                            .write_workspace_document(&path, &bytes, None)
+                            .map_err(source_io)?;
+                    }
+                }
+                self.skill_for_operation(&user, &user_collection, source_name, expected)?;
+                let latest =
+                    Tree::scan(&source_dir, &self.resource_io, true).map_err(SettingsError::Io)?;
+                if snapshot.entries != latest.entries || snapshot.root_mode != latest.root_mode {
+                    return Err(SettingsError::Invalid);
+                }
+                let modes = snapshot
+                    .entries
+                    .iter()
+                    .rev()
+                    .map(|entry| (entry.path.clone(), entry.stamp.3 & 0o777))
+                    .collect();
+                mutate_bound_skill(
+                    endpoint,
+                    TreeMutation::PublishDirectory {
+                        source: stage.clone(),
+                        destination: project_collection.join(destination_name),
+                        root_mode: snapshot.root_mode & 0o777,
+                        modes,
+                    },
+                )
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        SettingsError::TransferRejected(TransferRejection::NameTaken)
+                    } else {
+                        source_io(error)
+                    }
+                })?;
+                let installed_catalog = read_project().map_err(|_| SettingsError::Committed)?;
+                let installed = installed_catalog
+                    .packages
+                    .iter()
+                    .find(|skill| skill.name() == destination_name)
+                    .ok_or(SettingsError::Committed)?;
+                let revision = BoundOperation::capture(installed, endpoint)
+                    .ok()
+                    .flatten()
+                    .and_then(|operation| operation.revision(installed).ok())
+                    .ok_or(SettingsError::Committed)?;
+                if moving {
+                    if snapshot.entries
+                        != Tree::scan(&source_dir, &self.resource_io, true)
+                            .map_err(|_| SettingsError::Committed)?
+                            .entries
+                    {
+                        return Err(SettingsError::Committed);
+                    }
+                    retire(source, &source_dir).map_err(|_| SettingsError::Committed)?;
+                }
+                Ok(revision)
+            })();
+            if transfer.is_err() {
+                let _ = mutate_bound_skill(
+                    endpoint,
+                    TreeMutation::Remove {
+                        path: stage,
+                        recursive: true,
+                        force: true,
+                    },
+                );
+            }
+            return transfer;
+        }
+        let package = projects
+            .packages
+            .iter()
+            .find(|skill| skill.name() == source_name)
+            .ok_or_else(missing)?;
+        let source = BoundOperation::capture(package, endpoint)
+            .map_err(source_io)?
+            .ok_or_else(missing)?;
+        let actual = source.revision(package)?;
+        if actual != expected {
+            return Err(SettingsError::Conflict {
+                scope: from,
+                expected: expected.into(),
+                actual,
+            });
+        }
+        let entries = bound_tree(endpoint, source.root).map_err(source_io)?;
+        let mut stage = OwnedStage::create(&user_collection).map_err(SettingsError::Io)?;
+        for (relative, entry) in &entries {
+            let destination = stage.path().join(relative);
+            if entry.kind == EntryKind::Directory {
+                fs::create_dir(destination).map_err(SettingsError::Io)?;
+            } else {
+                let deadline = std::time::Instant::now() + PAGE_REQUEST_TIMEOUT;
+                let (bytes, stamp) = endpoint
+                    .read_workspace_source(&source.root.join(relative), deadline, |client, path| {
+                        client.read_bounded_file(path, entry.stamp.size.get(), deadline, || Ok(()))
+                    })
+                    .map_err(source_io)?;
+                if entry.stamp != stamp {
+                    return Err(SettingsError::Invalid);
+                }
+                let mut file = File::create(destination).map_err(SettingsError::Io)?;
+                file.write_all(&bytes)
+                    .and_then(|()| file.sync_all())
+                    .map_err(SettingsError::Io)?;
+            }
+        }
+        if rewrite {
+            crate::skills::frontmatter::rewrite(
+                &stage.path().join(SKILL_MARKDOWN_FILE),
+                destination_name,
+                !moving,
+                &self.resource_io,
+            )
+            .map_err(SettingsError::Io)?;
+        }
+        for (relative, entry) in entries.iter().rev() {
+            let file = File::open(stage.path().join(relative)).map_err(SettingsError::Io)?;
+            file.set_permissions(Permissions::from_mode(entry.mode))
+                .and_then(|()| file.sync_all())
+                .map_err(SettingsError::Io)?;
+        }
+        let stage_directory = File::open(stage.path()).map_err(SettingsError::Io)?;
+        stage_directory
+            .set_permissions(Permissions::from_mode(source.directory.mode))
+            .and_then(|()| stage_directory.sync_all())
+            .map_err(SettingsError::Io)?;
+        if bound_tree(endpoint, source.root).map_err(source_io)? != entries {
+            return Err(SettingsError::Invalid);
+        }
+        publish(
+            &mut stage,
+            &user_dir,
+            &user_collection.join(destination_name),
+        )?;
+        let revision = self
+            .discover_skill_scope(&user, &user_collection)
+            .packages
+            .into_iter()
+            .find(|skill| skill.name() == destination_name)
+            .and_then(|skill| operation_revision(&skill, &user_collection))
+            .ok_or(SettingsError::Committed)?;
+        if moving {
+            if bound_tree(endpoint, source.root).map_err(|_| SettingsError::Committed)? != entries {
+                return Err(SettingsError::Committed);
+            }
+            source
+                .retire(endpoint)
+                .map_err(|_| SettingsError::Committed)?;
+        }
+        Ok(revision)
+    }
+
     fn skill_collection(&self, target: &SourceTarget) -> PathBuf {
         self.resource_root(target).join(SKILLS_ROOT)
     }

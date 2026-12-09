@@ -83,13 +83,25 @@ export interface WorkspaceAuthorityScope {
   /** With authorityId, the authority scope; compared only by normalized identity. */
   readonly endpoint: string;
 }
-export interface WorkspaceFolderSelection { path: string; revision: string }
-export interface WorkspaceFolderListing { displayPath: string; folders: string[]; revision: string }
+export interface ClientBrowseInfo {
+  environment_id: string;
+  home: string;
+  cwd: string;
+  roots: string[];
+  capabilities: string[];
+}
+export interface ClientDirectory {
+  path: string;
+  home: string;
+  breadcrumbs: string[];
+  entries: { name: string; hidden: boolean; symlink: boolean }[];
+  truncated: boolean;
+}
 export interface WorkspaceCatalog extends WorkspaceAuthorityScope {
   workspaces: ProductHostWorkspace[];
   preferredWorkspace?: string;
   nativeStepPreview?: true;
-  picker: { kind: 'configured' | 'browser'; locations: { id: string; displayName: string }[] } | { kind: 'unavailable'; reason: string };
+  workspaceManagement?: true;
 }
 export interface WorkspaceSelectionIntent { client: string; sequence: number }
 export type SessionLocation =
@@ -172,19 +184,11 @@ export interface ProductHostWorkspaces {
    * and before dispatching anything. */
   workflowWorkspace?(scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal): Promise<WorkflowHostResult>;
   listWorkspaces(signal?: AbortSignal): Promise<WorkspaceCatalog>;
-  workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<{
-    environment_id: string; home: string; cwd: string; roots: string[]; capabilities: string[];
-  }>;
-  listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal): Promise<{
-    path: string; home: string; breadcrumbs: string[]; entries: { name: string; hidden: boolean; symlink: boolean }[]; truncated: boolean;
-  }>;
+  workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<ClientBrowseInfo>;
+  listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal): Promise<ClientDirectory>;
   createClientDirectory?(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal): Promise<string>;
-  registerClientWorkspace?(scope: WorkspaceAuthorityScope, path: string, displayName?: string): Promise<string>;
-  /** Temporary adapter for the existing picker. */
-  browseWorkspace?(scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal): Promise<WorkspaceFolderListing>;
-  registerWorkspaceFolder?(scope: WorkspaceAuthorityScope, location: string, selection: WorkspaceFolderSelection): Promise<string>;
+  registerClientWorkspace?(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal): Promise<string>;
   /** Each metadata write must validate this expected scope at execution, before changing registrations. */
-  adoptWorkspace(scope: WorkspaceAuthorityScope, location: string): Promise<void>;
   renameWorkspace(scope: WorkspaceAuthorityScope, id: string, displayName: string): Promise<void>;
   reorderWorkspace(scope: WorkspaceAuthorityScope, id: string, before?: string): Promise<void>;
   selectWorkspace(scope: WorkspaceAuthorityScope, id: string, intent: WorkspaceSelectionIntent): Promise<void>;

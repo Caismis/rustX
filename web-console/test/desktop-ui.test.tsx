@@ -11,7 +11,7 @@ const apps: DesktopCatalog = { available: true, applications: [{ id: 'files', la
 function gate<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 async function fixture() {
   let authorityId = 'host-one';
-  const host = { listWorkspaces: async () => ({ authorityId, endpoint: 'ws://localhost:8080/', workspaces: [], picker: { kind: 'unavailable' as const, reason: 'none' } }),
+  const host = { listWorkspaces: async () => ({ authorityId, endpoint: 'ws://localhost:8080/', workspaces: [] }),
     desktopCatalog: vi.fn(async (): Promise<DesktopCatalog> => apps), openWorkspace: vi.fn(async (): Promise<DesktopLaunch> => ({ status: 'spawned' })) };
   const authority = new WorkspaceAuthority(host as unknown as ProductHostWorkspaces); await authority.observe();
   const state = { generation: 1, authorityRevision: 1, endpoint: 'ws://localhost:8080/' };

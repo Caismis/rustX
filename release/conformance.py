@@ -44,7 +44,7 @@ PROCESS_CASES = (
     "standalone_server_reports_mcp_overflow_without_launching_a_client_or_spilling",
     "near_limit_http_mcp_body_commits_only_a_bounded_preview_without_a_client",
     "http_mcp_imports_complete_output_through_the_bound_client",
-    "execution_enrollment_precedes_client_and_workspace_configuration_readiness",
+    "execution_enrollment_waits_for_client_and_session_deletion_keeps_it",
     "installed_workspace_picker_uses_a_private_client_and_reaps_before_registration",
     "installed_stdio_lists_local_workspace_skills_without_the_web_picker",
     "installed_web_discovers_workspace_mcp_and_workflow_tools_before_creating_a_session",
@@ -78,7 +78,7 @@ CLIENT_CASES = (
 LINUX_CASES = (
     "local_client_setup_failure_settles_before_retrying_the_same_session",
     "local_restart_requires_namespace_settlement_after_server_sigkill",
-    "client_sigkill_advances_only_the_original_session_generation",
+    "client_sigkill_recovers_the_machine_on_next_session_admission",
     "trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session",
 )
 MOUNT_CASES = (
@@ -415,33 +415,27 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
                     return json.loads(payload)
 
                 catalog = post("list", {})
-                require(catalog["picker"]["kind"] == "browser", "Installed Host must expose the bound Workspace picker")
-                [location] = catalog["picker"]["locations"]
+                require(catalog.get("workspaceManagement") is True, "Installed Host must expose Client workspace management")
                 scope = {key: catalog[key] for key in ("authorityId", "endpoint")}
-                coordinates = {"scope": scope, "location": location["id"]}
-                post("browse-workspace", {**coordinates, "path": "../"}, 400)
-                if grants:
-                    root = post("browse-workspace", {**coordinates, "path": ""})
-                    require("project" in root["folders"], "Installed picker lost the directory")
-                    selected = post("browse-workspace", {**coordinates, "path": "project"})
-                    if not resume:
-                        require(selected["folders"] == [], "Empty selection returned extra entries")
-                    if not browser:
-                        identifier = post("register-workspace-folder", {**coordinates, "selection": {
-                            "path": "project", "revision": selected["revision"],
-                        }})
-                        registered = post("list", {})
-                        require(any(row["id"] == identifier and Path(row["displayPath"]) == workspace / "project"
-                                    for row in registered["workspaces"]), "Installed picker did not register the confirmed directory")
-                else:
-                    post("browse-workspace", {**coordinates, "path": "project"}, 400)
+                browse = post("browse-info", {"scope": scope})
+                require(Path(browse["home"]) == home, "Installed picker must start at Client HOME")
+                require(catalog.get("preferredWorkspace") in {row["id"] for row in catalog["workspaces"]
+                        if Path(row["displayPath"]) == workspace}, "Initial Workspace was not selected")
+                post("list-directory", {"scope": scope, "path": "../"}, 400)
+                listing = post("list-directory", {"scope": scope, "path": str(workspace), "filter": "PROJECT"})
+                require(any(entry["name"] == "project" for entry in listing["entries"]), "Installed picker lost the directory")
+                if not browser:
+                    identifier = post("register-workspace", {"scope": scope, "path": str(workspace / "project")})
+                    registered = post("list", {})
+                    require(any(row["id"] == identifier and Path(row["displayPath"]) == workspace / "project"
+                                for row in registered["workspaces"]), "Installed picker did not register the Client directory")
             finally:
                 connection.close()
             print(f"Web bootstrap and static assets ready in {(time.monotonic() - started) * 1000:.1f} ms", flush=True)
             if browser:
                 run = subprocess.run([shutil.which("node"), ROOT / "web-console/test/installed-composition.ts",
                                       startup.decode(), native, workspace,
-                                      "resumed" if resume else "granted" if grants else "exact-only"],
+                                      "resumed" if resume else "granted" if grants else "without-roots"],
                                      cwd=cwd, env=environment, timeout=180)
                 require(run.returncode == 0, "Installed Web browser proof failed")
                 print("Installed Web browser and Workspace ownership verified", flush=True)
@@ -535,13 +529,13 @@ def main() -> None:
         require("--local-execution-workspace" in cli(launcher, ["tui", "--help"], cwd, environment),
                 "Installed TUI help is incomplete")
         with installed_provider() as provider:
-            for name in ("web", "terminal", "exact-root"):
+            for name in ("web", "terminal", "without-roots"):
                 (cwd / name).mkdir()
             try:
                 web(launcher, cwd / "web", environment, provider.root, browser=options.browser_proof)
                 if options.browser_proof:
                     web(launcher, cwd / "web", environment, provider.root, browser=True, resume=True)
-                    web(launcher, cwd / "exact-root", environment, provider.root, browser=True, grants=False)
+                    web(launcher, cwd / "without-roots", environment, provider.root, browser=True, grants=False)
                 tui_create(launcher, cwd / "terminal", environment, provider.root)
             finally:
                 require(not provider.errors, f"Installed tool results: {provider.errors}")

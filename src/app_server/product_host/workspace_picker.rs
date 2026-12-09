@@ -4,16 +4,29 @@ use crate::app_server::{RequestLane, host::AppServerHost, transport::MAX_MESSAGE
 use crate::local_runtime::{
     configuration::settings::SourceMutation, environment::workspaces::WorkspaceRegistration,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{io, path::PathBuf};
+use std::{collections::HashMap, io, path::PathBuf};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(crate) const PATH: &str = "/product-host/workspace-picker";
-pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v1";
+pub(crate) const SUBPROTOCOL: &str = "rustx.product-host.workspace-picker.v2";
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Frame {
+    Call { id: u64, request: Request },
+    Cancel { cancel: u64 },
+}
+
+#[derive(Serialize)]
+struct Response {
+    id: u64,
+    result: Result<Value, Failure>,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
@@ -111,13 +124,19 @@ async fn manage(
     }
     let manager = host.manager();
     Ok(match request {
-        Request::BrowseInfo => serde_json::to_value(manager.workspace_browse_info().await?)?,
-        Request::ListDirectory { path, filter } => {
-            serde_json::to_value(manager.browse_workspace_directory(path, filter).await?)?
+        Request::BrowseInfo => {
+            serde_json::to_value(manager.workspace_browse_info(cancelled).await?)?
         }
-        Request::CreateDirectory { parent, name } => {
-            serde_json::to_value(manager.create_workspace_directory(parent, name).await?)?
-        }
+        Request::ListDirectory { path, filter } => serde_json::to_value(
+            manager
+                .browse_workspace_directory(path, filter, cancelled)
+                .await?,
+        )?,
+        Request::CreateDirectory { parent, name } => serde_json::to_value(
+            manager
+                .create_workspace_directory(parent, name, cancelled)
+                .await?,
+        )?,
         Request::ListWorkspaces => serde_json::to_value(
             manager
                 .list_workspaces()?
@@ -126,7 +145,9 @@ async fn manage(
                 .collect::<Vec<_>>(),
         )?,
         Request::Register { path, display_name } => serde_json::to_value(Workspace::from(
-            manager.register_workspace(path, display_name).await?,
+            manager
+                .register_workspace(path, display_name, cancelled)
+                .await?,
         ))?,
         Request::Remove { workspace_id } => {
             manager.remove_workspace(workspace_id).await?;
@@ -189,40 +210,77 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
     use crate::app_server::transport::websocket::HANDSHAKE_TIMEOUT;
-    let message = tokio::select! {
-        () = shutdown.cancelled() => return Ok(()),
-        () = authority.cancelled() => return Ok(()),
-        message = tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.next()) => message?,
+    const MAX_PENDING: usize = 32;
+    let mut pending = HashMap::<u64, CancellationToken>::new();
+    let mut work = FuturesUnordered::new();
+    let outcome = loop {
+        let response = tokio::select! {
+            () = shutdown.cancelled() => break Ok(()),
+            () = authority.cancelled() => break Ok(()),
+            message = socket.next() => match message {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
+                    Ok(Frame::Call { id, .. }) if pending.contains_key(&id) => {
+                        break Err(io::Error::other("Duplicate workspace management request ID"));
+                    }
+                    Ok(Frame::Call { id, .. }) if pending.len() == MAX_PENDING => Response {
+                        id,
+                        result: Err(Failure { code: "busy", message: "Workspace management is busy".into() }),
+                    },
+                    Ok(Frame::Call { id, request }) => {
+                        let cancelled = CancellationToken::new();
+                        pending.insert(id, cancelled.clone());
+                        let host = &host;
+                        work.push(async move { Response { id, result: manage(host, request, cancelled).await } });
+                        continue;
+                    }
+                    Ok(Frame::Cancel { cancel }) => {
+                        if let Some(cancelled) = pending.get(&cancel) { cancelled.cancel(); }
+                        continue;
+                    }
+                    _ => break Err(io::Error::other("Invalid workspace management request")),
+                },
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Err(error)) => break Err(io::Error::other(error)),
+                _ => break Ok(()),
+            },
+            Some(response) = work.next(), if !work.is_empty() => response,
+        };
+        if pending
+            .remove(&response.id)
+            .is_some_and(|cancelled| cancelled.is_cancelled())
+        {
+            continue;
+        }
+        let mut text = serde_json::to_string(&response).map_err(io::Error::other);
+        if text
+            .as_ref()
+            .is_ok_and(|text| text.len() > MAX_MESSAGE_BYTES)
+        {
+            text = serde_json::to_string(&Response {
+                id: response.id,
+                result: Err(Failure {
+                    code: "unavailable",
+                    message: "Workspace response exceeds the response limit".into(),
+                }),
+            })
+            .map_err(io::Error::other);
+        }
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => break Err(error),
+        };
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.send(Message::Text(text.into()))).await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => break Err(io::Error::other(error)),
+            Err(error) => break Err(error.into()),
+        }
     };
-    let Some(Ok(Message::Text(text))) = message else {
-        return Err(io::Error::other("Expected a workspace management request"));
-    };
-    let request = serde_json::from_str(&text).map_err(io::Error::other)?;
-    let cancelled = CancellationToken::new();
-    let work = manage(&host, request, cancelled.clone());
-    tokio::pin!(work);
-    let result = tokio::select! {
-        biased;
-        () = shutdown.cancelled() => None,
-        () = authority.cancelled() => None,
-        _ = socket.next() => None,
-        result = &mut work => Some(result),
-    };
-    let Some(result) = result else {
+    for cancelled in pending.values() {
         cancelled.cancel();
-        // Finish a dispatched request exactly once. Closing the picker does
-        // not close the environment or interrupt a committed operation.
-        let _ = work.await;
-        return Ok(());
-    };
-    let mut response = serde_json::to_string(&result).map_err(io::Error::other)?;
-    if response.len() > MAX_MESSAGE_BYTES {
-        response = r#"{"Err":{"code":"unavailable","message":"Workspace response exceeds the response limit"}}"#.into();
     }
-    tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        socket.send(Message::Text(response.into())),
-    )
-    .await?
-    .map_err(io::Error::other)
+    // An in-flight Client exchange still owns its reply, including a mutation
+    // that may already have committed when the caller disconnected.
+    while work.next().await.is_some() {}
+    outcome
 }

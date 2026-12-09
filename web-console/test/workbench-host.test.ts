@@ -15,7 +15,7 @@ it('admits registered workspace files before a native Session exists and rejects
   const root = directory(), other = directory();
   writeFileSync(join(root, 'hello.txt'), 'Before first submission');
   const native = vi.fn(async () => { throw new Error('No native Session exists'); });
-  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }, { id: 'other', cwd: other, displayName: 'Other' }], picker: false, metadataFile: join(root, 'metadata.json'), endpoint: 'ws://localhost:8080' }, undefined, native);
+  const host = new LocalWorkspaceHost({ nativeFilesystem: 'shared', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }, { id: 'other', cwd: other, displayName: 'Other' }], metadataFile: join(root, 'metadata.json'), endpoint: 'ws://localhost:8080' }, undefined, native);
   try {
     const scope = await host.listWorkspaces(), target = { workspace_id: scope.workspaces[0]!.id };
     expect(await host.workbench(scope, { target, request: { kind: 'read', path: 'hello.txt' } })).toEqual({ cwd: root, text: 'Before first submission' });
@@ -33,7 +33,7 @@ it('admits registered workspace files before a native Session exists and rejects
 it('workspace PTYs stay isolated, survive native connection loss, and settle when their registration is removed', async () => {
   const root = directory(), other = directory(), id = randomUUID();
   let lost!: () => void;
-  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }, { id: 'other', cwd: other, displayName: 'Other' }], picker: false, metadataFile: join(root, 'metadata.json'), endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', transportToken: 'test', terminalSupervisor: fileURLToPath(new URL('../../target/debug/interactive-supervisor', import.meta.url)) }, undefined, async () => ({ cwd: root, ownershipGeneration: '1' }), async (_e, _t, _r, onLost) => { lost = onLost; return async () => {}; });
+  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }, { id: 'other', cwd: other, displayName: 'Other' }], metadataFile: join(root, 'metadata.json'), endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', transportToken: 'test', terminalSupervisor: fileURLToPath(new URL('../../target/debug/interactive-supervisor', import.meta.url)) }, undefined, async () => ({ cwd: root, ownershipGeneration: '1' }), async (_e, _t, _r, onLost) => { lost = onLost; return async () => {}; });
   try {
     const scope = await host.listWorkspaces(), target = { workspace_id: scope.workspaces[0]!.id }, otherTarget = { workspace_id: scope.workspaces[1]!.id };
     await host.workbench(scope, { target, request: { kind: 'create', id, shell: '/bin/sh' } });
@@ -96,7 +96,7 @@ it('a real PTY uses the requested cwd, resizes, reattaches output and rejects fo
 });
 it('Host rereads the exact native target and rejects a replaced authority before browsing', async () => {
   const root = directory(); writeFileSync(join(root, 'a.txt'), 'A'); let calls = 0;
-  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], picker: false, metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, undefined, async (_endpoint, _token, target) => { expect(target).toEqual({ session_id: 'A', active_node: 'node-A' }); calls++; return { cwd: root, ownershipGeneration: '1' }; });
+  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, undefined, async (_endpoint, _token, target) => { expect(target).toEqual({ session_id: 'A', active_node: 'node-A' }); calls++; return { cwd: root, ownershipGeneration: '1' }; });
   try {
     const scope = await host.listWorkspaces(); const call = { target: { session_id: 'A', active_node: 'node-A' }, request: { kind: 'read' as const, path: 'a.txt' } };
     expect(await host.workbench(scope, call)).toEqual({ cwd: root, text: 'A' }); expect(calls).toBe(1);
@@ -132,7 +132,7 @@ it.each(['linux', 'darwin'] as const)('opens an admitted file on %s with literal
   writeFileSync(join(root, name), 'print(1)'); symlinkSync(outside, join(root, 'escape'));
   const launch = vi.fn(async () => ({ status: 'spawned' as const }));
   const adapter = new DesktopAdapter({ platform, env: { PATH: '/bin', DISPLAY: ':0' }, macOSDesktop: () => true, executable: path => path, launch });
-  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], picker: false, metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, adapter, async (_e, _t, target) => { if (target.active_node !== 'node-A') throw new Error('Retired node'); return { cwd: root, ownershipGeneration: '1' }; });
+  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, adapter, async (_e, _t, target) => { if (target.active_node !== 'node-A') throw new Error('Retired node'); return { cwd: root, ownershipGeneration: '1' }; });
   try {
     const scope = await host.listWorkspaces(), target = { session_id: 'A', active_node: 'node-A' };
     await host.workbench(scope, { target, request: { kind: 'open', path: name, directory: false, application: 'code' } });
@@ -162,7 +162,7 @@ it('resolves file references within the admitted native workspace without follow
   const root = directory(), outside = directory();
   mkdirSync(join(root, 'docs')); writeFileSync(join(root, 'docs/モルガン 解説.md'), '# document');
   writeFileSync(join(outside, 'secret'), 'private'); symlinkSync(outside, join(root, 'escape'));
-  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], picker: false, metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, undefined, async () => ({cwd:root,ownershipGeneration:'1'}));
+  const host = new LocalWorkspaceHost({ registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'metadata.json'), nativeFilesystem: 'shared', transportToken: 'test', endpoint: 'ws://localhost:8080' }, undefined, async () => ({cwd:root,ownershipGeneration:'1'}));
   try {
     const scope = await host.listWorkspaces(), target = { session_id: 'A', active_node: 'node-A' };
     for (const path of ['docs/モルガン 解説.md', './docs/モルガン 解説.md', join(root, 'docs/モルガン 解説.md')])
@@ -201,7 +201,7 @@ it.each(['Session deletion', 'active-node retirement'])('%s settles the owned re
   const root=directory(),id=randomUUID(),target={session_id:'A',active_node:'node-A'};
   let retire!: (session:string,retiredThrough:string)=>void, current=true;
   const retired=vi.spyOn(WorkspaceTerminals.prototype,'retireOwnership');
-  const host=new LocalWorkspaceHost({registrations:[{id:'root',cwd:root,displayName:'Root'}],picker:false,metadataFile:join(root,'metadata.json'),nativeFilesystem:'shared',transportToken:'test',endpoint:'ws://localhost:8080',terminalSupervisor:fileURLToPath(new URL('../../target/debug/interactive-supervisor',import.meta.url))},undefined,async()=>{if(!current)throw new Error(reason);return { cwd: root, ownershipGeneration: '1' };},async(_endpoint,_token,onRetired)=>{retire=onRetired;return async()=>{};});
+  const host=new LocalWorkspaceHost({registrations:[{id:'root',cwd:root,displayName:'Root'}],metadataFile:join(root,'metadata.json'),nativeFilesystem:'shared',transportToken:'test',endpoint:'ws://localhost:8080',terminalSupervisor:fileURLToPath(new URL('../../target/debug/interactive-supervisor',import.meta.url))},undefined,async()=>{if(!current)throw new Error(reason);return { cwd: root, ownershipGeneration: '1' };},async(_endpoint,_token,onRetired)=>{retire=onRetired;return async()=>{};});
   try {
     const scope=await host.listWorkspaces();
     await host.workbench(scope,{target,request:{kind:'create',id,shell:'/bin/sh'}});
@@ -225,7 +225,7 @@ it.each(['replacement', 'ABA', 'coalesced'] as const)('delayed %s retirement pre
 
   let retire!: (session: string, through: string) => void;
   const retirement = vi.spyOn(WorkspaceTerminals.prototype, 'retireOwnership');
-  const host = new LocalWorkspaceHost({ registrations:[{id:'root',cwd:root,displayName:'Root'}], picker:false, metadataFile:join(root,'metadata.json'), nativeFilesystem:'shared', transportToken:'test', endpoint:'ws://localhost:8080', terminalSupervisor:fileURLToPath(new URL('../../target/debug/interactive-supervisor',import.meta.url)) }, undefined,
+  const host = new LocalWorkspaceHost({ registrations:[{id:'root',cwd:root,displayName:'Root'}], metadataFile:join(root,'metadata.json'), nativeFilesystem:'shared', transportToken:'test', endpoint:'ws://localhost:8080', terminalSupervisor:fileURLToPath(new URL('../../target/debug/interactive-supervisor',import.meta.url)) }, undefined,
     async (_endpoint,_token,target) => { if(target.active_node!==native.active_node)throw Error('Retired node'); return {cwd:root,ownershipGeneration:native.ownershipGeneration}; },
     async (_endpoint,_token,onRetired) => { retire=onRetired; return async()=>{}; });
   const scope = await host.listWorkspaces();
@@ -278,7 +278,7 @@ it.each(['native loss', 'Host shutdown'] as const)('%s fences a held native read
   let release!:()=>void,reached!:()=>void,retire!:(session:string,through:string)=>void,lost!:()=>void;
   const held=new Promise<void>(resolve=>{release=resolve;}),reading=new Promise<void>(resolve=>{reached=resolve;});
   const request=vi.spyOn(WorkspaceTerminals.prototype,'request'),retirement=vi.spyOn(WorkspaceTerminals.prototype,'retireOwnership');
-  const config={registrations:[{id:'root',cwd:root,displayName:'Root'}],picker:false,metadataFile:join(root,'metadata.json'),nativeFilesystem:'shared' as const,transportToken:'test',endpoint:'ws://localhost:8080',terminalSupervisor:'/unused'};
+  const config={registrations:[{id:'root',cwd:root,displayName:'Root'}],metadataFile:join(root,'metadata.json'),nativeFilesystem:'shared' as const,transportToken:'test',endpoint:'ws://localhost:8080',terminalSupervisor:'/unused'};
   const host=new LocalWorkspaceHost(config,undefined,async()=>{reached();await held;return {cwd:root,ownershipGeneration:'1'};},async(_e,_t,r,l)=>{retire=r;lost=l;return async()=>{};});
   const scope=await host.listWorkspaces();
   const work=host.workbench(scope,{target,request:{kind:'create',id:randomUUID(),shell:'/bin/sh'}});
@@ -310,7 +310,7 @@ it('Desktop admission authorizes a location; delayed application pathname resolu
    return {status:'spawned' as const};
  });
  const adapter=new DesktopAdapter({platform:'linux',env:{PATH:'/bin',DISPLAY:':0'},executable:path=>path,launch});
- const host=new LocalWorkspaceHost({registrations:[{id:'root',cwd:root,displayName:'Root'}],picker:false,metadataFile:join(root,'metadata.json'),nativeFilesystem:'shared',transportToken:'test',endpoint:'ws://localhost:8080'},adapter,async()=>({cwd:root,ownershipGeneration:'1'}));
+ const host=new LocalWorkspaceHost({registrations:[{id:'root',cwd:root,displayName:'Root'}],metadataFile:join(root,'metadata.json'),nativeFilesystem:'shared',transportToken:'test',endpoint:'ws://localhost:8080'},adapter,async()=>({cwd:root,ownershipGeneration:'1'}));
  try {
   const scope=await host.listWorkspaces();
   const work=host.workbench(scope,{target:{session_id:'A',active_node:'node-A'},request:{kind:'open',path:'file.txt',directory:false,application:'code'}});

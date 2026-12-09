@@ -162,6 +162,10 @@ impl SessionRuntimeManager {
             let endpoint = self
                 .configuration_endpoint(session)
                 .map_err(|_| SessionInputError::ExecutionUnavailable)?;
+            if endpoint.is_none() {
+                self.require_workspace_settled(&settings.cwd)
+                    .map_err(|_| SessionInputError::ExecutionUnavailable)?;
+            }
             let bindings = self
                 .sessions
                 .configuration_bindings

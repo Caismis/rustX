@@ -35,12 +35,17 @@ function deferred<T>() {
 function hostFixture(picker = true) {
   let rows = ['A', 'B'].map(id => ({ id: `w${id}`, displayName: `Workspace ${id}`, location: `root-${id}`, displayPath: `/workspace/${id}` }));
   const host: ProductHostWorkspaces = {
-    listWorkspaces: vi.fn(async (): Promise<WorkspaceCatalog> => ({ authorityId: 'fixture-host', endpoint, workspaces: rows, picker: picker ? { kind: 'configured', locations: [{ id: 'root-C', displayName: 'Workspace C' }] } : { kind: 'unavailable', reason: 'Directory picker unavailable' } })),
+    listWorkspaces: vi.fn(async (): Promise<WorkspaceCatalog> => ({ authorityId: 'fixture-host', endpoint, workspaces: rows, ...(picker ? { workspaceManagement: true as const } : {}) })),
     classifyLocations: vi.fn(async (cwds: readonly string[]) => cwds.map(cwd => ['/workspace/A', '/workspace/B'].includes(cwd) ? { authorized: true as const, workspaceId: rows.find(row => row.displayPath === cwd)?.id } : { authorized: false as const, reason: 'denied' as const })),
     resolveWorkspace: vi.fn(async id => { const row = rows.find(row => row.id === id); if (!row) throw new Error('Unauthorized'); return { cwd: row.displayPath }; }),
     renameWorkspace: vi.fn(async (_scope, id, displayName) => { rows = rows.map(row => row.id === id ? { ...row, displayName } : row); }),
     selectWorkspace: async () => {}, reorderWorkspace: vi.fn(async () => {}), removeWorkspace: vi.fn(async (_scope, id) => { rows = rows.filter(row => row.id !== id); }),
-    adoptWorkspace: vi.fn(async () => {}),
+    workspaceBrowseInfo: vi.fn(async () => ({ environment_id: 'client', home: '/workspace/C', cwd: '/workspace', roots: ['/'], capabilities: ['browse-directories'] })),
+    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], truncated: false })),
+    registerClientWorkspace: vi.fn(async () => {
+      rows = [...rows, { id: 'wC', displayName: 'Workspace C', location: 'wC', displayPath: '/workspace/C' }];
+      return 'wC';
+    }),
   };
   return host;
 }
@@ -224,7 +229,7 @@ it.each(['add', 'rename', 'remove'] as const)('Sidebar %s preserves the opened i
     if (expected.authorityId !== catalog.authorityId) throw new WorkspaceHostError('Workspace Host authority replaced', 'authority_replaced');
     written();
   };
-  vi.mocked(host.adoptWorkspace).mockImplementation(write);
+  vi.mocked(host.registerClientWorkspace!).mockImplementation(async expected => { await write(expected); return 'wC'; });
   vi.mocked(host.renameWorkspace).mockImplementation(write);
   vi.mocked(host.removeWorkspace).mockImplementation(write);
   const authority = new WorkspaceAuthority(host), owner = new WorkspaceAssociations(server.client, authority), metadataChanged = vi.fn();
@@ -250,13 +255,13 @@ it.each(['add', 'rename', 'remove'] as const)('Sidebar %s preserves the opened i
     await act(async () => { await authority.observe(); });
     const before = owner.getSnapshot(), reads = vi.mocked(host.listWorkspaces).mock.calls.length;
     expect(before.catalog?.authorityId).toBe('host-B');
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: kind === 'add' ? 'Workspace C' : kind === 'rename' ? 'Save name' : /^Unregister$/ })));
-    if (kind === 'add') expect(host.adoptWorkspace).toHaveBeenCalledExactlyOnceWith(scope, 'root-C');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: kind === 'add' ? 'Add folder' : kind === 'rename' ? 'Save name' : /^Unregister$/ })));
+    if (kind === 'add') expect(host.registerClientWorkspace).toHaveBeenCalledExactlyOnceWith(scope, '/workspace/C', undefined, expect.any(AbortSignal));
     else if (kind === 'rename') expect(host.renameWorkspace).toHaveBeenCalledExactlyOnceWith(scope, 'wA', 'renamed');
     else expect(host.removeWorkspace).toHaveBeenCalledExactlyOnceWith(scope, 'wA');
     expect(written).not.toHaveBeenCalled(); expect(metadataChanged).not.toHaveBeenCalled();
     expect(owner.getSnapshot()).toBe(before); expect(host.listWorkspaces).toHaveBeenCalledTimes(reads);
-    expect(screen.getByRole('alert').textContent).toContain('authority replaced');
+    expect(screen.getByRole('alert').textContent).toContain(kind === 'add' ? 'Workspace Host changed' : 'authority replaced');
   } finally { stop(); }
 });
 it('picker capability exposes only authorized choices and Session rename uses the native typed operation', async () => {
@@ -267,9 +272,9 @@ it('picker capability exposes only authorized choices and Session rename uses th
   });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' })));
   const dialog = screen.getByRole('dialog', { name: 'Add Workspace' });
-  expect(within(dialog).queryByRole('textbox')).toBeNull();
-  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Workspace C' })));
-  expect(host.adoptWorkspace).toHaveBeenCalledWith({ authorityId: 'fixture-host', endpoint }, 'root-C');
+  expect(within(dialog).getByRole('textbox', { name: 'Absolute path' })).toHaveProperty('value', '/workspace/C');
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Add folder' })));
+  expect(host.registerClientWorkspace).toHaveBeenCalledWith({ authorityId: 'fixture-host', endpoint }, '/workspace/C', undefined, expect.any(AbortSignal));
   const classifications = vi.mocked(host.classifyLocations).mock.calls.length;
   const catalogs = vi.mocked(host.listWorkspaces).mock.calls.length;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Session actions for Session A' })));
@@ -390,7 +395,7 @@ it('unregister retains authorization and permits ungrouped cold open without rec
   expect(server.loaded.has('A')).toBe(true);
   expect(document.querySelector('[aria-label^="Select Workspace"][aria-current="page"]')).toBeNull();
   expect((await host.listWorkspaces()).workspaces.map(row => row.id)).toEqual(['wB']);
-  expect(host.adoptWorkspace).not.toHaveBeenCalled();
+  expect(host.registerClientWorkspace).not.toHaveBeenCalled();
 });
 it('a Server admission failure preserves the existing Session after a cold open', async () => {
   await mount();
@@ -587,7 +592,7 @@ it('S1-10 an unregistered owning Workspace reports an explicit error and never f
   expect(screen.queryByRole('heading', { name: 'General' })).toBeNull();
   expect(screen.queryByRole('button', { name: /^Workspace [AB]/ })).toBeNull();
   // No hidden Workspace, Session or runtime is allocated to resolve it.
-  expect(host.adoptWorkspace).not.toHaveBeenCalled();
+  expect(host.registerClientWorkspace).not.toHaveBeenCalled();
   expect(methods().slice(before)).toEqual([]);
 });
 

@@ -27,7 +27,7 @@ function realHost(server: Server) {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-admission-')); directories.push(directory);
   const root = join(directory, 'A'); mkdirSync(root);
   const cwd = realpathSync(root);
-  const createLocal = () => new LocalWorkspaceHost({ endpoint, picker: false, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'a', cwd: root, displayName: 'A' }] });
+  const createLocal = () => new LocalWorkspaceHost({ endpoint, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'a', cwd: root, displayName: 'A' }] });
   let local = createLocal();
   let calls = 0;
   const holds = new Map<number, { entered: () => void; released: Promise<void> }>();
@@ -41,7 +41,7 @@ function realHost(server: Server) {
       const catalog = await local.listWorkspaces(); lists.push(catalog.authorityId); return catalog;
     },
     classifyLocations,
-    adoptWorkspace: unused, renameWorkspace: unused, selectWorkspace: async () => {}, reorderWorkspace: unused, removeWorkspace: unused,
+    renameWorkspace: unused, selectWorkspace: async () => {}, reorderWorkspace: unused, removeWorkspace: unused,
     resolveWorkspace: (id, endpoint) => local.resolveWorkspace(id, endpoint),
   };
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd },'0')));

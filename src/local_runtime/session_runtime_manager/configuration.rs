@@ -1261,6 +1261,48 @@ impl SessionRuntimeManager {
             let target = SourceTarget::Workspace {
                 directory: endpoint.workspace().to_path_buf(),
             };
+            if let SourceMutation::ResourceTransfer {
+                from,
+                operation,
+                resource,
+            } = mutation
+            {
+                let mut application = owner.applications.lock();
+                let result = owner
+                    .configuration
+                    .transfer_bound_resource(&endpoint, from, operation, &resource, &expected);
+                let publish = result.is_ok() || matches!(&result, Err(SettingsError::Committed));
+                let mut consumers = Vec::new();
+                if publish {
+                    if from == target.scope() || operation == settings::TransferOperation::Move {
+                        consumers.extend(
+                            owner.capture_source_consumers(&mut application, &SourceTarget::User),
+                        );
+                    } else {
+                        consumers.extend(owner.collect_configuration_consumers(
+                            &mut application,
+                            &target,
+                            false,
+                        ));
+                    }
+                    owner.applications.notify(&application);
+                }
+                drop(application);
+                if publish {
+                    owner.applications.run(owner.clone());
+                    owner.capture_bound_consumers(consumers);
+                }
+                return result.map(|revision| {
+                    super::super::configuration::observation::SourceWriteReceipt {
+                        revision,
+                        configuration_revision: owner
+                            .applications
+                            .lock()
+                            .view(&target.application_scope())
+                            .map(|view| view.version),
+                    }
+                });
+            }
             if let SourceMutation::SkillDisplay {
                 name,
                 authored,

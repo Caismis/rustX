@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { appServerArchive, exclusiveAppServerUpgrade } from '../host/app-server-proxy.ts';
 import { browserAuth, type WebBootstrapConfig } from '../host/browser-auth.ts';
 import { workspaceHandler } from '../host/http.ts';
-import { LocalWorkspaceHost } from '../host/workspaces.ts';
+import { startLocalWorkspaceHost } from '../host/workspaces.ts';
 
 function webPort(): number {
   const raw = process.env.RUSTX_WEB_PORT;
@@ -45,7 +45,7 @@ if (!index || !process.send) throw new Error('Start the installed Web console wi
 assets.set('/', index);
 const bootstrap: WebBootstrapConfig = JSON.parse(readFileSync(process.env.RUSTX_WEB_BOOTSTRAP_CONFIG!, 'utf8'));
 const auth = browserAuth(bootstrap);
-const host = new LocalWorkspaceHost(JSON.parse(readFileSync(process.env.RUSTX_WORKSPACE_HOST_CONFIG!, 'utf8')));
+const host = await startLocalWorkspaceHost(JSON.parse(readFileSync(process.env.RUSTX_WORKSPACE_HOST_CONFIG!, 'utf8')));
 const workspaces = workspaceHandler(host);
 const archive = appServerArchive(bootstrap.appServerEndpoint);
 const server = createServer((request, response) => {

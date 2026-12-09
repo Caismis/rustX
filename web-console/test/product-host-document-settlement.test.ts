@@ -16,7 +16,7 @@ afterEach(() => { vi.resetAllMocks(); directories.splice(0).forEach(path => rmSy
 it.each(['converter', 'native reread'] as const)('real document orchestration preserves %s settlement ownership at the Host boundary', async owner => {
   const directory = mkdtempSync(join(tmpdir(), 'document-owner-')); directories.push(directory);
   const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', productHostToken: 'host-private',
-    metadataFile: join(directory, 'registry.json'), picker: false, registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
+    metadataFile: join(directory, 'registry.json'), registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
   const scope = await host.listWorkspaces();
   const bytes = readFileSync(new URL('./fixtures/documents/sample.docx', import.meta.url));
   const file = { scope: { conversation_id: 'conv_00000000-0000-7000-8000-000000000002', device: '1', inode: '2' }, path: 'sample.docx', name: 'sample.docx' };

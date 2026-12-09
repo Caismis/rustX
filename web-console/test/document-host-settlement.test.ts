@@ -12,7 +12,7 @@ function gate() { let release!: () => void; const promise = new Promise<void>(r 
 it('Host capacity spans converter settlement and cleanup; cancellation cannot publish and unknown retirement blocks replacement', async () => {
   boundary.read.mockReset(); boundary.sandbox.mockReset();
   const directory = mkdtempSync(join(tmpdir(), 'document-host-'));
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), picker: true, registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:1234/', transportToken: 'browser', productHostToken: 'private', metadataFile: join(directory, 'workspaces.json'), registrations: [{ id: 'a', cwd: directory, displayName: 'A' }] });
   const entered = gate(), closed = gate(), cleaning = gate(), cleaned = gate();
   const bytes = readFileSync(new URL('./fixtures/documents/sample.docx', import.meta.url));
   boundary.read.mockResolvedValue({ data: Uint8Array.from(bytes) });

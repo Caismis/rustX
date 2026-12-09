@@ -98,6 +98,17 @@ impl AppServerConnection {
             .admit_request(
                 RequestLane::for_method(&request.call),
                 |_owner| match &request.call {
+                    // Machine Workspaces have no Server-local draft source. Their
+                    // ordinary Session admission discovers resources through the Client.
+                    Method::McpDraftPrepare { target, cwd }
+                        if self.host.manager().workspace_machine_enabled() =>
+                    {
+                        if target.validate() && cwd.is_absolute() {
+                            Ok(())
+                        } else {
+                            Err(domain(ErrorData::InvalidParams))
+                        }
+                    }
                     Method::McpDraftPrepare { target, cwd } => self
                         .mcp_draft
                         .select(target.clone(), cwd.clone())

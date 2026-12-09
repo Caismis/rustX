@@ -497,6 +497,8 @@ pub struct FileMetadata {
     pub is_directory: bool,
     pub is_file: bool,
     pub is_symlink: bool,
+    #[serde(skip)]
+    pub mode: u32,
     pub size: u64,
     pub revision: String,
     pub identity: String,
@@ -537,6 +539,7 @@ impl FileMetadata {
             is_directory: kind == nix::libc::S_IFDIR,
             is_file: kind == nix::libc::S_IFREG,
             is_symlink: kind == nix::libc::S_IFLNK,
+            mode: u32::from(metadata.st_mode & 0o777),
             size: u64::try_from(metadata.st_size).map_err(|_| invalid("negative file size"))?,
             revision: format!("{:x}", Sha256::digest(stamp.as_bytes())),
             identity: format!("{}:{}", metadata.st_dev, metadata.st_ino),

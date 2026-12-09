@@ -13,7 +13,7 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
   const endpoint = 'ws://127.0.0.1:8922';
   const metadataFile = join(directory, 'workspaces.json');
   writeFileSync(metadataFile, JSON.stringify([{ id: 'legacy', root: '/server/old' }]));
-  const host = new LocalWorkspaceHost({ endpoint, metadataFile, picker: true, productHostToken: 'private' });
+  const host = new LocalWorkspaceHost({ endpoint, metadataFile, productHostToken: 'private' });
   let notifyDispatch!: (request: Record<string, unknown>) => void;
   const dispatched = new Promise<Record<string, unknown>>(resolve => { notifyDispatch = resolve; });
   let releaseWrite!: () => void;
@@ -62,7 +62,12 @@ it.each([
   const controller = new AbortController();
   const dispatched = vi.fn();
   class ClosingSocket extends EventTarget {
-    constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+    static readonly OPEN = 1;
+    readyState = 0;
+    constructor() {
+      super();
+      queueMicrotask(() => { this.readyState = ClosingSocket.OPEN; this.dispatchEvent(new Event('open')); });
+    }
     send(payload: string) {
       dispatched(JSON.parse(payload));
       queueMicrotask(() => {
@@ -76,6 +81,49 @@ it.each([
   try {
     await expect(exchange('ws://127.0.0.1:8922/', 'private', { operation }, controller.signal))
       .rejects.toMatchObject({ uncertain: true });
-    expect(dispatched.mock.calls).toEqual([[{ operation }]]);
+    expect(dispatched.mock.calls.map(([frame]) => frame)).toEqual(event === 'abort'
+      ? [{ id: 1, request: { operation } }, { cancel: 1 }]
+      : [{ id: 1, request: { operation } }]);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('reuses the management connection and cancels one request while another completes', async () => {
+  const { workspaceRequest: exchange } = await vi.importActual<typeof import('../host/workspace-picker.ts')>('../host/workspace-picker.ts');
+  const lifetime = new AbortController(), older = new AbortController();
+  const sockets: Socket[] = [];
+  class Socket extends EventTarget {
+    static readonly OPEN = 1;
+    readyState = 0;
+    readonly sent: unknown[] = [];
+    readonly close = vi.fn();
+    constructor() { super(); sockets.push(this); }
+    send(payload: string) { this.sent.push(JSON.parse(payload)); }
+    open() { this.readyState = Socket.OPEN; this.dispatchEvent(new Event('open')); }
+    reply(id: number, value: string) {
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, result: { Ok: value } }) }));
+    }
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  try {
+    const call = (path: string, signal: AbortSignal) => exchange('ws://127.0.0.1:8922/', 'private',
+      { operation: 'list-directory', path }, signal, lifetime.signal);
+    const cancelled = expect(call('/older', older.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    const current = call('/current', lifetime.signal);
+    expect(sockets).toHaveLength(1);
+    const [socket] = sockets;
+    socket.open();
+    older.abort();
+    socket.reply(2, '/current');
+    socket.reply(1, '/older');
+    await cancelled;
+    await expect(current).resolves.toBe('/current');
+    expect(socket.sent).toEqual([
+      { id: 1, request: { operation: 'list-directory', path: '/older' } },
+      { id: 2, request: { operation: 'list-directory', path: '/current' } },
+      { cancel: 1 },
+    ]);
+    expect(socket.close).not.toHaveBeenCalled();
+    lifetime.abort();
+    expect(socket.close).toHaveBeenCalledOnce();
+  } finally { lifetime.abort(); vi.unstubAllGlobals(); }
 });

@@ -1693,7 +1693,7 @@ async fn local_execution_rejects_a_workspace_that_is_not_the_reserved_one() {
         assert!(!output.status.success(), "unexpected success");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("not the Session's reserved workspace"),
+            stderr.contains("Workspace does not match the Session's Workspace"),
             "{stderr}"
         );
         assert!(
@@ -1741,7 +1741,7 @@ async fn local_execution_rejects_an_unknown_session() {
         let output = child.wait_with_output().await.unwrap();
         assert!(!output.status.success(), "unexpected success");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("local execution:"), "{stderr}");
+        assert!(stderr.contains("unknown Session"), "{stderr}");
         assert!(!stderr.contains("client executable is absent"), "{stderr}");
     })
     .await;
@@ -2533,7 +2533,7 @@ async fn assert_seeded_environment_tree(
 }
 
 #[tokio::test]
-async fn execution_enrollment_precedes_client_and_workspace_configuration_readiness() {
+async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
     bounded(async {
         use rustx::app_server::{protocol::*, session_deletion::SessionDeletionResult};
         use std::path::Path;
@@ -2541,7 +2541,6 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
 
         let f = Fixture::new().await;
         let workspace = f.root.path().join("a");
-        grant_environment_roots(&f, std::slice::from_ref(&workspace));
         let project = workspace.join("rustx.toml");
         let choice = workspace.join("selectable");
         std::fs::create_dir(&choice).unwrap();
@@ -2562,14 +2561,18 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
             .unwrap();
         let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
         initialize_client(&client).await;
-        let MethodResult::Sessions { sessions, .. } = result(&client, Method::SessionList { query: None, offset: 0, limit: 32 }).await else {
-            panic!("expected the enrolled Session in the catalog");
+        let list = || Method::SessionList { query: None, offset: 0, limit: 32 };
+        assert!(matches!(result(&client, list()).await, MethodResult::Sessions { sessions, .. }
+            if sessions.len() == f.sessions.len()));
+        let mut execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
+        let id = loop {
+            let MethodResult::Sessions { sessions, .. } = result(&client, list()).await else { panic!("Session catalog") };
+            if let Some(session) = sessions.into_iter().find(|session| !f.sessions.contains(&session.id)) {
+                break session.id.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
-        let id = sessions.into_iter().map(|session| session.id.clone()).find(|id| !f.sessions.contains(id)).expect("enrolled Session");
-        assert!(matches!(
-            result(&client, Method::SessionRead { session_id: id.clone() }).await,
-            MethodResult::Session { session } if session.id == id
-        ));
+        assert_eq!(diagnostics(&client).await.loaded, 0);
         let browse = || Method::FsReadDirectory {
             session_id: id.clone(),
             path: workspace.display().to_string(),
@@ -2577,33 +2580,6 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
             limit: 16,
             expected_revision: None,
         };
-        let Response::Failure(before) = rpc(&client, 18, browse()).await else {
-            panic!("browse before authenticated Client")
-        };
-        assert_eq!(before.error.data, Some(ErrorData::ExecutionUnavailable));
-
-        let thread_id = app_server_conformance::thread_id(&client, id.clone()).await;
-        let Response::Failure(before_attach) = rpc(
-            &client,
-            42,
-            Method::SessionAttach {
-                thread_id: thread_id.clone(),
-            },
-        )
-        .await
-        else {
-            panic!("configuration before authenticated Client");
-        };
-        assert!(
-            before_attach
-                .error
-                .message
-                .contains("no client is admitted"),
-            "{before_attach:?}"
-        );
-        assert_eq!(diagnostics(&client).await.loaded, 0);
-        std::fs::write(project, b"[broken").unwrap();
-        let execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
         await_admission(&client, &id, &workspace.join("marker")).await;
         assert!(matches!(
             result(&client, browse()).await,
@@ -2636,11 +2612,7 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
         };
         // openat with NOFOLLOW can report ELOOP or ENOTDIR, depending on the OS.
         assert!(matches!(linked.error.data,
-            Some(ErrorData::EnvironmentUnauthorized | ErrorData::EnvironmentResourceNotFound)));
-        assert!(matches!(
-            rpc(&client, 44, Method::SessionAttach { thread_id }).await,
-            Response::Failure(_)
-        ));
+            Some(ErrorData::EnvironmentUnauthorized | ErrorData::EnvironmentResourceNotFound)), "unexpected symlink error: {:?}", linked.error);
         assert!(matches!(
             result(&client, Method::SessionRead { session_id: id.clone() }).await,
             MethodResult::Session { .. }
@@ -2666,12 +2638,10 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
             rpc(&client, 46, Method::SessionRead { session_id: id }).await,
             Response::Failure(_)
         ));
-        assert!(tokio::task::spawn_blocking(move || {
-            let mut execution = execution;
-            execution.0.wait().unwrap()
-        }).await.unwrap().success());
+        assert!(execution.0.try_wait().unwrap().is_none(), "deleting a Session must keep the machine Client");
         client.close().await;
         terminate(&server);
+        assert!(tokio::task::spawn_blocking(move || execution.0.wait().unwrap()).await.unwrap().success());
         let output = server.wait_with_output().await.unwrap();
         assert!(
             output.status.success(),
@@ -3505,13 +3475,17 @@ async fn picker_request(
         .await
         .expect("authenticated Product Host picker");
     socket
-        .send(Message::Text(record.to_string().into()))
+        .send(Message::Text(
+            serde_json::json!({"id": 1, "request": record})
+                .to_string()
+                .into(),
+        ))
         .await
         .unwrap();
     let Message::Text(response) = socket.next().await.unwrap().unwrap() else {
         panic!("picker response must be JSON");
     };
-    serde_json::from_str(response.as_str()).unwrap()
+    serde_json::from_str::<serde_json::Value>(response.as_str()).unwrap()["result"].clone()
 }
 
 fn picker_upgrade(
@@ -3526,7 +3500,7 @@ fn picker_upgrade(
     .unwrap();
     request.headers_mut().insert(
         "sec-websocket-protocol",
-        format!("rustx.product-host.workspace-picker.v1, rustx-product-host.{token}")
+        format!("rustx.product-host.workspace-picker.v2, rustx-product-host.{token}")
             .parse()
             .unwrap(),
     );
@@ -3690,8 +3664,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let spawn = |seed: bool| {
             let mut command = fixture.command_with_program(executable.clone(), "ws://127.0.0.1:0");
             command.arg("--token-file").arg(fixture.root.path().join("token"))
-                .arg("--product-host-token-file").arg(&token_file)
-                .arg("--local-workspace-picker");
+                .arg("--product-host-token-file").arg(&token_file);
             if seed {
                 command.arg("--local-session-root").arg(&a).arg("--local-session-root").arg(&b);
             }
@@ -3835,7 +3808,6 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         let mut server = fixture.command_with_program(executable, "ws://127.0.0.1:0")
             .arg("--token-file").arg(fixture.root.path().join("token"))
             .arg("--product-host-token-file").arg(token_file)
-            .arg("--local-workspace-picker")
             .args(["--execution-ws-listen", "127.0.0.1:0", "--execution-bootstrap-out"])
             .arg(&bootstrap).spawn().unwrap();
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
@@ -3917,6 +3889,50 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
             entry["name"] == "reviewer" && entry["source"]["authored"]["description"] == "Client agent"
         }), "{updated}");
         assert!(physical.join(".agents/agents/reviewer.toml").is_file());
+        let transfer = |from, operation, family, source, destination, revision: serde_json::Value| {
+            request(json!({
+                "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+                "mutation": {"kind": "resource_transfer", "from": from, "operation": operation,
+                             "resource": {"family": family, "source": source, "destination": destination}}
+            }))
+        };
+        let user_agents = fixture.root.path().join("home/rustx/.agents/agents");
+        let copied = transfer("workspace", "copy", "agent", "reviewer", "user-reviewer", wrote_agent["Ok"]["revision"].clone()).await;
+        assert!(copied.get("Ok").is_some(), "{copied}");
+        assert!(std::fs::read_to_string(user_agents.join("user-reviewer.toml")).unwrap().contains("Client agent"));
+        let stale = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", json!("stale")).await;
+        assert_eq!(stale["Err"]["code"], "source_conflict", "{stale}");
+        let moved = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", copied["Ok"]["revision"].clone()).await;
+        assert!(moved.get("Ok").is_some(), "{moved}");
+        assert!(physical.join(".agents/agents/moved-reviewer.toml").is_file());
+        assert!(!user_agents.join("user-reviewer.toml").exists());
+
+        let user_skills = fixture.root.path().join("home/rustx/.agents/skills");
+        let package = user_skills.join("transfer-source");
+        std::fs::create_dir_all(package.join("references")).unwrap();
+        let skill_bytes = b"---\nname: transfer-source\ndescription: Installed transfer fixture.\n---\nRead references/guide.md.\n";
+        std::fs::write(package.join("SKILL.md"), skill_bytes).unwrap();
+        std::fs::write(package.join("references/guide.md"), b"nested resource").unwrap();
+        let script = package.join("references/check.sh");
+        std::fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let MethodResult::Skills { page, .. } = result(&app, Method::SkillsList {
+            target: SourceTarget::User, execution_session: None, offset: 0, limit: 32, expected_revision: None,
+        }).await else { panic!("User Skill listing"); };
+        let revision = page.data.into_iter().find(|row| row.catalog.name == "transfer-source").unwrap().operation_revision.unwrap();
+        let copied = transfer("user", "copy", "skill", "transfer-source", "transfer-client", json!(revision)).await;
+        assert!(copied.get("Ok").is_some(), "{copied}");
+        let installed = physical.join(".agents/skills/transfer-client");
+        assert_eq!(std::fs::read(installed.join("references/guide.md")).unwrap(), b"nested resource");
+        assert_eq!(mode(installed.join("references/check.sh")), 0o750);
+        assert!(std::fs::read_to_string(installed.join("SKILL.md")).unwrap().contains("name: transfer-client"));
+        assert_eq!(std::fs::read(package.join("SKILL.md")).unwrap(), skill_bytes);
+        let moved = transfer("workspace", "move", "skill", "transfer-client", "transfer-returned", copied["Ok"]["revision"].clone()).await;
+        assert!(moved.get("Ok").is_some(), "{moved}");
+        assert!(!installed.exists());
+        assert_eq!(std::fs::read(user_skills.join("transfer-returned/references/guide.md")).unwrap(), b"nested resource");
+        assert_eq!(mode(user_skills.join("transfer-returned/references/check.sh")), 0o750);
         let created = request(json!({
             "operation": "write-settings", "workspace_id": id,
             "expected_revision": settings["Ok"]["absent_resource_revision"],
@@ -5398,6 +5414,8 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let mut child = user.command("ws://127.0.0.1:0")
                 .arg("--config").arg(config.join("rustx.toml"))
                 .arg("--token-file").arg(user.root.path().join("token"))
+                .arg("--local-session-root").arg(user.root.path().join("a"))
+                .arg("--local-session-root").arg(user.root.path().join("b"))
                 .arg("--local-execution-session").arg(user.sessions[0].as_str())
                 .arg("--local-execution-workspace").arg(user.root.path().join("a"))
                 .env("TEST_KEY", format!("fake-{identity}"))
@@ -5406,8 +5424,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             startup_stderr.push(stderr);
             let client = driver::websocket(&endpoint).await;
             initialize_client(&client).await;
-            // Exercise writable catalog management while execution stays
-            // bound to the exact Session reserved before this Client started.
+            // Exercise independent Sessions on one machine Client.
             let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
             }).await else { panic!("created") };
@@ -7439,7 +7456,8 @@ os._exit(os.waitstatus_to_exitcode(status))
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn client_sigkill_advances_only_the_original_session_generation() {
+async fn client_sigkill_recovers_the_machine_on_next_session_admission() {
+    use rustx::app_server::protocol::{Method, MethodResult};
     use std::os::unix::fs::PermissionsExt as _;
     use tokio::io::AsyncReadExt as _;
 
@@ -7483,6 +7501,7 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
         let probe = workspace.join("probe");
         std::fs::write(&probe, b"physical Workspace").unwrap();
         let mut server = local_exec_command(&executable, &fixture, session.as_str(), &workspace)
+            .env("TEST_KEY", "fixture")
             .spawn()
             .unwrap();
         let first = client_namespace_pid(&listener).await;
@@ -7508,16 +7527,41 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
         let original = admission();
         assert_eq!(original.generation.get(), 1);
         kill(first, Signal::SIGKILL).unwrap();
-        let second = client_namespace_pid(&listener).await;
+        // A create is admitted only after the old machine has physically settled.
+        let machine =
+            rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+        let runtime = fixture.root.path().join("runtime");
+        while rustx_execution_server::RecoveryFence::session_pending(&runtime, &machine).unwrap() {
+            tokio::task::yield_now().await;
+        }
+        let create = async {
+            let MethodResult::SessionTransition { session, .. } = result(
+                &driver,
+                Method::SessionCreate {
+                    settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+                        workspace.clone(),
+                    )),
+                    input_references: None,
+                    submission: None,
+                    dynamic_tools: Vec::new(),
+                },
+            )
+            .await
+            else {
+                panic!("Session admitted on the replacement machine")
+            };
+            session.id
+        };
+        let (recovered_session, second) = tokio::join!(create, client_namespace_pid(&listener));
         assert_ne!(first, second);
         let recovered = admission();
-        assert_eq!(recovered.generation.get(), 2);
+        assert!(recovered.generation.get() > original.generation.get());
         assert_eq!(recovered.server_incarnation, original.server_incarnation);
         assert_eq!(recovered.session, original.session);
         assert_ne!(recovered.instance, original.instance);
         assert_eq!(recovered.workspace, original.workspace);
         assert!(server.try_wait().unwrap().is_none());
-        await_admission(&driver, session, &probe).await;
+        await_admission(&driver, &recovered_session, &probe).await;
         assert_eq!(std::fs::read(&probe).unwrap(), b"physical Workspace");
         driver.close().await;
         detach_then_shutdown(&mut server).await;
@@ -7752,9 +7796,11 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             Some(libc::SIGKILL)
         );
         let pending = || {
-            rustx_execution_server::RecoveryFence::workspace_pending(
+            rustx_execution_server::RecoveryFence::session_pending(
                 &fixture.root.path().join("runtime"),
-                &workspace,
+                &rustx_execution_protocol::SessionId::new(
+                    "ses_00000000-0000-7000-8000-000000000001",
+                ),
             )
             .unwrap()
         };
@@ -7807,24 +7853,23 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         assert!(matches!(cold_history, MethodResult::SessionHistory { .. }));
         assert_eq!(serde_json::to_value(cold_history).unwrap(), history_before);
 
-        let MethodResult::SessionTransition {
-            session: alternate, ..
-        } = result(
-            &driver,
-            Method::SessionCreate {
-                settings: SessionPersistentState::from_input(&SessionConfigInput::new(
-                    workspace.clone(),
-                )),
-                input_references: None,
-                submission: None,
-                dynamic_tools: Vec::new(),
-            },
-        )
-        .await
-        else {
-            panic!("another unbound Session in the same Workspace");
-        };
-        for execution_session in [Some(session.clone()), Some(alternate.id), None] {
+        assert!(matches!(
+            rpc(
+                &driver,
+                79,
+                Method::SessionCreate {
+                    settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+                        workspace.clone()
+                    )),
+                    input_references: None,
+                    submission: None,
+                    dynamic_tools: Vec::new(),
+                }
+            )
+            .await,
+            Response::Failure(_)
+        ));
+        for execution_session in [Some(session.clone()), None] {
             for method in catalogs(execution_session) {
                 let Response::Failure(refused) = rpc(&driver, 80, method).await else {
                     panic!("a prior physical owner bars the Server-authored Workspace catalog");
@@ -7839,7 +7884,10 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             panic!("the prior Client still owns Workspace configuration");
         };
         assert!(
-            attach.error.message.contains("unsettled execution binding"),
+            attach
+                .error
+                .message
+                .contains("requires physical settlement"),
             "{attach:?}"
         );
 
@@ -7872,7 +7920,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         };
         assert_eq!(after.revision, projection.revision);
         assert_eq!(std::fs::read(decoy).unwrap(), decoy_bytes);
-        assert_offline_session_deletion(&driver, session).await;
+        assert_unsettled_machine_prevents_session_deletion(&driver, session).await;
         assert!(private_database.is_file());
         assert_eq!(std::fs::read(&first_probe).unwrap(), b"a");
         await_admission(&driver, other, &other_probe).await;
@@ -8012,50 +8060,43 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
     }).await;
 }
 
-async fn assert_offline_session_deletion(driver: &driver::Driver, session: &SessionId) {
+async fn assert_unsettled_machine_prevents_session_deletion(
+    driver: &driver::Driver,
+    session: &SessionId,
+) {
     use rustx::app_server::{
-        protocol::{Method, MethodResult},
+        protocol::{Method, MethodResult, Response},
         session_deletion::SessionDeletionResult,
     };
+    let preview = || Method::SessionDeletePreview {
+        session_id: session.clone(),
+    };
     let MethodResult::Deletion {
-        result: SessionDeletionResult::Preview { preview },
-    } = result(
+        result: SessionDeletionResult::Preview { preview: before },
+    } = result(driver, preview()).await
+    else {
+        panic!("offline Session remains available for inspection");
+    };
+    let Response::Failure(failed) = rpc(
         driver,
-        Method::SessionDeletePreview {
+        83,
+        Method::SessionDelete {
             session_id: session.clone(),
+            expected_target_revision: before.target_revision.clone(),
         },
     )
     .await
     else {
-        panic!("offline Session should remain eligible for logical deletion");
+        panic!("cannot confirm deletion while the original machine owns the Workspace");
     };
-    let deleted = result(
-        driver,
-        Method::SessionDelete {
-            session_id: session.clone(),
-            expected_target_revision: preview.target_revision,
-        },
-    )
-    .await;
-    let MethodResult::Deletion {
-        result: SessionDeletionResult::CommittedCleanupPending { session_id },
-    } = deleted
-    else {
-        panic!("unconfirmed physical owner must retain cleanup: {deleted:?}");
-    };
-    assert_eq!(&session_id, session);
-    let recovered = result(
-        driver,
-        Method::SessionRecoverDeletion {
-            session_id: session.clone(),
-        },
-    )
-    .await;
-    let MethodResult::Deletion {
-        result: SessionDeletionResult::CommittedCleanupPending { session_id },
-    } = recovered
-    else {
-        panic!("retry still lacks physical cleanup evidence: {recovered:?}");
-    };
-    assert_eq!(&session_id, session);
+    assert!(
+        failed
+            .error
+            .message
+            .contains("requires physical settlement"),
+        "{failed:?}"
+    );
+    assert!(matches!(result(driver, preview()).await,
+        MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } }
+            if preview.target_revision == before.target_revision));
 }

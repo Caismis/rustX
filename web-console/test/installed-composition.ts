@@ -1,13 +1,13 @@
 /** The extracted Web bundle, with neither test routes nor a substitute Host. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { chooseWorkspace, returnHome, selectedSessionId } from './e2e/shell-actions.ts';
 
 const [url, runtime, workspace, mode] = process.argv.slice(2);
-if (!url || !runtime || !workspace || (mode !== 'granted' && mode !== 'exact-only' && mode !== 'resumed')) {
+if (!url || !runtime || !workspace || (mode !== 'granted' && mode !== 'without-roots' && mode !== 'resumed')) {
   throw new Error('Expected the startup URL, runtime path, Workspace and picker mode');
 }
 const rootLabel = 'workspace';
@@ -28,13 +28,6 @@ function clientProcesses(instance: string): number[] {
     if (JSON.parse(record.toString('utf8', 4)).instance === instance) processes.push(Number(match[1]));
   }
   return processes;
-}
-function exited(pid: number): boolean {
-  try { process.kill(pid, 0); return false; }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    throw error;
-  }
 }
 const browser = await chromium.launch({ executablePath: process.env.RUSTX_INSTALLED_BROWSER_EXECUTABLE });
 try {
@@ -59,14 +52,28 @@ try {
   await expect(root).toBeVisible({ timeout: 20_000 });
 
   const state = join(dirname(runtime), 'browser-session.json');
-  const pending = (session: string) => join(runtime, 'execution-pending', createHash('sha256').update(session).digest('hex') + '.json');
+  const machineMarker = join(runtime, 'execution-pending', createHash('sha256').update('ses_00000000-0000-7000-8000-000000000000').digest('hex') + '.json');
   const row = (id: string) => page.locator(`button[data-session-id="${id}"]`);
-  function binding(id: string, cwd: string) {
-    const lane = JSON.parse(readFileSync(pending(id), 'utf8'));
-    expect(lane).toMatchObject({ session: id, workspace: cwd });
-    const processes = clientProcesses(lane.instance);
-    expect(processes.length).toBeGreaterThan(0);
-    return { id, instance: lane.instance, environment: lane.environment, processes };
+  function machine() {
+    const { instance } = JSON.parse(readFileSync(machineMarker, 'utf8'));
+    const processes = clientProcesses(instance);
+    expect(processes).toHaveLength(1);
+    return { instance, processes };
+  }
+  async function addDirectory(directory: string) {
+    await add.click();
+    const path = dialog.getByRole('textbox', { name: 'Absolute path' });
+    await expect(path).toHaveValue(join(dirname(workspace), 'home'));
+    await path.fill(directory);
+    await dialog.getByRole('button', { name: 'Go', exact: true }).click();
+    await expect(dialog.getByRole('list', { name: directory, exact: true })).toBeVisible();
+    const registration = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/product-host/register-workspace'
+      && response.request().method() === 'POST');
+    await dialog.getByRole('button', { name: 'Add folder', exact: true }).click();
+    const receipt = await registration;
+    expect(receipt.ok(), await receipt.text()).toBe(true);
+    await expect(dialog).toHaveCount(0);
   }
   async function toolTurn(name: string, cwd: string) {
     await page.getByRole('textbox', { name: 'Message' }).fill(`exercise ${name}`);
@@ -76,54 +83,42 @@ try {
     expect(readFileSync(join(cwd, 'written.txt'), 'utf8')).toBe(`write-${name}\n`);
     expect(readFileSync(join(cwd, 'bash-cwd.txt'), 'utf8').trim()).toBe(cwd);
   }
-  async function remove(id: string, processes: readonly number[]) {
+  async function remove(id: string) {
     await returnHome(page);
     await row(id).hover();
     await page.getByRole('treeitem').filter({has: row(id)}).getByRole('button', { name: 'Delete Session', exact: true }).click();
     await page.getByRole('dialog', { name: 'Delete this session?' }).getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(row(id)).toHaveCount(0);
-    await expect.poll(() => existsSync(pending(id)), { timeout: 20_000 }).toBe(false);
-    await expect.poll(() => processes.every(exited), { timeout: 20_000 }).toBe(true);
   }
 
-  if (mode === 'exact-only') {
+  const project = join(workspace, 'project');
+  if (mode === 'without-roots') {
     await root.hover();
     await sidebar.getByRole('button', { name: 'Workspace actions for workspace' }).click();
     await page.getByRole('menuitem', { name: 'Unregister Workspace', exact: true }).click();
     await page.getByRole('dialog', { name: 'Unregister workspace?' }).getByRole('button', { name: 'Unregister', exact: true }).click();
     await expect(root).toHaveCount(0);
-    await add.click();
-    await dialog.getByRole('button', { name: rootLabel, exact: true }).click();
-    await expect(dialog.getByText(/requires a configured environment root/i)).toBeVisible({ timeout: 20_000 });
-    await expect(dialog.getByRole('button', { name: 'project', exact: true })).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Add folder', exact: true }).click();
-    await expect(root).toBeVisible();
-    await expect(dialog).toHaveCount(0);
+    const owner = machine();
+    await addDirectory(project);
+    await expect(sidebar.getByRole('button', { name: 'Select Workspace project', exact: true })).toBeVisible();
+    expect(machine()).toEqual(owner);
   } else if (mode === 'resumed') {
     const original = JSON.parse(readFileSync(state, 'utf8'));
-    expect(existsSync(pending(original.id))).toBe(false);
     expect(clientProcesses(original.instance)).toEqual([]);
+    const owner = machine();
+    expect(owner.instance).not.toBe(original.instance);
     await row(original.id).click();
     await expect(page.getByText('Installed tools complete for web-root', { exact: true })).toBeVisible();
     await toolTurn('web-resume', workspace);
-    const resumed = binding(original.id, workspace);
     expect(await selectedSessionId(page)).toBe(original.id);
-    expect(resumed.instance).not.toBe(original.instance);
-    await remove(resumed.id, resumed.processes);
+    await remove(original.id);
+    expect(machine()).toEqual(owner);
   } else {
-    await add.click();
-    await dialog.getByRole('button', { name: rootLabel, exact: true }).click();
-    await dialog.getByRole('button', { name: 'project', exact: true }).click();
-    const registration = page.waitForResponse(response =>
-      new URL(response.url()).pathname === '/product-host/register-workspace-folder'
-      && response.request().method() === 'POST');
-    await dialog.getByRole('button', { name: 'Add folder', exact: true }).click();
-    const receipt = await registration;
-    expect(receipt.ok(), await receipt.text()).toBe(true);
-    await expect(dialog).toHaveCount(0);
+    await addDirectory(project);
+    const owner = machine();
     await chooseWorkspace(page, rootLabel);
     await toolTurn('web-root', workspace);
-    const first = binding(await selectedSessionId(page), workspace);
+    const first = await selectedSessionId(page);
 
     // The Home catalog has a Workspace and a draft, with no Session identity.
     await chooseWorkspace(page, rootLabel);
@@ -141,36 +136,30 @@ try {
     const content = page.getByRole('dialog', { name: 'installed-guide', exact: true });
     await expect(content).toContainText('Private Client catalog marker.');
     await content.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect.poll(() => binding(first.id, workspace)).toEqual(first);
+    expect(machine()).toEqual(owner);
 
     await chooseWorkspace(page, 'project');
-    const project = join(workspace, 'project');
     await toolTurn('web-child', project);
-    const second = binding(await selectedSessionId(page), project);
-    expect(first.id).not.toBe(second.id);
-    expect(first.instance).not.toBe(second.instance);
-    expect(first.environment).not.toBe(second.environment);
+    const second = await selectedSessionId(page);
+    expect(first).not.toBe(second);
+    expect(machine()).toEqual(owner);
 
     await returnHome(page);
-    await row(first.id).hover();
-    await page.locator(`button[data-session-actions="${first.id}"]`).click();
+    await row(first).hover();
+    await page.locator(`button[data-session-actions="${first}"]`).click();
     await page.getByRole('menuitem', { name: 'Fork session', exact: true }).click();
-    const forkRow = page.locator(`button[data-session-id]:not([data-session-id="${first.id}"]):not([data-session-id="${second.id}"])`);
+    const forkRow = page.locator(`button[data-session-id]:not([data-session-id="${first}"]):not([data-session-id="${second}"])`);
     await expect(forkRow).toBeVisible();
     const forkId = (await forkRow.getAttribute('data-session-id'))!;
-    expect(existsSync(pending(forkId))).toBe(false);
     await forkRow.click();
     await toolTurn('web-fork', workspace);
-    const fork = binding(forkId, workspace);
-    expect(fork.instance).not.toBe(first.instance);
-    expect(fork.environment).not.toBe(first.environment);
-    const forkProcesses = fork.processes.filter(pid => !first.processes.includes(pid));
-    expect(forkProcesses.length).toBeGreaterThan(0);
-    await remove(fork.id, forkProcesses);
-    await expect.poll(() => binding(first.id, workspace)).toEqual(first);
-    await remove(second.id, second.processes);
+    await remove(forkId);
+    await expect(row(first)).toBeVisible();
+    expect(machine()).toEqual(owner);
+    await remove(second);
+    expect(machine()).toEqual(owner);
     expect(readFileSync(join(project, 'written.txt'), 'utf8')).toBe('write-web-child\n');
-    writeFileSync(state, JSON.stringify(first));
+    writeFileSync(state, JSON.stringify({ id: first, instance: owner.instance }));
   }
   expect(errors).toEqual([]);
 } finally {

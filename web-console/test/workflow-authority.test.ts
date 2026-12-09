@@ -81,7 +81,7 @@ describe('Workflow operations and Product Host authority (R1)', () => {
     const root = mkdtempSync(join(tmpdir(), 'workflow-authority-')); directories.push(root);
     const a = join(root, 'A'), b = join(root, 'B'); mkdirSync(a); mkdirSync(b);
     const metadataFile = join(root, 'registrations.json');
-    const base = { endpoint, picker: true, transportToken: 'transport-token', metadataFile,
+    const base = { endpoint, transportToken: 'transport-token', metadataFile,
       readSettings: ({ path }: { path: string }): import('../../protocol/app-server/v88').SourceSettings => ({ ...cfg3Source(), target: { kind: 'workspace', directory: path } }) };
     const h1 = new LocalWorkspaceHost({ ...base, registrations: [{ id: 'location', cwd: a, displayName: 'Location' }] });
     const h2 = new LocalWorkspaceHost({ ...base, registrations: [{ id: 'location', cwd: b, displayName: 'Location' }] });
@@ -163,7 +163,7 @@ describe('Workflow operations and native App Server authority', () => {
   async function host() {
     const root = mkdtempSync(join(tmpdir(), 'workflow-native-')); directories.push(root);
     const a = join(root, 'A'); mkdirSync(a);
-    const h = new LocalWorkspaceHost({ endpoint, picker: true, transportToken: 'transport-token', metadataFile: join(root, 'registrations.json'), registrations: [{ id: 'location', cwd: a, displayName: 'Location' }] });
+    const h = new LocalWorkspaceHost({ endpoint, transportToken: 'transport-token', metadataFile: join(root, 'registrations.json'), registrations: [{ id: 'location', cwd: a, displayName: 'Location' }] });
     const catalog = await h.listWorkspaces();
     const authority = new WorkspaceAuthority(h);
     await authority.observe();
@@ -374,7 +374,7 @@ describe('Library activation after connection bootstrap (R9)', () => {
     // App startup: no server authority observed yet, and no Workspace.
     snapshot.endpoint = '' as typeof snapshot.endpoint;
     snapshot.authorityRevision = 0;
-    const authority = new WorkspaceAuthority({ listWorkspaces: async () => ({ authorityId: 'h', endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'none' } }) } as unknown as ProductHostWorkspaces);
+    const authority = new WorkspaceAuthority({ listWorkspaces: async () => ({ authorityId: 'h', endpoint, workspaces: [] }) } as unknown as ProductHostWorkspaces);
     const { createActor } = await import('xstate');
     const { workflowSurfaceMachine } = await import('../src/app/workflows/machines/surface');
     const surface = createActor(workflowSurfaceMachine, { input: { ports: scope => createWorkflowPort({ client, host: () => undefined, hostAuthority: authority.capture(), scope }) } }).start();

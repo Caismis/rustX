@@ -10,7 +10,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sameEndpoint } from '../src/workspaces/endpoint.ts';
 import { settlementFailureKind, WorkspaceHostError } from '../src/workspaces/host.ts';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog, WorkspaceFolderSelection, SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
 import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 import { DesktopAdapter } from './desktop.ts';
@@ -25,7 +25,8 @@ import { observeFile } from './file-observation.ts';
 import { sameSessionFile } from '../shared/session-file-identity.ts';
 import { readWorkspacePreview, openWorkspaceBytePreview } from './workspace-preview.ts';
 import { observeNativeDelivery } from './native-file-observation.ts';
-import { workspaceRequest, type ClientBrowseInfo, type ClientDirectory, type ClientWorkspace } from './workspace-picker.ts';
+import { workspaceRequest, type ClientWorkspace } from './workspace-picker.ts';
+import type { ClientBrowseInfo, ClientDirectory } from '../src/workspaces/host.ts';
 import { NativeStepPreview, type StepPreviewConverterConfig } from './step-preview.ts';
 
 export interface LocalHostConfig {
@@ -39,15 +40,29 @@ export interface LocalHostConfig {
   /** Launcher-provisioned secret for native file reads. Never sent to browser. */
   productHostToken?: string;
   endpoint: string;
-  picker: boolean;
-  /** Legacy launcher option. The Server advertises Client browsing capabilities. */
-  browsePicker?: boolean;
   /** Operator-owned file outside the browser and rustX runtime root. */
   metadataFile: string;
+  /** Explicit launch selections, resolved by the Client after App Server startup. */
+  initialWorkspaces?: readonly string[];
+}
+
+export async function startLocalWorkspaceHost(config: LocalHostConfig): Promise<LocalWorkspaceHost> {
+  const host = new LocalWorkspaceHost(config);
+  const [first, ...rest] = config.initialWorkspaces ?? [];
+  if (first === undefined) return host;
+  try {
+    const scope = await host.listWorkspaces();
+    const id = await host.registerClientWorkspace(scope, first);
+    for (const path of rest) await host.registerClientWorkspace(scope, path);
+    await host.selectWorkspace(scope, id, { client: randomUUID(), sequence: 1 });
+    return host;
+  } catch (error) {
+    await host.close();
+    throw error;
+  }
 }
 type WorkspacePreference = { id: string; displayName?: string; selected?: true };
 type Registration = WorkspacePreference & { path: string; displayName: string; location: string };
-const CLIENT_LOCATION = 'client';
 export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly terminals: WorkspaceTerminals;
   private terminalObserver?: Promise<() => Promise<void>>;
@@ -74,7 +89,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly desktop: DesktopAdapter;
   private readonly readSession: typeof readDesktopSession;
   private readonly observeTerminals: typeof observeTerminalOwnership;
-  private readonly pickerLifetime = new AbortController();
+  private readonly workspaceLifetime = new AbortController();
   private readonly workspaceExchange: typeof workspaceRequest;
   constructor(config: LocalHostConfig, desktop = new DesktopAdapter(), readSession = readDesktopSession,
     observeTerminals = observeTerminalOwnership, workspaceExchange = workspaceRequest) {
@@ -105,8 +120,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
   private requestWorkspace<T>(request: { operation: string } & Record<string, unknown>, signal?: AbortSignal) {
     if (!this.config.productHostToken) throw new WorkspaceHostError('Workspace management is unavailable', 'unavailable');
-    const lifetime = AbortSignal.any([this.pickerLifetime.signal, AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]);
-    return this.workspaceExchange<T>(this.config.endpoint, this.config.productHostToken, request, lifetime);
+    const requestSignal = AbortSignal.any([this.workspaceLifetime.signal, AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]);
+    return this.workspaceExchange<T>(this.config.endpoint, this.config.productHostToken, request, requestSignal, this.workspaceLifetime.signal);
   }
   private async refreshRegistrations(signal?: AbortSignal) {
     const rows = this.config.productHostToken ? await this.requestWorkspace<ClientWorkspace[]>({ operation: 'list-workspaces' }, signal) : [];
@@ -133,9 +148,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       workspaces: this.registrations.map(({ id, location, displayName, path }) => ({ id, location, displayName, displayPath: path })),
       ...(preferredWorkspace ? { preferredWorkspace } : {}),
       ...(this.stepPreview ? { nativeStepPreview: true as const } : {}),
-      picker: this.config.picker && this.config.productHostToken
-        ? { kind: 'browser', locations: [{ id: CLIENT_LOCATION, displayName: 'Home' }] }
-        : { kind: 'unavailable', reason: 'Workspace browsing is unavailable on this Host.' } };
+      ...(this.config.productHostToken ? { workspaceManagement: true as const } : {}) };
   }
   private mutationScope(scope: WorkspaceAuthorityScope) {
     if (this.closed || scope.authorityId !== this.authorityId || !sameEndpoint(scope.endpoint, this.config.endpoint)) {
@@ -144,7 +157,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
   close(): Promise<void> {
     this.closed = true;
-    this.pickerLifetime.abort();
+    this.workspaceLifetime.abort();
     for (const read of [...this.fileReads, ...this.documentReads, ...this.fileObservations, ...this.previewOwners.keys()]) read.abort();
     return this.closing ??= (async () => {
       const result = await Promise.allSettled([this.documents.dispose(), this.terminals.close(), this.terminalObserver?.then(close => close()), this.fileOwnership?.then(close => close()), ...this.fileObservationTasks, ...this.previewRetirements]);
@@ -165,8 +178,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       void this.terminals.retireNative().catch(error => { this.terminalFailure = error; });
     }));
   }
-  /** Only currently registered Workspaces authorize bytes. Configured picker
-   * locations alone authorize neither an initial nor a historical file read. */
+  /** Only currently registered Workspaces authorize an initial or historical file read. */
   async readDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, signal?: AbortSignal): Promise<import('../src/workspaces/host.ts').DeliveryBytes> {
     return this.readFile(scope, read, FILE_PREVIEW_LIMITS.fileBytes, signal);
   }
@@ -583,28 +595,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.mutationScope(scope);
     return this.requestWorkspace<string>({ operation: 'create-directory', parent, name }, signal);
   }
-  async registerClientWorkspace(scope: WorkspaceAuthorityScope, path: string, displayName?: string) {
+  async registerClientWorkspace(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal) {
     this.mutationScope(scope);
-    const registration = await this.requestWorkspace<ClientWorkspace>({ operation: 'register', path, display_name: displayName });
-    await this.refreshRegistrations();
+    const registration = await this.requestWorkspace<ClientWorkspace>({ operation: 'register', path, display_name: displayName }, signal);
+    if (!this.registrations.some(row => row.id === registration.id)) {
+      const { id, path, display_name: displayName } = registration;
+      this.registrations.push({ id, path, displayName, location: id });
+    }
     return registration.id;
-  }
-  private async pickerPath(scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal) {
-    if (location !== CLIENT_LOCATION || path.split('/').some(part => part === '..' || part.includes('\0'))) throw new Error('Invalid directory browser path');
-    if (isAbsolute(path)) return path;
-    const { home } = await this.workspaceBrowseInfo(scope, signal);
-    return join(home, path);
-  }
-  async adoptWorkspace(scope: WorkspaceAuthorityScope, location: string) {
-    await this.registerClientWorkspace(scope, await this.pickerPath(scope, location, ''));
-  }
-  async browseWorkspace(scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal) {
-    const directory = await this.pickerPath(scope, location, path, signal);
-    const listing = await this.listClientDirectory(scope, directory, undefined, signal);
-    return { displayPath: listing.path, folders: listing.entries.filter(entry => !entry.hidden).map(entry => entry.name), revision: listing.path };
-  }
-  async registerWorkspaceFolder(scope: WorkspaceAuthorityScope, location: string, selection: WorkspaceFolderSelection) {
-    return this.registerClientWorkspace(scope, await this.pickerPath(scope, location, selection.path));
   }
   async renameWorkspace(scope: WorkspaceAuthorityScope, id: string, displayName: string) {
     this.mutationScope(scope);
@@ -633,8 +631,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   /** Per-registration authority lane. A native configuration mutation holds its
    * registration's lane from first resolution to final reread, so removal can
    * never commit while that registration still has a native write in flight.
-   * rename/reorder/adopt commit synchronously between awaits and the reads are
-   * pure, so they need no lane. */
+   * Preference updates commit synchronously between awaits. */
   private lanes = new Map<string, Promise<unknown>>();
   private lane<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.lanes.get(id) ?? Promise.resolve();

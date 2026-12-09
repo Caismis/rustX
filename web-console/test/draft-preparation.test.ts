@@ -215,7 +215,7 @@ it('returning to an older submitted Session after a newer Send starts no draft p
 });
 it('Host replacement invalidates only unsubmitted preparation and uses fresh authorization', async () => {
   let hostId = 'host-A';
-  const f = await fixture({ listWorkspaces: async () => ({ authorityId: hostId, endpoint, workspaces: [{ id: 'workspace-a', displayName: 'A', location: '/workspace/A', displayPath: '/workspace/A' }], picker: { kind: 'unavailable', reason: 'fixture' } } satisfies WorkspaceCatalog) });
+  const f = await fixture({ listWorkspaces: async () => ({ authorityId: hostId, endpoint, workspaces: [{ id: 'workspace-a', displayName: 'A', location: '/workspace/A', displayPath: '/workspace/A' }] } satisfies WorkspaceCatalog) });
   f.owner.follow('draft', 'workspace-a'); await f.server.waitFor('mcp/draftPrepare', 1);
   hostId = 'host-B'; await f.authority.observe();
   const replacement = await f.server.waitFor('mcp/draftPrepare', 2);

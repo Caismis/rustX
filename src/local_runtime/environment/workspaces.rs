@@ -10,6 +10,9 @@ use rustx_execution_protocol::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) const LOCAL_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000000";
+pub(crate) const REMOTE_RECOVERY_KEY: &str = "ses_00000000-0000-7000-8000-000000000001";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceRegistration {
@@ -75,6 +78,26 @@ impl Workspaces {
         self.records
             .iter()
             .find(|row| &row.environment_id == environment && row.path == path)
+    }
+
+    /// A registered path can still be owned by a different machine after a restart.
+    pub(crate) fn machine_owners<'a>(
+        &'a self,
+        path: &'a Path,
+        current: Option<&'a EnvironmentId>,
+    ) -> impl Iterator<Item = rustx_execution_protocol::SessionId> + 'a {
+        self.records
+            .iter()
+            .filter(move |row| row.path == path && current != Some(&row.environment_id))
+            .map(|row| {
+                rustx_execution_protocol::SessionId::new(
+                    if row.environment_id.as_str() == "local" {
+                        LOCAL_RECOVERY_KEY
+                    } else {
+                        REMOTE_RECOVERY_KEY
+                    },
+                )
+            })
     }
 
     pub(crate) fn active(

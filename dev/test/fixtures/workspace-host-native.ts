@@ -17,7 +17,7 @@ try {
   const cwd = join(directory, 'workspace');
   mkdirSync(cwd);
   const endpoint = 'ws://127.0.0.1:8080/';
-  const host = new FixtureWorkspaceHost({ endpoint, picker: true, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'root', cwd, displayName: 'Workspace' }] });
+  const host = new FixtureWorkspaceHost({ endpoint, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'root', cwd, displayName: 'Workspace' }] });
   const catalog = await host.listWorkspaces();
   const rows = await host.classifyLocations([cwd, directory], endpoint, catalog.authorityId);
   validateLocations(rows, 2);
