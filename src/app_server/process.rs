@@ -303,6 +303,11 @@ fn connection_credential(options: &Request) -> io::Result<websocket::Credential>
     }
 }
 
+/// A mapped IPv4 loopback (`::ffff:127.0.0.1`) is loopback, not a network bind.
+fn warns_plaintext(address: std::net::SocketAddr) -> bool {
+    !address.ip().to_canonical().is_loopback()
+}
+
 async fn serve_transport(
     options: Request,
     host: AppServerHost,
@@ -454,7 +459,7 @@ async fn run(options: Request) -> Result<(), String> {
             .ok_or("listen must be stdio or ws://IP:PORT")?
             .parse::<std::net::SocketAddr>()
             .map_err(|error| error.to_string())?;
-        if !address.ip().is_loopback() {
+        if warns_plaintext(address) {
             eprintln!(
                 "rustx app-server: WARNING: plaintext WebSocket listener on {address} is reachable beyond this machine"
             );
@@ -718,6 +723,27 @@ pub async fn run_process(options: Request) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mapped_ipv4_loopback_is_not_warned_as_reachable() {
+        for address in ["127.0.0.1:7000", "[::1]:7000", "[::ffff:127.0.0.1]:7000"] {
+            assert!(
+                !super::warns_plaintext(address.parse().unwrap()),
+                "{address}"
+            );
+        }
+        for address in [
+            "0.0.0.0:7000",
+            "[::]:7000",
+            "192.168.1.5:7000",
+            "[::ffff:192.168.1.5]:7000",
+        ] {
+            assert!(
+                super::warns_plaintext(address.parse().unwrap()),
+                "{address}"
+            );
+        }
+    }
+
     #[test]
     fn private_product_host_credential_rejects_weak_or_truncated_values() {
         let file = tempfile::NamedTempFile::new().unwrap();
