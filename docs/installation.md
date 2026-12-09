@@ -51,6 +51,10 @@ Server as follows, using a private directory for the bootstrap file.
   --execution-bootstrap-out /private/directory/execution.json
 ```
 
+`--execution-ws-listen` accepts any numeric address. When it binds a
+wildcard address such as `0.0.0.0:0`, also pass `--execution-advertise-ip
+<IP>`: that address is what Clients dial and the certificate IP SAN.
+
 Use the private bootstrap with the separately installed Client.
 
 ```sh

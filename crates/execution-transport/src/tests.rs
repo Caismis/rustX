@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use rustx_execution_protocol::transport::{MAX_RECORD_BYTES, encode_record};
 
-use super::{ExecutionUrl, RecordChannel, accept, connect};
+use super::{ExecutionUrl, RecordChannel, accept, connect, connect_provisioned};
 #[cfg(test)]
 use crate::channel::ws_error_for_test;
 use rustls_pki_types::pem::PemObject;
@@ -54,6 +54,48 @@ fn endpoint_validation_rejects_everything_insecure_or_ambiguous() {
 fn endpoint_validation_rejects_plaintext_nonloopback() {
     let error = ExecutionUrl::validate("ws://8.8.8.8/execution/v10").unwrap_err();
     assert!(error.contains("loopback"));
+}
+
+#[test]
+fn connect_provisioned_accepts_a_nonloopback_wss_endpoint() {
+    let endpoint = ExecutionUrl::validate("wss://192.0.2.77:9/execution/v10").unwrap();
+    let error = connect_provisioned(&endpoint, Instant::now(), &[])
+        .err()
+        .expect("a non-loopback wss endpoint reaches connection setup");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn pinned_tls_certificate_names_the_advertised_ip() {
+    use std::sync::Arc;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let advertised: std::net::IpAddr = "192.0.2.77".parse().unwrap();
+    let tls = super::PinnedTls::new(advertised).unwrap();
+    let trust = crate::endpoint::client_config(None, Some(tls.certificate())).unwrap();
+    let worker = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        tls.accept(stream, Instant::now() + Duration::from_secs(5))
+            .is_err()
+    });
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    let mut client = rustls::ClientConnection::new(
+        Arc::new(trust),
+        rustls_pki_types::ServerName::IpAddress(advertised.into()),
+    )
+    .unwrap();
+    while client.is_handshaking() {
+        client.complete_io(&mut stream).unwrap();
+    }
+    assert!(!client.is_handshaking());
+    let mut stream = rustls::StreamOwned::new(client, stream);
+    stream
+        .write_all(b"GET /execution/v10 HTTP/1.1\r\nHost: 192.0.2.77\r\n\r\n")
+        .unwrap();
+    assert!(
+        worker.join().unwrap(),
+        "an HTTP Upgrade must fail after TLS"
+    );
 }
 
 /// Pairs two channels over a real loopback `ws://` handshake and returns
@@ -487,7 +529,7 @@ fn bracketed_ipv6_urls_use_the_scheme_default_port() {
 fn trusted_loopback_tls_reaches_and_rejects_a_malformed_websocket_upgrade() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let tls = super::LoopbackTls::new(address.ip()).unwrap();
+    let tls = super::PinnedTls::new(address.ip()).unwrap();
     let trust = crate::endpoint::client_config(None, Some(tls.certificate())).unwrap();
     let worker = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();

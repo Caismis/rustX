@@ -54,17 +54,26 @@ struct Rig {
 }
 
 fn ws_rig() -> Rig {
+    ws_rig_listening("127.0.0.1:0", "127.0.0.1")
+}
+
+fn ws_rig_listening(listen: &str, advertise: &str) -> Rig {
     let (private, private_path) = private_dir();
     let (workspace, workspace_path) = private_dir();
     let bundle = private_path.join("bootstrap");
     let (binding, listener, _published) = Binding::reserve_websocket(
         reservation(&workspace_path),
-        "127.0.0.1:0".parse().unwrap(),
+        listen.parse().unwrap(),
+        advertise.parse().unwrap(),
         &bundle,
         None,
     )
     .unwrap();
-    let url = format!("wss://{}/execution/v10", listener.local_addr().unwrap());
+    let advertised = std::net::SocketAddr::new(
+        advertise.parse().unwrap(),
+        listener.local_addr().unwrap().port(),
+    );
+    let url = format!("wss://{advertised}/execution/v10");
     let mut file = fs::File::open(&bundle).unwrap();
     let published: Bootstrap = read_record(&mut file).unwrap();
     assert!(matches!(
@@ -230,6 +239,25 @@ fn websocket_admits_the_real_client_and_serves_typed_records() {
     connection.ping().expect("ping");
 
     // EOF detaches the binding; the client exits cleanly.
+    drop(connection);
+    rig.binding.revoke();
+    expect_success(&mut child);
+}
+
+#[test]
+fn websocket_wildcard_listener_advertises_loopback_and_admits_the_real_client() {
+    let rig = ws_rig_listening("0.0.0.0:0", "127.0.0.1");
+    assert!(rig.listener.local_addr().unwrap().ip().is_unspecified());
+    fs::write(rig.workspace_path.join("seed.txt"), "wildcard").unwrap();
+    let mut child = spawn_client(&rig);
+    let mut connection = accept_connection(&rig, &mut child);
+    assert_eq!(
+        connection
+            .read_range(Path::new("seed.txt"), 0, 4096, None)
+            .expect("range read")
+            .bytes,
+        b"wildcard"
+    );
     drop(connection);
     rig.binding.revoke();
     expect_success(&mut child);
@@ -1028,8 +1056,7 @@ fn websocket_plaintext_nonloopback_and_wrong_path_never_connect() {
 fn websocket_refuses_a_different_loopback_tls_identity_before_admission() {
     let rig = ws_rig();
     let unrelated =
-        rustx_execution_transport::LoopbackTls::new(rig.listener.local_addr().unwrap().ip())
-            .unwrap();
+        rustx_execution_transport::PinnedTls::new(rig.listener.local_addr().unwrap().ip()).unwrap();
     let mut child = spawn_client(&rig);
     let stream = accept_stream(&rig, &mut child).unwrap();
     assert!(
