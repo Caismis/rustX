@@ -125,6 +125,29 @@ it('accepts a default-port Host whose canonical origin matches the socket', asyn
   expect(bootstrap).toBe(200);
 });
 
+it('a proof minted by the GET exchange validates on an https Origin behind a TLS proxy', async () => {
+  const c = await carrier(), host = '127.0.0.1:8443';
+  const exchange = await new Promise<{ status?: number; body: string }>((resolve, reject) => {
+    const req = request(`${c.url}/?token=${launch}`, { headers: { host } }, res => {
+      let body = ''; res.on('data', chunk => { body += String(chunk); }); res.on('end', () => resolve({ status: res.statusCode, body }));
+    }); req.on('error', reject); req.end();
+  });
+  expect(exchange.status).toBe(200);
+  const script = exchange.body.match(/<script>(.*?)<\/script>/)![1];
+  const stored = new Map<string, string>();
+  runInNewContext(script, { sessionStorage: { setItem: (key: string, value: string) => stored.set(key, value) }, location: { replace: () => {} } });
+  const bootstrap = (origin: string | undefined) => new Promise<number | undefined>((resolve, reject) => {
+    const headers: Record<string, string> = { host, [BROWSER_SESSION_HEADER]: stored.get(BROWSER_SESSION_STORAGE)! };
+    if (origin) headers.origin = origin;
+    const req = request(`${c.url}/__rustx/bootstrap`, { headers }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject); req.end();
+  });
+  expect(await bootstrap(undefined)).toBe(200);
+  expect(await bootstrap('https://127.0.0.1:8443')).toBe(200);
+  expect(await bootstrap('http://127.0.0.1:8443')).toBe(200);
+  expect(await bootstrap('https://127.0.0.1:9443')).toBe(403);
+  expect(await bootstrap('https://127.0.0.2:8443')).toBe(403);
+});
 it('even a shared validator instance rejects its other-port proof', async () => {
   const a = await carrier(), proof = await a.login();
   const shared = createServer(servers[0].listeners('request')[0] as Parameters<typeof createServer>[0]); servers.push(shared);

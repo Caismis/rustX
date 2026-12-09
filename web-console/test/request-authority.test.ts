@@ -4,26 +4,26 @@ import { requestAuthority } from '../host/request-authority.ts';
 
 describe('requestAuthority', () => {
   it('accepts the exact IP literal of the socket with any port', () => {
-    expect(requestAuthority('127.0.0.1:7217', undefined, '127.0.0.1')).toBe('http://127.0.0.1:7217');
-    expect(requestAuthority('127.0.0.1:8000', 'http://127.0.0.1:8000', '127.0.0.1')).toBe('http://127.0.0.1:8000');
-    expect(requestAuthority('192.168.1.5:7217', undefined, '192.168.1.5')).toBe('http://192.168.1.5:7217');
-    expect(requestAuthority('192.168.1.5', undefined, '192.168.1.5')).toBe('http://192.168.1.5');
+    expect(requestAuthority('127.0.0.1:7217', undefined, '127.0.0.1')).toBe('127.0.0.1:7217');
+    expect(requestAuthority('127.0.0.1:8000', 'http://127.0.0.1:8000', '127.0.0.1')).toBe('127.0.0.1:8000');
+    expect(requestAuthority('192.168.1.5:7217', undefined, '192.168.1.5')).toBe('192.168.1.5:7217');
+    expect(requestAuthority('192.168.1.5', undefined, '192.168.1.5')).toBe('192.168.1.5');
   });
 
   it('accepts IPv6 literals with and without brackets in the socket address', () => {
-    expect(requestAuthority('[::1]:7217', 'http://[::1]:7217', '::1')).toBe('http://[::1]:7217');
-    expect(requestAuthority('[2001:db8::1]:7217', undefined, '2001:db8::1')).toBe('http://[2001:db8::1]:7217');
+    expect(requestAuthority('[::1]:7217', 'http://[::1]:7217', '::1')).toBe('[::1]:7217');
+    expect(requestAuthority('[2001:db8::1]:7217', undefined, '2001:db8::1')).toBe('[2001:db8::1]:7217');
   });
 
   it('normalizes IPv4-mapped socket addresses', () => {
-    expect(requestAuthority('127.0.0.1:7217', undefined, '::ffff:127.0.0.1')).toBe('http://127.0.0.1:7217');
-    expect(requestAuthority('192.168.1.5:7217', undefined, '::ffff:192.168.1.5')).toBe('http://192.168.1.5:7217');
-    expect(requestAuthority('localhost:7217', undefined, '::ffff:127.0.0.1')).toBe('http://localhost:7217');
+    expect(requestAuthority('127.0.0.1:7217', undefined, '::ffff:127.0.0.1')).toBe('127.0.0.1:7217');
+    expect(requestAuthority('192.168.1.5:7217', undefined, '::ffff:192.168.1.5')).toBe('192.168.1.5:7217');
+    expect(requestAuthority('localhost:7217', undefined, '::ffff:127.0.0.1')).toBe('localhost:7217');
   });
 
   it('accepts localhost and loopback aliases only on a loopback socket', () => {
     for (const host of ['localhost:7217', '127.0.0.1:7217', '[::1]:7217']) {
-      expect(requestAuthority(host, undefined, '127.0.0.1'), host).toBe(`http://${host}`);
+      expect(requestAuthority(host, undefined, '127.0.0.1'), host).toBe(host);
     }
     expect(requestAuthority('localhost:7217', undefined, '192.168.1.5')).toBeUndefined();
     expect(requestAuthority('127.0.0.1:7217', undefined, '192.168.1.5')).toBeUndefined();
@@ -37,10 +37,10 @@ describe('requestAuthority', () => {
   });
 
   it('canonicalizes the Host with the URL parser, including mapped and expanded IPv6', () => {
-    expect(requestAuthority('[0:0:0:0:0:0:0:1]:7217', undefined, '::1')).toBe('http://[::1]:7217');
-    expect(requestAuthority('[::ffff:127.0.0.1]:7217', undefined, '127.0.0.1')).toBe(new URL('http://[::ffff:127.0.0.1]:7217').origin);
-    expect(requestAuthority('127.0.0.1:80', undefined, '127.0.0.1')).toBe('http://127.0.0.1');
-    expect(requestAuthority('127.0.0.1:80', 'http://127.0.0.1', '127.0.0.1')).toBe('http://127.0.0.1');
+    expect(requestAuthority('[0:0:0:0:0:0:0:1]:7217', undefined, '::1')).toBe('[::1]:7217');
+    expect(requestAuthority('[::ffff:127.0.0.1]:7217', undefined, '127.0.0.1')).toBe('127.0.0.1:7217');
+    expect(requestAuthority('127.0.0.1:80', undefined, '127.0.0.1')).toBe('127.0.0.1');
+    expect(requestAuthority('127.0.0.1:80', 'http://127.0.0.1', '127.0.0.1')).toBe('127.0.0.1');
   });
 
   it('rejects bracketed IPv4 and Host values the URL parser would reinterpret as a path or userinfo', () => {
@@ -49,11 +49,24 @@ describe('requestAuthority', () => {
     }
   });
 
-  it('requires an exact Origin when present, and on upgrades always', () => {
+  it('accepts http and https Origins that name the Host authority', () => {
+    expect(requestAuthority('192.168.1.5:7217', 'http://192.168.1.5:7217', '192.168.1.5')).toBe('192.168.1.5:7217');
+    expect(requestAuthority('192.168.1.5:7217', 'https://192.168.1.5:7217', '192.168.1.5')).toBe('192.168.1.5:7217');
+    expect(requestAuthority('192.168.1.5:443', 'https://192.168.1.5', '192.168.1.5')).toBe('192.168.1.5:443');
+    expect(requestAuthority('192.168.1.5', 'https://192.168.1.5', '192.168.1.5')).toBe('192.168.1.5');
+    expect(requestAuthority('192.168.1.5', 'https://192.168.1.5:443', '192.168.1.5')).toBe('192.168.1.5');
+    expect(requestAuthority('[::1]:7217', 'https://[::1]:7217', '::1')).toBe('[::1]:7217');
+  });
+
+  it('rejects Origins for another host, port or scheme, and a missing Origin on upgrades', () => {
     expect(requestAuthority('127.0.0.1:7217', 'http://127.0.0.1:7218', '127.0.0.1')).toBeUndefined();
-    expect(requestAuthority('127.0.0.1:7217', 'https://127.0.0.1:7217', '127.0.0.1')).toBeUndefined();
-    expect(requestAuthority('127.0.0.1:7217', undefined, '127.0.0.1', true)).toBeUndefined();
-    expect(requestAuthority('127.0.0.1:7217', 'http://127.0.0.1:7217', '127.0.0.1', true)).toBe('http://127.0.0.1:7217');
+    expect(requestAuthority('127.0.0.1:7217', 'https://127.0.0.1:7218', '127.0.0.1')).toBeUndefined();
+    expect(requestAuthority('127.0.0.1:7217', 'http://127.0.0.2:7217', '127.0.0.1')).toBeUndefined();
+    expect(requestAuthority('127.0.0.1:7217', 'ftp://127.0.0.1:7217', '127.0.0.1')).toBeUndefined();
+    expect(requestAuthority('127.0.0.1', 'https://127.0.0.1:8443', '127.0.0.1')).toBeUndefined();
+    expect(requestAuthority('127.0.0.1:7217', 'null', '127.0.0.1')).toBeUndefined();
+        expect(requestAuthority('127.0.0.1:7217', undefined, '127.0.0.1', true)).toBeUndefined();
+    expect(requestAuthority('127.0.0.1:7217', 'https://127.0.0.1:7217', '127.0.0.1', true)).toBe('127.0.0.1:7217');
   });
 
   it('rejects malformed Host values and absent input', () => {

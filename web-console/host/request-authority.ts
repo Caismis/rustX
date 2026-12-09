@@ -16,26 +16,34 @@ function loopback(value: string): boolean {
   return value === '::1' || /^127\./.test(value);
 }
 
-function host(header: string): { name: string; origin: string } | undefined {
+function host(header: string): { name: string; port: string } | undefined {
   if (header.endsWith(':')) return undefined;
   let url: URL;
   try { url = new URL(`http://${header}`); } catch { return undefined; }
   if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return undefined;
-  return { name: url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname, origin: url.origin };
+  return { name: url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname, port: url.port };
 }
 
-function origin(value: string, expected: string): boolean {
+/** The Origin names this socket's authority. A TLS-terminating proxy keeps
+ * Host, so https and http Origins compare by host[:port] alone. */
+function origin(value: string, target: { name: string; port: string }): boolean {
   let url: URL;
   try { url = new URL(value); } catch { return false; }
-  return url.protocol === 'http:' && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash
-    && url.origin === expected;
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
+  const name = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+  if ((ipLiteral(name) ?? name) !== target.name) return false;
+  const implied = url.protocol === 'https:' ? '443' : '80';
+  return target.port === url.port
+    || (target.port === '' ? url.port === '' || url.port === implied : url.port === '' && target.port === implied);
 }
 
 /**
- * Returns the canonical origin `http://<Host header>` when the Host names this
- * socket, otherwise undefined. `Origin`, when present or required, must name
- * the same canonical origin. Ports are deliberately not compared for the
- * socket: SSH forwarding may publish a different local port.
+ * Returns the canonical `host[:port]` of the Host header when the Host names
+ * this socket, otherwise undefined. `Origin`, when present or required, must
+ * name the same authority. Ports are deliberately not compared for the
+ * socket: SSH forwarding may publish a different local port. The returned
+ * authority carries no scheme, so a browser session proof minted by the GET
+ * exchange (no Origin) validates behind an https Origin too.
  */
 export function requestAuthority(hostHeader: string | undefined, originHeader: string | undefined, localAddress: string | undefined, requireOrigin = false): string | undefined {
   if (!hostHeader || !localAddress) return undefined;
@@ -44,6 +52,7 @@ export function requestAuthority(hostHeader: string | undefined, originHeader: s
   if (!target || !local) return undefined;
   const name = ipLiteral(target.name);
   if (name === undefined ? !(target.name === 'localhost' && loopback(local)) : name !== local && !(loopback(local) && ['127.0.0.1', '::1'].includes(name))) return undefined;
-  if (originHeader === undefined) return requireOrigin ? undefined : target.origin;
-  return origin(originHeader, target.origin) ? target.origin : undefined;
+  if (originHeader === undefined ? requireOrigin : !origin(originHeader, { name: name ?? target.name, port: target.port })) return undefined;
+  const canonical = (name ?? target.name).includes(':') ? `[${name}]` : name ?? target.name;
+  return target.port ? `${canonical}:${target.port}` : canonical;
 }

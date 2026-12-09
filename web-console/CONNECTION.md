@@ -24,8 +24,12 @@ Every carrier HTTP request must name the listening socket in its Host: an IP
 literal equal to the connection's local address (`::ffff:a.b.c.d` normalized to
 `a.b.c.d`), or `localhost`/`127.0.0.1`/`::1` on a loopback socket. The port is not
 compared, so SSH forwarding may publish a different local port. An Origin, if
-present, must name the same canonical origin (`http://<Host>` after URL
-normalization); WebSocket upgrades must carry it.
+present, must be `http:` or `https:` and name the Host's authority (`host[:port]`
+with default ports normalized); WebSocket upgrades must carry it. One listener
+per host:port means no other page can claim that authority, so a TLS-terminating
+proxy that preserves Host is accepted. Browser session proofs bind to the
+canonical Host authority without a scheme, so the proof minted by the GET
+exchange (which carries no Origin) validates on later `https:` Origin requests.
 DNS names are refused (DNS-rebinding defense), so a TLS reverse proxy must
 preserve an IP-literal Host. The carrier and App Server bind loopback by default;
 non-loopback binds are plaintext and print a warning.
@@ -34,8 +38,8 @@ other ports regardless of Cookie name, HMAC or SameSite. Instead sessionStorage'
 scheme/host/port boundary isolates delivery. A shared browser HTTP helper attaches
 `X-Rustx-Browser-Session` only to this exact origin's `/__rustx/bootstrap` and
 `/product-host/*`, never redirects or external destinations. Cross-origin navigation
-does not send it. The carrier validates bounded proof format and its exact origin
-registration before Product Host middleware. Origin/Host checks are defenses, not
+does not send it. The carrier validates bounded proof format and its exact
+authority registration before Product Host middleware. Origin/Host checks are defenses, not
 substitutes for the proof. No query or Authorization bearer is accepted on APIs.
 
 Proofs are independently random and distinct from launch/native tokens. The carrier
