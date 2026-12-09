@@ -159,9 +159,10 @@ for filesystem and shell tools. An explicit native execution binding selects its
 The launcher starts the
 real App Server on `ws://127.0.0.1:7218`, waits for its bound-listener announcement,
 and starts the normal Vite carrier on `http://127.0.0.1:7217` with one ephemeral
-Product Host configuration. The WebUI carrier relays the App Server WebSocket at
-the same origin, so the browser reaches both the web assets and the App Server
-through port 7217. Ports and bind addresses come from the service table in
+Product Host configuration. The WebUI carrier relays the App Server WebSocket,
+the upload capability socket and archive capability GET/HEAD at the same origin,
+so the browser reaches the web assets and every App Server transfer through port
+7217. Ports and bind addresses come from the service table in
 `dev/src/arguments.ts`; `--app-server-port <N>`, `--port <N>`, `--host <IP>` and
 `--app-server-host <IP>` override them, and `0` asks the OS for a free ephemeral
 port. Both hosts default to `127.0.0.1`; a non-loopback bind is plaintext and
@@ -179,12 +180,14 @@ The clean-root app automatically connects to the exact native App Server. Reload
 repeats authenticated bootstrap without credential entry. Use `--no-open` to print
 the URL without opening a browser; SSH launches also suppress automatic opening.
 When reaching the machine over SSH, forward the WebUI port; the carrier relays
-the App Server WebSocket at the same origin:
-`ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
-Host and direct clients such as `rustx tui --connect`. The WebUI accepts a Host
-header only when it is an IP literal for the listening socket (or `localhost` on
-loopback); DNS names are refused. For access from untrusted networks, use SSH
-forwarding or a TLS reverse proxy that preserves an IP-literal Host.
+the App Server WebSocket, upload sockets and archive downloads at the same
+origin: `ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the
+Product Host and direct clients such as `rustx tui --connect`. The WebUI accepts
+a Host header only when it is an IP literal for the listening socket (or
+`localhost` on loopback); DNS names are refused. An Origin, when present, must be
+`http:` or `https:` and name that Host's authority, so a TLS-terminating proxy
+that preserves the IP-literal Host works. For access from untrusted networks, use
+SSH forwarding or such a proxy.
 Browser opener failure leaves the composition running and points to the printed URL.
 The opener receives only a bounded desktop environment, never provider/MCP credentials.
 It observes OS handoff, not browser lifetime. Only Windows waits for the short-lived
