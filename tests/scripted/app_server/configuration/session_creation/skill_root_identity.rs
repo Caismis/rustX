@@ -526,10 +526,6 @@ async fn symlinked_home_with_no_collection_still_binds() {
             std::fs::remove_dir(&collection).unwrap();
         }
         assert!(!collection.exists());
-        fixture
-            .manager
-            .configure_local_sessions(fixture.workspaces.to_vec())
-            .unwrap();
         let created = fixture
             .manager
             .create_session(
@@ -567,7 +563,8 @@ async fn symlinked_home_with_no_collection_still_binds() {
             []
         );
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        fixture.manager.join_local_sessions().await.unwrap();
+        fixture.manager.join_local_sessions().await;
+        fixture.manager.shutdown_workspace_machine().await.unwrap();
     }))
     .await;
 }

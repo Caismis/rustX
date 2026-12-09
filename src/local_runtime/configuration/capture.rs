@@ -319,6 +319,8 @@ impl UserConfigManager {
             })
             .map_err(|error| error.diagnostic.reason)
         });
+        #[cfg(not(test))]
+        drop(read);
         self.verify_documents(&documents, &revisions)
             .map_err(|error| error.to_string())?;
         let revision = context.as_ref().map_or_else(
@@ -336,6 +338,7 @@ impl UserConfigManager {
             process,
             revision,
             context,
+            #[cfg(test)]
             read: read.into_iter().collect(),
         })
     }

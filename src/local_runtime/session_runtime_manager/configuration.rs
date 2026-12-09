@@ -27,6 +27,27 @@ struct BoundCaptureOutcome {
     published: bool,
 }
 
+fn creation_catalog_change(
+    mutation: &super::super::configuration::settings::SourceMutation,
+) -> Option<bool> {
+    use super::super::configuration::settings::{ConfigMutation, SourceMutation};
+    match mutation {
+        SourceMutation::Config {
+            mutation:
+                ConfigMutation::Model { authored: None, .. }
+                | ConfigMutation::Provider { authored: None, .. }
+                | ConfigMutation::RestoreProvider { .. },
+        } => Some(true),
+        SourceMutation::Config {
+            mutation:
+                ConfigMutation::Model { .. }
+                | ConfigMutation::Provider { .. }
+                | ConfigMutation::RootModel { .. },
+        } => Some(false),
+        _ => None,
+    }
+}
+
 struct PrefetchedPython {
     catalog: crate::runtime::resources::ManagedPythonCatalog,
     source_attempt: u64,
@@ -512,13 +533,10 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let target = target.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            if target.workspace().is_some_and(|path| {
-                owner.workspace_machine_enabled() || owner.execution.reserves_workspace(path)
-            }) || target.validate().is_err()
-            {
+            if target.workspace().is_some() || target.validate().is_err() {
                 return;
             }
-            owner.repair_sources(&target);
+            owner.repair_user_source();
             let mut application = owner.applications.lock();
             let bound = owner.capture_source_consumers(&mut application, &target);
             owner.applications.notify(&application);
@@ -540,27 +558,20 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
-            let authored = match target.workspace() {
-                Some(path) if owner.workspace_machine_enabled() => {
-                    if owner.registered_workspace(path).map_err(|source| SourceSettingsError::Source(super::super::configuration::settings::SettingsError::Io(source)))?.is_none_or(|row| row.removing) {
-                        return Err(SourceSettingsError::Source(super::super::configuration::settings::SettingsError::ExecutionUnavailable));
-                    }
-                    false
-                }
-                _ => !target.workspace().is_some_and(|path| owner.execution.reserves_workspace(path)),
-            };
+            let authored = endpoint.is_none();
             if authored {
                 target.validate().map_err(SourceSettingsError::Source)?;
-                owner.repair_sources(&target);
             }
+            owner.repair_user_source();
             let mut application = owner.applications.lock();
             if let Some(endpoint) = &endpoint {
                 owner.configuration.repair_bound_source(endpoint);
+                owner.capture_registered_creation_source(&mut application, endpoint);
             }
             let bound = if authored {
                 owner.capture_source_consumers(&mut application, &target)
             } else {
-                owner.collect_configuration_consumers(&mut application, &target, false)
+                owner.collect_configuration_consumers(&mut application, &target)
             };
             // Reconciliation is an explicit recovery boundary. Ordinary
             // source capture deduplicates unchanged files, but invalidated or
@@ -615,61 +626,20 @@ impl SessionRuntimeManager {
         })?
     }
 
-    /// Automatic `rustx.toml` repair at a native source boundary (Issue #464).
-    ///
-    /// Each source is its own transaction, serialized with source writes and
-    /// coordinator capture by the application lock. A committed repair
-    /// transfers to the coordinator exactly like a committed source write, so
-    /// one commit is captured once; a healthy or already-repaired source takes
-    /// no lock on disk, writes nothing and captures nothing.
-    ///
-    /// The scope is admitted once, before either source: a selected Workspace
-    /// that is not isolated from the runtime root repairs neither the User nor
-    /// the Workspace, and the fresh resolution that follows reports it. Once
-    /// admitted, the sources stay independent transactions.
-    pub(in crate::local_runtime) fn repair_sources(
-        &self,
-        scope: &super::super::configuration::settings::SourceTarget,
-    ) {
-        use super::super::configuration::repair::RepairOutcome;
-        use super::super::configuration::settings::SourceTarget;
-        let Ok(scope) = self.configuration.admit_repair_scope(scope) else {
+    pub(super) fn repair_user_source(&self) {
+        use super::super::configuration::{repair::RepairOutcome, settings::SourceTarget};
+        let target = SourceTarget::User;
+        let Ok(scope) = self.configuration.admit_repair_scope(&target) else {
             return;
         };
-        // User first: the Workspace composes over the User it will be
-        // resolved with.
-        let workspace = scope.target().workspace().map(|_| scope.target().clone());
-        let targets = std::iter::once(SourceTarget::User).chain(workspace);
-        for target in targets {
-            let mut application = self.applications.lock();
-            let outcome = self.configuration.repair_source(&target, &scope);
-            if outcome == RepairOutcome::Committed {
-                let bound = self.capture_source_consumers(&mut application, &target);
-                self.applications.notify(&application);
-                drop(application);
-                self.applications.run(self.clone());
-                self.capture_bound_consumers(bound);
-            }
+        let mut application = self.applications.lock();
+        if self.configuration.repair_source(&target, &scope) == RepairOutcome::Committed {
+            let bound = self.capture_source_consumers(&mut application, &target);
+            self.applications.notify(&application);
+            drop(application);
+            self.applications.run(self.clone());
+            self.capture_bound_consumers(bound);
         }
-    }
-
-    /// The bound User and the exact selected Workspace of one Session, before
-    /// its fresh resolution. No ancestor or other Workspace is consulted. The
-    /// Workspace is located exactly as that resolution locates it; a request
-    /// whose locations it rejects selects no Workspace and repairs nothing,
-    /// never the User alone.
-    pub(super) fn repair_session_sources(
-        &self,
-        input: &super::super::configuration::SessionConfigInput,
-    ) {
-        let Ok((locations, _)) = self.configuration.resolve_locations(input) else {
-            return;
-        };
-        self.repair_sources(
-            &super::super::configuration::settings::SourceTarget::Workspace {
-                directory: locations.workspace,
-            },
-        );
     }
 
     pub(super) fn repair_bound_workspace(&self, endpoint: &super::LocalExecutionEndpoint) {
@@ -682,7 +652,7 @@ impl SessionRuntimeManager {
             let target = SourceTarget::Workspace {
                 directory: endpoint.workspace().to_path_buf(),
             };
-            let bound = self.collect_configuration_consumers(&mut application, &target, false);
+            let bound = self.collect_configuration_consumers(&mut application, &target);
             self.applications.notify(&application);
             drop(application);
             self.applications.run(self.clone());
@@ -695,7 +665,6 @@ impl SessionRuntimeManager {
         application: &mut super::super::configuration::application::ApplicationState,
         target: &super::super::configuration::settings::SourceTarget,
     ) -> Vec<BoundCapture> {
-        use super::super::configuration::settings::SourceTarget;
         let captured = self.configuration.capture_source_settings(target);
         let revision = captured.as_ref().ok().map(|(_, revision)| revision.clone());
         let process = captured
@@ -706,43 +675,38 @@ impl SessionRuntimeManager {
             .ok_or_else(|| "User process policy source is invalid or unreadable".into())
             .and_then(|policy| policy.validate().map(|()| policy));
         application.capture_source(target, revision, process);
-        if let SourceTarget::Workspace { directory } = target
-            && !self.execution.reserves_workspace(directory)
-        {
-            let input = super::super::configuration::SessionConfigInput::new(directory.clone());
-            application.record_source(
-                directory,
-                &self
-                    .configuration
-                    .capture_application(&input, Some(&self.credentials)),
-            );
-        }
-        if matches!(target, SourceTarget::User) {
-            // A User commit also refreshes the desired capture of every
-            // Workspace identity with retained native authority, including
-            // those without any live Session. This never touches `available`;
-            // only successful fenced preparation publishes there.
-            for directory in application.known_source_directories() {
-                if self.execution.reserves_workspace(&directory) {
-                    continue;
-                }
-                let input = super::super::configuration::SessionConfigInput::new(directory.clone());
-                application.record_source(
-                    &directory,
-                    &self
-                        .configuration
-                        .capture_application(&input, Some(&self.credentials)),
-                );
+        for endpoint in self.workspace_source_observations() {
+            if application.registered_creation_source(&endpoint).is_some() {
+                self.capture_registered_creation_source(application, &endpoint);
             }
         }
-        self.collect_configuration_consumers(application, target, true)
+        self.collect_configuration_consumers(application, target)
+    }
+
+    fn capture_registered_creation_source(
+        &self,
+        application: &mut super::super::configuration::application::ApplicationState,
+        endpoint: &Arc<super::LocalExecutionEndpoint>,
+    ) {
+        let Some(lane) = endpoint.control() else {
+            return;
+        };
+        let input =
+            super::super::configuration::SessionConfigInput::new(endpoint.workspace().into());
+        let capture = self.configuration.capture_session_application(
+            &input,
+            &self.credentials,
+            Some(endpoint),
+        );
+        endpoint.with_live_control_lane(&lane, || {
+            application.record_registered_source(endpoint, capture);
+        });
     }
 
     fn collect_configuration_consumers(
         &self,
         application: &mut super::super::configuration::application::ApplicationState,
         target: &super::super::configuration::settings::SourceTarget,
-        authored: bool,
     ) -> Vec<BoundCapture> {
         let retained: Vec<_> = self
             .sessions
@@ -775,18 +739,6 @@ impl SessionRuntimeManager {
         for (session, input) in inputs {
             application.cancel_bound_capture(&session);
             match self.configuration_endpoint(&session) {
-                Ok(None) if authored => {
-                    let capture = self.configuration.capture_session_application(
-                        &input,
-                        &self.credentials,
-                        None,
-                    );
-                    if input.authoring.is_empty() {
-                        application.capture(session.to_string(), &input.cwd, capture);
-                    } else {
-                        application.capture_bound_source(session.to_string(), &input.cwd, capture);
-                    }
-                }
                 Ok(None) => {}
                 Ok(Some(endpoint)) => {
                     let ticket = application.begin_bound_capture(session.clone());
@@ -1000,6 +952,7 @@ impl SessionRuntimeManager {
         })
     }
 
+    #[allow(clippy::too_many_lines)] // A capture and its fenced publication use the same ticket.
     fn capture_bound_consumers(&self, bound: Vec<BoundCapture>) -> BoundCaptureOutcome {
         let mut outcome = BoundCaptureOutcome::default();
         for BoundCapture {
@@ -1072,17 +1025,25 @@ impl SessionRuntimeManager {
                 context.input.model.clone_from(&retained.input.model);
             }
             drop(binding);
+            let creation_capture = (endpoint.workspace_registration_id().is_some()
+                && input.authoring.is_empty())
+            .then(|| capture.clone());
             let scope = session.to_string();
             let observed = if let Some(lane) = lane {
                 endpoint.with_control_lane(&lane, || {
-                    application.publish_bound_observation(
-                        scope,
+                    let published = application.publish_bound_observation(
+                        scope.clone(),
                         &input.cwd,
                         capture,
                         reads,
                         lane.clone(),
                         mode,
-                    )
+                    );
+                    if published && let Some(capture) = creation_capture {
+                        application.record_registered_source(&endpoint, capture);
+                        application.allow_registered_publication(scope, &input.cwd);
+                    }
+                    published
                 })
             } else {
                 application.capture_bound_source(scope, &input.cwd, capture);
@@ -1154,10 +1115,7 @@ impl SessionRuntimeManager {
         super::super::configuration::settings::SettingsError,
     > {
         use super::super::configuration::settings::SettingsError;
-        let Some(path) = target
-            .workspace()
-            .filter(|_| self.workspace_machine_enabled())
-        else {
+        let Some(path) = target.workspace() else {
             return Ok(None);
         };
         let registration = self
@@ -1171,6 +1129,7 @@ impl SessionRuntimeManager {
         context.endpoint().map(Some).map_err(SettingsError::Io)
     }
 
+    #[allow(clippy::too_many_lines)] // Compose authored, effective and published settings in one observation.
     pub(crate) async fn read_registered_workspace_settings(
         &self,
         id: uuid::Uuid,
@@ -1234,14 +1193,13 @@ impl SessionRuntimeManager {
                 .configuration
                 .capture_session_application(&input, credentials, Some(&endpoint))
                 .and_then(|captured| captured.context);
-            let models =
-                capture.and_then(|capture| {
-                    result.resolved = Some(settings::redact(capture.effective));
-                    result.provenance = capture.provenance;
-                    result.prospective_approval_mode = Some(capture.config.approval_mode);
-                    result.prospective_resources = Some(capture.inspection);
-                    result.prospective_diagnostic = None;
-                    result.resource_revisions.extend(capture.source_revisions);
+            let available = owner
+                .applications
+                .lock()
+                .registered_creation_source(&endpoint)
+                .cloned();
+            let catalog =
+                |capture: &super::super::configuration::ProspectiveSessionConfig| {
                     let model =
                         capture.config.agent.model.clone().ok_or(
                             super::super::configuration::application::NO_CONVERSATION_MODEL,
@@ -1253,15 +1211,29 @@ impl SessionRuntimeManager {
                     let catalog = crate::model::invocation::ModelBindingRegistry::new(catalog)
                         .map_err(|error| error.to_string())?
                         .catalog_view();
-                    Ok(SessionModelsView::Available {
+                    Ok::<_, String>(SessionModelsView::Available {
                         catalog,
                         default_model: Box::new(model),
                     })
-                });
-            result.session_models = Some(models.unwrap_or_else(|diagnostic| {
-                result.prospective_diagnostic = Some(diagnostic.clone());
-                SessionModelsView::Unavailable { diagnostic }
-            }));
+                };
+            let models = available.as_ref().map_or_else(
+                || capture.as_ref().map_err(String::clone).and_then(catalog),
+                catalog,
+            );
+            match capture {
+                Ok(capture) => {
+                    result.resolved = Some(settings::redact(capture.effective));
+                    result.provenance = capture.provenance;
+                    result.prospective_approval_mode = Some(capture.config.approval_mode);
+                    result.prospective_resources = Some(capture.inspection);
+                    result.prospective_diagnostic = None;
+                    result.resource_revisions.extend(capture.source_revisions);
+                }
+                Err(error) => result.prospective_diagnostic = Some(error),
+            }
+            result.session_models = Some(
+                models.unwrap_or_else(|diagnostic| SessionModelsView::Unavailable { diagnostic }),
+            );
             Ok(result)
         })
         .await
@@ -1311,11 +1283,9 @@ impl SessionRuntimeManager {
                             owner.capture_source_consumers(&mut application, &SourceTarget::User),
                         );
                     } else {
-                        consumers.extend(owner.collect_configuration_consumers(
-                            &mut application,
-                            &target,
-                            false,
-                        ));
+                        consumers.extend(
+                            owner.collect_configuration_consumers(&mut application, &target),
+                        );
                     }
                     owner.applications.notify(&application);
                 }
@@ -1405,6 +1375,8 @@ impl SessionRuntimeManager {
             if current != expected {
                 return Err(directory::conflict(&target, &expected, &current));
             }
+            let publish_catalog = creation_catalog_change(&mutation);
+            let authors_config = file == Path::new("rustx.toml");
             let candidate = match mutation {
                 SourceMutation::Config {
                     mutation: ConfigMutation::AppServer { .. },
@@ -1476,6 +1448,8 @@ impl SessionRuntimeManager {
                 .document
                 .as_ref()
                 .map(|(_, stamp)| stamp.revision.as_str());
+            #[cfg(test)]
+            owner.configuration.test_hooks.reach("before_publication");
             let write = match (candidate.as_deref(), original) {
                 (Some(bytes), _) => endpoint
                     .write_workspace_document(&path, bytes, original)
@@ -1499,7 +1473,21 @@ impl SessionRuntimeManager {
                 }
                 Err(directory::source_io(error))
             });
-            owner.finish_plugin_transaction(&target, true, owner.applications.lock(), write)
+            let mut application = owner.applications.lock();
+            if write.is_ok() || matches!(write, Err(SettingsError::Committed)) {
+                if authors_config && write.is_ok() {
+                    owner.configuration.repair_bound_source(&endpoint);
+                }
+                owner.capture_registered_creation_source(&mut application, &endpoint);
+                if let Some(removing) = publish_catalog {
+                    application.publish_creation_catalog(
+                        target.workspace(),
+                        &owner.credentials,
+                        removing,
+                    );
+                }
+            }
+            owner.finish_plugin_transaction(&target, true, application, write)
         })
         .await
     }
@@ -1511,21 +1499,14 @@ impl SessionRuntimeManager {
         &self,
         target: &super::super::configuration::settings::SourceTarget,
     ) -> Result<super::super::configuration::settings::SourceSettings, SourceSettingsError> {
-        if let Some(directory) = target.workspace()
-            && let Some(registration) = self.registered_workspace(directory).map_err(|error| {
-                SourceSettingsError::Source(
-                    super::super::configuration::settings::SettingsError::Io(error),
-                )
-            })?
-        {
+        if let Some(directory) = target.workspace() {
+            use super::super::configuration::settings::SettingsError;
+            let registration = self
+                .require_registered_workspace(directory)
+                .map_err(|_| SourceSettingsError::Source(SettingsError::ExecutionUnavailable))?;
             return self
                 .read_registered_workspace_settings(registration.id)
                 .await;
-        }
-        if target.workspace().is_some() && self.workspace_machine_enabled() {
-            return Err(SourceSettingsError::Source(
-                super::super::configuration::settings::SettingsError::ExecutionUnavailable,
-            ));
         }
         let owner = self.clone();
         let target = target.clone();
@@ -1537,20 +1518,6 @@ impl SessionRuntimeManager {
             if let Ok(projection) = &mut projection {
                 projection.application = application.view(&target.application_scope());
                 projection.process_bindings = Some(owner.process_policy());
-                projection.session_models = target.workspace().map(|directory| {
-                    use super::super::configuration::settings::SessionModelsView;
-                    match application.session_creation_models(
-                        &owner.configuration,
-                        directory,
-                        &owner.credentials,
-                    ) {
-                        Ok((catalog, default_model)) => SessionModelsView::Available {
-                            catalog,
-                            default_model: Box::new(default_model),
-                        },
-                        Err(diagnostic) => SessionModelsView::Unavailable { diagnostic },
-                    }
-                });
             }
             drop(application);
             projection.map_err(SourceSettingsError::Source)
@@ -1690,10 +1657,7 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         Self::blocking(move || {
             use super::super::configuration::settings::SettingsError;
-            if let Some(path) = target
-                .workspace()
-                .filter(|_| owner.workspace_machine_enabled())
-            {
+            if let Some(path) = target.workspace() {
                 if owner
                     .registered_workspace(path)
                     .map_err(SettingsError::Io)?
@@ -1771,26 +1735,19 @@ impl SessionRuntimeManager {
         mutation: super::super::configuration::settings::SourceMutation,
     ) -> Result<super::super::configuration::observation::SourceWriteReceipt, SourceSettingsError>
     {
-        if let Some(directory) = target.workspace()
-            && let Some(registration) = self.registered_workspace(directory).map_err(|error| {
-                SourceSettingsError::Source(
-                    super::super::configuration::settings::SettingsError::Io(error),
-                )
-            })?
-        {
+        if let Some(directory) = target.workspace() {
+            use super::super::configuration::settings::SettingsError;
+            let registration = self
+                .require_registered_workspace(directory)
+                .map_err(|_| SourceSettingsError::Source(SettingsError::ExecutionUnavailable))?;
             return self
                 .write_registered_workspace_settings(registration.id, expected, mutation)
                 .await;
         }
-        if target.workspace().is_some() && self.workspace_machine_enabled() {
-            return Err(SourceSettingsError::Source(
-                super::super::configuration::settings::SettingsError::ExecutionUnavailable,
-            ));
-        }
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
-            use super::super::configuration::settings::{ConfigMutation, SourceMutation};
+            use super::super::configuration::settings::SourceMutation;
             target.validate().map_err(SourceSettingsError::Source)?;
             // Skill content preparation is outside the process-wide application
             // lock. Only revalidation, publication, and application handoff enter it.
@@ -1806,23 +1763,7 @@ impl SessionRuntimeManager {
                 } => Some((*from, *operation)),
                 _ => None,
             };
-            let publish_catalog = match &mutation {
-                SourceMutation::Config {
-                    mutation:
-                        ConfigMutation::Model { authored: None, .. }
-                        | ConfigMutation::Provider { authored: None, .. }
-                        | ConfigMutation::RestoreProvider { .. },
-                    ..
-                } => Some(true),
-                SourceMutation::Config {
-                    mutation:
-                        ConfigMutation::Model { .. }
-                        | ConfigMutation::Provider { .. }
-                        | ConfigMutation::RootModel { .. },
-                    ..
-                } => Some(false),
-                _ => None,
-            };
+            let publish_catalog = creation_catalog_change(&mutation);
             let result = if let Some(prepared) = prepared_skill {
                 owner.configuration.commit_skill_transfer(prepared)
             } else {

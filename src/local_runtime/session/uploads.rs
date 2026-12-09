@@ -2,15 +2,24 @@
 //! all filesystem mutations. Complete bytes and directory entries are synced
 //! before the ready registry commit; only that commit permits a usable receipt.
 use super::{SessionCatalog, SessionError, SessionId};
+use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::message::content::UploadedFileRef;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(test)]
 use nix::fcntl::{OFlag, open, openat};
+#[cfg(test)]
 use nix::sys::stat::{Mode, mkdirat};
+#[cfg(test)]
 use nix::unistd::{UnlinkatFlags, unlinkat};
+use rustx_execution_protocol::{DecimalU64, MAX_RAW_CHUNK_BYTES, TreeMutation};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Write};
+#[cfg(test)]
+use std::io::Write as _;
+use std::io::{self, Read as _};
+#[cfg(test)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -41,6 +50,7 @@ impl UploadData {
             Self::File { size, .. } => *size,
         }
     }
+    #[cfg(test)]
     fn write_to(&self, output: &mut File) -> io::Result<()> {
         match self {
             Self::Bytes(bytes) => output.write_all(bytes),
@@ -221,6 +231,7 @@ fn identity() -> io::Result<String> {
 fn valid_identity(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
+#[cfg(test)]
 fn directory_at(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(File::from(openat(
         parent,
@@ -229,6 +240,7 @@ fn directory_at(parent: &File, name: &OsStr) -> io::Result<File> {
         Mode::empty(),
     )?))
 }
+#[cfg(test)]
 fn stable_directory(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {
         return Err(invalid("workspace must be absolute"));
@@ -247,6 +259,7 @@ fn stable_directory(path: &Path) -> io::Result<File> {
     }
     Ok(current)
 }
+#[cfg(test)]
 fn ensure_directory(parent: &File, name: &str) -> io::Result<File> {
     match mkdirat(parent, name, Mode::from_bits_truncate(0o700)) {
         Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
@@ -257,6 +270,7 @@ fn ensure_directory(parent: &File, name: &str) -> io::Result<File> {
     parent.sync_all()?;
     Ok(child)
 }
+#[cfg(test)]
 fn session_directory(workspace: &Path, session: &SessionId, create: bool) -> io::Result<File> {
     super::catalog_commit::validate_id(session.as_str(), "upload Session")
         .map_err(io::Error::other)?;
@@ -277,6 +291,52 @@ fn file_path(workspace: &Path, session: &SessionId, batch: &str, name: &str) -> 
         .join(batch)
         .join(name)
 }
+fn client_session_directory(session: &SessionId) -> PathBuf {
+    Path::new(".agents/uploads").join(session.as_str())
+}
+
+fn create_client_batch(
+    endpoint: &LocalExecutionEndpoint,
+    session: &SessionId,
+    batch: &str,
+) -> io::Result<PathBuf> {
+    let parent = client_session_directory(session);
+    endpoint.mutate_upload_tree(&TreeMutation::CreateDirectory {
+        path: parent.clone(),
+        recursive: true,
+    })?;
+    let path = parent.join(batch);
+    endpoint.mutate_upload_tree(&TreeMutation::CreateDirectory {
+        path: path.clone(),
+        recursive: false,
+    })?;
+    Ok(path)
+}
+
+fn write_client_chunk(
+    endpoint: &LocalExecutionEndpoint,
+    path: &Path,
+    offset: u64,
+    bytes: &[u8],
+) -> io::Result<()> {
+    endpoint.mutate_upload_tree(&TreeMutation::WriteUploadChunk {
+        path: path.to_path_buf(),
+        offset: DecimalU64::new(offset),
+        data_base64: STANDARD.encode(bytes),
+    })
+}
+
+pub(crate) fn cleanup_on_client(
+    endpoint: &LocalExecutionEndpoint,
+    session: &SessionId,
+) -> io::Result<()> {
+    endpoint.mutate_upload_tree(&TreeMutation::Remove {
+        path: client_session_directory(session),
+        recursive: true,
+        force: true,
+    })
+}
+
 impl UploadRegistry {
     pub(crate) fn outcome(
         &self,
@@ -372,6 +432,64 @@ impl UploadRegistry {
         );
         Ok(batch)
     }
+    pub(crate) fn materialize_on_client(
+        &self,
+        endpoint: &LocalExecutionEndpoint,
+        session: &SessionId,
+        batch: &str,
+        files: Vec<UploadFile>,
+    ) -> io::Result<()> {
+        let allocation = &self.allocations[batch];
+        if endpoint.workspace() != allocation.workspace || allocation.files.len() != files.len() {
+            return Err(invalid(
+                "upload execution context does not match allocation",
+            ));
+        }
+        let directory = create_client_batch(endpoint, session, batch)?;
+        let mut buffer = vec![0_u8; MAX_RAW_CHUNK_BYTES];
+        for (entry, file) in allocation.files.iter().zip(files) {
+            if entry.name != file.name {
+                return Err(invalid("upload allocation mismatch"));
+            }
+            let path = directory.join(&entry.name);
+            match file.data {
+                UploadData::Bytes(bytes) if !bytes.is_empty() => {
+                    let mut offset = 0;
+                    for chunk in bytes.chunks(MAX_RAW_CHUNK_BYTES) {
+                        write_client_chunk(endpoint, &path, offset, chunk)?;
+                        offset += chunk.len() as u64;
+                    }
+                }
+                UploadData::Bytes(_) => write_client_chunk(endpoint, &path, 0, &[])?,
+                UploadData::File { mut file, size } => {
+                    let mut offset = 0;
+                    loop {
+                        let count = file.read(&mut buffer)?;
+                        if offset + count > size {
+                            return Err(invalid("upload length mismatch"));
+                        }
+                        if count != 0 || offset == 0 {
+                            write_client_chunk(endpoint, &path, offset as u64, &buffer[..count])?;
+                        }
+                        offset += count;
+                        if count == 0 {
+                            if offset != size {
+                                return Err(invalid("upload length mismatch"));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            let observed = endpoint.upload_metadata(&path)?;
+            if !observed.is_file || observed.size != entry.admitted_bytes as u64 {
+                return Err(invalid("upload changed before commit"));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn materialize(
         &self,
         session: &SessionId,
@@ -430,6 +548,7 @@ impl UploadRegistry {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn verify_materialized(&self, session: &SessionId, batch: &str) -> io::Result<()> {
         let allocation = self
             .allocations
@@ -450,6 +569,7 @@ impl UploadRegistry {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn verify_all_materialized(&self, session: &SessionId) -> io::Result<()> {
         for batch in self.allocations.keys() {
             self.verify_materialized(session, batch)?;
@@ -582,6 +702,7 @@ impl UploadRegistry {
 }
 /// Remove only an identity-derived Session allocation, through directory handles.
 /// Symlinks within a root are unlinked, never traversed; ancestor symlinks fail closed.
+#[cfg(test)]
 pub(crate) fn cleanup(workspace: &Path, session: &SessionId) -> io::Result<()> {
     if !workspace.is_absolute() {
         return Err(invalid("cleanup workspace must be absolute"));
@@ -626,6 +747,7 @@ pub(crate) fn cleanup(workspace: &Path, session: &SessionId) -> io::Result<()> {
     current.sync_all()
 }
 
+#[cfg(test)]
 fn remove_contents(directory: &File) -> io::Result<()> {
     let mut entries = nix::dir::Dir::from_fd(directory.try_clone()?.into())?;
     let names = entries
@@ -651,6 +773,7 @@ fn remove_contents(directory: &File) -> io::Result<()> {
     }
     directory.sync_all()
 }
+#[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
 
 impl SessionCatalog {
@@ -712,10 +835,9 @@ impl SessionCatalog {
 
 impl UploadRegistry {
     /// Copy only canonical facts present in the prepared historical cut.
-    pub(crate) fn copy_required(
+    fn plan_copy(
         &self,
         source: &SessionId,
-        destination: &SessionId,
         workspace: &Path,
         references: &[UploadedFileRef],
     ) -> io::Result<Self> {
@@ -747,6 +869,74 @@ impl UploadRegistry {
                 });
             }
         }
+        Ok(result)
+    }
+
+    pub(crate) fn copy_required_on_client(
+        &self,
+        endpoint: &LocalExecutionEndpoint,
+        source: &SessionId,
+        destination: &SessionId,
+        references: &[UploadedFileRef],
+    ) -> io::Result<Self> {
+        let mut result = self.plan_copy(source, endpoint.workspace(), references)?;
+        for (batch, allocation) in &mut result.allocations {
+            if self.allocations[batch].workspace != endpoint.workspace() {
+                return Err(invalid(
+                    "source upload does not belong to the execution context",
+                ));
+            }
+            let directory = create_client_batch(endpoint, destination, batch)?;
+            for entry in &mut allocation.files {
+                let original = client_session_directory(source)
+                    .join(batch)
+                    .join(&entry.name);
+                let path = directory.join(&entry.name);
+                let mut offset = 0;
+                let mut stamp = None::<rustx_execution_protocol::FileStamp>;
+                loop {
+                    let range = endpoint.read_range(
+                        &original,
+                        offset,
+                        UPLOAD_POLICY
+                            .max_chunk_bytes
+                            .try_into()
+                            .expect("bounded chunk"),
+                        stamp.as_ref().map(|stamp| stamp.revision.as_str()),
+                    )?;
+                    let expected = stamp.get_or_insert_with(|| range.metadata.clone());
+                    if *expected != range.metadata {
+                        return Err(invalid("source upload changed during copy"));
+                    }
+                    write_client_chunk(endpoint, &path, offset, &range.bytes)?;
+                    offset += range.bytes.len() as u64;
+                    if range.next_offset.is_none() {
+                        if offset != expected.size.get() {
+                            return Err(invalid("copied upload length mismatch"));
+                        }
+                        break;
+                    }
+                }
+                let observed = endpoint.upload_metadata(&path)?;
+                if !observed.is_file || observed.size != offset {
+                    return Err(invalid("copied upload changed before commit"));
+                }
+                entry.admitted_bytes = usize::try_from(offset).map_err(io::Error::other)?;
+            }
+            allocation.ready = true;
+        }
+        Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn copy_required(
+        &self,
+        source: &SessionId,
+        destination: &SessionId,
+        workspace: &Path,
+        references: &[UploadedFileRef],
+    ) -> io::Result<Self> {
+        let mut result = self.plan_copy(source, workspace, references)?;
         let copy = || -> io::Result<()> {
             if result.allocations.is_empty() {
                 return Ok(());
@@ -997,6 +1187,23 @@ impl SessionCatalog {
     }
     /// Frozen workspace roots and the identity-derived private Session allocation
     /// form one cleanup workset. No metadata is consumed by this operation.
+    pub(crate) fn upload_preparation_roots(
+        &self,
+        id: &SessionId,
+    ) -> Result<&[PathBuf], SessionError> {
+        self.document
+            .upload_preparations
+            .get(id)
+            .map(Vec::as_slice)
+            .ok_or_else(|| SessionError::Catalog {
+                detail: "missing private preparation authority".into(),
+            })
+    }
+
+    pub(crate) fn pending_upload_preparations(&self) -> Vec<SessionId> {
+        self.document.upload_preparations.keys().cloned().collect()
+    }
+
     pub(crate) fn cleanup_upload_preparation(&self, id: &SessionId) -> Result<(), SessionError> {
         #[cfg(test)]
         if self
@@ -1006,18 +1213,6 @@ impl SessionCatalog {
             return Err(SessionError::Catalog {
                 detail: "injected private upload cleanup failure".into(),
             });
-        }
-        let roots =
-            self.document
-                .upload_preparations
-                .get(id)
-                .ok_or_else(|| SessionError::Catalog {
-                    detail: "missing private preparation authority".into(),
-                })?;
-        for workspace in roots {
-            cleanup(workspace, id).map_err(|e| SessionError::Catalog {
-                detail: e.to_string(),
-            })?;
         }
         self.discard_private_session_id(id)
     }
@@ -1044,13 +1239,19 @@ impl SessionCatalog {
     /// Root admission retries exactly the frozen workset. Only successful cleanup
     /// permits the durable claim to be consumed.
     pub(crate) fn recover_upload_preparations(&mut self) -> Result<(), SessionError> {
-        for id in self
-            .document
-            .upload_preparations
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-        {
+        for id in self.pending_upload_preparations() {
+            let roots = self.upload_preparation_roots(&id)?;
+            // Physical Workspace cleanup resumes once an execution manager can reach the Client.
+            #[cfg(not(test))]
+            if !roots.is_empty() {
+                continue;
+            }
+            #[cfg(test)]
+            for workspace in roots {
+                cleanup(workspace, &id).map_err(|e| SessionError::Catalog {
+                    detail: e.to_string(),
+                })?;
+            }
             self.cleanup_upload_preparation(&id)?;
             self.finish_upload_preparation(&id)?;
         }

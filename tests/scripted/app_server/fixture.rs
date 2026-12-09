@@ -394,6 +394,8 @@ impl Fixture {
         } else {
             crate::local_runtime::app_server_policy::AppServerPolicy::default()
         };
+        phases.enter("register fixture Workspaces");
+        manager.seed_workspaces(&workspaces).await.unwrap();
         phases.finish();
         Self {
             _root: root,

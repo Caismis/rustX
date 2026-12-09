@@ -48,16 +48,10 @@ fn workspace_catalog_endpoint(
             Ok(None)
         };
     };
-    let Some(scope) = execution
+    let scope = execution
         .scope(manager, Some(workspace))
         .map_err(|_| domain(ErrorData::ExecutionUnavailable))?
-    else {
-        return if manager.workspace_machine_enabled() {
-            Err(domain(ErrorData::ExecutionUnavailable))
-        } else {
-            Ok(None)
-        };
-    };
+        .ok_or_else(|| domain(ErrorData::ExecutionUnavailable))?;
     let endpoint = scope
         .endpoint()
         .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
@@ -182,11 +176,10 @@ impl AppServerConnection {
         self.validate_catalog_session(&target, session.as_ref())
             .await?;
         let manager = self.host.manager().clone();
-        if let Some(workspace) = target.workspace().filter(|_| session.is_none())
-            && let Some(registration) = manager
-                .registered_workspace(workspace)
-                .map_err(|_| domain(ErrorData::ExecutionUnavailable))?
-        {
+        if let Some(workspace) = target.workspace().filter(|_| session.is_none()) {
+            let registration = manager
+                .require_registered_workspace(workspace)
+                .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
             let observation = manager
                 .workspace_observation(registration.id)
                 .await
@@ -198,10 +191,6 @@ impl AppServerConnection {
                 Some(owner),
             )
             .await;
-        }
-        if target.workspace().is_some() && session.is_none() && manager.workspace_machine_enabled()
-        {
-            return Err(domain(ErrorData::ExecutionUnavailable));
         }
         read(
             manager,

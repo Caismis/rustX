@@ -1527,12 +1527,13 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             0
         );
         std::fs::write(root.join("receipt"), b"parent still bound").unwrap();
-        let read = execution
-            .scope
-            .endpoint()
-            .unwrap()
-            .read_range(&root.join("receipt"), 0, 128, None)
-            .unwrap();
+        let endpoint = execution.scope.endpoint().unwrap();
+        let read = tokio::task::spawn_blocking(move || {
+            endpoint.read_range(&root.join("receipt"), 0, 128, None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(read.bytes, b"parent still bound");
     }
 

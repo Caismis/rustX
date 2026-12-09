@@ -2372,8 +2372,8 @@ pub enum ResyncReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceCatalogAuthority {
-    /// Confirmed unclaimed Workspace: Server authoring sources govern reads and writes.
+    /// User-level sources are authored and read on the Server.
     Authoring,
-    /// Claimed Session with a live Execution Client: the Client view governs reads.
+    /// The live Execution Client owns the Workspace sources.
     Client,
 }

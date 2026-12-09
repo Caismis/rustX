@@ -131,51 +131,32 @@ impl AppServerConnection {
                 target,
                 execution_session: None,
                 ..
-            } => target
-                .workspace()
-                .map(|directory| (directory.to_path_buf(), false)),
-            Method::SessionCreate { settings, .. } => Some((settings.cwd.clone(), true)),
+            } => target.workspace().map(std::path::Path::to_path_buf),
+            Method::SessionCreate { settings, .. } => Some(settings.cwd.clone()),
             Method::SessionAttach { thread_id } => {
                 if let Ok(thread) = self.sessions.thread(thread_id).await {
                     self.sessions
                         .read_settings(&thread.session_id)
                         .await
                         .ok()
-                        .map(|(_, settings)| (settings.cwd, true))
+                        .map(|(_, settings)| settings.cwd)
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        if let Some((directory, resolves_authored_path)) = directory {
-            self.observe_repair_workspace(&directory, resolves_authored_path);
+        if let Some(directory) = directory {
+            self.observe_repair_workspace(&directory);
         }
     }
 
-    pub(super) fn observe_repair_workspace(
-        &self,
-        directory: &std::path::Path,
-        resolves_authored_path: bool,
-    ) {
+    pub(super) fn observe_repair_workspace(&self, directory: &std::path::Path) {
         let manager = self.host.manager();
-        let directory = if manager.workspace_machine_enabled() {
-            manager
-                .registered_workspace(directory)
-                .ok()
-                .flatten()
-                .filter(|row| !row.removing)
-                .map(|row| row.path)
-        } else if resolves_authored_path {
-            std::fs::canonicalize(directory)
-                .ok()
-                .filter(|path| path.is_dir())
-        } else {
-            let target = crate::local_runtime::configuration::settings::SourceTarget::Workspace {
-                directory: directory.to_path_buf(),
-            };
-            target.validate().ok().map(|()| directory.to_path_buf())
-        };
+        let directory = manager
+            .require_registered_workspace(directory)
+            .ok()
+            .map(|row| row.path);
         if let Some(directory) = directory {
             let admitted = self
                 .source_repairs

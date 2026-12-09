@@ -1,12 +1,14 @@
 //! Bounded, descriptor-relative file tree mutations in the Client workspace.
 use crate::mutation::Arbitration;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustx_confined_fs::{Expectation, FileMetadata, PackageDirectory, WriteTarget};
-use rustx_execution_protocol::{ClientReply, TreeMutation};
+use rustx_execution_protocol::{ClientReply, MAX_RAW_CHUNK_BYTES, TreeMutation};
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
 const TREE_DEPTH: usize = 32;
@@ -76,7 +78,7 @@ fn execute(
                 }
                 current = current.child(name)?;
             }
-            Ok(())
+            rustix::fs::fsync(current.descriptor()).map_err(Into::into)
         }
         TreeMutation::CreateDirectory {
             path,
@@ -85,6 +87,11 @@ fn execute(
             let (directory, leaf) = parent(root, path)?;
             mkdir(&directory, &leaf, authority)
         }
+        TreeMutation::WriteUploadChunk {
+            path,
+            offset,
+            data_base64,
+        } => write_upload_chunk(root, path, offset.get(), data_base64, authority),
         TreeMutation::Remove {
             path,
             recursive,
@@ -272,12 +279,59 @@ fn open(directory: &PackageDirectory, leaf: &OsStr) -> io::Result<File> {
     )?))
 }
 
+fn write_upload_chunk(
+    root: &PackageDirectory,
+    path: &Path,
+    offset: u64,
+    encoded: &str,
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    if !path.starts_with(".agents/uploads")
+        || path.components().count() != 5
+        || encoded.len() > MAX_RAW_CHUNK_BYTES.div_ceil(3) * 4
+    {
+        return Err(invalid("invalid upload chunk"));
+    }
+    let bytes = STANDARD.decode(encoded).map_err(io::Error::other)?;
+    if bytes.len() > MAX_RAW_CHUNK_BYTES || (bytes.is_empty() && offset != 0) {
+        return Err(invalid("invalid upload chunk size"));
+    }
+    let (directory, leaf) = parent(root, path)?;
+    let flags =
+        OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
+    if offset == 0 {
+        return atomic_write(&directory, &leaf, None, authority, |file| {
+            file.write_all(&bytes)
+        })
+        .map(|_| ());
+    }
+    directory.verify()?;
+    let mut file = File::from(rustix::fs::openat(
+        directory.descriptor(),
+        &leaf,
+        flags | OFlags::APPEND,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != offset {
+        return Err(conflict());
+    }
+    authority.commit(|| {
+        directory.verify()?;
+        // A failed write may still publish a prefix of the chunk.
+        authority.changed.set(true);
+        file.write_all(&bytes)
+    })?;
+    file.sync_all()
+}
+
 fn mkdir(directory: &PackageDirectory, name: &OsStr, authority: &Authority<'_>) -> io::Result<()> {
     authority.commit(|| {
         directory.verify()?;
         rustix::fs::mkdirat(directory.descriptor(), name, Mode::from_raw_mode(0o700))
             .map_err(Into::into)
-    })
+    })?;
+    rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
 }
 
 fn atomic_write(
@@ -336,7 +390,9 @@ fn remove(
         nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
     ) {
         Ok(stat) => FileMetadata::stat(&stat)?,
-        Err(nix::errno::Errno::ENOENT) if force => return Ok(()),
+        Err(nix::errno::Errno::ENOENT) if force => {
+            return rustix::fs::fsync(parent.descriptor()).map_err(Into::into);
+        }
         Err(error) => return Err(error.into()),
     };
     if before.is_directory {
@@ -394,7 +450,7 @@ fn remove(
             "remove requires a regular file, symlink or directory",
         ));
     }
-    Ok(())
+    rustix::fs::fsync(parent.descriptor()).map_err(Into::into)
 }
 #[allow(clippy::too_many_arguments)] // Exact source and destination descriptor pairs travel together.
 fn copy(

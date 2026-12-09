@@ -45,7 +45,11 @@ fn server_command(root: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command 
 }
 
 async fn start(root: &Path) -> (Child, String, tokio::task::JoinHandle<()>) {
-    launch(server_command(root, server_program())).await
+    let mut command = server_command(root, server_program());
+    command
+        .arg("--local-session-root")
+        .arg(root.join("workspace"));
+    launch(command).await
 }
 
 async fn launch(mut command: Command) -> (Child, String, tokio::task::JoinHandle<()>) {

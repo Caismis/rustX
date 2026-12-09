@@ -481,6 +481,7 @@ fn root(path: &Path) -> PathBuf {
 
 /// Each reader's input files as the [`resolution`] entries a loader opening
 /// them traverses.
+#[cfg(test)]
 fn resolved(inputs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     let mut entries: Vec<_> = inputs
         .into_iter()
@@ -842,26 +843,10 @@ impl SessionRuntimeManager {
     }
 
     fn known_sources(&self) -> KnownSources {
-        let (mut workspaces, inputs) = {
-            let application = self.applications.lock();
-            (
-                application.watched_source_directories(),
-                application.source_inputs(),
-            )
-        };
-        // A replacement, detached or retiring binding still reserves the
-        // Client as the physical Workspace authority.
-        let client_workspaces = self.execution.reserved_workspaces();
-        workspaces.retain(|directory| !client_workspaces.contains(directory));
         KnownSources {
             user: self.user_source_roots(),
-            inputs: resolved(
-                inputs
-                    .into_iter()
-                    .filter(|(workspace, _)| workspaces.contains(workspace))
-                    .collect(),
-            ),
-            workspaces,
+            workspaces: Vec::new(),
+            inputs: Vec::new(),
         }
     }
 

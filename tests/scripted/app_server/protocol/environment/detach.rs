@@ -883,7 +883,6 @@ pub(crate) async fn delete_revoke_does_not_pin_residency_or_forget_failure() {
             .is_err()
     );
 
-    fixture.host.begin_drain_by(Instant::now());
     let failures = bounded(fixture.host.drain()).await;
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(

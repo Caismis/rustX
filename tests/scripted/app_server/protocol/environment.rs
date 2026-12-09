@@ -1978,6 +1978,15 @@ pub(crate) async fn skill_catalog_page_scenario() {
         )
         .unwrap();
     }
+    fixture
+        .manager
+        .register_workspace(
+            workspace.clone(),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     let target = SourceTarget::Workspace {
         directory: workspace,
     };
@@ -2020,15 +2029,8 @@ pub(crate) async fn skill_catalog_page_scenario() {
     connection.close();
 }
 
-/// Agent Read through the real composition chain: a Session loaded with
-/// an admitted Execution Client serves `read` through the
-/// `SessionExecutionScope` `SessionRuntimeManager::load` bound into its
-/// composed workspace, while another Session — loaded through the same
-/// path but never given an execution reservation — reports the honest
-/// unavailable diagnostic for the identical lexical path. The scope is a
-/// per-dispatch lookup, never a claim: no Client is spawned or prepared
-/// for the unbound Session, and there is no Server-local read to fall
-/// back to.
+/// Agent Read dispatches through the addressed Session context. Both Workspaces
+/// share a Client, and retiring one context leaves the other usable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_read_dispatches_only_through_the_bound_session_scope() {
     bounded(async {
@@ -2046,21 +2048,18 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
         )
         .unwrap();
 
-        // Session A: the real reservation, the real staged Client child,
-        // and a real `SessionRuntimeManager::load` — the production route
-        // that binds `execution_scope` into the composed Workspace.
-        let mut execution = fixture.start_execution(0).await;
         let managed = fixture.load(0).await.unwrap().unwrap();
-        // Session B: the same load path, deliberately without any
-        // execution reservation.
-        let unbound = fixture.load(1).await.unwrap().unwrap();
-        assert!(
-            fixture
-                .manager
-                .execution_endpoint(&fixture.sessions[1].id)
-                .is_err(),
-            "Session B keeps no endpoint claim: no Client was ever prepared"
-        );
+        let retiring = fixture.load(1).await.unwrap().unwrap();
+        let a = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[0].id)
+            .unwrap();
+        let b = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[1].id)
+            .unwrap();
+        assert!(a.control().unwrap().same_pair(&b.control().unwrap()));
+        b.clone().settle().await.unwrap();
 
         // The bound Session returns the exact model-facing bytes — only
         // the admitted Client for Session A's workspace can produce them.
@@ -2075,12 +2074,10 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
         };
         assert_eq!(text.text, "bound-session-bytes\n");
 
-        // The unbound Session — same lexical path, physically present —
-        // gets the honest unavailable diagnostic, never a local read.
-        let unbound_runtime = unbound.inspect_runtime().expect("resident runtime B");
-        let refused = read_page_in_session(&unbound_runtime, "read-unbound").await;
+        let retired_runtime = retiring.inspect_runtime().expect("resident runtime B");
+        let refused = read_page_in_session(&retired_runtime, "read-retired").await;
         let crate::tools::types::ToolExecutionStatus::Failed { error } = refused.status else {
-            panic!("the unbound Session must not serve a read: {refused:?}");
+            panic!("the retired context must refuse the read: {refused:?}");
         };
         assert!(
             error.contains("Session execution unavailable"),
@@ -2090,8 +2087,6 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
             !error.contains("unbound-session-bytes") && !error.contains("bound-session-bytes"),
             "no file body may leak through the refused route: {error}"
         );
-
-        let _ = execution.kill().await;
         fixture.close().await;
     })
     .await;

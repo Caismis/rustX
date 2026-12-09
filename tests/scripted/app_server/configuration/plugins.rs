@@ -30,7 +30,6 @@ async fn connection(fixture: &Fixture) -> AppServerConnection {
 }
 
 async fn register_workspace(fixture: &Fixture) {
-    fixture.manager.enable_workspace_machine();
     fixture
         .manager
         .register_workspace(
@@ -470,10 +469,10 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
             .unwrap(),
         );
         std::fs::write(&path, toml::to_string(&authored).unwrap()).unwrap();
-        let mut client = fixture.start_execution(0).await;
+        let session_id = &fixture.sessions[0].id;
+        fixture.manager.bind_existing_session_workspace(session_id).await.unwrap();
         let connection = connection(&fixture).await;
         let target = json!({"kind":"workspace","directory":workspace});
-        let session_id = &fixture.sessions[0].id;
         let mut list_target = target.clone();
         list_target["execution_session"] = json!(session_id);
         let page = list(&connection, &list_target).await;
@@ -530,7 +529,6 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         );
         assert_eq!(std::fs::read_to_string(user_path).unwrap(), user);
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }

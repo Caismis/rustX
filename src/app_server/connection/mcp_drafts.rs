@@ -168,7 +168,7 @@ impl AppServerConnection {
             tokio::spawn(async move {
                 let _owner = owner;
                 let _association = association;
-                connection.observe_repair_workspace(&settings.cwd, true);
+                connection.observe_repair_workspace(&settings.cwd);
                 drop(connection);
                 let result = async {
                     let settings = manager

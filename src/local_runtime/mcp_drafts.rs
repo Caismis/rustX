@@ -5,15 +5,13 @@ use super::composition::{
     McpInitialSubmission, SubmissionIntent, admitted_source_demand, session_mcp_bindings,
 };
 use super::configuration::{
-    AdmittedSessionConfig, SessionConfigInput, WorkspaceResourceAuthority,
-    application::ApplicationState,
+    AdmittedSessionConfig, SessionConfigInput, application::ApplicationState,
 };
 use super::session_runtime_manager::{SessionExecutionScope, SessionRuntimeManager};
 use crate::capabilities::{McpPreparation, McpPreparationState, ToolSourceId};
 use crate::runtime::cancellation::CancellationSignal;
 use crate::tools::mcp::McpServerBindings;
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Notify, Semaphore, watch};
@@ -40,12 +38,10 @@ impl McpDraftTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum WorkspaceIdentity {
-    Authored(u64, u64),
-    Client {
-        registration: Option<uuid::Uuid>,
-        instance: rustx_execution_protocol::ClientInstanceId,
-    },
+struct WorkspaceIdentity {
+    registration: Option<uuid::Uuid>,
+    instance: rustx_execution_protocol::ClientInstanceId,
+    directory: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,32 +51,34 @@ struct Inputs {
     bindings: McpServerBindings,
 }
 impl Inputs {
-    fn capture(
+    async fn capture(
         paths: &AdmittedSessionConfig,
         scope: Option<&SessionExecutionScope>,
     ) -> Result<Self, String> {
-        paths.validate_resource_authority()?;
-        let workspace_identity = match paths.workspace_resources {
-            WorkspaceResourceAuthority::Bound => {
-                let endpoint = scope
-                    .ok_or("Workspace draft has no Client binding")?
-                    .endpoint()
-                    .map_err(|error| error.to_string())?;
-                let admission = endpoint
-                    .admission()
-                    .filter(|_| endpoint.control().is_some())
-                    .ok_or("Workspace draft Client is unavailable")?;
-                WorkspaceIdentity::Client {
-                    registration: endpoint.workspace_registration_id(),
-                    instance: admission.instance.clone(),
-                }
-            }
-            WorkspaceResourceAuthority::Authored(_) => {
-                let metadata =
-                    std::fs::metadata(&paths.workspace).map_err(|error| error.to_string())?;
-                WorkspaceIdentity::Authored(metadata.dev(), metadata.ino())
-            }
-        };
+        let endpoint = scope
+            .ok_or("Workspace draft has no Client binding")?
+            .endpoint()
+            .map_err(|error| error.to_string())?;
+        let workspace_identity = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now()
+                + rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
+            let directory = endpoint
+                .read_workspace_source(Path::new(""), deadline, |connection, relative| {
+                    connection.entry_metadata_until(relative, deadline)
+                })
+                .map_err(|error| error.to_string())?;
+            let admission = endpoint
+                .admission()
+                .filter(|_| endpoint.control().is_some())
+                .ok_or("Workspace draft Client is unavailable")?;
+            Ok::<_, String>(WorkspaceIdentity {
+                registration: endpoint.workspace_registration_id(),
+                instance: admission.instance.clone(),
+                directory: directory.stamp.identity,
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         let demand = admitted_source_demand(
             &paths.config,
             &paths.subagents,
@@ -637,45 +635,31 @@ impl Scope {
         if slot.cancellation.is_cancelled() {
             return Err("draft cancelled".into());
         }
-        let scope = if self.owner.workspace_machine_enabled() {
-            let registration = self
-                .owner
-                .registered_workspace(&slot.cwd)
-                .map_err(|error| error.to_string())?
-                .ok_or("Workspace draft directory is not registered")?;
-            Some(
-                self.owner
-                    .workspace_observation(registration.id)
-                    .await
-                    .map_err(|error| error.to_string())?,
-            )
-        } else {
-            None
-        };
-        let endpoint = scope
-            .as_ref()
-            .map(SessionExecutionScope::endpoint)
-            .transpose()
+        let registration = self
+            .owner
+            .require_registered_workspace(&slot.cwd)
             .map_err(|error| error.to_string())?;
+        let scope = self
+            .owner
+            .workspace_observation(registration.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let endpoint = scope.endpoint().map_err(|error| error.to_string())?;
         let configuration = self.owner.configuration.clone();
         let credentials = self.owner.credentials.clone();
         let input = SessionConfigInput::new(slot.cwd.clone());
-        let paths = tokio::task::spawn_blocking(move || match endpoint {
-            Some(endpoint) => ApplicationState::initial_bound_session(
+        let paths = tokio::task::spawn_blocking(move || {
+            ApplicationState::initial_bound_session(
                 &configuration,
                 &input,
                 &credentials,
                 &endpoint,
                 false,
-            ),
-            None => configuration
-                .resolve_session(&input)
-                .map_err(|error| error.to_string())?
-                .admit(|| credentials),
+            )
         })
         .await
         .map_err(|error| error.to_string())??;
-        let inputs = Inputs::capture(&paths, scope.as_ref())?;
+        let inputs = Inputs::capture(&paths, Some(&scope)).await?;
         if inputs.bindings.is_empty()
             || inputs.bindings.values().any(|binding| {
                 !matches!(
@@ -702,16 +686,11 @@ impl Scope {
             () = deadline.expired() => return Err("MCP preparation capacity wait timed out".into()),
             capacity = self.registry.capacity.clone().acquire_many_owned(count) => capacity.map_err(|error| error.to_string())?,
         };
-        if Inputs::capture(&paths, scope.as_ref())? != inputs {
+        if Inputs::capture(&paths, Some(&scope)).await? != inputs {
             return Err("Workspace changed while MCP preparation awaited capacity".into());
         }
-        let workspace = match scope {
-            Some(scope) => {
-                crate::tools::workspace::Workspace::for_session(&inputs.workspace, scope)
-            }
-            None => crate::tools::workspace::Workspace::new(&inputs.workspace),
-        }
-        .map_err(|error| error.to_string())?;
+        let workspace = crate::tools::workspace::Workspace::for_session(&inputs.workspace, scope)
+            .map_err(|error| error.to_string())?;
         self.registry.cleanup.send_modify(|count| *count += 1);
         let registry = self.registry.clone();
         let settled = Arc::new(move |failures| {
@@ -764,7 +743,7 @@ impl DraftClaim {
             outcome = slot.take() => outcome,
             () = cancellation.cancelled() => { slot.cancel(); slot.take().await },
         };
-        match (Inputs::capture(paths, scope), prepared) {
+        match (Inputs::capture(paths, scope).await, prepared) {
             (Ok(current), Ok((captured, preparation)))
                 if current == captured && slot.transfer() =>
             {

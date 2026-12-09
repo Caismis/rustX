@@ -27,10 +27,11 @@ its resources. The control lane continues to carry process and mutation
 cancellation independently of data delivery.
 
 `ListDirectory` and `CreateDirectory` take absolute paths in the authenticated
-Client's filesystem and require only the machine pair. Listings contain at most
-1,000 sorted directories, include HOME and breadcrumbs, and indicate whether
-the entry or encoded-byte limit shortened the result. Filtering runs across the
-full scan. Directory paths and entry names use the protocol's UTF-8 JSON
+Client's filesystem and require only the machine pair. Listings contain up to
+1,000 sorted visible directories and up to 1,000 sorted hidden directories.
+They include HOME, breadcrumbs, the full number of hidden matches, and a flag
+indicating whether the count or byte limit shortened the result. Filtering runs
+across the full scan. Directory paths and entry names use the protocol's UTF-8 JSON
 strings. Existing Session enrollment opens its initial context during App
 Server admission. The Product Host management socket uses
 `rustx.product-host.workspace-picker.v2`. The Server persists workspace
@@ -38,6 +39,15 @@ registrations by environment and resolves settings and catalog requests on a
 shared Client context, including before Session creation. `rustx.toml` and
 `.agents` remain Client files. Machine enrollment, workspace registration,
 and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
+
+The Session upload carrier still uses 64 KiB chunks. The Server claims the
+correlated allocation before asking the owning Client context to materialize
+it. The `WriteUploadChunk` tree mutation creates a new file at offset zero
+and accepts later chunks at the file's exact current length. The Client syncs
+files and directory entries before the Server can publish ready receipts.
+Forks stream revision-checked ranges from the source context to separate
+allocations for the destination Session. Upload streaming does not reserve
+conditional-write payload memory.
 
 This ADR grounds its decisions in the verified server/client separation
 plan `rustx-server-client-development-plan-v1.3-2026-11-16.md`

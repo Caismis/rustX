@@ -401,7 +401,7 @@ impl SessionRuntimeManager {
         let publish = result.is_ok() || matches!(&result, Err(SettingsError::Committed));
         let bound = if publish {
             let bound = if bound_source {
-                self.collect_configuration_consumers(&mut application, target, false)
+                self.collect_configuration_consumers(&mut application, target)
             } else {
                 self.capture_source_consumers(&mut application, target)
             };

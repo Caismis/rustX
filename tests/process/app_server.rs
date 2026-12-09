@@ -116,7 +116,13 @@ impl Fixture {
         }
     }
     fn command(&self, listen: &str) -> Command {
-        self.command_with_program(server_program(), listen)
+        let mut command = self.command_with_program(server_program(), listen);
+        for directory in ["a", "b"] {
+            command
+                .arg("--local-session-root")
+                .arg(self.root.path().join(directory));
+        }
+        command
     }
     fn command_with_program(&self, program: impl AsRef<std::ffi::OsStr>, listen: &str) -> Command {
         let mut command = Command::new(program);
@@ -4057,17 +4063,159 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
             input_references: None, submission: None, dynamic_tools: Vec::new(),
         }).await else { panic!("Session on the Client mount") };
         let MethodResult::FileChunk { chunk } = result(&app, Method::FsReadFile {
-            session_id: session.id, path: workspace.join("client-only/marker").display().to_string(),
+            session_id: session.id.clone(), path: workspace.join("client-only/marker").display().to_string(),
             offset: 0, max_bytes: 32, expected_revision: None,
         }).await else { panic!("read a file on the Client mount") };
         use base64::Engine as _;
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(chunk.data_base64).unwrap(), b"from the Client");
         assert!(!workspace.join("client-only").exists());
+        prove_isolated_upload_and_fork(&app, &endpoint, &fixture, &session, &workspace, &physical).await;
         app.close().await;
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
         assert!(client.wait().await.unwrap().success());
     }).await;
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines)] // One carrier exchange followed by an exact historical fork.
+async fn prove_isolated_upload_and_fork(
+    app: &driver::Driver,
+    url: &str,
+    fixture: &Fixture,
+    session: &rustx::local_runtime::session::SessionSnapshot,
+    workspace: &std::path::Path,
+    physical: &std::path::Path,
+) {
+    use rustx::app_server::protocol::{Method, MethodResult, UserInputBlock};
+    use rustx::local_runtime::session::uploads::{UPLOAD_POLICY, UploadMetadata, UploadOutcome};
+    use rustx::message::types::{MessageBlock, UserContentBlock};
+    use rustx::observation::content::CanonicalContentLocator;
+    let target = attach(app, session.id.clone(), 87).await;
+    let bytes = vec![0x9a; 2 * UPLOAD_POLICY.max_chunk_bytes + 1];
+    let operation_id = uuid::Uuid::new_v4().simple().to_string();
+    let MethodResult::UploadPrepared { transfer } = result(
+        app,
+        Method::SessionUploadPrepare {
+            target: target.clone(),
+            operation_id: operation_id.clone(),
+            files: vec![UploadMetadata {
+                name: "mount-data.bin".into(),
+                size: bytes.len(),
+            }],
+        },
+    )
+    .await
+    else {
+        panic!("prepare binary upload");
+    };
+    let mut request = format!("{}{}", url.trim_end_matches('/'), transfer.path)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        "rustx.session-upload.v1".parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    for chunk in bytes.chunks(UPLOAD_POLICY.max_chunk_bytes) {
+        assert_eq!(
+            socket.next().await.unwrap().unwrap(),
+            Message::Text("next".into())
+        );
+        socket
+            .send(Message::Binary(chunk.to_vec().into()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::Text("finish".into())
+    );
+    socket.send(Message::Text("finish".into())).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::Text("settled".into())
+    );
+    let MethodResult::UploadStatus {
+        outcome: UploadOutcome::Ready { files },
+    } = result(
+        app,
+        Method::SessionUploadStatus {
+            target: target.clone(),
+            operation_id,
+        },
+    )
+    .await
+    else {
+        panic!("ready upload");
+    };
+    let [uploaded] = files.as_slice() else {
+        panic!("one upload receipt");
+    };
+    let source = std::path::Path::new(&uploaded.path)
+        .strip_prefix(workspace)
+        .unwrap();
+    assert_eq!(std::fs::read(physical.join(source)).unwrap(), bytes);
+    assert!(!workspace.join(source).exists());
+    let decoy = workspace.join(source);
+    std::fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    std::fs::write(&decoy, b"same path on the Server").unwrap();
+
+    let MethodResult::TurnInputAccepted { .. } = result(
+        app,
+        Method::TurnStart {
+            target: target.clone(),
+            input_id: uuid::Uuid::new_v4().to_string(),
+            content: vec![UserInputBlock::Upload(uploaded.receipt.clone())],
+        },
+    )
+    .await
+    else {
+        panic!("upload receipt accepted as input");
+    };
+    settled(app, &target).await;
+    let store = rustx::durable::SqliteConversationStore::open_existing(
+        session.active_conversation_id.clone(),
+        &fixture
+            .root
+            .path()
+            .join("runtime/sessions")
+            .join(session.id.as_str())
+            .join("store.sqlite"),
+    )
+    .unwrap();
+    let message_id = store.load_canonical().unwrap().into_iter().find_map(|message| match message {
+        MessageBlock::User(user) if user.content.iter().any(|block| matches!(block, UserContentBlock::UploadedFile(file) if file == &uploaded.file)) => Some(user.id),
+        _ => None,
+    }).expect("durable attachment input");
+    let MethodResult::SessionTransition {
+        session: fork,
+        editor: Some(_),
+        ..
+    } = result(
+        app,
+        Method::SessionFork {
+            session_id: session.id.clone(),
+            node_id: None,
+            surface_revision: store.load_head().unwrap().revision,
+            boundary: CanonicalContentLocator::ByMessageId { message_id },
+            side: rustx::local_runtime::session::LineageSide::Before,
+        },
+    )
+    .await
+    else {
+        panic!("fork with upload editor receipt");
+    };
+    let fork_file = std::path::Path::new(".agents/uploads")
+        .join(fork.id.as_str())
+        .join(&uploaded.file.batch_id)
+        .join(&uploaded.file.name);
+    assert_eq!(
+        std::fs::read(physical.join(fork_file.as_path())).unwrap(),
+        bytes
+    );
+    assert!(!workspace.join(fork_file).exists());
+    assert_eq!(std::fs::read(decoy).unwrap(), b"same path on the Server");
 }
 
 #[cfg(feature = "mcp-fixture")]

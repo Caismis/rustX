@@ -474,12 +474,6 @@ async fn run(options: Request) -> Result<(), String> {
         options.local_execution_workspace.as_deref(),
     )
     .await?;
-    if options.product_host_token.is_some()
-        || !options.local_session_roots.is_empty()
-        || local_initial.is_some()
-    {
-        manager.enable_workspace_machine();
-    }
     // Remote enrollment publishes a reservation. Management remains
     // available while the operator starts the bound Client independently.
     let remote_stop = shutdown.child_token();
@@ -610,7 +604,7 @@ async fn run(options: Request) -> Result<(), String> {
             source_watch,
             client_exit
         );
-        let local_sessions = host.manager().join_local_sessions().await;
+        host.manager().join_local_sessions().await;
         shutdown.cancel();
         if !transport_finished {
             match (&mut serving).await {
@@ -621,7 +615,6 @@ async fn run(options: Request) -> Result<(), String> {
         }
         host.settle_file_observers().await;
         client_result?;
-        local_sessions?;
         if !failures.is_empty() {
             return Err(format!(
                 "runtime settlement failed: {}",

@@ -863,7 +863,9 @@ impl SessionRuntimeManager {
     /// Durable authority shared with connection routing; no runtime is loaded.
     #[must_use]
     pub fn session_controller(&self) -> SessionController {
-        self.sessions.clone()
+        let mut controller = self.sessions.clone();
+        controller.execution = Some(Arc::new(self.clone()));
+        controller
     }
     /// Allocate the process runtime owner once; clone it for request handlers.
     /// The durable controller retains only this allocation claim, never residency.

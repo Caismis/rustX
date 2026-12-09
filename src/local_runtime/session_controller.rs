@@ -197,6 +197,7 @@ pub struct SessionController {
     >,
     // Allocation of the one process runtime owner, not ownership of its registry.
     pub(crate) runtime_owner: Arc<std::sync::OnceLock<()>>,
+    pub(super) execution: Option<Arc<super::session_runtime_manager::SessionRuntimeManager>>,
     pub(crate) preparation: Arc<tokio::sync::Mutex<()>>,
     /// Test-only wait observer for the preparation owner. It is notified when a
     /// task's preparation-lock future is polled and returns `Pending`, i.e. the
@@ -268,6 +269,7 @@ impl SessionController {
             catalog: Arc::new(tokio::sync::Mutex::new(catalog)),
             configuration_bindings: Arc::default(),
             runtime_owner: Arc::default(),
+            execution: None,
             preparation: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             create_preparation_wait: Arc::new(tokio::sync::Notify::new()),
@@ -595,7 +597,12 @@ impl SessionController {
         if let Some(gate) = gate {
             let _ = tokio::task::spawn_blocking(move || gate.enter()).await;
         }
-        let result = work.settle().await;
+        let result = async {
+            work.settle().await?;
+            self.cleanup_upload_roots(&record.session_id, &record.upload_workspaces)
+                .await
+        }
+        .await;
         self.catalog.lock().await.finish_delete(&record, result)
     }
 }

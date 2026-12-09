@@ -41,7 +41,6 @@ impl SessionRuntimeManager {
         };
         self.configuration.resource_io.cancel();
         let endpoints = self.execution.close_admission(deadline);
-        self.stop_local_sessions();
         for initialization in &initializations {
             initialization.request_retirement();
         }

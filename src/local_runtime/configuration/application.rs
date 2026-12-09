@@ -100,6 +100,7 @@ pub(crate) struct ConfigurationApplications {
 pub(crate) struct ApplicationState {
     // Source authority survives Session retirement and runtime eviction. Keys
     // are canonical execution/configuration directories within this User owner.
+    registered_sources: BTreeMap<std::path::PathBuf, uuid::Uuid>,
     available: BTreeMap<std::path::PathBuf, super::ProspectiveSessionConfig>,
     desired_sources: BTreeMap<std::path::PathBuf, Result<CapturedApplication, String>>,
     scope_sources: BTreeMap<String, std::path::PathBuf>,
@@ -165,6 +166,7 @@ pub(crate) struct CapturedApplication {
     /// `context` succeeded: a newly selected instruction file that is not yet
     /// valid stays an input, so a fix to it alone is observed. Diagnostics
     /// keep naming the authored file at fault.
+    #[cfg(test)]
     pub(crate) read: Vec<std::path::PathBuf>,
 }
 
@@ -587,6 +589,7 @@ impl ApplicationState {
     /// A new Session's selection must resolve. A `persisted` Session's
     /// selection is its own earlier choice: when the catalog no longer admits
     /// it, the Session still binds and loads, reporting it unavailable.
+    #[cfg(test)]
     pub(crate) fn initial_binding(
         &mut self,
         configuration: &super::UserConfigManager,
@@ -633,6 +636,76 @@ impl ApplicationState {
         Self::admit_initial(capture, input, credentials, persisted)
     }
 
+    pub(crate) fn initial_registered_binding(
+        &mut self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+        input: &super::SessionConfigInput,
+        credentials: &crate::credentials::CredentialSnapshot,
+        capture: Result<CapturedApplication, String>,
+        persisted: bool,
+    ) -> Result<super::AdmittedSessionConfig, String> {
+        let registration = endpoint
+            .workspace_registration_id()
+            .filter(|_| input.authoring.is_empty());
+        if let Some(id) = registration {
+            self.register_source(&input.cwd, id);
+            if let Some(available) = self.available.get(&input.cwd) {
+                return Self::admit_initial(available.clone(), input, credentials, persisted);
+            }
+        }
+        let mut capture = capture?.context?;
+        Self::validate_default(&capture, credentials)?;
+        capture.validate_resource_authority()?;
+        capture.input.model = None;
+        let admitted = Self::admit_initial(capture.clone(), input, credentials, persisted)?;
+        if registration.is_some() {
+            self.available.insert(input.cwd.clone(), capture);
+        }
+        Ok(admitted)
+    }
+
+    fn register_source(&mut self, path: &std::path::Path, id: uuid::Uuid) {
+        if self.registered_sources.insert(path.to_path_buf(), id) != Some(id) {
+            self.available.remove(path);
+            self.desired_sources.remove(path);
+        }
+    }
+
+    pub(crate) fn record_registered_source(
+        &mut self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+        input: Result<CapturedApplication, String>,
+    ) {
+        if let Some(id) = endpoint.workspace_registration_id() {
+            let workspace = endpoint.workspace();
+            self.register_source(workspace, id);
+            self.desired_sources.insert(workspace.to_path_buf(), input);
+        }
+    }
+
+    pub(crate) fn allow_registered_publication(&mut self, scope: String, source: &std::path::Path) {
+        self.scope_sources.insert(scope, source.to_path_buf());
+    }
+
+    pub(crate) fn registered_creation_source(
+        &self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+    ) -> Option<&super::ProspectiveSessionConfig> {
+        let path = endpoint.workspace();
+        let id = endpoint.workspace_registration_id()?;
+        (self.registered_sources.get(path) == Some(&id))
+            .then(|| self.available.get(path))
+            .flatten()
+    }
+
+    pub(crate) fn forget_registered_source(&mut self, path: &std::path::Path, id: uuid::Uuid) {
+        if self.registered_sources.get(path) == Some(&id) {
+            self.registered_sources.remove(path);
+            self.available.remove(path);
+            self.desired_sources.remove(path);
+        }
+    }
+
     fn admit_initial(
         mut capture: super::ProspectiveSessionConfig,
         input: &super::SessionConfigInput,
@@ -653,6 +726,7 @@ impl ApplicationState {
     /// The capture a Session created in the canonical directory `key` binds:
     /// its published source, or on first use a freshly resolved and validated
     /// one. Nothing is published here; `initial_binding` owns that step.
+    #[cfg(test)]
     fn creation_capture(
         &self,
         configuration: &super::UserConfigManager,
@@ -690,6 +764,7 @@ impl ApplicationState {
     /// The exact catalog `session/models` serves for a Session created in
     /// `cwd` now. Read-only: it neither publishes a capture nor creates a
     /// Session, and it fails where Session creation would fail.
+    #[cfg(test)]
     pub(crate) fn session_creation_models(
         &self,
         configuration: &super::UserConfigManager,
@@ -912,6 +987,7 @@ impl ApplicationState {
 
     /// Ingestion is part of the source transaction. The worker receives these
     /// exact bytes; it never completes a candidate by reading newer files.
+    #[cfg(test)]
     pub(crate) fn capture(
         &mut self,
         scope: String,
@@ -1073,6 +1149,7 @@ impl ApplicationState {
             .clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn record_source(
         &mut self,
         source: &std::path::Path,
@@ -1134,37 +1211,7 @@ impl ApplicationState {
         Some(candidate)
     }
 
-    /// Every directory with retained source authority, whether it published a
-    /// last-good configuration or only holds a captured desired source.
-    pub(crate) fn known_source_directories(&self) -> Vec<std::path::PathBuf> {
-        self.available
-            .keys()
-            .chain(self.desired_sources.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
-    /// Every Workspace directory an external edit can affect: the retained
-    /// source authority plus the configuration directory of each Session
-    /// application scope.
-    pub(crate) fn watched_source_directories(&self) -> Vec<std::path::PathBuf> {
-        self.available
-            .keys()
-            .chain(self.desired_sources.keys())
-            .chain(self.scope_sources.values())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
-    /// Every file a known Workspace's retained capture read, with that
-    /// Workspace: the bounded inputs its configuration depends on, such as
-    /// selected instruction files outside its fixed sources. A desired
-    /// capture also contributes every file it read or tried to read, so one
-    /// whose context failed still names the file it failed at.
+    #[cfg(test)]
     pub(crate) fn source_inputs(&self) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
         let captured = self.available.iter().map(|(directory, config)| {
             (

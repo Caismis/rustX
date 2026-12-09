@@ -131,17 +131,14 @@ impl WorkflowDocuments {
     }
 
     fn validate_target(&self, target: &SourceTarget) -> Result<(), RpcError> {
-        if let Some(manager) = self
-            .manager
-            .as_ref()
-            .filter(|manager| manager.workspace_machine_enabled())
-            && let Some(path) = target.workspace()
-        {
-            let registered = manager.registered_workspace(path).map_err(io)?;
-            return registered
-                .filter(|row| !row.removing)
+        if let Some(path) = target.workspace() {
+            return self
+                .manager
+                .as_ref()
+                .ok_or_else(|| domain(ErrorData::ExecutionUnavailable))?
+                .require_registered_workspace(path)
                 .map(|_| ())
-                .ok_or_else(|| domain(ErrorData::ExecutionUnavailable));
+                .map_err(io);
         }
         target.validate().map_err(|_| invalid())
     }

@@ -311,14 +311,14 @@ impl Driver {
             },
         )
         .expect("Session runtime owner");
-        // The same composition the App Server performs for a Session's
-        // Execution Client: the reserved endpoint admits exactly one staged
-        // trusted child, bound to the Session's workspace.
         let execution_client = if setup.execution {
             let endpoint = manager
-                .reserve_local_execution(&session.id)
+                .reserve_unix_workspace_machine()
                 .await
-                .expect("reserved local execution");
+                .expect("reserved execution machine");
+            manager
+                .use_remote_workspace_machine(endpoint.clone())
+                .unwrap();
             let binary = std::env::current_exe()
                 .expect("test binary")
                 .with_file_name("rustx-execution-client");
@@ -375,8 +375,16 @@ impl Driver {
             })
             .await
             .expect("execution client admission timed out");
+            manager
+                .bind_existing_session_workspace(&session.id)
+                .await
+                .unwrap();
             Some(child)
         } else {
+            manager
+                .seed_workspaces(std::slice::from_ref(&paths.workspace))
+                .await
+                .unwrap();
             None
         };
         let connection = Arc::new(AppServerConnection::new(AppServerHost::new(

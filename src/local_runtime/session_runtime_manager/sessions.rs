@@ -217,27 +217,7 @@ impl SessionRuntimeManager {
             .map(|_| CreationReservation::reserve(&self.registry))
             .transpose()?;
         let input = settings.input();
-        let (local, capture) =
-            if let Some((pending, capture)) = self.prepare_local_session(&input).await? {
-                (Some(pending), capture)
-            } else {
-                let owner = self.clone();
-                let capture = tokio::task::spawn_blocking(move || {
-                    owner.repair_session_sources(&input);
-                    owner.applications.lock().initial_binding(
-                        &owner.configuration,
-                        &input,
-                        &owner.credentials,
-                        false,
-                    )
-                })
-                .await
-                .map_err(|error| super::super::session::SessionError::Catalog {
-                    detail: error.to_string(),
-                })?
-                .map_err(|detail| super::super::session::SessionError::Catalog { detail })?;
-                (None, capture)
-            };
+        let (local, capture) = self.prepare_local_session(&input).await?;
         settings.model = capture.input.model.clone();
         let creation = async {
             if let Some(claim) = &claim {
@@ -254,16 +234,9 @@ impl SessionRuntimeManager {
                     settings,
                     dynamic_tools,
                     Some(capture.clone()),
-                    local.as_ref().map(|pending| pending.session.clone()),
-                    local
-                        .as_ref()
-                        .map(super::execution::local_sessions::PendingClient::hook_scope),
-                    || {
-                        local.as_ref().map_or(
-                            Ok(()),
-                            super::execution::local_sessions::PendingClient::admit,
-                        )
-                    },
+                    Some(local.session.clone()),
+                    Some(local.hook_scope()),
+                    || local.admit(),
                     |result| {
                         if let (Some(flight), Some(reservation)) = (&flight, &mut reservation) {
                             start = reservation.publish(result, flight);
@@ -275,16 +248,9 @@ impl SessionRuntimeManager {
         }
         .await;
         let (result, flight, start) = match creation {
-            Ok(created) => {
-                if let Some(pending) = local {
-                    self.keep_local_session(pending);
-                }
-                created
-            }
+            Ok(created) => created,
             Err(error) => {
-                if let Some(pending) = local {
-                    self.discard_local_session(pending).await;
-                }
+                self.discard_local_session(local).await;
                 return Err(error);
             }
         };
@@ -382,7 +348,7 @@ impl SessionRuntimeManager {
         // WriterAbsent is proof even if composition failed. Only now may catalog
         // deletion acquire destructive Conversation exclusion.
         let result = self
-            .sessions
+            .session_controller()
             .delete_session(session, revision)
             .await
             .map_err(error);
@@ -458,7 +424,7 @@ impl SessionRuntimeManager {
             self.sessions.confirm_deletion_absence(session).await
         } else {
             // These preview outcomes identify an existing frozen deletion record.
-            self.sessions.recover_deletion(session).await
+            self.session_controller().recover_deletion(session).await
         };
         if matches!(
             result,

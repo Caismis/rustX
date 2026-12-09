@@ -346,6 +346,15 @@ async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting()
             }
         };
         let selected = Some(fixture.sessions[0].id.clone());
+        let registration = fixture
+            .manager
+            .require_registered_workspace(&fixture.workspaces[0])
+            .unwrap();
+        fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
         let MethodResult::WorkflowToolCatalog { catalog } =
             super::protocol::call(&connection, 901, method(selected.clone(), None, None)).await
         else {
@@ -395,14 +404,14 @@ async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting()
 
         fixture
             .manager
-            .reserve_local_execution(&fixture.sessions[0].id)
+            .remove_workspace(registration.id)
             .await
             .unwrap();
         for (id, execution) in [(905, selected), (906, None)] {
             assert_eq!(
                 refused(id, method(execution, Some("shared".into()), None)).await,
                 Some(ErrorData::ExecutionUnavailable),
-                "a reserved Workspace cannot be read through the Server view",
+                "a removed Workspace has no catalog authority",
             );
         }
         assert_eq!(peer.attempt_count(), requests);
@@ -416,7 +425,7 @@ async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting()
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One peer counts requests across the authority change.
-async fn workspace_mcp_management_requires_its_binding_only_after_reservation() {
+async fn workspace_mcp_management_follows_registration_lifetime() {
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::local_runtime::mcp_probe::McpProbeOutcome;
     use crate::runtime::identity::McpServerId;
@@ -439,6 +448,15 @@ async fn workspace_mcp_management_requires_its_binding_only_after_reservation() 
     let connection = AppServerConnection::new(fixture.host.clone());
     super::protocol::initialize(&connection).await;
     let selected = Some(fixture.sessions[0].id.clone());
+    let registration = fixture
+        .manager
+        .require_registered_workspace(&fixture.workspaces[0])
+        .unwrap();
+    fixture
+        .manager
+        .bind_existing_session_workspace(&fixture.sessions[0].id)
+        .await
+        .unwrap();
     let method = |execution_session, catalog| {
         let target = target.clone();
         let id = McpServerId::new("inspect");
@@ -478,7 +496,7 @@ async fn workspace_mcp_management_requires_its_binding_only_after_reservation() 
         let Response::Success(success) =
             bounded(request(id, method(selected.clone(), catalog))).await
         else {
-            panic!("an unclaimed Workspace's HTTP definition can be queried");
+            panic!("the registered Workspace must serve its Client-backed HTTP definition");
         };
         let MethodResult::McpProbe { result } = success.result else {
             panic!("MCP management result");
@@ -501,18 +519,18 @@ async fn workspace_mcp_management_requires_its_binding_only_after_reservation() 
 
     control.hold_catalog();
     let admitted = request(3, method(selected.clone(), false));
-    let reserve = async {
+    let remove = async {
         control.wait_catalog(3).await;
         fixture
             .manager
-            .reserve_local_execution(&fixture.sessions[0].id)
+            .remove_workspace(registration.id)
             .await
             .unwrap();
         control.release_catalog();
     };
-    let (response, ()) = bounded(async { tokio::join!(admitted, reserve) }).await;
+    let (response, ()) = bounded(async { tokio::join!(admitted, remove) }).await;
     let Response::Failure(failure) = response else {
-        panic!("a reservation during the HTTP probe invalidates its authored result");
+        panic!("removing the Workspace invalidates the in-flight probe");
     };
     assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
 
@@ -524,7 +542,7 @@ async fn workspace_mcp_management_requires_its_binding_only_after_reservation() 
     ] {
         let Response::Failure(failure) = bounded(request(id, method(session, catalog))).await
         else {
-            panic!("a reserved Workspace may only be read by its admitted Client");
+            panic!("a removed Workspace must reject catalog requests");
         };
         assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
     }

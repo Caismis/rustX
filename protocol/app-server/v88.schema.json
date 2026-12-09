@@ -12064,12 +12064,12 @@
       "description": "Authority governing a Workspace catalog read for a Session.",
       "oneOf": [
         {
-          "description": "Confirmed unclaimed Workspace: Server authoring sources govern reads and writes.",
+          "description": "User-level sources are authored and read on the Server.",
           "type": "string",
           "const": "authoring"
         },
         {
-          "description": "Claimed Session with a live Execution Client: the Client view governs reads.",
+          "description": "The live Execution Client owns the Workspace sources.",
           "type": "string",
           "const": "client"
         }

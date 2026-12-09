@@ -1049,6 +1049,12 @@ pub struct ControlTurn {
 pub enum TreeMutation {
     /// Create a directory and optionally its missing ancestors.
     CreateDirectory { path: PathBuf, recursive: bool },
+    /// Append a bounded chunk to a private upload allocation. Offset zero creates the file.
+    WriteUploadChunk {
+        path: PathBuf,
+        offset: DecimalU64,
+        data_base64: String,
+    },
     /// Remove an entry. Force permits a missing entry.
     Remove {
         path: PathBuf,

@@ -632,6 +632,21 @@ async fn replacement_directory_at_the_same_path_cannot_reuse_the_old_physical_wo
         for path in ["rustx.toml", ".agents/mcp.toml"] {
             std::fs::copy(previous.join(path), workspace.join(path)).unwrap();
         }
+        let old = fixture
+            .manager
+            .require_registered_workspace(workspace)
+            .unwrap();
+        fixture.manager.remove_workspace(old.id).await.unwrap();
+        let registered = fixture
+            .manager
+            .register_workspace(
+                workspace.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(registered.id, old.id);
         let session = submit(&mut fixture, &scope, 1, 0).await;
         first_request(&fixture, &session, &[TOOL]).await;
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
@@ -1345,13 +1360,13 @@ async fn queued_preparation_rechecks_physical_workspace_after_capacity_and_befor
             std::fs::copy(previous.join(path), workspace.join(path)).unwrap();
         }
         drop(capacity);
-        first_request(&fixture, &session, &[TOOL]).await;
+        assert!(fixture.manager.load(&session.id, None).await.is_err());
         assert!(
             !*transferred.borrow(),
             "the queued stale physical owner never transfers"
         );
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 0);
         fixture.close().await;
         mcp.close().await;
     })

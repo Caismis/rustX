@@ -1031,18 +1031,28 @@ fn owed(connection: &AppServerConnection) -> Vec<(SourceTarget, Option<ConfigRep
 
 /// `count` further Workspaces beside the fixture's, named `{prefix}-{index}`,
 /// each holding `document`.
-fn more_workspaces(f: &Fixture, prefix: &str, count: usize, document: &str) -> Vec<SourceTarget> {
+async fn more_workspaces(
+    f: &Fixture,
+    prefix: &str,
+    count: usize,
+    document: &str,
+) -> Vec<SourceTarget> {
     let root = f.workspaces[0].parent().unwrap();
-    (0..count)
-        .map(|index| {
-            let directory = root.join(format!("{prefix}-{index}"));
-            std::fs::create_dir(&directory).unwrap();
-            std::fs::write(directory.join("rustx.toml"), document).unwrap();
-            SourceTarget::Workspace {
-                directory: std::fs::canonicalize(&directory).unwrap(),
-            }
-        })
-        .collect()
+    let mut targets = Vec::with_capacity(count);
+    for index in 0..count {
+        let directory = root.join(format!("{prefix}-{index}"));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("rustx.toml"), document).unwrap();
+        let registered = f
+            .manager
+            .register_workspace(directory, None, tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        targets.push(SourceTarget::Workspace {
+            directory: registered.path,
+        });
+    }
+    targets
 }
 
 /// Record an unresolved receipt for `target` by observing it malformed.
@@ -1125,6 +1135,7 @@ async fn a_healthy_admission_owes_its_empty_level_exactly_once() {
         let requests = f.provider.attempt_count();
         // Another Workspace holds a receipt this connection never addresses.
         let [unaddressed] = more_workspaces(&f, "unaddressed", 1, "")
+            .await
             .try_into()
             .unwrap();
         record_unresolved(&f, &unaddressed);
@@ -1193,7 +1204,7 @@ async fn readmission_after_interest_eviction(ledger_forgets: bool) {
             owed => panic!("W0's receipt: {owed:?}"),
         };
         // 64 more Workspaces evict W0 from A's interest.
-        let more = more_workspaces(&f, "more", 64, "");
+        let more = more_workspaces(&f, "more", 64, "").await;
         for (index, target) in (2..).zip(&more) {
             sources(&a, index, target).await;
         }
@@ -1310,7 +1321,7 @@ async fn a_change_racing_a_new_admission_is_neither_lost_nor_stale() {
     use std::future::Future;
     bounded(async {
         let f = Fixture::with_session_count(None, 0).await;
-        let [first, second, third] = more_workspaces(&f, "race", 3, "").try_into().unwrap();
+        let [first, second, third] = more_workspaces(&f, "race", 3, "").await.try_into().unwrap();
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
         owed(&connection);
@@ -1377,7 +1388,7 @@ async fn a_change_racing_a_new_admission_is_neither_lost_nor_stale() {
 async fn repair_interest_is_bounded_and_readmission_is_distinct_from_access() {
     bounded(async {
         let f = Fixture::with_session_count(None, 0).await;
-        let more = more_workspaces(&f, "bound", 65, "");
+        let more = more_workspaces(&f, "bound", 65, "").await;
         let connection = AppServerConnection::new(f.host.clone());
         let bystander = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
@@ -1442,7 +1453,7 @@ async fn evict_through(
     prefix: &str,
     first_id: i64,
 ) -> Vec<SourceTarget> {
-    let more = more_workspaces(f, prefix, 64, "[agent\nlegacy = 1\n");
+    let more = more_workspaces(f, prefix, 64, "[agent\nlegacy = 1\n").await;
     for (id, target) in (first_id..).zip(&more) {
         call(
             b,
@@ -1625,7 +1636,7 @@ async fn a_delivered_absence_is_not_repeated() {
         let evicting = evict_through(&f, &b, "evict", 1).await;
         let forgotten = sequence(&f);
         assert_eq!(owed(&a), [(w0.clone(), None, forgotten)]);
-        for target in more_workspaces(&f, "unrelated", 8, "") {
+        for target in more_workspaces(&f, "unrelated", 8, "").await {
             commit_repair(&f, &target);
             assert!(owed(&a).is_empty(), "nothing of W0");
         }
@@ -1662,7 +1673,7 @@ async fn a_never_recorded_source_is_not_repeated() {
             [(SourceTarget::User, None, 0), (w0.clone(), None, 0)]
         );
         evict_through(&f, &b, "evict", 1).await;
-        for target in more_workspaces(&f, "unrelated", 8, "") {
+        for target in more_workspaces(&f, "unrelated", 8, "").await {
             commit_repair(&f, &target);
         }
         assert!(sequence(&f) > 64);
@@ -1695,7 +1706,7 @@ async fn retained_and_readmitted_sources_converge_through_their_own_contracts() 
                 (w0.clone(), Some(r0.clone()), sequence(&f))
             ]
         );
-        for (id, target) in (2..).zip(&more_workspaces(&f, "moved", 64, "")) {
+        for (id, target) in (2..).zip(&more_workspaces(&f, "moved", 64, "").await) {
             sources(&moved, id, target).await;
         }
         owed(&moved);
@@ -1761,7 +1772,7 @@ async fn a_reader_parked_across_ledger_eviction_never_loses_the_latest_level() {
             (target, receipt, sequence)
         };
         // 1. The forgetting recording, then the reader, then R1.
-        let evicting = more_workspaces(&f, "evict", 64, "[agent\nlegacy = 1\n");
+        let evicting = more_workspaces(&f, "evict", 64, "[agent\nlegacy = 1\n").await;
         let (last, first) = evicting.split_last().unwrap();
         for target in first {
             record_unresolved(&f, target);
@@ -1788,7 +1799,7 @@ async fn a_reader_parked_across_ledger_eviction_never_loses_the_latest_level() {
             ); 0]
         );
         // 2. The forgetting recording and R2 both before the reader runs.
-        let more = more_workspaces(&f, "again", 64, "[agent\nlegacy = 1\n");
+        let more = more_workspaces(&f, "again", 64, "[agent\nlegacy = 1\n").await;
         let (last, first) = more.split_last().unwrap();
         for target in first {
             record_unresolved(&f, target);

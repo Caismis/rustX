@@ -3686,8 +3686,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
-async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unavailable_and_live_client()
- {
+async fn workspace_catalog_follows_the_live_session_context() {
     use super::super::protocol::{call, initialize};
     use crate::app_server::{
         connection::AppServerConnection,
@@ -3731,7 +3730,11 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
             expected_revision: None,
         };
 
-        // 1. Confirmed unclaimed Session with no Client -> Authoring authority.
+        let endpoint = fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
         let MethodResult::McpSource {
             authority, source, ..
         } = call(
@@ -3741,10 +3744,10 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         )
         .await
         else {
-            panic!("expected McpSource for unclaimed session");
+            panic!("expected MCP source from the Client");
         };
-        assert_eq!(authority, WorkspaceCatalogAuthority::Authoring);
-        assert!(source.is_none());
+        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
+        assert!(source.is_some());
 
         let MethodResult::Skills { page, authority } = call(
             &connection,
@@ -3753,17 +3756,12 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         )
         .await
         else {
-            panic!("expected Skills for unclaimed session");
+            panic!("expected Workspace Skills from the Client");
         };
-        assert_eq!(authority, WorkspaceCatalogAuthority::Authoring);
+        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
         assert!(page.data.iter().any(|s| s.catalog.name == "authored-skill"));
 
-        // 2. Claimed Session whose Client is unavailable -> ExecutionUnavailable (no fallback).
-        let _reserved = fixture
-            .manager
-            .reserve_local_execution(&fixture.sessions[0].id)
-            .await
-            .unwrap();
+        endpoint.settle().await.unwrap();
         let response = connection
             .handle_request(Request {
                 jsonrpc: JsonRpcVersion::V2,

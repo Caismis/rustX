@@ -143,7 +143,11 @@ impl CleanupWork {
         if let Some(gate) = &self.cleanup_gate {
             gate.enter();
         }
-        self.run_private_allocations()
+        self.run_private_allocations()?;
+        for workspace in &self.record.upload_workspaces {
+            super::uploads::cleanup(workspace, &self.record.session_id)?;
+        }
+        Ok(())
     }
 
     fn run_private_allocations(&self) -> std::io::Result<()> {
@@ -222,9 +226,6 @@ impl CleanupWork {
         }
         if session.exists() {
             File::open(session)?.sync_all()?;
-        }
-        for workspace in &self.record.upload_workspaces {
-            super::uploads::cleanup(workspace, &self.record.session_id)?;
         }
         Ok(())
     }

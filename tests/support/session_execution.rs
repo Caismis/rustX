@@ -350,9 +350,10 @@ impl ExecutionFixture {
             )
             .expect("session runtime manager");
             let endpoint = manager
-                .reserve_local_execution(&session)
+                .reserve_unix_workspace_machine()
                 .await
-                .expect("reserved local execution");
+                .expect("reserved execution machine");
+            manager.use_remote_workspace_machine(endpoint.clone()).unwrap();
             let mut command = if let Some(physical) = physical {
                 let scratch = temporary.path().join("scratch");
                 std::fs::create_dir(&scratch).expect("Client scratch mount point");
@@ -430,6 +431,7 @@ impl ExecutionFixture {
                 }
             }
 
+            let endpoint = manager.bind_existing_session_workspace(&session).await.unwrap();
             let scope = manager.execution_scope(&session);
             Self {
                 scope,

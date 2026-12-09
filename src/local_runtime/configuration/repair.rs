@@ -178,10 +178,6 @@ impl RepairScope {
             workspace: None,
         }
     }
-
-    pub(crate) const fn target(&self) -> &SourceTarget {
-        &self.target
-    }
 }
 
 /// Whether admitted runtime storage and an admitted Workspace are physically

@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Instant,
 };
@@ -24,7 +24,6 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 pub(super) struct MachineEnvironment {
-    enabled: AtomicBool,
     local: tokio::sync::Mutex<Option<Arc<LocalExecutionEndpoint>>>,
     remote: OnceLock<Arc<LocalExecutionEndpoint>>,
     workspaces: Mutex<Option<Workspaces>>,
@@ -38,7 +37,6 @@ pub(super) struct MachineEnvironment {
 impl Default for MachineEnvironment {
     fn default() -> Self {
         Self {
-            enabled: AtomicBool::new(false),
             local: tokio::sync::Mutex::default(),
             remote: OnceLock::new(),
             workspaces: Mutex::default(),
@@ -144,17 +142,6 @@ fn check_cancelled(cancelled: &CancellationToken) -> io::Result<()> {
 }
 
 impl SessionRuntimeManager {
-    pub(crate) fn enable_workspace_machine(&self) {
-        self.execution
-            .machine
-            .enabled
-            .store(true, Ordering::Release);
-    }
-
-    pub(crate) fn workspace_machine_enabled(&self) -> bool {
-        self.execution.machine.enabled.load(Ordering::Acquire)
-    }
-
     pub(super) async fn workspace_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
         let environment = &self.execution.machine;
         if environment.stop.is_cancelled() {
@@ -171,6 +158,31 @@ impl SessionRuntimeManager {
             .map_err(io::Error::other)?
     }
 
+    /// Reserves an externally supervised machine over a local Unix socket.
+    ///
+    /// # Errors
+    /// Returns an error if settlement or binding reservation fails.
+    pub async fn reserve_unix_workspace_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
+        let runtime = self.configuration.runtime_root().to_path_buf();
+        let generation = self.execution.machine.generation()?;
+        tokio::task::spawn_blocking(move || {
+            let marker = SessionId::parse(LOCAL_RECOVERY_KEY).map_err(io::Error::other)?;
+            RecoveryFence::require_session_settled(
+                &runtime,
+                &rustx_execution_protocol::SessionId::new(marker.as_str()),
+            )?;
+            LocalExecutionEndpoint::reserve_local_machine(
+                &marker,
+                EnvironmentId::new("local"),
+                generation,
+            )?
+            .with_recovery_fence(&runtime)
+            .map(Arc::new)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
     async fn start_local_machine(&self) -> io::Result<Arc<LocalExecutionEndpoint>> {
         let environment = &self.execution.machine;
         let mut local = environment.local.lock().await;
@@ -180,24 +192,11 @@ impl SessionRuntimeManager {
         if let Some(machine) = local.as_ref().filter(|machine| machine.control().is_some()) {
             return Ok(machine.clone());
         }
-        let runtime = self.configuration.runtime_root().to_path_buf();
-        let generation = environment.generation()?;
-        let environment_id = environment.id();
-        let endpoint = tokio::task::spawn_blocking(move || {
-            // A fixed, private recovery-marker key protects the whole local
-            // domain across Server restarts. It does not open a Session.
-            let marker = SessionId::parse(LOCAL_RECOVERY_KEY).map_err(io::Error::other)?;
-            RecoveryFence::require_session_settled(
-                &runtime,
-                &rustx_execution_protocol::SessionId::new(marker.as_str()),
-            )?;
-            LocalExecutionEndpoint::reserve_local_machine(&marker, environment_id, generation)?
-                .with_recovery_fence(&runtime)
-                .map(Arc::new)
-        })
-        .await
-        .map_err(io::Error::other)??;
-        let mut child = sibling::launch_sibling(endpoint.clone())
+        let endpoint = self.reserve_unix_workspace_machine().await?;
+        #[cfg(test)]
+        endpoint.install_startup_hooks(self.configuration.test_hooks.clone());
+        let home = &self.configuration.source_bindings().home_directory;
+        let mut child = sibling::launch_sibling(endpoint.clone(), Some(home))
             .await
             .map_err(io::Error::other)?;
         *local = Some(endpoint.clone());
@@ -314,7 +313,11 @@ impl SessionRuntimeManager {
         Ok(())
     }
 
-    pub(crate) fn use_remote_workspace_machine(
+    /// Installs the externally supervised Client as the execution environment.
+    ///
+    /// # Errors
+    /// Returns an error when an external Client has already been configured.
+    pub fn use_remote_workspace_machine(
         &self,
         endpoint: Arc<LocalExecutionEndpoint>,
     ) -> Result<(), String> {
@@ -323,7 +326,6 @@ impl SessionRuntimeManager {
             .remote
             .set(endpoint)
             .map_err(|_| "remote execution environment is already configured".to_string())?;
-        self.enable_workspace_machine();
         Ok(())
     }
 
@@ -383,13 +385,27 @@ impl SessionRuntimeManager {
         &self,
         workspace: &Path,
     ) -> io::Result<Option<WorkspaceRegistration>> {
-        if !self.workspace_machine_enabled() {
-            return Ok(None);
-        }
         let environment = &self.execution.machine;
         environment.with_workspaces(self.configuration.runtime_root(), |records| {
             Ok(records.by_path(&environment.id(), workspace).cloned())
         })
+    }
+
+    pub(crate) fn require_registered_workspace(
+        &self,
+        path: &Path,
+    ) -> io::Result<WorkspaceRegistration> {
+        match self.registered_workspace(path)? {
+            Some(row) if row.removing => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the Workspace is being removed",
+            )),
+            Some(row) => Ok(row),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the Workspace is not registered with the environment",
+            )),
+        }
     }
 
     pub(super) fn open_registered_session(
@@ -474,6 +490,19 @@ impl SessionRuntimeManager {
         })
     }
 
+    pub(in crate::local_runtime::session_runtime_manager) fn workspace_source_observations(
+        &self,
+    ) -> Vec<Arc<LocalExecutionEndpoint>> {
+        self.execution
+            .machine
+            .observations
+            .lock()
+            .expect("workspace observations")
+            .values()
+            .cloned()
+            .collect()
+    }
+
     pub(crate) async fn workspace_observation(
         &self,
         id: Uuid,
@@ -515,7 +544,11 @@ impl SessionRuntimeManager {
         Ok(settings.input().cwd)
     }
 
-    pub(crate) async fn seed_workspaces(&self, paths: &[PathBuf]) -> io::Result<()> {
+    /// Registers launcher seed directories when the machine registry is new.
+    ///
+    /// # Errors
+    /// Returns a registry, Client transport or directory resolution error.
+    pub async fn seed_workspaces(&self, paths: &[PathBuf]) -> io::Result<()> {
         let environment = &self.execution.machine;
         let runtime = self.configuration.runtime_root();
         if paths.is_empty()
@@ -538,6 +571,31 @@ impl SessionRuntimeManager {
             }
             Ok(())
         })
+    }
+
+    /// Registers a directory through the execution machine and opens a context
+    /// for a Session already created by the embedding application.
+    ///
+    /// # Errors
+    /// Returns an error if the Session, Workspace or Client is unavailable.
+    pub async fn bind_existing_session_workspace(
+        &self,
+        session: &SessionId,
+    ) -> Result<
+        Arc<LocalExecutionEndpoint>,
+        crate::local_runtime::session_runtime_manager::RuntimeManagerError,
+    > {
+        let (_, settings) = self
+            .sessions
+            .catalog
+            .lock()
+            .await
+            .lineage(session, None)
+            .map_err(super::error)?;
+        self.register_workspace(settings.cwd, None, CancellationToken::new())
+            .await
+            .map_err(super::error)?;
+        self.session_file_endpoint(session).await
     }
 
     pub(crate) async fn register_workspace(
@@ -565,7 +623,7 @@ impl SessionRuntimeManager {
         let runtime = self.configuration.runtime_root();
         let machine_reserved =
             environment.remote.get().is_some() || environment.local.lock().await.is_some();
-        let endpoints = environment.with_workspaces(runtime, |records| {
+        let (workspace, endpoints) = environment.with_workspaces(runtime, |records| {
             let registration = records.begin_remove(&environment.id(), id)?;
             if !machine_reserved {
                 // After a Server crash the old contexts are gone from memory.
@@ -586,7 +644,7 @@ impl SessionRuntimeManager {
                 observation.close_dispatch();
                 endpoints.push(observation.clone());
             }
-            Ok(endpoints)
+            Ok((registration.path, endpoints))
         })?;
         let results = futures_util::future::join_all(
             endpoints.into_iter().map(LocalExecutionEndpoint::settle),
@@ -596,6 +654,9 @@ impl SessionRuntimeManager {
             result?;
         }
         environment.with_workspaces(runtime, |records| records.finish_remove(id))?;
+        self.applications
+            .lock()
+            .forget_registered_source(&workspace, id);
         environment
             .observations
             .lock()
