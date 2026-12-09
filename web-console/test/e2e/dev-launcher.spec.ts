@@ -194,7 +194,13 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     expect(new URL(b.ready.url).origin).toBe(origin);
     expect(b.ready.endpoint).toBe(endpoint);
     expect((await page.request.get(`${origin}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: staleProof! } })).status()).toBe(401);
-    await page.reload();
+    // The reconnecting document can supersede the explicit reload. Assert
+    // the resulting authentication screen once either navigation commits.
+    try {
+      await page.reload({ waitUntil: 'commit' });
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('net::ERR_ABORTED')) throw error;
+    }
     await expect(page.getByText('Reopen the startup URL printed by the launcher.')).toBeVisible();
     await expect(page.getByText('SyntaxError')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Reconnect now' })).toBeVisible();
