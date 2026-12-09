@@ -3496,7 +3496,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "edaae1a05cdbb1a8f1d8c8d0e9614b03fd9bc30758169bbf52f0c8da270dd79e",
+      "local_sha256": "bf36c6993dd978ff062c943cf550aae771c92fd91d4c419d93ebe2c62a9cc91b",
       "classification": "B",
       "additional_sources": [
         {
@@ -6169,7 +6169,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "5839f02099f2d3068866523964ca00154b84813863ff715e3b69355835582088",
+      "local_sha256": "6eff32202a0a3b22d6cdf67133a1f7bc84808d37d03207bfbf7b33cbac4d0b40",
       "classification": "B",
       "additional_sources": [
         {
@@ -6274,7 +6274,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "23a0b06a416a343bcb3697621d9f3252e32191a9ddd9bf63ec0f7d0cfbec5be5"
+      "local_sha256": "d1307b6b5e275ed9e641912def6b67333e09cd4abbfbd231a14ef83e05ac4457"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
