@@ -2,7 +2,7 @@
 import { createServer } from 'vite';
 import { isIP } from 'node:net';
 import { readFileSync } from 'node:fs';
-import { appServerUpgrade } from '../host/app-server-proxy.ts';
+import { appServerArchive, appServerUpgrade } from '../host/app-server-proxy.ts';
 import { browserAuth, type WebBootstrapConfig } from '../host/browser-auth.ts';
 
 function webPort(): number {
@@ -37,7 +37,7 @@ const bootstrap: WebBootstrapConfig = JSON.parse(readFileSync(process.env.RUSTX_
 const auth = browserAuth(bootstrap);
 const port = webPort();
 const host = webHost();
-const server = await createServer({ plugins: [{ name: 'local-browser-auth', enforce: 'pre', configureServer(server) { server.middlewares.use(auth); server.httpServer?.on('upgrade', appServerUpgrade(bootstrap.appServerEndpoint)); } }], server: { host, port, strictPort: true } });
+const server = await createServer({ plugins: [{ name: 'local-browser-auth', enforce: 'pre', configureServer(server) { server.middlewares.use(auth); server.middlewares.use(appServerArchive(bootstrap.appServerEndpoint)); server.httpServer?.on('upgrade', appServerUpgrade(bootstrap.appServerEndpoint)); } }], server: { host, port, strictPort: true } });
 try {
   if (!stopping) {
     try {

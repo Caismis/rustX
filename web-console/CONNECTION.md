@@ -6,8 +6,10 @@ authentication hands admission material to the browser; it adds no App Server RP
 native configuration or Workspace authority. In local mode the browser dials the
 WebUI carrier at the same origin (WebSocket over `wss:` on an HTTPS page, `ws:`
 only on plaintext HTTP), and the carrier relays raw WebSocket bytes to
-the native App Server endpoint. The native App Server keeps authenticating the
-token in the subprotocol; the browser never dials port 7218 directly.
+the native App Server endpoint. It relays the App Server socket, the short-lived
+upload capability socket and archive capability GET/HEAD the same way, so an SSH
+forward of the WebUI port reaches all three. The native App Server keeps
+authenticating the token or capability; the browser never dials port 7218 directly.
 
 `GET /?token=<browser-launch-token>` accepts exactly one bounded 43-character
 base64url credential on the root route. Timing-safe comparison follows format checks.
@@ -39,8 +41,9 @@ scheme/host/port boundary isolates delivery. A shared browser HTTP helper attach
 `X-Rustx-Browser-Session` only to this exact origin's `/__rustx/bootstrap` and
 `/product-host/*`, never redirects or external destinations. Cross-origin navigation
 does not send it. The carrier validates bounded proof format and its exact
-authority registration before Product Host middleware. Origin/Host checks are defenses, not
-substitutes for the proof. No query or Authorization bearer is accepted on APIs.
+authority registration before Product Host middleware. Origin/Host checks are
+defenses, not substitutes for the proof. No query or Authorization bearer is
+accepted on APIs.
 
 Proofs are independently random and distinct from launch/native tokens. The carrier
 keeps at most 128 proof/origin registrations in process memory, refuses further

@@ -138,7 +138,11 @@ export interface ClientView {
   /** Native AppServerHost identity; unlike generation, stable across reconnect. */
   authorityId?: string;
   detached?: readonly DetachedEvidence[];
+  /** Native AppServerHost authority identity; not a dial target for transfers. */
   endpoint?: string;
+  /** Origin the browser dials; uploads and archive downloads use it so they
+   * reach the App Server through the carrier instead of the native port. */
+  dialOrigin?: string;
   threadStatusSynchronized?:boolean;
   connection: ConnectionState;
   generation: number;

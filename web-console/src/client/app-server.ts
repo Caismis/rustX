@@ -455,7 +455,7 @@ export class AppServerClient {
     }
     this.configurations.connect();
     this.sourceRepairs.connect();
-    this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
+    this.publish({ configuration: {}, configurationObservation: {}, sourceRepairs: {}, endpoint: url.href, dialOrigin: new URL(dial ?? url.href).origin, connection: transition === 'reconnect' ? 'reconnecting' : 'connecting', capabilities: undefined, error: undefined });
     // Ownership commits after close/retirement, before attempting the new transport.
     committed?.();
     try {
@@ -933,7 +933,7 @@ export class AppServerClient {
   readSessionSummary(id: string) { return this.catalog.readSummary(id); }
   renameSession(id: string, name: string) { return this.catalog.rename(id, name); }
   private exports = new SessionExportController(async id => {
-    const endpoint = this.state.endpoint;
+    const endpoint = this.state.dialOrigin;
     const generation = this.state.generation;
     if (!endpoint) throw new Error('No App Server connected');
     const { download } = await this.request({ method: 'session/exportPrepare', params: { session_id: id } }, 'session_archive');

@@ -163,7 +163,8 @@ export class Server {
     queueMicrotask(() => socket.open()); return socket;
   };
   carrierTransfers = 0;
-  client = new AppServerClient(this.socketFactory, 30_000, async () => { this.carrierTransfers++; });
+  carrierEndpoints: (string | undefined)[] = [];
+  client = new AppServerClient(this.socketFactory, 30_000, async (...args) => { this.carrierTransfers++; this.carrierEndpoints.push(args[3]); });
   constructor() { this.client.setSessionAdmission(async () => ({ current: () => true, validate: async () => true })); } // Protocol-only fixture; App installs real Host admission.
   get socket() { return this.sockets[this.sockets.length - 1]; }
   target(id: string, socket = this.socket): AttachmentTarget {

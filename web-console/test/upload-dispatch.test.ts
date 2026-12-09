@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { RequestNotDispatched } from '../src/client/errors';
 import { AttachmentIntake, UploadFailure, type UploadPort } from '../src/client/uploads';
-import { Server, capabilities } from './fixture';
+import { Server, TOKEN, capabilities } from './fixture';
 
 const servers: Server[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.client.disconnect(); });
@@ -130,4 +130,13 @@ it('public upload refuses multi-file wire operations before preparation, status 
  const server=await connected();
  await expect(server.client.upload('A',Array.from({length:2400},(_,n)=>new File([],`file-${n}.txt`)))).rejects.toMatchObject({state:'failed'});
  expect(count(server,'session/uploadPrepare')).toBe(0);expect(count(server,'session/uploadStatus')).toBe(0);expect(server.carrierTransfers).toBe(0);
+});
+
+it('sends the upload carrier to the browser dial origin, never the native authority', async () => {
+  const server = new Server(); servers.push(server);
+  await server.client.connect('wss://authority.example/', TOKEN, 'replace-authority', undefined, 'ws://192.0.2.10:7217/');
+  await server.client.attach('A');
+  await server.client.upload('A', [new File(['x'], 'x.txt')]);
+  expect(server.carrierEndpoints).toEqual(['ws://192.0.2.10:7217']);
+  expect(server.client.getSnapshot().endpoint).toBe('wss://authority.example/');
 });

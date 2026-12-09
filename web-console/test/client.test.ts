@@ -335,6 +335,7 @@ describe('native App Server connection', () => {
     await s.client.connect('wss://authority.example/', TOKEN, 'replace-authority', undefined, 'ws://127.0.0.1:7217/');
     expect(s.dials).toEqual(['ws://127.0.0.1:7217/']);
     expect(s.client.getSnapshot().endpoint).toBe('wss://authority.example/');
+    expect(s.client.getSnapshot().dialOrigin).toBe('ws://127.0.0.1:7217');
     expect(s.client.isSameAuthority('wss://authority.example/')).toBe(true);
     expect(s.client.isSameAuthority('ws://127.0.0.1:7217/')).toBe(false);
   });

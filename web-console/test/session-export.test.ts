@@ -70,3 +70,19 @@ describe('generated native preparation failures through the Web client', () => {
     } finally { server.client.disconnect(); }
   });
 });
+
+describe('carrier-routed Session export', () => {
+  it('downloads from the browser dial origin while the native endpoint stays the authority identity', async () => {
+    const { Server, TOKEN } = await import('./fixture');
+    const server = new Server();
+    await server.client.connect('wss://authority.example/', TOKEN, 'replace-authority', undefined, 'wss://lan.example:7217/');
+    server.handlers.set('session/exportPrepare', () => ({ type: 'session_archive', download }));
+    const click = vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(function (this: HTMLElement) {
+      expect((this as HTMLAnchorElement).href).toBe(`https://lan.example:7217${download.path}`);
+    });
+    try { await server.client.exportSession('A');
+      expect(click).toHaveBeenCalledOnce();
+    } finally { click.mockRestore(); server.client.disconnect(); }
+    expect(server.client.getSnapshot().endpoint).toBe('wss://authority.example/');
+  });
+});

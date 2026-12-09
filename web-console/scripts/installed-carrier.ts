@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { appServerUpgrade } from '../host/app-server-proxy.ts';
+import { appServerArchive, exclusiveAppServerUpgrade } from '../host/app-server-proxy.ts';
 import { browserAuth, type WebBootstrapConfig } from '../host/browser-auth.ts';
 import { workspaceHandler } from '../host/http.ts';
 import { LocalWorkspaceHost } from '../host/workspaces.ts';
@@ -47,6 +47,7 @@ const bootstrap: WebBootstrapConfig = JSON.parse(readFileSync(process.env.RUSTX_
 const auth = browserAuth(bootstrap);
 const host = new LocalWorkspaceHost(JSON.parse(readFileSync(process.env.RUSTX_WORKSPACE_HOST_CONFIG!, 'utf8')));
 const workspaces = workspaceHandler(host);
+const archive = appServerArchive(bootstrap.appServerEndpoint);
 const server = createServer((request, response) => {
   const fail = () => {
     if (response.headersSent) response.destroy();
@@ -54,25 +55,27 @@ const server = createServer((request, response) => {
   };
   try {
     auth(request, response, () => {
-      void workspaces(request, response, () => {
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          response.writeHead(405, { Allow: 'GET, HEAD' }).end();
-          return;
-        }
-        const path = new URL(request.url ?? '/', 'http://localhost').pathname;
-        const asset = assets.get(path);
-        if (!asset) {
-          response.writeHead(404).end();
-          return;
-        }
-        response.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.length, 'X-Content-Type-Options': 'nosniff' });
-        if (request.method === 'HEAD') response.end();
-        else void pipeline(createReadStream(asset.path), response).catch(() => response.destroy());
-      }).catch(fail);
+      archive(request, response, () => {
+        void workspaces(request, response, () => {
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+            return;
+          }
+          const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+          const asset = assets.get(path);
+          if (!asset) {
+            response.writeHead(404).end();
+            return;
+          }
+          response.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.length, 'X-Content-Type-Options': 'nosniff' });
+          if (request.method === 'HEAD') response.end();
+          else void pipeline(createReadStream(asset.path), response).catch(() => response.destroy());
+        }).catch(fail);
+      });
     });
   } catch { fail(); }
 });
-server.on('upgrade', appServerUpgrade(bootstrap.appServerEndpoint));
+server.on('upgrade', exclusiveAppServerUpgrade(bootstrap.appServerEndpoint));
 const controller = new AbortController();
 const stopped = new Promise<void>(resolve => controller.signal.addEventListener('abort', () => resolve(), { once: true }));
 const stop = () => controller.abort();
