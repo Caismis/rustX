@@ -112,7 +112,42 @@ pub(super) async fn websocket_startup(child: &mut Child) -> (String, BufReader<C
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
+
+    /// The bind conflict diagnostic names the attempted loopback address and
+    /// the process still fails instead of shifting ports.
+    #[tokio::test]
+    async fn occupied_loopback_address_reports_in_use_and_exits_non_zero() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let token = root.path().join("token");
+        std::fs::write(&token, "a".repeat(43)).unwrap();
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = occupied.local_addr().unwrap();
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_rustx"))
+            .env_clear()
+            .env("HOME", &home)
+            .args(["app-server", "--runtime-root"])
+            .arg(root.path().join("runtime"))
+            .arg("--listen")
+            .arg(format!("ws://{address}"))
+            .arg("--token-file")
+            .arg(&token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("rustx app-server address in use ws://{address}")),
+            "{stderr}"
+        );
+    }
 
     #[tokio::test]
     async fn first_record_and_batched_diagnostics_preserve_read_ahead() {

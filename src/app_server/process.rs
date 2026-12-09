@@ -329,7 +329,14 @@ async fn serve_transport(
         if options.local_workspace_picker {
             host.enable_workspace_picker();
         }
-        let listener = tokio::net::TcpListener::bind(address).await?;
+        let listener = match tokio::net::TcpListener::bind(address).await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                eprintln!("rustx app-server address in use ws://{address}");
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         eprintln!(
             "rustx app-server protocol v{} (runtime-client v{})",
             super::protocol::APP_SERVER_PROTOCOL_VERSION,
