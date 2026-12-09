@@ -6,6 +6,10 @@
 PR #580 as the integration branch. The pinned design references and the
 acceptance matrix are in the [execution protocol ADR](execution-protocol.md).
 
+## Shared machine lifecycle
+
+The machine-context tests in `crates/execution-client/tests/support/machine_contract.rs` run two Session contexts on one authenticated pair. Equal operation IDs and write tickets stay scoped. Cancelling or closing A leaves B's process, output and writes intact. A cancellation before START prevents the physical side effect. The unread-output case runs a second context's browse and process cancellation while A's consumer is idle, then checks A's retained bytes against its output cap. Earlier lifecycle cases below cover separately provisioned environments and the physical settlement rules the shared pair uses.
+
 ## Initial lifecycle changes
 
 | ID | Executable evidence | Coverage |

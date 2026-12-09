@@ -1,8 +1,17 @@
 # CFG3 configuration
 
-## App Server environment roots (#533)
+## Machine workspaces
 
-User/Host `[app_server].environment_roots` grants absolute directories for the ordinary command and filesystem API families. The default empty list grants no roots. Workspace authorship cannot widen process authority. Root removal applies through the existing automatic process-policy application boundary; a replacement inode requires explicit retirement and a new grant. See [environment authority and management](app-server/environment-services.md).
+The workspace picker starts at the connected Execution Client's HOME. It can
+register any directory the Client can access, including an empty directory.
+Workspace settings use that directory's `rustx.toml`, and workspace resources
+use its `.agents` directory. Reading and writing these sources works before a
+Session exists and uses the Client's filesystem, including for remote Clients.
+A missing `rustx.toml` inherits the existing User defaults.
+
+The User `[app_server].environment_roots` setting controls Server-owned plugin
+imports. Workspace registration, configuration, browsing, and Session execution
+use the Client and do not require these roots. See the [machine-level Client ADR](execution-client-machine-model.md).
 
 `rustx.toml` owns authored configuration. `.agents` owns resource definitions.
 Defining a resource does not grant the Root Agent permission to use it. Rust

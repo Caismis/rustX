@@ -49,7 +49,7 @@ Also: the store is one SQLite file per conversation: `sessions/<session>/convers
 | 9 | ContentRef 1 | `rustx-durable/src/sqlite/content.rs:474`; `runtime_client/projection/read.rs:892` | `reference.version != 1` | invalid reference / `ContentSourceUnavailable` | content publisher -> durable read, Runtime Client | wire/content |
 | 10 | App Server 85 | `app_server/protocol.rs:15`; `connection.rs:1095` | `initialize.protocol_version != 85` | `UnsupportedVersion` | Rust server -> TUI/web console | wire |
 | 11 | App Server WS v85 | `app_server/transport/websocket.rs:34,319` | offer must contain `rustx.app-server.v85` | HTTP handshake reject | Rust server -> TUI/web console | wire |
-| 12 | Aux WS v5/v1/v1 | `product_host.rs:22-24,122-127`; `workspace_picker.rs:16` | exact subprotocol literals | HTTP handshake reject | Rust server -> product host clients | wire |
+| 12 | Aux WS v5/v1/v2 | `product_host.rs:22-24,122-127`; `workspace_picker.rs:16` | exact subprotocol literals | HTTP handshake reject | Rust server -> product host clients | wire |
 | 13 | Upload v1 | `app_server/upload_transfer.rs:38,374` | exact `rustx.session-upload.v1` | 401 handshake reject | Rust server -> upload client | wire |
 | 14 | Runtime Client 91 | `runtime_client/types.rs:71`; `host/control.rs:239` | requested `!= 91` | `UnsupportedProtocolVersion` | runtime host -> RC endpoint/stdio | wire |
 | 15 | Execution 13 | `execution-protocol/src/lib.rs:34`; `execution-server/src/binding.rs:15`; `execution-client/src/main.rs:218,1007` | bootstrap, Hello or admission revision differs from 13 | `Reject::UnsupportedVersion` / client exit | server and client pairing, parent and delegated child | wire |
@@ -165,7 +165,7 @@ Even at 118, a store is refused if its schema does not match:
 
 - Constant: `src/app_server/transport/websocket.rs:34`.
 - Gate: ordinary lane requires the offer to contain it (`:319`); product-host/observer/workspace-picker lanes require their own exact subprotocol literals (`:291-313`). Failed admission is an HTTP rejection (`:335-345`).
-- Auxiliary subprotocol versions: `rustx.product-host.file-read.v5` and `rustx.product-host.file-observe.v1` (`src/app_server/product_host.rs:22-24`; check `:122-127`), `rustx.product-host.workspace-picker.v1` (`src/app_server/product_host/workspace_picker.rs:16`).
+- Auxiliary subprotocol versions: `rustx.product-host.file-read.v5` and `rustx.product-host.file-observe.v1` (`src/app_server/product_host.rs:22-24`; check `:122-127`), `rustx.product-host.workspace-picker.v2` (`src/app_server/product_host/workspace_picker.rs:16`).
 - Session-upload lane uses exact `rustx.session-upload.v1` (`src/app_server/upload_transfer.rs:38`; gate `:370-386`, 401 on mismatch).
 - Class: wire-protocol gates.
 

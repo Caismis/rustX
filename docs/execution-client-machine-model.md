@@ -1,6 +1,6 @@
 # Machine-level Execution Client
 
-Status: Proposed. This decision follows [Execution Protocol and Binding Arbitration](execution-protocol.md). The implementation base is `85907bb0e1c22a20715ab0046657ee11aea8c8f9` on `feat/machine-client-workspaces`.
+Status: Accepted. The implementation base is `85907bb0e1c22a20715ab0046657ee11aea8c8f9` on `feat/machine-client-workspaces`. See [Execution Protocol and Binding Arbitration](execution-protocol.md).
 
 ## Goal
 
@@ -17,7 +17,11 @@ Connection authentication, tool permissions, approvals, framing bounds, and exis
 
 ## Wire revision
 
-The base speaks Execution Protocol v12 at `/execution/v10`. Use v13 for the machine-level wire change. The baseline constant and the history of the execution protocol and transport in all locally available refs show no assignment of v13. The WebSocket route is independently versioned. Update the wire DTOs and all callers together, including bootstrap, admission, control pairing, delegation, inventories, and fixtures. Reject incompatible revisions. Remove session-bound launch and picker paths as the shared path replaces them, and discard obsolete Host registry rows without migrating them.
+The base speaks Execution Protocol v12 at `/execution/v10`. The machine change ships as v13 at `/execution/v11`, and the Workspace Product Host subprotocol uses `rustx.product-host.workspace-picker.v2`. Bootstrap and Hello identify the machine pair. The `OpenContext` request adds the Session identity and workspace directory to that pair. Older wire revisions are refused. The Client CLI accepts the machine bootstrap file without a workspace path. The Host skips obsolete registry rows containing `root` or `folder.root`.
+
+Server workspace registrations retain the Client environment ID, canonical path and directory identity. The Server opens a management context on demand and reuses it for settings, Skills and MCP draft reads. Automatic configuration repair keeps its private backup on the Server and publishes the candidate in the Client with a source revision check. MCP draft prewarm reads the Client source and shares HTTP discovery with the first Session only when admission still agrees on the Client, registration and exact MCP bindings. Stdio MCP starts in the Session context.
+
+Each directory browse scans once and retains the first 1,000 sorted results with a bounded heap, then applies the encoded frame budget. The Client reports truncation and filters the full scan. One paired Client serves local and remote directory requests; successful registration requires no Session. Disconnect closes dispatch on the affected pair and preserves registration. Mutation outcomes require a receipt or are reported as uncertain.
 
 ## Observation method
 
@@ -153,10 +157,38 @@ RPC dominated by scanning and serialization. Validate the absolute request
 path and use the OS directory operation for ordinary browsing. Keep directory
 identity work at registration and execution context establishment or recovery.
 
-### E4–E6. Correctness observations
+### E4. Context ownership and bounded output
 
-| Experiment | Observation | Evidence still needed |
-|---|---|---|
-| E4 | Ten assertions passed on one Client. Pipelined A/B reads returned each workspace's own `rustx.toml` and `.agents` marker. Directory creation landed under the intended path, with explicit errors for an existing leaf and a missing parent. | Shared Session execution, configuration interpretation, handles and results, cancellation, and slow-consumer isolation are not yet measured. They need two admitted contexts and the paired data/control transport in phase B. |
-| E5 | Six assertions passed on an isolated container filesystem over prototype stdio. Browse and read saw the Client's files at the identical absolute path, mkdir landed in that physical tree, and the host decoy stayed intact. | The isolated **Web** loop is not yet measured. It needs remote machine routing, Server registration, Web settings and picker, Session cwd/resource validation, and a disconnect check for local fallback. |
-| E6 | Four scenarios passed. A relocated HOME and its symlink alias retained their own requested spelling even though `user_root.parent()` was the resource relocation directory. With HOME removed, container UID 0 returned `/root` and UID 65534 returned `/nonexistent`, matching the two account homes. | The development machine and containers were Linux. |
+The production paired transport ran five machine contract tests on Linux. Two
+Session contexts shared the same control pair and received their own cwd and
+environment. The same operation ID and write ticket were used in both contexts.
+A cross-context commit and stdin write were refused. Cancelling A's ticket and
+running process left B able to publish its write, receive stdin, and exit zero.
+Cancelling a registered operation before START left its sentinel absent.
+Closing A invalidated its handles while B's settled result remained available.
+
+In the slow-consumer test, A produced 8 MiB and held at a stdin barrier while
+its output remained unread. B browsed its own directory and cancelled its
+running process on the same pair. A then exited zero and reported all 8 MiB
+with truncation, retaining exactly the configured 1 KiB. The machine contract
+also exercises the directory entry and encoded frame limits and an out-of-prefix
+filter. These are functional bounds, with no production RSS estimate.
+
+### E5. Isolated Web flow
+
+The installed development bundle completed the local picker flow through the
+Client HOME, directory creation, registration, pre-Session Workspace settings,
+and a Session that ran tools and read its Workspace Skill. In the Linux
+bubblewrap run, the packaged Web stack reached the same tool and Skill checks
+with a separate Client filesystem. The Client-only directory was invisible to
+the Server, and the Server's same-path configuration decoy stayed byte-for-byte
+unchanged. The first run's disconnect request returned a permission error for a
+retired Client. Final disconnect and versioned archive results are tracked with
+the Phase E verification.
+
+### E6. HOME semantics
+
+Four prototype scenarios passed on Linux. A relocated HOME and its symlink alias
+retained their own requested spelling while the resource directory lived
+elsewhere. With HOME absent, container UID 0 returned `/root` and UID 65534
+returned `/nonexistent`, matching the account homes.

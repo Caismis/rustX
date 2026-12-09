@@ -32,8 +32,12 @@ Client's filesystem and require only the machine pair. Listings contain at most
 the entry or encoded-byte limit shortened the result. Filtering runs across the
 full scan. Directory paths and entry names use the protocol's UTF-8 JSON
 strings. Existing Session enrollment opens its initial context during App
-Server admission. See [Machine-level Execution Client](execution-client-machine-model.md)
-for the phased rollout and benchmark observations.
+Server admission. The Product Host management socket uses
+`rustx.product-host.workspace-picker.v2`. The Server persists workspace
+registrations by environment and resolves settings and catalog requests on a
+shared Client context, including before Session creation. `rustx.toml` and
+`.agents` remain Client files. Machine enrollment, workspace registration,
+and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
 
 This ADR grounds its decisions in the verified server/client separation
 plan `rustx-server-client-development-plan-v1.3-2026-11-16.md`
@@ -296,8 +300,8 @@ any phase, and `Live` always means a *committed pair* of lanes.
 - A failed Hello consumes nothing: `Reserved` stays `Reserved`, `Live`
   stays `Live`.
 - While `Live` — or while a pending attempt is negotiating — a second
-  data Hello gets `AlreadyConnected`: at most one data lane per
-  Session binding at a time.
+  data Hello gets `AlreadyConnected`. An environment owns one active data
+  lane paired with its control lane.
 - `disconnect(connection)` moves `Live → Detached` only for the current
   live pair, seizing both lanes' shutdown handles. Losing either lane
   detaches the pair identically — a stale or foreign disconnect is
@@ -322,10 +326,10 @@ any phase, and `Live` always means a *committed pair* of lanes.
   flight and the next poll with its frame deadline give a 4.1-second
   detection-skew budget. Revoke continues to use its absolute command
   deadline. Neither delayed polling nor a failed handshake renews recovery.
-- Logical Session deletion and Host drain close business admission
-  immediately. A transport loss before sending Revoke or before obtaining
-  its receipt keeps the same instance's cleanup admission under the fixed
-  recovery window. Host drain accepts cleanup only until its overall
+- Logical Session deletion closes that Session context to new work. Host
+  drain closes admission across the machine pair. A transport loss before
+  Revoke or before its receipt keeps the same instance's cleanup admission
+  under the fixed recovery window. Host drain accepts cleanup only until its overall
   shutdown deadline. Both pairing and the exact Revoke confirmation check
   that deadline under the binding lock, including receipts from commands
   already in flight when drain starts. The recovered Client returns its
@@ -604,17 +608,15 @@ not yet stored is interrupted by the seized handle's raw shutdown
 instead, so a stuck peer can never stall a fence or a drain;
 revocation and protocol failure close abruptly by the same design.
 
-The operator entry point is `rustx app-server --execution-session
-SESSION --execution-ws-listen IP:PORT [--execution-advertise-ip IP]
---execution-bootstrap-out /private/dir/bundle
-[--execution-public-url wss://…/execution/v11]`,
-which conflicts with the local `--local-execution-*` composition flags
-and never launches a Client: the Session's workspace is resolved only
-from the trusted catalog, the reservation is published, and management
-keeps serving while the accept loop waits. The operator privately
-provisions the bundle (and any `--tls-ca-file`) to an independently
-started `rustx-execution-client --binding-file …`; no
-Server environment or credential material is transmitted to it.
+`rustx app-server --execution-ws-listen IP:PORT --execution-bootstrap-out
+/private/dir/bundle` publishes machine enrollment without a Session. The
+operator can additionally supply `--execution-advertise-ip IP` or
+`--execution-public-url wss://…/execution/v11`. The Server keeps serving
+management while the listener waits. The operator provisions the bundle
+and any TLS CA privately and starts `rustx-client --binding-file …` on the
+execution machine. The installed `rustx web` entry point accepts the same
+remote enrollment options. An optional `--execution-session SESSION` opens
+an existing Session context on the admitted machine.
 
 ### Workspace confinement and range reads (implemented)
 
@@ -1810,7 +1812,7 @@ not skipped.
 | T22 | Skills stay plain read/bash with real reachable assets | 3 |
 | T23 | Committed history/previews/artifacts readable without Client | 4 |
 | T24 | Server/Client independent builds and permission boundary | 1/4 |
-| T25 | Three artifacts' Linux/macOS entry, install, exit | 4 |
+| T25 | Three distribution entry points, installed Web machine lifecycle, and clean exit | 4 |
 | T26 | Revocation before local file-commit/START: zero side effects | 1 |
 | T27 | After Server restart, unfinished old resources bar new env work | 2 |
 | T28 | Binding auth never reusable across Sessions or old instances | 1/2 |
@@ -1829,7 +1831,7 @@ not skipped.
 | T41 | Local two-process and remote protocol env semantics identical | 1/4 |
 | T42 | Large file/spill read/grep never full-loads or full-pulls | 1/4 |
 | T43 | One-way faults and detection skew meet recovery budgets | 2 |
-| T44 | Minimal Session binding before directory browse; no pool | 1/4 |
+| T44 | Authenticated machine browse, mkdir, registration and settings before any Session | 1/4 |
 | T45 | Delivered artifacts vs temporary Spill stay separate | 3/4 |
 | T46 | Host streaming receive never aggregates full text on Server | 3/4 |
 | T47 | Skill narrow discovery and resource-snapshot invalidation | 3 |

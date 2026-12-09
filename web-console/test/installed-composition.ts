@@ -1,14 +1,30 @@
 /** The extracted Web bundle, with neither test routes nor a substitute Host. */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
-import { chooseWorkspace, returnHome, selectedSessionId } from './e2e/shell-actions.ts';
+import { chooseWorkspace, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, selectedSessionId, settledSetting } from './e2e/shell-actions.ts';
 
-const [url, runtime, workspace, mode] = process.argv.slice(2);
-if (!url || !runtime || !workspace || (mode !== 'granted' && mode !== 'without-roots' && mode !== 'resumed')) {
+const [url, runtime, workspace, mode, clientBinary, bootstrap, physical, scratch] = process.argv.slice(2);
+if (!url || !runtime || !workspace || !['local', 'resumed', 'fresh', 'remote'].includes(mode)) {
   throw new Error('Expected the startup URL, runtime path, Workspace and picker mode');
+}
+let remoteClient: ChildProcess | undefined;
+if (mode === 'remote') {
+  if (!clientBinary || !bootstrap || !physical || !scratch) throw new Error('Expected the isolated Client fixture paths');
+  remoteClient = spawn('/usr/bin/bwrap', [
+    '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', scratch,
+    '--bind', physical, workspace, '--chdir', workspace,
+    '--', clientBinary, '--binding-file', bootstrap,
+  ], { env: { ...process.env, HOME: workspace, TMPDIR: scratch }, stdio: ['ignore', 'ignore', 'inherit'] });
+}
+async function stopRemoteClient() {
+  if (!remoteClient || remoteClient.exitCode !== null || remoteClient.signalCode !== null) return;
+  const exited = once(remoteClient, 'exit');
+  remoteClient.kill('SIGTERM');
+  await exited;
 }
 const rootLabel = 'workspace';
 function clientProcesses(instance: string): number[] {
@@ -49,8 +65,10 @@ try {
   const add = sidebar.getByRole('button', { name: 'Add Workspace', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Add Workspace', exact: true });
   const root = sidebar.getByRole('button', { name: 'Select Workspace workspace', exact: true });
-  await expect(root).toBeVisible({ timeout: 20_000 });
+  if (mode === 'local' || mode === 'resumed') await expect(root).toBeVisible({ timeout: 20_000 });
 
+  const path = dialog.getByRole('textbox', { name: 'Absolute path' });
+  const clientHome = mode === 'remote' ? workspace : join(dirname(workspace), 'home');
   const state = join(dirname(runtime), 'browser-session.json');
   const machineMarker = join(runtime, 'execution-pending', createHash('sha256').update('ses_00000000-0000-7000-8000-000000000000').digest('hex') + '.json');
   const row = (id: string) => page.locator(`button[data-session-id="${id}"]`);
@@ -60,13 +78,7 @@ try {
     expect(processes).toHaveLength(1);
     return { instance, processes };
   }
-  async function addDirectory(directory: string) {
-    await add.click();
-    const path = dialog.getByRole('textbox', { name: 'Absolute path' });
-    await expect(path).toHaveValue(join(dirname(workspace), 'home'));
-    await path.fill(directory);
-    await dialog.getByRole('button', { name: 'Go', exact: true }).click();
-    await expect(dialog.getByRole('list', { name: directory, exact: true })).toBeVisible();
+  async function registerDirectory() {
     const registration = page.waitForResponse(response =>
       new URL(response.url()).pathname === '/product-host/register-workspace'
       && response.request().method() === 'POST');
@@ -75,13 +87,26 @@ try {
     expect(receipt.ok(), await receipt.text()).toBe(true);
     await expect(dialog).toHaveCount(0);
   }
-  async function toolTurn(name: string, cwd: string) {
+  async function addDirectory(directory: string) {
+    await add.click();
+    await expect(path).toHaveValue(clientHome);
+    await path.fill(directory);
+    await dialog.getByRole('button', { name: 'Go', exact: true }).click();
+    await expect(dialog.getByRole('list', { name: directory, exact: true })).toBeVisible();
+    await registerDirectory();
+  }
+  async function mkdir(name: string) {
+    await dialog.getByRole('button', { name: 'New folder', exact: true }).click();
+    await dialog.getByRole('textbox', { name: 'Folder name' }).fill(name);
+    await dialog.getByRole('button', { name: 'Create folder', exact: true }).click();
+  }
+  async function toolTurn(name: string, cwd: string, physicalCwd = cwd) {
     await page.getByRole('textbox', { name: 'Message' }).fill(`exercise ${name}`);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.getByText(`Installed tools complete for ${name}`, { exact: true })).toBeVisible({ timeout: 40_000 });
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true }).last()).toBeEnabled();
-    expect(readFileSync(join(cwd, 'written.txt'), 'utf8')).toBe(`write-${name}\n`);
-    expect(readFileSync(join(cwd, 'bash-cwd.txt'), 'utf8').trim()).toBe(cwd);
+    expect(readFileSync(join(physicalCwd, 'written.txt'), 'utf8')).toBe(`write-${name}\n`);
+    expect(readFileSync(join(physicalCwd, 'bash-cwd.txt'), 'utf8').trim()).toBe(cwd);
   }
   async function remove(id: string) {
     await returnHome(page);
@@ -92,16 +117,80 @@ try {
   }
 
   const project = join(workspace, 'project');
-  if (mode === 'without-roots') {
-    await root.hover();
-    await sidebar.getByRole('button', { name: 'Workspace actions for workspace' }).click();
-    await page.getByRole('menuitem', { name: 'Unregister Workspace', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Unregister workspace?' }).getByRole('button', { name: 'Unregister', exact: true }).click();
-    await expect(root).toHaveCount(0);
-    const owner = machine();
-    await addDirectory(project);
-    await expect(sidebar.getByRole('button', { name: 'Select Workspace project', exact: true })).toBeVisible();
-    expect(machine()).toEqual(owner);
+  if (mode === 'fresh' || mode === 'remote') {
+    const remote = mode === 'remote';
+    const name = remote ? 'web-isolated' : 'web-fresh';
+    const start = join(clientHome, 'client-only');
+    const realHome = remote ? physical! : clientHome;
+    mkdirSync(join(realHome, 'client-only'));
+    // The remote pair can still be authenticating when the Web carrier is ready.
+    await expect(async () => {
+      if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Close dialog' }).click();
+      await add.click();
+      await expect(path).toHaveValue(clientHome, { timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
+    await expect(dialog.getByRole('button', { name: 'server-only', exact: true })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'client-only', exact: true }).click();
+    await expect(path).toHaveValue(start);
+    const parent = remote ? join(clientHome, 'shared') : start;
+    const physicalParent = remote ? join(realHome, 'shared') : join(realHome, 'client-only');
+    if (remote) {
+      expect(existsSync(start)).toBe(false);
+      await dialog.getByRole('button', { name: 'Up one level' }).click();
+      await dialog.getByRole('button', { name: 'shared', exact: true }).click();
+      await expect(path).toHaveValue(parent);
+      await expect(dialog.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+    await mkdir(name);
+    const cwd = join(parent, name);
+    const physicalCwd = join(physicalParent, name);
+    await expect(path).toHaveValue(cwd);
+    await registerDirectory();
+    await expect(sidebar.getByRole('button', { name: `Select Workspace ${name}`, exact: true })).toBeVisible();
+    await expect(page.locator('button[data-session-id]')).toHaveCount(0);
+    await openWorkspaceSettings(page, name);
+    await openSettingsPage(page, 'Tools & Permissions');
+    await enableWorkspaceCustomization(page);
+    const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
+    await tools.getByRole('switch', { name: 'grep', exact: true }).check();
+    await settledSetting(tools);
+    expect(readFileSync(join(physicalCwd, 'rustx.toml'), 'utf8')).toContain('"grep"');
+    await expect(page.locator('button[data-session-id]')).toHaveCount(0);
+
+    const skill = join(physicalCwd, '.agents/skills/installed-guide');
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, 'SKILL.md'), '---\nname: installed-guide\ndescription: Installed Workspace guide.\n---\nClient Workspace guide.\n');
+    writeFileSync(join(physicalCwd, 'seed.txt'), `seed-${name}\n`);
+    await chooseWorkspace(page, name);
+    await toolTurn(name, cwd, physicalCwd);
+    expect(await selectedSessionId(page)).toBeTruthy();
+    await page.getByRole('button', { name: 'Skills', exact: true }).click();
+    const skills = page.getByRole('region', { name: 'Skills', exact: true });
+    await skills.getByRole('tab', { name: 'Workspace', exact: true }).click();
+    await expect(skills.getByRole('listitem', { name: 'installed-guide', exact: true })).toBeVisible();
+    await expect(skills).toHaveAttribute('data-catalog-authority', 'client');
+    await skills.getByRole('button', { name: 'installed-guide', exact: true }).click();
+    await expect(skills.getByRole('heading', { name: 'installed-guide', exact: true })).toBeVisible();
+    await expect(skills).toContainText('Client Workspace guide.');
+
+    if (remote) {
+      const decoy = join(cwd, 'rustx.toml');
+      expect(readFileSync(decoy, 'utf8')).toBe('server-decoy [\n');
+      expect(existsSync(join(cwd, 'written.txt'))).toBe(false);
+      await returnHome(page);
+      await add.click();
+      await expect(path).toHaveValue(clientHome);
+      await stopRemoteClient();
+      let mkdirRequests = 0;
+      page.on('request', request => {
+        if (new URL(request.url()).pathname === '/product-host/create-directory') mkdirRequests++;
+      });
+      await mkdir('disconnected');
+      await expect(dialog.getByText('The execution Client is unavailable.', { exact: true })).toBeVisible();
+      expect(mkdirRequests).toBe(1);
+      expect(existsSync(join(workspace, 'disconnected'))).toBe(false);
+      expect(existsSync(join(realHome, 'disconnected'))).toBe(false);
+    }
   } else if (mode === 'resumed') {
     const original = JSON.parse(readFileSync(state, 'utf8'));
     expect(clientProcesses(original.instance)).toEqual([]);
@@ -133,9 +222,9 @@ try {
     expect(queries.length).toBeGreaterThan(0);
     expect(queries.every(query => !query.execution_session)).toBe(true);
     await skills.getByRole('button', { name: 'installed-guide', exact: true }).click();
-    const content = page.getByRole('dialog', { name: 'installed-guide', exact: true });
-    await expect(content).toContainText('Private Client catalog marker.');
-    await content.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(skills.getByRole('heading', { name: 'installed-guide', exact: true })).toBeVisible();
+    await expect(skills).toContainText('Private Client catalog marker.');
+    await skills.getByRole('button', { name: 'Skills', exact: true }).click();
     expect(machine()).toEqual(owner);
 
     await chooseWorkspace(page, 'project');
@@ -163,5 +252,6 @@ try {
   }
   expect(errors).toEqual([]);
 } finally {
-  await browser.close();
+  try { await browser.close(); }
+  finally { await stopRemoteClient(); }
 }
