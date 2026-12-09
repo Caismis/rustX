@@ -105,6 +105,31 @@ fn execute(
                 authority,
             )
         }
+        TreeMutation::RemoveFile {
+            path,
+            expected_revision,
+        } => {
+            let (directory, leaf) = parent(root, path)?;
+            let file = open(&directory, &leaf)?;
+            let observed = FileMetadata::of(&file)?;
+            if !observed.is_file || observed.revision != *expected_revision {
+                return Err(conflict());
+            }
+            authority.commit(|| {
+                directory.verify()?;
+                let named = FileMetadata::stat(&nix::sys::stat::fstatat(
+                    directory.descriptor(),
+                    leaf.as_os_str(),
+                    nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+                )?)?;
+                if named != observed {
+                    return Err(conflict());
+                }
+                rustix::fs::unlinkat(directory.descriptor(), &leaf, AtFlags::empty())?;
+                Ok(())
+            })?;
+            rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
+        }
         TreeMutation::Copy {
             source,
             destination,

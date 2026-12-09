@@ -115,9 +115,9 @@ pub const MAX_EDIT_REQUEST_BYTES: usize = 64 * 1024;
 /// The maximum number of replacements in one `PrepareEdit`.
 pub const MAX_EDIT_REPLACEMENTS: usize = 128;
 
-/// The byte cap on a conditional write's planned content — the same
-/// bound a staged result may occupy.
-pub const MAX_WRITE_BYTES: usize = MAX_EDIT_FILE_BYTES;
+/// The byte cap on a conditional write's planned content. A whole-file
+/// write can carry a Workflow document up to its authoring limit.
+pub const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Live ticketed preparations per connection — writes and edits share
 /// this one budget.
@@ -1054,6 +1054,11 @@ pub enum TreeMutation {
         path: PathBuf,
         recursive: bool,
         force: bool,
+    },
+    /// Remove exactly the regular file identified by the observed revision.
+    RemoveFile {
+        path: PathBuf,
+        expected_revision: String,
     },
     /// Copy a file or directory without overwriting an existing entry.
     Copy {

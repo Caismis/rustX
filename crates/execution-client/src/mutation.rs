@@ -813,7 +813,7 @@ impl Writes {
         reply: impl FnOnce(DecimalU64, Option<rustx_execution_protocol::FileStamp>) -> ClientReply,
     ) -> ClientReply {
         if self.prepared.len() >= MAX_PREPARATIONS_PER_CONNECTION
-            || self.payload_bytes + expected > MAX_PREPARATIONS_PER_CONNECTION * MAX_WRITE_BYTES
+            || self.payload_bytes + expected > MAX_WRITE_BYTES
         {
             return error(ReadError::Busy);
         }
