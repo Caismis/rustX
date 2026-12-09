@@ -1,0 +1,54 @@
+// @vitest-environment node
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { LocalWorkspaceHost } from '../host/workspaces.ts';
+import { workspaceRequest } from '../host/workspace-picker.ts';
+
+vi.mock('../host/workspace-picker.ts', () => ({ workspaceRequest: vi.fn() }));
+
+it('uses Client paths and keeps a settings write on its workspace across selection changes', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'rustx-client-workspace-host-'));
+  const endpoint = 'ws://127.0.0.1:8922';
+  const metadataFile = join(directory, 'workspaces.json');
+  writeFileSync(metadataFile, JSON.stringify([{ id: 'legacy', root: '/server/old' }]));
+  const host = new LocalWorkspaceHost({ endpoint, metadataFile, picker: true, roots: [], productHostToken: 'private' });
+  let notifyDispatch!: (request: Record<string, unknown>) => void;
+  const dispatched = new Promise<Record<string, unknown>>(resolve => { notifyDispatch = resolve; });
+  let releaseWrite!: () => void;
+  const release = new Promise<void>(resolve => { releaseWrite = resolve; });
+  const a = { id: 'workspace-a', path: '/client/A', display_name: 'A' };
+  const b = { id: 'workspace-b', path: '/client/B', display_name: 'B' };
+  vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _credential, input) => {
+    const request = input as { operation: string; workspace_id?: string; path?: string };
+    switch (request.operation) {
+      case 'list-workspaces': return [a, b];
+      case 'browse-info': return { home: '/client', cwd: '/client', roots: ['/'], capabilities: ['connection'] };
+      case 'list-directory': return { path: request.path, home: '/client', breadcrumbs: ['/'], entries: [], truncated: false };
+      case 'read-settings': return { workspace: { revision: request.workspace_id } };
+      case 'write-settings': notifyDispatch(request); await release; return { revision: 'saved' };
+      default: throw new Error(`Unexpected workspace operation ${request.operation}`);
+    }
+  });
+  try {
+    const scope = await host.listWorkspaces();
+    expect(scope.workspaces.map(row => row.displayPath)).toEqual([a.path, b.path]);
+    expect(JSON.parse(readFileSync(metadataFile, 'utf8'))).toEqual([]);
+    expect((await host.workspaceBrowseInfo(scope)).home).toBe('/client');
+    expect((await host.listClientDirectory(scope, '/arbitrary/client/path')).path).toBe('/arbitrary/client/path');
+    const saved = host.configureWorkspace(a.id, endpoint, {
+      kind: 'write', expected_revision: 'original', mutation: { kind: 'config', mutation: { unit: 'native_tools', authored: ['read'] } },
+    });
+    const request = await Promise.race([dispatched, saved.then(() => { throw new Error('write completed before dispatch'); })]);
+    await host.selectWorkspace(scope, b.id, { client: '00000000-0000-4000-8000-000000000001', sequence: 1 });
+    releaseWrite();
+    expect(request.workspace_id).toBe(a.id);
+    expect(await saved).toMatchObject({ kind: 'write', commit: { acknowledgement: { target: { directory: a.path }, revision: 'saved' }, reread: { status: 'observed', projection: { workspace: { revision: a.id } } } } });
+    expect((await host.listWorkspaces()).preferredWorkspace).toBe(b.id);
+  } finally {
+    releaseWrite();
+    await host.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});

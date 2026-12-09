@@ -165,6 +165,14 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       throw new WorkspaceHostError('Workflow write acknowledgement lost; reread the file before editing.', undefined, true);
     }
   };
+  workspaceBrowseInfo: NonNullable<ProductHostWorkspaces['workspaceBrowseInfo']> = (scope, signal) =>
+    this.call('browse-info', { scope }, signal);
+  listClientDirectory: NonNullable<ProductHostWorkspaces['listClientDirectory']> = (scope, path, filter, signal) =>
+    this.call('list-directory', { scope, path, filter }, signal);
+  createClientDirectory: NonNullable<ProductHostWorkspaces['createClientDirectory']> = (scope, parent, name, signal) =>
+    this.call('create-directory', { scope, parent, name }, signal);
+  registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName) =>
+    this.call('register-workspace', { scope, path, displayName });
   adoptWorkspace = (scope: WorkspaceAuthorityScope, location: string) => this.call<void>('adopt', { scope, location });
   browseWorkspace = (scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal) =>
     this.call<import('./host.ts').WorkspaceFolderListing>('browse-workspace', { scope, location, path }, signal);

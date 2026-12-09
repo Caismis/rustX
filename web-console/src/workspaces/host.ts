@@ -20,7 +20,7 @@ export type WorkspacePluginOperation = ({
   kind: 'plugin_mcp_catalog'; query: PluginMcpCatalog;
 }) & { scope: WorkspaceAuthorityScope; native: string; expected_directory?: string; execution_session?: string };
 export type WorkspaceConfigurationOperation =
-  | (({ kind: 'read' | 'reconcile' } | { kind: 'mcp_probe'; id: string; expected_revision: string } | { kind: 'model_probe'; model: string; source: ModelProbeSource } | { kind: 'write'; expected_revision: string; mutation: SourceMutation }) & { expected_directory?: string })
+  | (({ kind: 'read' } | { kind: 'reconcile' } | { kind: 'mcp_probe'; id: string; expected_revision: string } | { kind: 'model_probe'; model: string; source: ModelProbeSource } | { kind: 'write'; expected_revision: string; mutation: SourceMutation }) & { expected_directory?: string })
   | { kind: 'transfer'; scope: WorkspaceAuthorityScope; native: string; expected_directory: string; expected_revision: string; mutation: ResourceTransferMutation };
 /** The separate authoritative read attempted after a confirmed write. It may
  * succeed or fail without changing the fact that the write committed. */
@@ -172,7 +172,15 @@ export interface ProductHostWorkspaces {
    * and before dispatching anything. */
   workflowWorkspace?(scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal): Promise<WorkflowHostResult>;
   listWorkspaces(signal?: AbortSignal): Promise<WorkspaceCatalog>;
-  /** The Host obtains the path from its desktop chooser. Null means canceled. */
+  workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<{
+    environment_id: string; home: string; cwd: string; roots: string[]; capabilities: string[];
+  }>;
+  listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal): Promise<{
+    path: string; home: string; breadcrumbs: string[]; entries: { name: string; hidden: boolean; symlink: boolean }[]; truncated: boolean;
+  }>;
+  createClientDirectory?(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal): Promise<string>;
+  registerClientWorkspace?(scope: WorkspaceAuthorityScope, path: string, displayName?: string): Promise<string>;
+  /** Temporary adapter for the existing picker. */
   browseWorkspace?(scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal): Promise<WorkspaceFolderListing>;
   registerWorkspaceFolder?(scope: WorkspaceAuthorityScope, location: string, selection: WorkspaceFolderSelection): Promise<string>;
   /** Each metadata write must validate this expected scope at execution, before changing registrations. */

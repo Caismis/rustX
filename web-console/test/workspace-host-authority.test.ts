@@ -1,14 +1,16 @@
 
-import { boundedSettings } from "./fixture";
 import { capabilities as nativeCapabilities } from './fixture';
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AppServerTransport } from '../../tui/src/app-server/transport.ts';
 import { cfg3Source } from './cfg3-data';
 import { LocalWorkspaceHost } from '../host/workspaces';
+import { workspaceRequest } from '../host/workspace-picker';
+
+vi.mock('../host/workspace-picker', () => ({ workspaceRequest: vi.fn() }));
 
 interface ObservedRequest { id: string | number; method: string; params: unknown }
 const native = vi.hoisted(() => {
@@ -46,8 +48,33 @@ beforeEach(() => { native.state.requests.length = 0; native.state.waiters.length
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-authority-')); directories.push(directory);
   const a = join(directory, 'A'); mkdirSync(a);
-  const config = { endpoint: 'ws://127.0.0.1:8080/', picker: true, transportToken: 'transport-token', metadataFile: join(directory, 'registrations.json'), roots: [{ id: 'a', cwd: a, displayName: 'Alpha' }] };
-  return { config, host: new LocalWorkspaceHost(config), endpoint: config.endpoint };
+  const config = { endpoint: 'ws://127.0.0.1:8080/', picker: true, transportToken: 'transport-token', productHostToken: 'private', metadataFile: join(directory, 'preferences.json'), roots: [] };
+  let removed = false;
+  let failRead = false;
+  const writes: { workspace_id?: string }[] = [];
+  const waiters: (() => void)[] = [];
+  let finishWrite!: () => void;
+  const release = new Promise<void>(resolve => { finishWrite = resolve; });
+  vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _, input) => {
+    const request = input as { operation: string; workspace_id?: string };
+    switch (request.operation) {
+      case 'list-workspaces': return removed ? [] : [{ id: 'a', path: a, display_name: 'Alpha' }];
+      case 'remove': removed = true; return null;
+      case 'write-settings':
+        writes.push(request);
+        for (const wake of waiters.splice(0)) wake();
+        await release;
+        return { revision: 'workspace-1' };
+      case 'read-settings':
+        if (failRead) throw new Error('native reread failed');
+        return cfg3Source();
+      default: throw new Error(`Unexpected workspace operation ${request.operation}`);
+    }
+  });
+  const waitForWrite = async () => {
+    if (!writes.length) await new Promise<void>(resolve => waiters.push(resolve));
+  };
+  return { cwd: a, host: new LocalWorkspaceHost(config), endpoint: config.endpoint, writes, finishWrite, waitForWrite, failReread: () => { failRead = true; } };
 }
 async function awaitMethod(method: string, count = 1) {
   while (native.state.requests.filter(request => request.method === method).length < count) await new Promise<void>(resolve => native.state.waiters.push(resolve));
@@ -55,91 +82,70 @@ async function awaitMethod(method: string, count = 1) {
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const write = { kind: 'write' as const, expected_revision: 'workspace-1', mutation: { kind: 'config' as const, mutation: { unit: 'native_tools' as const, authored: ['read'] } } };
-const answer = (request: ObservedRequest) => native.state.transport!.deliver({ jsonrpc: '2.0', id: request.id, result: request.method==='configuration/sourceWrite'?{type:'sources_written',revision:'workspace-1',configuration_revision:null}:{type:'source_settings',projection:boundedSettings(cfg3Source())} });
-
-it('mutation wins: an in-flight configuration mutation completes before removal commits', async () => {
-  const { host, config, endpoint } = fixture();
-  const [alpha] = (await host.listWorkspaces()).workspaces;
+it('an in-flight settings write completes before removal', async () => {
+  const { host, cwd, endpoint, writes, waitForWrite, finishWrite } = fixture();
+  const scope = await host.listWorkspaces();
+  const [alpha] = scope.workspaces;
   const configuration = host.configureWorkspace(alpha.id, endpoint, write);
-  const [submitted] = await awaitMethod('configuration/sourceWrite');
+  await waitForWrite();
   let removed = false;
-  const removal = host.removeWorkspace(await host.listWorkspaces(), alpha.id).then(() => { removed = true; });
+  const removal = host.removeWorkspace(scope, alpha.id).then(() => { removed = true; });
   await tick();
   expect(removed).toBe(false);
-  expect((await host.listWorkspaces()).workspaces.map(row => row.id)).toContain(alpha.id);
-  expect(readFileSync(config.metadataFile, 'utf8')).toContain(alpha.id);
-  answer(submitted);
-  const [reread] = await awaitMethod('configuration/sourcesRead');
-  answer(reread);
-  await expect(configuration).resolves.toEqual({ kind: 'write', commit: { acknowledgement:{target:(submitted.params as {target:import('../../protocol/app-server/v88').SourceTarget}).target,revision:'workspace-1'}, reread: { status: 'observed', projection: cfg3Source() } } });
-  expect(native.state.requests.filter(request => request.method === 'configuration/sourceWrite')).toHaveLength(1);
-  expect(native.state.requests.filter(request => request.method === 'configuration/reconcile')).toHaveLength(0);
+  finishWrite();
+  await expect(configuration).resolves.toEqual({
+    kind: 'write', commit: {
+      acknowledgement: { target: { kind: 'workspace', directory: cwd }, revision: 'workspace-1' },
+      reread: { status: 'observed', projection: cfg3Source() },
+    },
+  });
   await removal;
-  expect(removed).toBe(true);
-  expect((await host.listWorkspaces()).workspaces.map(row => row.id)).not.toContain(alpha.id);
-  expect(readFileSync(config.metadataFile, 'utf8')).not.toContain(alpha.id);
+  expect((await host.listWorkspaces()).workspaces).toEqual([]);
+  expect(writes).toMatchObject([{ workspace_id: alpha.id }]);
+  expect(native.state.requests).toEqual([]);
 });
 
-it('revoke wins: a removal in flight fences a concurrently submitted configuration mutation before any native request', async () => {
-  const { host, config, endpoint } = fixture();
-  const [alpha] = (await host.listWorkspaces()).workspaces;
-  let removed = false;
-  const removal = host.removeWorkspace(await host.listWorkspaces(), alpha.id).then(() => { removed = true; });
-  // Lane bodies run on a microtask even for the first caller, so the mutation
-  // submitted here provably queues behind the in-flight, still-uncommitted removal.
+it('removal fences a queued settings write before it reaches the Server', async () => {
+  const { host, endpoint, writes } = fixture();
+  const scope = await host.listWorkspaces();
+  const [alpha] = scope.workspaces;
+  const removal = host.removeWorkspace(scope, alpha.id);
   const configuration = host.configureWorkspace(alpha.id, endpoint, write);
-  expect(removed).toBe(false);
-  expect(native.state.connects).toBe(0);
-  expect(readFileSync(config.metadataFile, 'utf8')).toContain(alpha.id);
+  const rejected = expect(configuration).rejects.toMatchObject({ kind: 'workspace_unavailable' });
   await removal;
-  expect(removed).toBe(true);
-  expect((await host.listWorkspaces()).workspaces.map(row => row.id)).not.toContain(alpha.id);
-  expect(readFileSync(config.metadataFile, 'utf8')).not.toContain(alpha.id);
-  // Had the mutation entered the lane first it would have connected before the
-  // removal could commit; rejection with zero native requests proves it ran after.
-  await expect(configuration).rejects.toThrow('Unknown Workspace registration');
-  await expect(host.configureWorkspace(alpha.id, endpoint, write)).rejects.toThrow('Unknown Workspace registration');
-  expect(native.state.connects).toBe(0);
-  expect(native.state.requests.filter(request => request.method === 'configuration/sourceWrite')).toHaveLength(0);
-  expect(native.state.requests.filter(request => request.method === 'configuration/reconcile')).toHaveLength(0);
-  expect(native.state.requests).toHaveLength(0);
+  await rejected;
+  expect(writes).toEqual([]);
 });
 
 it('a confirmed write keeps its acknowledgement when the post-write reread fails', async () => {
-  const { host, endpoint } = fixture();
+  const { host, cwd, endpoint, writes, failReread, finishWrite } = fixture();
   const [alpha] = (await host.listWorkspaces()).workspaces;
-  const configuration = host.configureWorkspace(alpha.id, endpoint, write);
-  const [submitted] = await awaitMethod('configuration/sourceWrite');
-  native.state.transport!.deliver({ jsonrpc: '2.0', id: submitted.id, result:{type:'sources_written',revision:'workspace-1',configuration_revision:null} });
-  const [reread] = await awaitMethod('configuration/sourcesRead');
-  // The authoritative reread fails after the write already committed. The
-  // operation still resolves, and reports the failure as a separate fact.
-  native.state.transport!.deliver({ jsonrpc: '2.0', id: reread.id, error: { code: -32000, message: 'native reread failed' } });
-  const result = await configuration;
-  expect(result.kind).toBe('write');
-  if (result.kind !== 'write') throw new Error('expected a write outcome');
-  expect(result.commit.acknowledgement).toEqual({target:(submitted.params as {target:import('../../protocol/app-server/v88').SourceTarget}).target,revision:'workspace-1'});
-  expect(result.commit.reread.status).toBe('failed');
-  expect(String((result.commit.reread as { error: unknown }).error)).toContain('native reread failed');
-  // Exactly one write reached native; the failure never caused a replay.
-  expect(native.state.requests.filter(request => request.method === 'configuration/sourceWrite')).toHaveLength(1);
+  failReread();
+  finishWrite();
+  await expect(host.configureWorkspace(alpha.id, endpoint, write)).resolves.toEqual({
+    kind: 'write', commit: {
+      acknowledgement: { target: { kind: 'workspace', directory: cwd }, revision: 'workspace-1' },
+      reread: { status: 'failed', error: 'native reread failed' },
+    },
+  });
+  expect(writes).toMatchObject([{ workspace_id: alpha.id }]);
 });
 
-it('a queued metadata removal checks Host scope only when its registration lane executes', async () => {
-  const { host, config, endpoint } = fixture(), baseline = await host.listWorkspaces(), alpha = baseline.workspaces[0];
+it('queued removal validates the Host only when its workspace lane executes', async () => {
+  const { host, endpoint, waitForWrite, finishWrite } = fixture();
+  const scope = await host.listWorkspaces();
+  const [alpha] = scope.workspaces;
   const configuration = host.configureWorkspace(alpha.id, endpoint, write);
-  const [submitted] = await awaitMethod('configuration/sourceWrite');
+  await waitForWrite();
   let settled = false;
   const removal = host.removeWorkspace({ authorityId: 'retired-host', endpoint }, alpha.id)
-    .then(() => { settled = true; return undefined; }, error => { settled = true; return error; });
+    .catch(error => { settled = true; return error; });
   await tick();
   expect(settled).toBe(false);
-  expect(readFileSync(config.metadataFile, 'utf8')).toContain(alpha.id);
-  answer(submitted); const [reread] = await awaitMethod('configuration/sourcesRead'); answer(reread);
+  finishWrite();
   await configuration;
   expect(await removal).toMatchObject({ kind: 'authority_replaced', uncertain: false });
-  expect((await host.listWorkspaces()).workspaces).toEqual(baseline.workspaces);
-  expect(readFileSync(config.metadataFile, 'utf8')).toContain(alpha.id);
+  expect((await host.listWorkspaces()).workspaces).toEqual(scope.workspaces);
 });
 
 it('relays that the App Server lacks model connection testing for the Workspace', async () => {
@@ -154,11 +160,11 @@ it('relays that the App Server lacks model connection testing for the Workspace'
 });
 
 it('MCP probes hold the authorized registration lane until native cleanup acknowledges',async()=>{
-  const {host,config,endpoint}=fixture();
+  const {host,cwd,endpoint}=fixture();
   const [alpha]=(await host.listWorkspaces()).workspaces;
   const operation=host.configureWorkspace(alpha.id,endpoint,{kind:'mcp_probe',id:'exa',expected_revision:'mcp-revision'});
   const [request]=await awaitMethod('mcp/probe');
-  expect(request.params).toEqual({target:{kind:'workspace',directory:config.roots[0].cwd},id:'exa',expected_revision:'mcp-revision'});
+  expect(request.params).toEqual({target:{kind:'workspace',directory:cwd},id:'exa',expected_revision:'mcp-revision'});
   let removed=false;
   const removal=host.removeWorkspace(await host.listWorkspaces(),alpha.id).then(()=>{removed=true;});
   await tick();expect(removed).toBe(false);
@@ -172,6 +178,7 @@ it('revoked registrations cannot start queued MCP probes',async()=>{
   const {host,endpoint}=fixture();const [alpha]=(await host.listWorkspaces()).workspaces;
   const removal=host.removeWorkspace(await host.listWorkspaces(),alpha.id);
   const operation=host.configureWorkspace(alpha.id,endpoint,{kind:'mcp_probe',id:'exa',expected_revision:'mcp-revision'});
-  await removal;await expect(operation).rejects.toThrow('Unknown Workspace registration');
+  const rejected = expect(operation).rejects.toMatchObject({ kind: 'workspace_unavailable' });
+  await removal; await rejected;
   expect(native.state.requests).toHaveLength(0);
 });

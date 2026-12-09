@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalWorkspaceHost } from '../host/workspaces';
@@ -9,14 +9,35 @@ import { workspaceHandler } from '../host/http';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { WorkspaceHostError, type WorkspaceAuthorityScope } from '../src/workspaces/host';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
+import { workspaceRequest, type ClientWorkspace } from '../host/workspace-picker';
+
+vi.mock('../host/workspace-picker', () => ({ workspaceRequest: vi.fn() }));
 
 const directories: string[] = [];
-afterEach(() => { vi.unstubAllGlobals(); directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })); });
+afterEach(() => { vi.unstubAllGlobals(); vi.mocked(workspaceRequest).mockReset(); directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })); });
 function fixture(endpoint = 'ws://localhost:8080/') {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-mutations-')); directories.push(directory);
-  const roots = ['a', 'b'].map(id => { const cwd = join(directory, id); mkdirSync(cwd); return { id, cwd, displayName: id }; });
-  const config = { endpoint, picker: true, roots, metadataFile: join(directory, 'registrations.json') };
-  return { config, host: new LocalWorkspaceHost(config) };
+  const rows = new Map<string, ClientWorkspace>(['a', 'b'].map(id => {
+    const path = join(directory, id);
+    mkdirSync(path);
+    return [id, { id, path, display_name: id }];
+  }));
+  vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _credential, input) => {
+    const request = input as { operation: string; workspace_id?: string; path?: string };
+    switch (request.operation) {
+      case 'list-workspaces': return [...rows.values()];
+      case 'remove': rows.delete(request.workspace_id!); return null;
+      case 'register': {
+        const row = { id: 'restored', path: request.path!, display_name: 'Registered' };
+        rows.set(row.id, row);
+        return row;
+      }
+      default: throw new Error(`Unexpected workspace operation ${request.operation}`);
+    }
+  });
+  const config = { endpoint, picker: true, roots: [], productHostToken: 'private', metadataFile: join(directory, 'preferences.json') };
+  writeFileSync(config.metadataFile, '[]');
+  return { config, directory, host: new LocalWorkspaceHost(config) };
 }
 function metadata(file: string) {
   const { ino, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
@@ -92,20 +113,20 @@ it('a gated A-scoped HTTP remove cannot write replacement B with the same persis
     expect(failure).toMatchObject({ kind: 'authority_replaced', uncertain: false });
     await new HttpWorkspaceHost().removeWorkspace({ authorityId: baseline.authorityId, endpoint: baseline.endpoint }, id);
     expect((await replacement.listWorkspaces()).workspaces.map(row => row.id)).not.toContain(id);
-    expect(readFileSync(f.config.metadataFile, 'utf8')).not.toContain(id);
+    expect(JSON.parse(readFileSync(f.config.metadataFile, 'utf8'))).not.toContainEqual(expect.objectContaining({ id }));
   } finally {
     execute.resolve(); server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
 
-it.each(['adopt', 'rename', 'reorder', 'remove'] as const)('%s shares the Host scope precondition and current scope commits', async method => {
+it.each(['register', 'rename', 'reorder', 'remove'] as const)('%s shares the Host scope precondition and current scope commits', async method => {
   const f = fixture(), scope = await f.host.listWorkspaces(), id = scope.workspaces[0].id;
-  if (method === 'adopt') await f.host.removeWorkspace(scope, id);
+  if (method === 'register') await f.host.removeWorkspace(scope, id);
   const replacement = new LocalWorkspaceHost(f.config), baseline = await replacement.listWorkspaces();
   const mutation = (expected: WorkspaceAuthorityScope) => {
     switch (method) {
-      case 'adopt': return replacement.adoptWorkspace(expected, 'a');
+      case 'register': return replacement.registerClientWorkspace(expected, join(f.directory, id));
       case 'rename': return replacement.renameWorkspace(expected, id, 'renamed');
       case 'reorder': return replacement.reorderWorkspace(expected, id);
       case 'remove': return replacement.removeWorkspace(expected, id);

@@ -185,6 +185,28 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
           break;
         }
         case 'list': value = await host.listWorkspaces(); break;
+        case 'browse-info': {
+          if (!host.workspaceBrowseInfo) throw new Error('Workspace browsing is unavailable');
+          value = await host.workspaceBrowseInfo(scope()); break;
+        }
+        case 'list-directory': {
+          if (!host.listClientDirectory) throw new Error('Workspace browsing is unavailable');
+          const abort = new AbortController();
+          const closed = () => { if (!response.writableFinished) abort.abort(); };
+          response.on('close', closed);
+          if (response.destroyed) abort.abort();
+          try { value = await host.listClientDirectory(scope(), string('path'), body.filter === undefined ? undefined : string('filter'), abort.signal); }
+          finally { response.off('close', closed); }
+          break;
+        }
+        case 'create-directory': {
+          if (!host.createClientDirectory) throw new Error('Directory creation is unavailable');
+          value = await host.createClientDirectory(scope(), string('parent'), string('name')); break;
+        }
+        case 'register-workspace': {
+          if (!host.registerClientWorkspace) throw new Error('Workspace registration is unavailable');
+          value = await host.registerClientWorkspace(scope(), string('path'), body.displayName === undefined ? undefined : string('displayName')); break;
+        }
         case 'browse-workspace': {
           if (!host.browseWorkspace || Object.keys(body).some(key => !['scope', 'location', 'path'].includes(key))) throw new Error('Invalid directory browser request');
           const abort = new AbortController();
