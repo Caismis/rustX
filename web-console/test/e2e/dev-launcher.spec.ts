@@ -37,7 +37,7 @@ compat = { chat_reasoning_replay = "omit" }
   });
   let scratch: string | undefined;
   try {
-    const ready = await launcher.start(parseArguments(['web', '--no-open', '--config', settings,
+    const ready = await launcher.start(parseArguments(['web', '--no-open', '--port', '0', '--app-server-port', '0', '--config', settings,
       '--runtime-root', join(directory, 'runtime'), '--workspace', workspace], root));
     expect(ready).toBeDefined();
     if (!ready) throw new Error(`Launcher failed: ${await launcher.done}`);

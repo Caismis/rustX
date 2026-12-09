@@ -9,6 +9,12 @@ import { workspaceHandler } from '../host/http.ts';
 import { LocalWorkspaceHost } from '../host/workspaces.ts';
 
 const portHost = '127.0.0.1';
+function webPort(): number {
+  const raw = process.env.RUSTX_WEB_PORT;
+  if (raw === undefined || !/^\d+$/.test(raw) || Number(raw) > 65535) throw new Error('RUSTX_WEB_PORT must be an integer 0..65535');
+  return Number(raw);
+}
+const port = webPort();
 const contentTypes: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json',
@@ -65,9 +71,16 @@ process.on('SIGTERM', stop);
 try {
   const listening = new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen({ host: portHost, port: 0, signal: controller.signal }, resolve);
+    server.listen({ host: portHost, port, signal: controller.signal }, resolve);
   });
-  await Promise.race([listening, stopped]);
+  try {
+    await Promise.race([listening, stopped]);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    if (process.connected) await new Promise<void>(resolve => process.send!({ addressInUse: port }, undefined, undefined, () => resolve()));
+    process.exitCode = 1;
+    stop();
+  }
   const address = server.address();
   if (address && typeof address !== 'string' && process.connected) process.send({ ready: `http://${portHost}:${address.port}/` });
   await stopped;

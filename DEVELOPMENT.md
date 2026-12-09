@@ -152,10 +152,15 @@ launcher passes each canonical root to the App Server for local Session executio
 New and resumed Sessions in those Workspaces use the sibling `rustx-execution-client`
 for filesystem and shell tools. An explicit native execution binding selects its own scope.
 The launcher starts the
-real App Server on `ws://127.0.0.1:0`, waits for its bound-listener announcement,
-and starts the normal Vite carrier with one ephemeral Product Host configuration.
-Vite selects its own free loopback port and reports readiness through IPC only
-after `listen()` completes. There are no readiness sleeps or port reservations.
+real App Server on `ws://127.0.0.1:7218`, waits for its bound-listener announcement,
+and starts the normal Vite carrier on `http://127.0.0.1:7217` with one ephemeral
+Product Host configuration. Both loopback ports come from the service table in
+`dev/src/arguments.ts`; `--app-server-port <N>` and `--port <N>` override them,
+and `0` asks the OS for a free ephemeral port. A busy port fails startup with one
+actionable line naming the conflicting address and both ways out; the launcher
+never shifts to another port. Vite binds with `strictPort` and reports readiness
+through IPC only after `listen()` completes. There are no readiness sleeps or
+port reservations.
 The launcher prints one authenticated startup URL and opens the default browser.
 The browser exchanges its launch credential for a random, origin-scoped session
 proof stored only in sessionStorage. A resource-free, no-store exchange page uses
@@ -164,6 +169,9 @@ authenticates same-origin bootstrap and Product Host APIs; no auth Cookie is use
 The clean-root app automatically connects to the exact native App Server. Reload
 repeats authenticated bootstrap without credential entry. Use `--no-open` to print
 the URL without opening a browser; SSH launches also suppress automatic opening.
+When reaching the machine over SSH, forward both loopback ports so the printed
+URL and its App Server endpoint are reachable from the client:
+`ssh -L 7217:127.0.0.1:7217 -L 7218:127.0.0.1:7218 <host>`.
 Browser opener failure leaves the composition running and points to the printed URL.
 The opener receives only a bounded desktop environment, never provider/MCP credentials.
 It observes OS handoff, not browser lifetime. Only Windows waits for the short-lived

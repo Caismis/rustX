@@ -3,8 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { LocalHostConfig } from '../../web-console/host/workspaces.ts';
-import type { Arguments } from './arguments.ts';
-import { spawnOwned, type Spawn, type OwnedChild, type ChildSpec } from './process.ts';
+import { services, type Arguments } from './arguments.ts';
+import { AddressInUse, spawnOwned, type Spawn, type OwnedChild, type ChildSpec } from './process.ts';
 import { handoff, openBrowser } from './browser.ts';
 import { isNativeConfigurationCommand } from '../../tui/src/configuration-command.ts';
 import { workspaceRegistry } from './workspace-registry.ts';
@@ -110,7 +110,7 @@ export class Launcher {
       // An explicit native execution binding keeps its own Session and Workspace scope.
       const roots = args.explicitWebExecution ? [] : registry.roots.flatMap(({ cwd }) => ['--local-session-root', cwd]);
       const endpoint = await this.#ready(this.#child({ component: 'app-server', command: args.binary,
-        args: ['app-server', ...args.forwarded, ...roots, '--listen', 'ws://127.0.0.1:0', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
+        args: ['app-server', ...args.forwarded, ...roots, '--listen', `ws://127.0.0.1:${args.ports['app-server']}`, '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
       const config: LocalHostConfig = { nativeFilesystem: 'shared', terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, picker: true, browsePicker: true,
         ...registry };
       const hostConfigFile = this.#write('host-config.json', JSON.stringify(config));
@@ -119,11 +119,16 @@ export class Launcher {
       const bootstrapFile = this.#write('web-bootstrap.json', JSON.stringify({ appServerEndpoint: endpoint, transportTokenFile: tokenFile, browserLaunchToken }));
       const url = await this.#ready(this.#child({ component: 'web', command: process.execPath,
         args: [join(this.#root, 'web-console/scripts', this.#installed ? 'installed-carrier.ts' : 'dev-carrier.ts')], cwd: join(this.#root, 'web-console'),
-        env: { ...process.env, RUSTX_WORKSPACE_HOST_CONFIG: hostConfigFile, RUSTX_WEB_BOOTSTRAP_CONFIG: bootstrapFile }, readiness: 'web' }));
+        env: { ...process.env, RUSTX_WORKSPACE_HOST_CONFIG: hostConfigFile, RUSTX_WEB_BOOTSTRAP_CONFIG: bootstrapFile, RUSTX_WEB_PORT: String(args.ports.web) }, readiness: 'web' }));
       const startup = new URL(url); startup.searchParams.set('token', browserLaunchToken);
       return { url: startup.href, endpoint, tokenFile, hostConfigFile, workspaces: args.workspaces };
     } catch (error) {
-      if (!this.#abort.signal.aborted) process.stderr.write(`[dev] ${String(error)}\n`);
+      if (!this.#abort.signal.aborted) {
+        if (error instanceof AddressInUse) {
+          const { label, flag } = services[error.component];
+          process.stderr.write(`[dev] ${label} port 127.0.0.1:${error.port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.\n`);
+        } else process.stderr.write(`[dev] ${String(error)}\n`);
+      }
       await this.settle(1);
       return;
     }

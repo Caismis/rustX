@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArguments } from '../src/arguments.ts';
-import { appServerEndpoint } from '../src/app-server-readiness.ts';
+import { appServerAddressInUse, appServerEndpoint } from '../src/app-server-readiness.ts';
 import { Launcher } from '../src/launcher.ts';
-import type { Spawn, ChildSpec } from '../src/process.ts';
+import { AddressInUse, type Spawn, type ChildSpec } from '../src/process.ts';
 import { LocalWorkspaceHost } from '../../web-console/host/workspaces.ts';
 import { configurationCommand } from '../../tui/src/configuration-command.ts';
 import { parseArguments as parseTui } from '../../tui/src/cli.ts';
@@ -51,6 +51,69 @@ test('composition grammar consumes only owned options; native values remain opaq
   for (const argv of [[], ['invalid'], ['web'], ['web', '--workspace'], ['web', '--workspace', 'relative'], ['web', '--listen', 'ws://x'], ['web', '--token-file', '/x'], ['app-server', '--binary'], ['app-server', '--binary', '/a', '--binary', '/b']]) {
     assert.throws(() => parseArguments(argv, root));
   }
+});
+
+test('service ports default to the deterministic table and accept only explicit overrides', () => {
+  assert.deepEqual(parseArguments(['web', '--workspace', '/w'], root).ports, { web: 7217, 'app-server': 7218 });
+  assert.deepEqual(parseArguments(['web', '--port', '9000', '--app-server-port=9001', '--workspace', '/w'], root).ports, { web: 9000, 'app-server': 9001 });
+  assert.deepEqual(parseArguments(['web', '--port=0', '--app-server-port', '0', '--workspace', '/w'], root).ports, { web: 0, 'app-server': 0 });
+  assert.deepEqual(parseArguments(['web', '--port', '9000', '--app-server-port', '9001', '--workspace', '/w'], root).forwarded, []);
+  for (const argv of [
+    ['web', '--workspace', '/w', '--port', '80'], ['web', '--workspace', '/w', '--port', '65536'],
+    ['web', '--workspace', '/w', '--port', 'abc'], ['web', '--workspace', '/w', '--port=1023'],
+    ['web', '--workspace', '/w', '--app-server-port', '80'], ['web', '--workspace', '/w', '--app-server-port', '65536'],
+    ['web', '--workspace', '/w', '--port', '1024', '--port', '1025'], ['web', '--workspace', '/w', '--app-server-port=1024', '--app-server-port', '1025'],
+    ['web', '--workspace', '/w', '--port'], ['web', '--workspace', '/w', '--app-server-port'],
+    ['web', '--workspace', '/w', '--port', '--no-open'],
+  ]) assert.throws(() => parseArguments(argv, root), Error, JSON.stringify(argv));
+});
+
+test('app-server and tui modes leave port flags to their native grammar', () => {
+  const native = parseArguments(['app-server', '--port', '80', '--app-server-port', 'abc'], root);
+  assert.deepEqual(native.forwarded, ['--port', '80', '--app-server-port', 'abc']);
+  assert.deepEqual(native.ports, { web: 7217, 'app-server': 7218 });
+  assert.deepEqual(parseArguments(['tui', '--port', '80'], root).forwarded, ['--port', '80']);
+});
+
+test('Web binds the default App Server port, hands the Web port to the carrier, and honors both overrides', async t => {
+  const f = fixture(); t.after(f.remove);
+  for (const [flags, webPort, listen] of [
+    [[], '7217', 'ws://127.0.0.1:7218'],
+    [['--port', '9000', '--app-server-port', '9001'], '9000', 'ws://127.0.0.1:9001'],
+    [['--port', '0', '--app-server-port', '0'], '0', 'ws://127.0.0.1:0'],
+  ] as const) {
+    const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
+    const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, ...flags], root));
+    const app = h.calls[0];
+    assert.equal(app.spec.args[app.spec.args.indexOf('--listen') + 1], listen);
+    app.ready.resolve('ws://127.0.0.1:4242/');
+    await h.count(2);
+    assert.equal(h.calls[1].spec.env!.RUSTX_WEB_PORT, webPort);
+    h.calls[1].ready.resolve('http://127.0.0.1:4243/');
+    await starting;
+    const stopping = launcher.settle(0); h.calls.forEach(call => call.reap.resolve()); await stopping;
+  }
+});
+
+for (const [component, port, flag, label] of [
+  ['app-server', 7218, '--app-server-port', 'App Server'],
+  ['web', 7217, '--port', 'WebUI'],
+] as const) test(`${component} port conflict fails fast with one actionable line`, async t => {
+  const f = fixture(); t.after(f.remove);
+  const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
+  const messages: string[] = [];
+  t.mock.method(process.stderr, 'write', (message: string) => { messages.push(message); return true; });
+  const starting = launcher.start(f.args);
+  const index = component === 'web' ? 1 : 0;
+  if (component === 'web') { h.calls[0].ready.resolve('ws://127.0.0.1:4242/'); await h.count(2); }
+  const scratch = dirname(h.calls[0].spec.args.at(-1)!);
+  h.calls[index].ready.reject(new AddressInUse(component, port));
+  h.calls.forEach(call => call.reap.resolve());
+  await starting;
+  assert.equal(await launcher.done, 1);
+  assert.deepEqual(h.calls.map(call => call.stops), component === 'web' ? [1, 1] : [1]);
+  assert.equal(existsSync(scratch), false);
+  assert.ok(messages.join('').includes(`[dev] ${label} port 127.0.0.1:${port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.`));
 });
 
 test('App Server invokes the selected native executable with exact configuration arguments and propagates failure', async () => {
@@ -116,7 +179,7 @@ test('Web creates one token/config, passes the bound endpoint, and cleanup waits
   const scratch = dirname(tokenFile);
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   assert.equal(app.spec.component, 'app-server');
-  assert.deepEqual(app.spec.args, ['app-server', ...f.args.forwarded, '--local-session-root', realpathSync(f.a), '--local-session-root', realpathSync(f.b), '--listen', 'ws://127.0.0.1:0', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile]);
+  assert.deepEqual(app.spec.args, ['app-server', ...f.args.forwarded, '--local-session-root', realpathSync(f.a), '--local-session-root', realpathSync(f.b), '--listen', 'ws://127.0.0.1:7218', '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile]);
   assert.match(readFileSync(tokenFile, 'utf8'), /^[A-Za-z0-9_-]{43}$/);
   assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
   assert.equal(statSync(productHostTokenFile).mode & 0o777, 0o600);
@@ -312,6 +375,11 @@ test('spawn exception after scratch allocation converges on cleanup without star
 test('native readiness parser accepts only the bounded bound-loopback announcement', () => {
   assert.equal(appServerEndpoint('rustx app-server listening ws://127.0.0.1:1234'), 'ws://127.0.0.1:1234');
   for (const line of ['listening ws://127.0.0.1:1234', 'rustx app-server listening ws://0.0.0.0:1234', 'rustx app-server listening ws://127.0.0.1:12 unexpected', 'rustx app-server listening ws://127.0.0.1:0', 'rustx app-server listening ws://127.0.0.1:65536', 'x'.repeat(513)]) assert.equal(appServerEndpoint(line), undefined);
+});
+
+test('native readiness parser accepts only the bounded loopback in-use diagnostic', () => {
+  assert.equal(appServerAddressInUse('rustx app-server address in use ws://127.0.0.1:7218'), 7218);
+  for (const line of ['address in use ws://127.0.0.1:7218', 'rustx app-server address in use ws://0.0.0.0:7218', 'rustx app-server address in use ws://127.0.0.1:7218 unexpected', 'rustx app-server address in use ws://127.0.0.1:0', 'rustx app-server address in use ws://127.0.0.1:65536', 'x'.repeat(513)]) assert.equal(appServerAddressInUse(line), undefined);
 });
 
 test('each composition mints distinct credentials; browser handoff waits for carrier readiness', async t => {
