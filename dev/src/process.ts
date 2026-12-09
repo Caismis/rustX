@@ -1,4 +1,4 @@
-import { appServerAddressInUse, appServerEndpoint } from './app-server-readiness.ts';
+import { appServerAddressInUse, appServerEndpoint, carrierReadyUrl } from './app-server-readiness.ts';
 import type { Service } from './arguments.ts';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -23,14 +23,16 @@ export interface OwnedChild {
 }
 export type Spawn = (spec: ChildSpec, exited: (code: number) => void, ownerShutdown: () => void) => OwnedChild;
 
-/** A component could not bind its requested loopback port. */
+/** A component could not bind its requested address. */
 export class AddressInUse extends Error {
   readonly component: Service;
+  readonly host: string;
   readonly port: number;
-  constructor(component: Service, port: number) {
-    super(`${component} port ${port} is already in use`);
+  constructor(component: Service, host: string, port: number) {
+    super(`${component} ${host}:${port} is already in use`);
     this.name = 'AddressInUse';
     this.component = component;
+    this.host = host;
     this.port = port;
   }
 }
@@ -69,10 +71,11 @@ export const spawnOwned: Spawn = (spec, exited, ownerShutdown) => {
   if (!spec.readiness) child.once('spawn', () => finishReady(''));
   child.on('message', message => {
     if (spec.readiness !== 'web' || typeof message !== 'object' || message === null) return;
-    if ('ready' in message && typeof message.ready === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(message.ready)) finishReady(message.ready);
+    if ('ready' in message && typeof message.ready === 'string' && carrierReadyUrl(message.ready)) finishReady(message.ready);
     else if ('addressInUse' in message && typeof message.addressInUse === 'number'
-      && Number.isInteger(message.addressInUse) && message.addressInUse > 0 && message.addressInUse <= 65535)
-      finishReady(new AddressInUse('web', message.addressInUse));
+      && Number.isInteger(message.addressInUse) && message.addressInUse > 0 && message.addressInUse <= 65535
+      && 'host' in message && typeof message.host === 'string')
+      finishReady(new AddressInUse('web', message.host, message.addressInUse));
   });
   // Readiness uses the native startup contract, bounded independently of logs.
   let line = '', discardLine = false;
@@ -85,8 +88,8 @@ export const spawnOwned: Spawn = (spec, exited, ownerShutdown) => {
         const endpoint = discardLine ? undefined : appServerEndpoint(line);
         if (endpoint) finishReady(new URL(endpoint).href);
         else {
-          const port = discardLine ? undefined : appServerAddressInUse(line);
-          if (port !== undefined) finishReady(new AddressInUse('app-server', port));
+          const conflict = discardLine ? undefined : appServerAddressInUse(line);
+          if (conflict) finishReady(new AddressInUse('app-server', conflict.host, conflict.port));
         }
         line = ''; discardLine = false;
       } else if (line.length < 512) line += part;

@@ -1,22 +1,39 @@
-const MAX_LINE = 512;
-const LISTENING = /^rustx app-server listening ws:\/\/127\.0\.0\.1:(\d+)\r?$/;
-const ADDRESS_IN_USE = /^rustx app-server address in use ws:\/\/127\.0\.0\.1:(\d+)\r?$/;
+import { isIP } from 'node:net';
 
-function port(line: string, pattern: RegExp): number | undefined {
-  if (line.length > MAX_LINE) return undefined;
-  const match = pattern.exec(line);
+const MAX_LINE = 512;
+const LISTENING = 'rustx app-server listening ws://';
+const ADDRESS_IN_USE = 'rustx app-server address in use ws://';
+const WEBSOCKET_AUTHORITY = /^(\[[0-9a-fA-F:.]+\]|[0-9.]+):(\d+)$/;
+const HTTP_AUTHORITY = /^(\[[0-9a-fA-F:.]+\]|[0-9.]+):(\d+)\/$/;
+
+function authority(value: string, pattern: RegExp): { host: string; port: number } | undefined {
+  const match = pattern.exec(value);
   if (!match) return undefined;
-  const port = Number(match[1]);
-  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
+  const host = match[1];
+  if (isIP(host.startsWith('[') ? host.slice(1, -1) : host) === 0) return undefined;
+  const port = Number(match[2]);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : undefined;
+}
+
+function record(line: string, prefix: string): { host: string; port: number } | undefined {
+  if (line.length > MAX_LINE) return undefined;
+  const body = line.startsWith(prefix) ? line.slice(prefix.length).replace(/\r$/, '') : undefined;
+  return body === undefined ? undefined : authority(body, WEBSOCKET_AUTHORITY);
 }
 
 /** Native process startup announcement, not an App Server protocol message. */
 export function appServerEndpoint(line: string): string | undefined {
-  const bound = port(line, LISTENING);
-  return bound === undefined ? undefined : `ws://127.0.0.1:${bound}`;
+  const bound = record(line, LISTENING);
+  return bound === undefined ? undefined : `ws://${bound.host}:${bound.port}`;
 }
 
 /** Native bind conflict diagnostic, not an App Server protocol message. */
-export function appServerAddressInUse(line: string): number | undefined {
-  return port(line, ADDRESS_IN_USE);
+export function appServerAddressInUse(line: string): { host: string; port: number } | undefined {
+  return record(line, ADDRESS_IN_USE);
+}
+
+/** Carrier readiness announcement over owner IPC: http://<ip-literal>:<port>/ */
+export function carrierReadyUrl(value: string): boolean {
+  if (value.length > MAX_LINE || !value.startsWith('http://')) return false;
+  return authority(value.slice('http://'.length), HTTP_AUTHORITY) !== undefined;
 }

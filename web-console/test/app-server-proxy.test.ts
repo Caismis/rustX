@@ -17,14 +17,15 @@ afterEach(async () => {
   }
 });
 
-async function listen(server: Server): Promise<number> {
+async function listenAt(server: Server, host: string): Promise<number> {
   servers.push(server);
   server.on('connection', socket => connections.push(socket));
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, host, resolve); });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Test server has no port');
   return address.port;
 }
+const listen = (server: Server) => listenAt(server, '127.0.0.1');
 
 function nativeAppServer() {
   const upgrades: IncomingMessage[] = [];
@@ -114,11 +115,26 @@ it('refuses claimed upgrades without the exact same origin, Host, and root path'
   const attempts: Attempt[] = [
     { host, origin: 'http://evil.example', protocols },
     { host, protocols },
-    { host: `127.0.0.1:1`, origin, protocols },
+    { host: 'evil.example', origin, protocols },
     { path: '/x', host, origin, protocols },
   ];
   for (const request of attempts) expect((await attempt(webPort, request)).toString()).toContain('403 Forbidden');
   expect(native.upgrades).toHaveLength(0);
+});
+
+it('accepts an IPv6 loopback Host and connects to the bracketed native endpoint', async () => {
+  const native = nativeAppServer();
+  let nativePort: number;
+  try { nativePort = await listenAt(native.server, '::1'); } catch { return; }
+  const webPort = await listen(webServer(`ws://[::1]:${nativePort}/`));
+  const authority = `[::1]:${webPort}`;
+  const response = (await attempt(webPort, {
+    host: authority, origin: `http://${authority}`, protocols: 'rustx.app-server.v88', payload: 'ipv6-echo',
+  })).toString();
+  expect(response).toMatch(/^HTTP\/1\.1 101/);
+  expect(response).toContain('ipv6-echo');
+  expect(native.upgrades).toHaveLength(1);
+  expect(native.upgrades[0].headers.host).toBe(`[::1]:${nativePort}`);
 });
 
 it('leaves upgrades without the App Server subprotocol to the carrier', async () => {

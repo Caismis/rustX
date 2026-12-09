@@ -1,15 +1,26 @@
 import { accessSync, constants, mkdtempSync, writeFileSync, rmSync, statSync, realpathSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { LocalHostConfig } from '../../web-console/host/workspaces.ts';
-import { services, type Arguments } from './arguments.ts';
+import { formatHost, isLoopbackHost, isWildcardHost, services, type Arguments } from './arguments.ts';
 import { AddressInUse, spawnOwned, type Spawn, type OwnedChild, type ChildSpec } from './process.ts';
 import { handoff, openBrowser } from './browser.ts';
 import { isNativeConfigurationCommand } from '../../tui/src/configuration-command.ts';
 import { workspaceRegistry } from './workspace-registry.ts';
 
 export interface WebReady { url: string; endpoint: string; tokenFile: string; hostConfigFile: string; workspaces: string[] }
+
+/** The announced listener address, dialable from this machine. */
+function dialableEndpoint(announced: string): string {
+  const url = new URL(announced);
+  const host = url.hostname === '0.0.0.0' ? '127.0.0.1' : url.hostname === '[::]' ? '[::1]' : url.hostname;
+  return `${url.protocol}//${host}:${url.port}/`;
+}
+
+function warning(label: string, host: string, port: string, transport: 'HTTP' | 'WebSocket'): string {
+  return `[dev] WARNING: ${label} listens on ${formatHost(host)}:${port} over plaintext ${transport}. Anyone on that network who obtains the startup URL or token controls these Workspaces.\n`;
+}
 
 /** Owns the native and UI carrier processes. Native settings stay native. */
 export class Launcher {
@@ -109,24 +120,35 @@ export class Launcher {
       const registry = workspaceRegistry(args.workspaces, args.forwarded, this.#stateDirectory);
       // An explicit native execution binding keeps its own Session and Workspace scope.
       const roots = args.explicitWebExecution ? [] : registry.roots.flatMap(({ cwd }) => ['--local-session-root', cwd]);
-      const endpoint = await this.#ready(this.#child({ component: 'app-server', command: args.binary,
-        args: ['app-server', ...args.forwarded, ...roots, '--listen', `ws://127.0.0.1:${args.ports['app-server']}`, '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
+      const appServerHost = args.hosts['app-server'];
+      const announced = await this.#ready(this.#child({ component: 'app-server', command: args.binary,
+        args: ['app-server', ...args.forwarded, ...roots, '--listen', `ws://${formatHost(appServerHost)}:${args.ports['app-server']}`, '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
+      const endpoint = dialableEndpoint(announced);
+      if (!isLoopbackHost(appServerHost)) process.stderr.write(warning(services['app-server'].label, appServerHost, new URL(endpoint).port, 'WebSocket'));
       const config: LocalHostConfig = { nativeFilesystem: 'shared', terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, picker: true, browsePicker: true,
         ...registry };
       const hostConfigFile = this.#write('host-config.json', JSON.stringify(config));
       let browserLaunchToken: string;
       do { browserLaunchToken = randomBytes(32).toString('base64url'); } while ([transportToken, productHostToken].includes(browserLaunchToken));
       const bootstrapFile = this.#write('web-bootstrap.json', JSON.stringify({ appServerEndpoint: endpoint, transportTokenFile: tokenFile, browserLaunchToken }));
+      const webHost = args.hosts.web;
       const url = await this.#ready(this.#child({ component: 'web', command: process.execPath,
         args: [join(this.#root, 'web-console/scripts', this.#installed ? 'installed-carrier.ts' : 'dev-carrier.ts')], cwd: join(this.#root, 'web-console'),
-        env: { ...process.env, RUSTX_WORKSPACE_HOST_CONFIG: hostConfigFile, RUSTX_WEB_BOOTSTRAP_CONFIG: bootstrapFile, RUSTX_WEB_PORT: String(args.ports.web) }, readiness: 'web' }));
+        env: { ...process.env, RUSTX_WORKSPACE_HOST_CONFIG: hostConfigFile, RUSTX_WEB_BOOTSTRAP_CONFIG: bootstrapFile, RUSTX_WEB_PORT: String(args.ports.web), RUSTX_WEB_HOST: webHost }, readiness: 'web' }));
+      if (!isLoopbackHost(webHost)) process.stderr.write(warning(services.web.label, webHost, new URL(url).port, 'HTTP'));
       const startup = new URL(url); startup.searchParams.set('token', browserLaunchToken);
+      if (isWildcardHost(webHost)) {
+        const family = webHost === '0.0.0.0' ? 'IPv4' : 'IPv6';
+        for (const entries of Object.values(networkInterfaces())) for (const entry of entries ?? []) {
+          if (entry.family === family && !entry.internal) console.log(`[dev] rustX Web: http://${formatHost(entry.address)}:${startup.port}/?token=${browserLaunchToken}`);
+        }
+      }
       return { url: startup.href, endpoint, tokenFile, hostConfigFile, workspaces: args.workspaces };
     } catch (error) {
       if (!this.#abort.signal.aborted) {
         if (error instanceof AddressInUse) {
           const { label, flag } = services[error.component];
-          process.stderr.write(`[dev] ${label} port 127.0.0.1:${error.port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.\n`);
+          process.stderr.write(`[dev] ${label} port ${error.host}:${error.port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.\n`);
         } else process.stderr.write(`[dev] ${String(error)}\n`);
       }
       await this.settle(1);

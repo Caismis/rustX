@@ -1,19 +1,38 @@
+import { isIP } from 'node:net';
 import { isAbsolute, resolve } from 'node:path';
 
 export type Mode = 'app-server' | 'tui' | 'web';
 export type Service = 'web' | 'app-server';
-export const services: Record<Service, { label: string; flag: string; default: number }> = {
-  web: { label: 'WebUI', flag: '--port', default: 7217 },
-  'app-server': { label: 'App Server', flag: '--app-server-port', default: 7218 },
+export const services: Record<Service, { label: string; flag: string; hostFlag: string; default: number; defaultHost: string }> = {
+  web: { label: 'WebUI', flag: '--port', hostFlag: '--host', default: 7217, defaultHost: '127.0.0.1' },
+  'app-server': { label: 'App Server', flag: '--app-server-port', hostFlag: '--app-server-host', default: 7218, defaultHost: '127.0.0.1' },
 };
 const serviceByFlag = new Map(Object.entries(services).map(([service, { flag }]) => [flag, service as Service]));
-export interface Arguments { mode: Mode; binary: string; forwarded: string[]; workspaces: string[]; noOpen: boolean; explicitWebExecution: boolean; ports: Record<Service, number> }
+const serviceByHostFlag = new Map(Object.entries(services).map(([service, { hostFlag }]) => [hostFlag, service as Service]));
+export interface Arguments { mode: Mode; binary: string; forwarded: string[]; workspaces: string[]; noOpen: boolean; explicitWebExecution: boolean; ports: Record<Service, number>; hosts: Record<Service, string> }
+
+export function formatHost(host: string): string {
+  return isIP(host) === 6 ? `[${host}]` : host;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  return host === '::1' || /^127\./.test(host);
+}
+
+export function isWildcardHost(host: string): boolean {
+  return host === '0.0.0.0' || host === '::';
+}
 
 function parsePort(flag: string, value: string): number {
   if (!/^\d+$/.test(value)) throw new Error(`${flag} requires a decimal port`);
   const port = Number(value);
   if (port !== 0 && (port < 1024 || port > 65535)) throw new Error(`${flag} must be 0 or between 1024 and 65535`);
   return port;
+}
+
+function parseHost(flag: string, value: string): string {
+  if (isIP(value) === 0) throw new Error(`${flag} requires an IP address`);
+  return value;
 }
 
 /** Only composition options are consumed. Native/TUI parsers validate their own grammar. */
@@ -25,21 +44,24 @@ export function parseArguments(argv: readonly string[], root: string): Arguments
   let noOpen = false, explicitWebExecution = false;
   const forwarded: string[] = [], workspaces: string[] = [];
   const ports: Record<Service, number> = { web: services.web.default, 'app-server': services['app-server'].default };
-  const selected = new Set<Service>();
+  const hosts: Record<Service, string> = { web: services.web.defaultHost, 'app-server': services['app-server'].defaultHost };
+  const selected = new Set<string>();
   for (let i = 0; i < input.length; i++) {
     const flag = input[i];
     const separator = flag.indexOf('=');
     const name = separator === -1 ? flag : flag.slice(0, separator);
     const service = mode === 'web' ? serviceByFlag.get(name) : undefined;
-    if (service) {
-      if (selected.has(service)) throw new Error(`Duplicate ${name}`);
-      selected.add(service);
+    const hostService = mode === 'web' ? serviceByHostFlag.get(name) : undefined;
+    if (service || hostService) {
+      if (selected.has(name)) throw new Error(`Duplicate ${name}`);
+      selected.add(name);
       let value = separator === -1 ? undefined : flag.slice(separator + 1);
       if (value === undefined) {
         value = input[++i];
         if (!value || value.startsWith('--')) throw new Error(`${name} requires a value`);
       }
-      ports[service] = parsePort(name, value);
+      if (service) ports[service] = parsePort(name, value);
+      else hosts[hostService!] = parseHost(name, value);
     } else if (mode === 'web' && flag === '--no-open') { noOpen = true; }
     else if (flag === '--binary' || (mode === 'web' && flag === '--workspace')) {
       const value = input[++i];
@@ -63,5 +85,5 @@ export function parseArguments(argv: readonly string[], root: string): Arguments
     }
   }
   if (mode === 'web' && workspaces.length === 0) throw new Error('web requires at least one explicit --workspace');
-  return { mode, binary: binary ?? resolve(root, 'target/debug/rustx'), forwarded, workspaces, noOpen, explicitWebExecution, ports };
+  return { mode, binary: binary ?? resolve(root, 'target/debug/rustx'), forwarded, workspaces, noOpen, explicitWebExecution, ports, hosts };
 }

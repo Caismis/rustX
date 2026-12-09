@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE, BROWSER_SESSION_PATTERN } from '../browser-session.ts';
+import { requestAuthority } from './request-authority.ts';
 
 export interface WebBootstrapConfig { appServerEndpoint: string; transportTokenFile: string; browserLaunchToken: string }
 const secretPattern = BROWSER_SESSION_PATTERN;
@@ -19,10 +20,9 @@ export function browserAuth(config: WebBootstrapConfig) {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    const authority = `127.0.0.1:${request.socket.localPort}`;
     const deny = (status = 401) => { response.writeHead(status, { 'Content-Type': 'text/plain' }).end('rustX browser authentication required. Reopen the startup URL.'); };
-    if (request.headers.host !== authority || (request.headers.origin && request.headers.origin !== `http://${authority}`)) return deny(403);
-    const origin = `http://${authority}`;
+    const origin = requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress);
+    if (!origin) return deny(403);
     let url: URL;
     try {
       url = new URL(request.url ?? '/', origin);
