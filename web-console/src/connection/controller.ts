@@ -49,15 +49,15 @@ export class ConnectionController {
       if (!material || typeof material !== 'object' || !('connectionMode' in material) || material.connectionMode !== 'local'
         || !('appServerEndpoint' in material) || typeof material.appServerEndpoint !== 'string'
         || !('appServerTransportToken' in material) || typeof material.appServerTransportToken !== 'string') throw new Error('Invalid local bootstrap response.');
-      if (epoch === this.epoch) await this.connect(material.appServerEndpoint, material.appServerTransportToken, epoch, 'local');
+      if (epoch === this.epoch) await this.connect(material.appServerEndpoint, material.appServerTransportToken, epoch, 'local', `ws://${location.host}/`);
     } catch { if (epoch === this.epoch) this.publish({ busy: false, error: message('settings:connection.local-unavailable') }); }
   }
-  private async connect(endpoint: string, token: string, epoch: number, mode: ConnectionMode) {
+  private async connect(endpoint: string, token: string, epoch: number, mode: ConnectionMode, dial?: string) {
     try { await this.client.connect(endpoint, token, this.client.isSameAuthority(endpoint) ? 'reconnect' : 'replace-authority', () => {
       // Commit ownership even if the new socket subsequently fails. No fallback.
       if (mode === 'remote') this.remote = { endpoint, token };
       if (epoch === this.epoch) this.publish({ mode, selectedMode: mode });
-    }); }
+    }, dial); }
     catch (error) { if (epoch === this.epoch) this.publish({ error: error instanceof Error ? error.message : message('settings:connection.failed') }); }
     finally { if (epoch === this.epoch) this.publish({ busy: false }); }
   }
