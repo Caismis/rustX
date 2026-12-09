@@ -61,9 +61,12 @@ test('service hosts default to loopback and accept only explicit IP literals in 
   for (const argv of [
     ['web', '--workspace', '/w', '--host'], ['web', '--workspace', '/w', '--host='], ['web', '--workspace', '/w', '--host', '--no-open'],
     ['web', '--workspace', '/w', '--host', 'localhost'], ['web', '--workspace', '/w', '--host', '999.1.1.1'], ['web', '--workspace', '/w', '--host', '[::1]'],
+    ['web', '--workspace', '/w', '--host', 'fe80::1%eth0'], ['web', '--workspace', '/w', '--host', '::1%lo'],
     ['web', '--workspace', '/w', '--app-server-host', 'app.internal'],
     ['web', '--workspace', '/w', '--host', '0.0.0.0', '--host=::'], ['web', '--workspace', '/w', '--app-server-host', '::', '--app-server-host=::1'],
   ]) assert.throws(() => parseArguments(argv, root), Error, JSON.stringify(argv));
+  assert.deepEqual(parseArguments(['web', '--host', '0:0:0:0:0:0:0:0', '--app-server-host', '::ffff:0.0.0.0', '--workspace', '/w'], root).hosts, { web: '::', 'app-server': '0.0.0.0' });
+  assert.deepEqual(parseArguments(['web', '--host', '::ffff:127.0.0.1', '--app-server-host', '0:0:0:0:0:0:0:1', '--workspace', '/w'], root).hosts, { web: '127.0.0.1', 'app-server': '::1' });
   const native = parseArguments(['app-server', '--host', '0.0.0.0', '--app-server-host', '::'], root);
   assert.deepEqual(native.forwarded, ['--host', '0.0.0.0', '--app-server-host', '::']);
   assert.deepEqual(native.hosts, { web: '127.0.0.1', 'app-server': '127.0.0.1' });
@@ -133,18 +136,18 @@ test('Web binds configured hosts, brackets IPv6, and dials wildcard listeners th
   assert.match(ready!.url, /^http:\/\/127\.0\.0\.1:4101\/\?token=/);
   assert.ok(messages.join('').includes('[dev] WARNING: App Server listens on 0.0.0.0:4100 over plaintext WebSocket. Anyone on that network who obtains the startup URL or token controls these Workspaces.'));
   assert.ok(messages.join('').includes('[dev] WARNING: WebUI listens on 0.0.0.0:4101 over plaintext HTTP. Anyone on that network who obtains the startup URL or token controls these Workspaces.'));
-  const lan = Object.values(networkInterfaces()).flatMap(entries => entries ?? []).filter(entry => entry.family === 'IPv4' && !entry.internal);
+  const lan = Object.values(networkInterfaces()).flatMap(entries => entries ?? []).filter(entry => entry.family === 'IPv4' && !entry.internal && !entry.address.startsWith('169.254.'));
   assert.deepEqual(printed, lan.map(entry => `[dev] rustX Web: http://${entry.address}:4101/?token=${new URL(ready!.url).searchParams.get('token')}`));
   const stopping = launcher.settle(0); h.calls.forEach(call => call.reap.resolve()); await stopping;
 });
 
-test('IPv6 wildcard binds bracket their listen address and dial through [::1]', async t => {
+test('IPv6 wildcard binds bracket their listen address, dial through [::1], and skip undialable addresses', async t => {
   const f = fixture(); t.after(f.remove);
-  const messages: string[] = [];
+  const messages: string[] = [], printed: string[] = [];
   t.mock.method(process.stderr, 'write', (message: string) => { messages.push(message); return true; });
-  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'log', (...args: unknown[]) => { printed.push(args.join(' ')); });
   const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
-  const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, '--host', '::', '--app-server-host', '::'], root));
+  const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, '--host', '0:0:0:0:0:0:0:0', '--app-server-host', '0:0:0:0:0:0:0:0'], root));
   assert.equal(h.calls[0].spec.args[h.calls[0].spec.args.indexOf('--listen') + 1], 'ws://[::]:7218');
   h.calls[0].ready.resolve('ws://[::]:4200/');
   await h.count(2);
@@ -155,6 +158,26 @@ test('IPv6 wildcard binds bracket their listen address and dial through [::1]', 
   assert.match(ready!.url, /^http:\/\/\[::1\]:4201\/\?token=/);
   assert.ok(messages.join('').includes('[dev] WARNING: App Server listens on [::]:4200 over plaintext WebSocket.'));
   assert.ok(messages.join('').includes('[dev] WARNING: WebUI listens on [::]:4201 over plaintext HTTP.'));
+  const lan = Object.values(networkInterfaces()).flatMap(entries => entries ?? []).filter(entry => entry.family === 'IPv6' && !entry.internal && !entry.scopeid && !/^(fe8|fe9|fea|feb)/i.test(entry.address));
+  assert.deepEqual(printed, lan.map(entry => `[dev] rustX Web: http://[${entry.address}]:4201/?token=${new URL(ready!.url).searchParams.get('token')}`));
+  assert.ok(!printed.some(line => /fe80:|169\.254\.|%/.test(line)), printed.join('\n'));
+  const stopping = launcher.settle(0); h.calls.forEach(call => call.reap.resolve()); await stopping;
+});
+
+test('a mapped loopback App Server host is not warned as non-loopback', async t => {
+  const f = fixture(); t.after(f.remove);
+  const messages: string[] = [];
+  t.mock.method(process.stderr, 'write', (message: string) => { messages.push(message); return true; });
+  t.mock.method(console, 'log', () => {});
+  const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
+  const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, '--app-server-host', '::ffff:127.0.0.1'], root));
+  assert.equal(h.calls[0].spec.args[h.calls[0].spec.args.indexOf('--listen') + 1], 'ws://127.0.0.1:7218');
+  h.calls[0].ready.resolve('ws://127.0.0.1:4200/');
+  await h.count(2);
+  h.calls[1].ready.resolve('http://127.0.0.1:4201/');
+  const ready = await starting;
+  assert.ok(ready);
+  assert.ok(!messages.join('').includes('WARNING'), messages.join(''));
   const stopping = launcher.settle(0); h.calls.forEach(call => call.reap.resolve()); await stopping;
 });
 
@@ -177,6 +200,22 @@ for (const [component, port, flag, label] of [
   assert.deepEqual(h.calls.map(call => call.stops), component === 'web' ? [1, 1] : [1]);
   assert.equal(existsSync(scratch), false);
   assert.ok(messages.join('').includes(`[dev] ${label} port 127.0.0.1:${port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.`));
+});
+
+test('an IPv6 port conflict is printed with brackets', async t => {
+  const f = fixture(); t.after(f.remove);
+  const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
+  const messages: string[] = [];
+  t.mock.method(process.stderr, 'write', (message: string) => { messages.push(message); return true; });
+  t.mock.method(console, 'log', () => {});
+  const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, '--host', '::1'], root));
+  h.calls[0].ready.resolve('ws://127.0.0.1:4242/');
+  await h.count(2);
+  h.calls[1].ready.reject(new AddressInUse('web', '::1', 39091));
+  h.calls.forEach(call => call.reap.resolve());
+  await starting;
+  assert.equal(await launcher.done, 1);
+  assert.ok(messages.join('').includes('[dev] WebUI port [::1]:39091 is already in use. Stop the process that owns it, pass --port <N>, or pass --port 0 for a free port.'), messages.join(''));
 });
 
 test('App Server invokes the selected native executable with exact configuration arguments and propagates failure', async () => {
@@ -451,7 +490,8 @@ test('native readiness parser accepts bounded IPv4, IPv6 and wildcard announceme
 test('native readiness parser accepts bounded IPv4, IPv6 and wildcard in-use diagnostics with their host', () => {
   assert.deepEqual(appServerAddressInUse('rustx app-server address in use ws://127.0.0.1:7218'), { host: '127.0.0.1', port: 7218 });
   assert.deepEqual(appServerAddressInUse('rustx app-server address in use ws://0.0.0.0:7218'), { host: '0.0.0.0', port: 7218 });
-  assert.deepEqual(appServerAddressInUse('rustx app-server address in use ws://[::]:7218'), { host: '[::]', port: 7218 });
+  assert.deepEqual(appServerAddressInUse('rustx app-server address in use ws://[::]:7218'), { host: '::', port: 7218 });
+  assert.deepEqual(appServerAddressInUse('rustx app-server address in use ws://[0:0:0:0:0:0:0:1]:7218'), { host: '::1', port: 7218 });
   for (const line of ['address in use ws://127.0.0.1:7218', 'rustx app-server address in use ws://localhost:7218', 'rustx app-server address in use ws://::1:7218', 'rustx app-server address in use ws://127.0.0.1:7218 unexpected', 'rustx app-server address in use ws://127.0.0.1:0', 'rustx app-server address in use ws://127.0.0.1:65536', 'x'.repeat(513)]) assert.equal(appServerAddressInUse(line), undefined);
 });
 

@@ -82,7 +82,8 @@ and the browser needs only the WebUI port. Pass `--port <N>` or `--app-server-po
 to override either port; `0` asks the OS for a free ephemeral port. `--host <IP>`
 and `--app-server-host <IP>` choose the bind addresses (default loopback). A
 non-loopback bind is plaintext and prints a warning; a wildcard bind also prints
-a startup URL for each non-internal interface. A busy port stops startup with one
+a startup URL for each dialable non-internal interface (link-local addresses are
+skipped). A busy port stops startup with one
 actionable message instead of selecting another port. The WebUI accepts only an
 IP-literal Host for the listening socket (or `localhost` on loopback), so a
 reverse proxy must preserve an IP-literal Host; use SSH or a TLS reverse proxy on

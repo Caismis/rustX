@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { LocalHostConfig } from '../../web-console/host/workspaces.ts';
-import { formatHost, isLoopbackHost, isWildcardHost, services, type Arguments } from './arguments.ts';
+import { formatHost, isLoopbackHost, isWildcardHost, parseIp, services, type Arguments } from './arguments.ts';
 import { AddressInUse, spawnOwned, type Spawn, type OwnedChild, type ChildSpec } from './process.ts';
 import { handoff, openBrowser } from './browser.ts';
 import { isNativeConfigurationCommand } from '../../tui/src/configuration-command.ts';
@@ -14,8 +14,9 @@ export interface WebReady { url: string; endpoint: string; tokenFile: string; ho
 /** The announced listener address, dialable from this machine. */
 function dialableEndpoint(announced: string): string {
   const url = new URL(announced);
-  const host = url.hostname === '0.0.0.0' ? '127.0.0.1' : url.hostname === '[::]' ? '[::1]' : url.hostname;
-  return `${url.protocol}//${host}:${url.port}/`;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (!isWildcardHost(host)) return `${url.protocol}//${url.hostname}:${url.port}/`;
+  return `${url.protocol}//${parseIp(host)!.family === 6 ? '[::1]' : '127.0.0.1'}:${url.port}/`;
 }
 
 function warning(label: string, host: string, port: string, transport: 'HTTP' | 'WebSocket'): string {
@@ -138,9 +139,14 @@ export class Launcher {
       if (!isLoopbackHost(webHost)) process.stderr.write(warning(services.web.label, webHost, new URL(url).port, 'HTTP'));
       const startup = new URL(url); startup.searchParams.set('token', browserLaunchToken);
       if (isWildcardHost(webHost)) {
-        const family = webHost === '0.0.0.0' ? 'IPv4' : 'IPv6';
+        const family = parseIp(webHost)!.family, printed = new Set<string>([startup.href]);
         for (const entries of Object.values(networkInterfaces())) for (const entry of entries ?? []) {
-          if (entry.family === family && !entry.internal) console.log(`[dev] rustX Web: http://${formatHost(entry.address)}:${startup.port}/?token=${browserLaunchToken}`);
+          const ip = parseIp(entry.address);
+          if (!ip || ip.family !== family || entry.internal || entry.scopeid || ip.linkLocal) continue;
+          const address = `http://${formatHost(ip.canonical)}:${startup.port}/?token=${browserLaunchToken}`;
+          if (printed.has(address)) continue;
+          printed.add(address);
+          console.log(`[dev] rustX Web: ${address}`);
         }
       }
       return { url: startup.href, endpoint, tokenFile, hostConfigFile, workspaces: args.workspaces };
@@ -148,7 +154,7 @@ export class Launcher {
       if (!this.#abort.signal.aborted) {
         if (error instanceof AddressInUse) {
           const { label, flag } = services[error.component];
-          process.stderr.write(`[dev] ${label} port ${error.host}:${error.port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.\n`);
+          process.stderr.write(`[dev] ${label} port ${formatHost(error.host)}:${error.port} is already in use. Stop the process that owns it, pass ${flag} <N>, or pass ${flag} 0 for a free port.\n`);
         } else process.stderr.write(`[dev] ${String(error)}\n`);
       }
       await this.settle(1);

@@ -10,17 +10,37 @@ export const services: Record<Service, { label: string; flag: string; hostFlag: 
 const serviceByFlag = new Map(Object.entries(services).map(([service, { flag }]) => [flag, service as Service]));
 const serviceByHostFlag = new Map(Object.entries(services).map(([service, { hostFlag }]) => [hostFlag, service as Service]));
 export interface Arguments { mode: Mode; binary: string; forwarded: string[]; workspaces: string[]; noOpen: boolean; explicitWebExecution: boolean; ports: Record<Service, number>; hosts: Record<Service, string> }
+export interface ParsedIp { canonical: string; family: 4 | 6; loopback: boolean; wildcard: boolean; linkLocal: boolean }
+
+/** One canonical IP literal: IPv4-mapped IPv6 becomes its IPv4, IPv6 is compressed. */
+export function parseIp(value: string): ParsedIp | undefined {
+  const family = isIP(value);
+  if (family === 0 || value.includes('%')) return undefined;
+  if (family === 4) return ipv4(value);
+  const canonical = new URL(`http://[${value}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+  if (mapped) {
+    const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
+    return ipv4(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`);
+  }
+  const first = parseInt(canonical.split(':')[0] || '0', 16);
+  return { canonical, family: 6, loopback: canonical === '::1', wildcard: canonical === '::', linkLocal: first >= 0xfe80 && first <= 0xfebf };
+}
+
+function ipv4(canonical: string): ParsedIp {
+  return { canonical, family: 4, loopback: /^127\./.test(canonical), wildcard: canonical === '0.0.0.0', linkLocal: /^169\.254\./.test(canonical) };
+}
 
 export function formatHost(host: string): string {
-  return isIP(host) === 6 ? `[${host}]` : host;
+  return parseIp(host)?.family === 6 ? `[${host}]` : host;
 }
 
 export function isLoopbackHost(host: string): boolean {
-  return host === '::1' || /^127\./.test(host);
+  return parseIp(host)?.loopback ?? false;
 }
 
 export function isWildcardHost(host: string): boolean {
-  return host === '0.0.0.0' || host === '::';
+  return parseIp(host)?.wildcard ?? false;
 }
 
 function parsePort(flag: string, value: string): number {
@@ -31,8 +51,9 @@ function parsePort(flag: string, value: string): number {
 }
 
 function parseHost(flag: string, value: string): string {
-  if (isIP(value) === 0) throw new Error(`${flag} requires an IP address`);
-  return value;
+  const ip = parseIp(value);
+  if (!ip) throw new Error(`${flag} requires an IP address`);
+  return ip.canonical;
 }
 
 /** Only composition options are consumed. Native/TUI parsers validate their own grammar. */
