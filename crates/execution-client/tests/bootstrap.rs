@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rustx_execution_protocol::machine::{ContextId, MachineRequest};
 use rustx_execution_protocol::transport::{read_record, write_record};
 use rustx_execution_protocol::{
     BindingCredential, Bootstrap, Capability, ClientInstanceId, ClientReply, ClientRequest,
@@ -20,19 +21,16 @@ use rustx_execution_protocol::{
 };
 use rustx_execution_server::{Binding, BindingPhase, RefusedEdit, Reservation};
 
-#[cfg(target_os = "linux")]
-#[path = "support/machine_baseline.rs"]
-mod machine_baseline;
+#[path = "support/machine_contract.rs"]
+mod machine_contract;
 
 const ACCEPT_DEADLINE: Duration = Duration::from_secs(30);
 
-fn reservation(workspace: &Path) -> Reservation {
+fn reservation() -> Reservation {
     Reservation {
-        session: SessionId::new("session-1"),
         environment: EnvironmentId::new("env-1"),
         instance: ClientInstanceId::new("instance-1"),
         generation: Generation::new(NonZeroU64::MIN),
-        workspace: workspace.to_path_buf(),
         required_capabilities: BTreeSet::from([Capability::Connection]),
     }
 }
@@ -66,7 +64,7 @@ fn rig_with(required_capabilities: BTreeSet<Capability>) -> Rig {
     let (workspace, workspace_path) = private_dir();
     let socket = private_path.join("client.sock");
     let bundle = private_path.join("bootstrap");
-    let mut reserved = reservation(&workspace_path);
+    let mut reserved = reservation();
     reserved.required_capabilities = required_capabilities;
     let (binding, listener, _published) =
         Binding::reserve_local(reserved, &socket, &bundle).unwrap();
@@ -80,15 +78,13 @@ fn rig_with(required_capabilities: BTreeSet<Capability>) -> Rig {
     }
 }
 
-fn client(bundle: &Path, workspace: &Path) -> Command {
+fn client(bundle: &Path) -> Command {
     let binary = std::env::var_os("RUSTX_INSTALLED_CLIENT_BINARY")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_rustx-execution-client").into());
     let mut command = Command::new(binary);
     command
         .arg("--binding-file")
         .arg(bundle)
-        .arg("--workspace")
-        .arg(workspace)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -97,10 +93,7 @@ fn client(bundle: &Path, workspace: &Path) -> Command {
 }
 
 fn spawn_client(rig: &Rig) -> Child {
-    client(&rig.bundle, &rig.workspace_path)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+    client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap()
 }
 
 /// Accepts the client's connection with a deadline, reporting an early
@@ -140,6 +133,13 @@ fn admit_pair(rig: &Rig, child: &mut Child) -> rustx_execution_server::LocalConn
     admit_pair_stream(rig, child, stream)
 }
 
+fn context_id() -> ContextId {
+    ContextId {
+        session: SessionId::new("session-1"),
+        generation: Generation::new(NonZeroU64::MIN),
+    }
+}
+
 /// The paired admission when the data stream is already in hand — for
 /// tests that inspect or clone the data lane itself.
 fn admit_pair_stream(
@@ -152,6 +152,26 @@ fn admit_pair_stream(
         _ => panic!("expected a pending data half"),
     }
     let control = accept(rig, child);
+    let mut connection = admit_machine_control(rig, control);
+    if !rig.binding.awaiting_revocation_recovery() {
+        connection
+            .open_context(
+                ContextId {
+                    generation: rig.binding.admission().generation,
+                    ..context_id()
+                },
+                rig.workspace_path.clone(),
+                None,
+            )
+            .unwrap();
+    }
+    connection
+}
+
+fn admit_machine_control(
+    rig: &Rig,
+    control: UnixStream,
+) -> rustx_execution_server::LocalConnection {
     match rig.binding.accept_local(control).unwrap() {
         rustx_execution_server::ChannelAccept::Live(connection) => connection,
         _ => panic!("expected a committed pair"),
@@ -174,7 +194,7 @@ fn client_admits_a_workspace_when_its_home_is_still_absent() {
     let alias = links.join("alias");
     std::os::unix::fs::symlink(&existing, &alias).unwrap();
     let missing_home = alias.join("not-created/home");
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &missing_home)
         .spawn()
         .unwrap();
@@ -204,7 +224,10 @@ fn handshake_ping_pong_and_clean_shutdown() {
     let mut child = spawn_client(&rig);
 
     let mut connection = admit_pair(&rig, &mut child);
-    assert_eq!(connection.admission().session.as_str(), "session-1",);
+    assert_eq!(
+        connection.admission().unwrap().session.as_str(),
+        "session-1",
+    );
     assert_eq!(rig.binding.status().phase, BindingPhase::Live);
 
     connection.ping().unwrap();
@@ -226,7 +249,7 @@ fn same_instance_recovery_preserves_the_process_and_output_cursor() {
     let rig = rig();
     let mut child = spawn_client(&rig);
     let mut old = admit_pair(&rig, &mut child);
-    let admission = old.admission().clone();
+    let admission = old.admission().unwrap().clone();
     let key = ProcessOperationKey {
         incarnation: admission.server_incarnation,
         session: admission.session.clone(),
@@ -309,7 +332,7 @@ fn same_instance_recovery_preserves_the_process_and_output_cursor() {
     assert_eq!(rig.binding.status().phase, BindingPhase::Detached);
     let mut new = admit_pair(&rig, &mut child);
     assert_ne!(old.connection_id(), new.connection_id());
-    assert_eq!(new.admission(), &admission);
+    assert_eq!(new.admission(), Some(&admission));
     assert!(old.ping().is_err());
     drop(old);
     assert!(matches!(
@@ -386,7 +409,7 @@ fn real_client_recovers_after_losing_its_revoke_receipt() {
         &read_record::<ControlHelloReply>(&mut proxy).unwrap(),
     )
     .unwrap();
-    let original = old.admission().clone();
+    let original = old.machine_admission().cloned();
     std::thread::scope(|scope| {
         let settle = scope.spawn(|| {
             rig.binding
@@ -412,7 +435,7 @@ fn real_client_recovers_after_losing_its_revoke_receipt() {
     assert!(rig.binding.may_recover());
     assert!(old.ping().is_err());
     let mut recovered = admit_pair(&rig, &mut child);
-    assert_eq!(recovered.admission(), &original);
+    assert_eq!(recovered.machine_admission(), original.as_ref());
     assert_ne!(recovered.connection_id(), old.connection_id());
     assert_eq!(
         recovered.ping().unwrap_err().kind(),
@@ -455,7 +478,7 @@ fn either_one_way_control_failure_recovers_the_same_authenticated_instance() {
             std::thread::yield_now();
         }
         let mut second = admit_pair(&rig, &mut child);
-        assert_eq!(first.admission(), second.admission());
+        assert_eq!(first.machine_admission(), second.machine_admission());
         assert_ne!(first.connection_id(), second.connection_id());
         assert!(!first.is_current());
         second.ping().unwrap();
@@ -552,7 +575,7 @@ fn a_silent_control_peer_can_recover_after_the_probe_expires() {
     assert!(started.elapsed() < rustx_execution_protocol::SAME_INSTANCE_RECOVERY_WINDOW);
     drop(resume);
     let second = admit_pair(&rig, &mut child);
-    assert_eq!(first.admission(), second.admission());
+    assert_eq!(first.machine_admission(), second.machine_admission());
     assert_ne!(first.connection_id(), second.connection_id());
     second.control().unwrap().health().unwrap();
     second.control().unwrap().request_revoke().unwrap();
@@ -589,22 +612,12 @@ fn world_accessible_credential_or_directory_is_denied() {
 
     // Loosen the credential file: the client refuses before connecting.
     fs::set_permissions(&rig.bundle, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        !client(&rig.bundle, &rig.workspace_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!client(&rig.bundle).status().unwrap().success());
 
     // Restore the file but loosen the private directory instead.
     fs::set_permissions(&rig.bundle, fs::Permissions::from_mode(0o600)).unwrap();
     fs::set_permissions(rig.private.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        !client(&rig.bundle, &rig.workspace_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!client(&rig.bundle).status().unwrap().success());
 
     assert_never_connected(&rig);
     fs::set_permissions(rig.private.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -614,12 +627,7 @@ fn world_accessible_credential_or_directory_is_denied() {
 fn hardlinked_binding_file_is_denied() {
     let rig = rig();
     fs::hard_link(&rig.bundle, rig.private.path().join("alias")).unwrap();
-    assert!(
-        !client(&rig.bundle, &rig.workspace_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!client(&rig.bundle).status().unwrap().success());
     assert_never_connected(&rig);
 }
 
@@ -1301,21 +1309,6 @@ fn directory_pages_bound_the_listing_and_reject_stale_revisions() {
 }
 
 #[test]
-fn an_unbound_workspace_argument_never_connects() {
-    let rig = rig();
-    let other = private_dir();
-
-    // A different --workspace than the bootstrap binds: refuse before any
-    // socket I/O, even though the file itself is honest.
-    assert!(!client(&rig.bundle, &other.1).status().unwrap().success());
-    // A lexically equivalent-but-different form must not alias either.
-    let dotted = PathBuf::from(format!("{}/.", rig.workspace_path.display()));
-    assert!(!client(&rig.bundle, &dotted).status().unwrap().success());
-
-    assert_never_connected(&rig);
-}
-
-#[test]
 fn revocation_linearizes_before_any_new_request() {
     let rig = rig();
     fs::write(rig.workspace_path.join("asset"), b"bytes").unwrap();
@@ -1362,12 +1355,7 @@ fn a_tampered_bundle_cannot_advertise_capabilities_the_client_lacks() {
     let mut file = fs::File::create(&fresh.bundle).unwrap();
     write_record(&mut file, &record).unwrap();
     drop(file);
-    assert!(
-        !client(&fresh.bundle, &fresh.workspace_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!client(&fresh.bundle).status().unwrap().success());
     assert_never_connected(&fresh);
 }
 
@@ -1382,12 +1370,7 @@ fn a_foreign_protocol_version_never_connects() {
     write_record(&mut file, &bootstrap).unwrap();
     drop(file);
 
-    assert!(
-        !client(&rig.bundle, &rig.workspace_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!client(&rig.bundle).status().unwrap().success());
     assert_never_connected(&rig);
 }
 
@@ -1431,8 +1414,6 @@ fn spawn_mount_client(rig: &Rig, physical: &Path, scratch: &Path) -> Child {
         .arg(env!("CARGO_BIN_EXE_rustx-execution-client"))
         .arg("--binding-file")
         .arg(&rig.bundle)
-        .arg("--workspace")
-        .arg(&rig.workspace_path)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1507,7 +1488,7 @@ fn filesystem_operations_use_the_private_mount_view() {
     assert_eq!(range.offset, 0);
     assert_eq!(range.next_offset, None);
 
-    let admission = connection.admission();
+    let admission = connection.admission().unwrap();
     let key = ProcessOperationKey {
         incarnation: admission.server_incarnation,
         session: admission.session.clone(),
@@ -1652,7 +1633,7 @@ fn filesystem_operations_use_the_private_mount_view() {
         std::thread::yield_now();
     }
     assert!(!rig.workspace_path.join("new/nested/client-only").exists());
-    rig.binding.control().unwrap().stop_watch(id).unwrap();
+    connection.control().unwrap().stop_watch(id).unwrap();
     assert_eq!(
         connection.poll_watch(id, source).unwrap_err().kind(),
         io::ErrorKind::NotFound,
@@ -1750,7 +1731,7 @@ fn workspace_python_prepares_and_runs_in_the_private_mount_view() {
         );
     }
 
-    let admission = connection.admission();
+    let admission = connection.admission().unwrap();
     let key = ProcessOperationKey {
         incarnation: admission.server_incarnation,
         session: admission.session.clone(),
@@ -1937,10 +1918,7 @@ fn expect_success(child: &mut Child) {
 #[test]
 fn a_missing_handshake_reply_times_out_the_client() {
     let rig = rig();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap();
     // The listener reads the client's complete Hello — the barrier that
     // proves the handshake started — then just holds the socket. The
     // client's absolute handshake budget expires; it does not hang.
@@ -1948,7 +1926,7 @@ fn a_missing_handshake_reply_times_out_the_client() {
     let PeerHello::Data(hello) = read_record(&mut stream).unwrap() else {
         panic!("the first lane declares the data half");
     };
-    assert_eq!(hello.session.as_str(), "session-1");
+    assert_eq!(hello.instance.as_str(), "instance-1");
     assert!(!wait_bounded(&mut child).success());
     assert_eq!(
         stderr_of(&mut child),
@@ -1962,10 +1940,7 @@ fn a_missing_handshake_reply_times_out_the_client() {
 #[test]
 fn a_socket_closed_before_the_reply_fails_the_client() {
     let rig = rig();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap();
     let mut stream = accept(&rig, &mut child);
     let _: PeerHello = read_record(&mut stream).unwrap();
     drop(stream);
@@ -1977,10 +1952,7 @@ fn a_socket_closed_before_the_reply_fails_the_client() {
 #[test]
 fn a_partial_admission_delivery_times_out_the_client() {
     let rig = rig();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap();
     let mut stream = accept(&rig, &mut child);
     // The client's Hello arrived in full; the reply is only ever a bare
     // length prefix. The held socket keeps the client waiting on the
@@ -1988,7 +1960,7 @@ fn a_partial_admission_delivery_times_out_the_client() {
     let PeerHello::Data(hello) = read_record(&mut stream).unwrap() else {
         panic!("the first lane declares the data half");
     };
-    assert_eq!(hello.session.as_str(), "session-1");
+    assert_eq!(hello.instance.as_str(), "instance-1");
     let mut wire = Vec::new();
     write_record(&mut wire, &DataHelloReply::Err(Reject::Revoked)).unwrap();
     stream.write_all(&wire[..4]).unwrap();
@@ -2614,16 +2586,19 @@ fn a_malformed_edit_request_is_an_error_not_a_stage() {
 
     write_record(
         &mut peer,
-        &ClientRequest::PrepareEdit {
-            relative_path: Path::new("file").to_path_buf(),
-            expectation: rustx_execution_protocol::WriteExpectation::Revision("a".repeat(64)),
-            replacements: Vec::new(),
+        &MachineRequest::Session {
+            context: context_id(),
+            request: ClientRequest::PrepareEdit {
+                relative_path: Path::new("file").to_path_buf(),
+                expectation: rustx_execution_protocol::WriteExpectation::Revision("a".repeat(64)),
+                replacements: Vec::new(),
+            },
         },
     )
     .unwrap();
     let reply: ClientReply = read_record(&mut peer).unwrap();
     assert!(matches!(reply, ClientReply::Error { .. }), "{reply:?}");
-    write_record(&mut peer, &ClientRequest::Ping).unwrap();
+    write_record(&mut peer, &MachineRequest::Ping).unwrap();
     assert_eq!(
         read_record::<ClientReply>(&mut peer).unwrap(),
         ClientReply::Pong
@@ -2657,7 +2632,7 @@ fn admitted_client_saves_and_reads_normalized_output_outside_the_workspace() {
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
     assert!(connection.supports(Capability::ManagedOutput));
-    let admission = connection.admission();
+    let admission = connection.admission().unwrap();
     let owner = SaveOwner {
         incarnation: admission.server_incarnation,
         session: admission.session.clone(),
@@ -2883,7 +2858,7 @@ fn a_replacement_client_refuses_the_retired_generation_save_identity() {
         sha256: Sha256Hex::of(b"retired bytes"),
         data_base64: base64::engine::general_purpose::STANDARD.encode(b"retired bytes"),
     };
-    let original_begin = begin(owner(original.admission(), operation));
+    let original_begin = begin(owner(original.admission().unwrap(), operation));
     let deadline = Instant::now() + Duration::from_secs(5);
     let SaveReply::Begun { key: old_key } = original
         .save_by(&original_begin, deadline, || Ok(()))
@@ -2899,7 +2874,7 @@ fn a_replacement_client_refuses_the_retired_generation_save_identity() {
     drop(original);
     expect_success(&mut child);
 
-    let mut next = reservation(&rig.workspace_path);
+    let mut next = reservation();
     next.generation = Generation::new(NonZeroU64::new(2).unwrap());
     next.instance = ClientInstanceId::new("instance-2");
     let private = rig.private.path().canonicalize().unwrap();
@@ -2909,7 +2884,7 @@ fn a_replacement_client_refuses_the_retired_generation_save_identity() {
     let mut child = spawn_client(&rig);
     let mut replacement = admit_pair(&rig, &mut child);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let new_begin = begin(owner(replacement.admission(), operation));
+    let new_begin = begin(owner(replacement.admission().unwrap(), operation));
     let SaveReply::Begun { key: new_key } = replacement
         .save_by(&new_begin, deadline, || Ok(()))
         .unwrap()
@@ -2969,7 +2944,7 @@ fn file_tools_use_absolute_client_paths_and_protect_official_skills() {
     let source = outside.join("source.txt");
     fs::write(&source, "needle before").unwrap();
 
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &home)
         .stderr(Stdio::piped())
         .spawn()
@@ -3100,7 +3075,7 @@ fn plug641_p3_client_runs_a_bundled_executable_from_the_transferred_package() {
         .into(),
     );
     let (_home, home_path) = private_dir();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &home_path)
         .stderr(Stdio::piped())
         .spawn()
@@ -3168,7 +3143,7 @@ while IFS= read -r request; do :; done
         }),
         PackageReply::SyncEnded
     );
-    let admission = connection.admission().clone();
+    let admission = connection.admission().unwrap().clone();
     let key = ProcessOperationKey {
         incarnation: admission.server_incarnation,
         session: admission.session,
@@ -3250,7 +3225,7 @@ fn detaching_client_connection_stops_the_stdio_process_group() {
     ]));
     let mut child = spawn_client(&rig);
     let mut connection = admit_pair(&rig, &mut child);
-    let admission = connection.admission().clone();
+    let admission = connection.admission().unwrap().clone();
     let key = ProcessOperationKey {
         incarnation: admission.server_incarnation,
         session: admission.session.clone(),
@@ -3361,7 +3336,7 @@ fn stdio_combined_shell_flags_allow_a_new_output_but_reject_missing_inputs() {
         ]));
         let mut child = spawn_client(&rig);
         let mut connection = admit_pair(&rig, &mut child);
-        let admission = connection.admission().clone();
+        let admission = connection.admission().unwrap().clone();
         let key = ProcessOperationKey {
             incarnation: admission.server_incarnation,
             session: admission.session.clone(),
@@ -3493,7 +3468,7 @@ fn node_path_option_spellings_start_and_require_the_script() {
         ").unwrap();
         let mut child = spawn_client(&rig);
         let mut connection = admit_pair(&rig, &mut child);
-        let admission = connection.admission().clone();
+        let admission = connection.admission().unwrap().clone();
         let key = ProcessOperationKey {
             incarnation: admission.server_incarnation,
             session: admission.session,

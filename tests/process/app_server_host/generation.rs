@@ -10,8 +10,9 @@ use rustx::app_server::host_upload::{MAX_CHUNK_BYTES, canonical_digest};
 use rustx::runtime::identity::SessionId;
 use rustx::tools::{ManagedOutputContinuation, limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES};
 use rustx_execution_protocol::{
-    Admission, Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply,
-    DataHelloReply, PeerHello,
+    Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply, DataHelloReply,
+    PeerHello,
+    machine::{MachineAdmission, MachineRequest},
     save::{SaveReply, SaveRequest},
     transport::{LOCAL_HANDSHAKE_TIMEOUT, MAX_RECORD_BYTES, read_record, write_record},
 };
@@ -30,7 +31,7 @@ use tokio::{
 };
 
 struct Launch {
-    admission: Admission,
+    admission: MachineAdmission,
     pid: Pid,
     scratch: PathBuf,
     proxy: UnixListener,
@@ -130,7 +131,7 @@ async fn pair(
 ) -> (
     (UnixStream, UnixStream),
     (UnixStream, UnixStream),
-    Admission,
+    MachineAdmission,
 ) {
     let (mut data, _) = proxy.accept().await.unwrap();
     let mut server_data = UnixStream::connect(path).await.unwrap();
@@ -265,15 +266,15 @@ async fn deleted_session_recovers_only_for_cleanup_in_the_original_client() {
                 "--local-execution-workspace",
             ])
             .arg(&workspace);
-        let (
-            (server, endpoint, diagnostics),
-            (old, (client_data, server_data), (mut control, mut server_control)),
-        ) = tokio::join!(launch(command), proxy_launch(&witness, scratch.path(), 1));
-        let mut peer = Peer::connect(&endpoint).await;
+        let server = tokio::spawn(launch(command));
+        let (old, (client_data, server_data), (mut control, mut server_control)) =
+            proxy_launch(&witness, scratch.path(), 1).await;
         let data = tokio::spawn(reject_save_replay(client_data, server_data));
         let control = tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut control, &mut server_control).await;
         });
+        let (server, endpoint, diagnostics) = server.await.unwrap();
+        let mut peer = Peer::connect(&endpoint).await;
         let read_probe = || Method::FsReadFile {
             session_id: session.clone(),
             path: probe.display().to_string(),
@@ -383,12 +384,16 @@ async fn observe_save_cut(
 ) {
     let mut observed = Some(observed);
     let mut traffic = SaveTraffic::default();
-    while let Ok((request, request_bytes)) = read_frame::<ClientRequest>(&mut server).await {
-        if write(&mut client, &request).await.is_err() {
+    while let Ok((wire, request_bytes)) = read_frame::<MachineRequest>(&mut server).await {
+        if write(&mut client, &wire).await.is_err() {
             break;
         }
         let Ok((reply, reply_bytes)) = read_frame::<ClientReply>(&mut client).await else {
             break;
+        };
+        let MachineRequest::Session { request, .. } = wire else {
+            write(&mut server, &reply).await.unwrap();
+            continue;
         };
         let ClientReply::Save(receipt) = &reply else {
             write(&mut server, &reply).await.unwrap();
@@ -448,12 +453,18 @@ async fn observe_save_cut(
 }
 
 async fn reject_save_replay(mut client: UnixStream, mut server: UnixStream) {
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
         assert!(
-            !matches!(request, ClientRequest::Save(_)),
+            !matches!(
+                wire,
+                MachineRequest::Session {
+                    request: ClientRequest::Save(_),
+                    ..
+                }
+            ),
             "replacement must never replay Save"
         );
-        write(&mut client, &request).await.unwrap();
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         write(&mut server, &reply).await.unwrap();
     }
@@ -705,12 +716,26 @@ async fn crash_during_output(cut: CrashCut) {
             let old_control = tokio::spawn(async move {
                 let _ = tokio::io::copy_bidirectional(&mut control, &mut server_control).await;
             });
-            let (new, (mut data, server_data), (mut control, mut server_control)) =
+            let (new, (mut data, mut server_data), (mut control, mut server_control)) =
                 proxy_launch(&witness, scratch.path(), 2).await;
+            let control = tokio::spawn(async move {
+                tokio::io::copy_bidirectional(&mut control, &mut server_control).await
+            });
             if cut == CrashCut::Canonical {
-                // The replacement cannot be asked to save again. Observe the old
-                // locator against its untouched Client-owned output registry.
-                write(&mut data, &saved_probe.await.unwrap()).await.unwrap();
+                let open = read::<MachineRequest>(&mut server_data).await.unwrap();
+                let MachineRequest::OpenContext { context, .. } = &open else {
+                    panic!("replacement opens a Session context");
+                };
+                write(&mut data, &open).await.unwrap();
+                let opened = read::<ClientReply>(&mut data).await.unwrap();
+                assert_eq!(opened, ClientReply::ContextOpened);
+                write(&mut server_data, &opened).await.unwrap();
+                // Observe the old locator in the replacement's empty output registry.
+                let probe = MachineRequest::Session {
+                    context: context.clone(),
+                    request: saved_probe.await.unwrap(),
+                };
+                write(&mut data, &probe).await.unwrap();
                 let reply = read::<ClientReply>(&mut data).await.unwrap();
                 assert_eq!(
                     reply,
@@ -720,10 +745,8 @@ async fn crash_during_output(cut: CrashCut) {
                 );
             }
             start_new.send(new).ok().unwrap();
-            let _ = tokio::join!(
-                reject_save_replay(data, server_data),
-                tokio::io::copy_bidirectional(&mut control, &mut server_control),
-            );
+            reject_save_replay(data, server_data).await;
+            let _ = control.await.unwrap();
             old_data.await.unwrap();
             old_control.await.unwrap();
         });
@@ -836,7 +859,7 @@ async fn crash_during_output(cut: CrashCut) {
         }
         let new = new_started.await.unwrap();
         assert_ne!(old.pid, new.pid);
-        assert_eq!(new.admission.session, old.admission.session);
+        assert_eq!(new.admission.generation.get(), 2);
         assert_eq!(
             new.admission.server_incarnation,
             old.admission.server_incarnation

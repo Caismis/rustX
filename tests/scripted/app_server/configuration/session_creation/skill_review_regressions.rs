@@ -561,8 +561,6 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
     let child = tokio::process::Command::new(binary)
         .arg("--binding-file")
         .arg(endpoint.bootstrap_path())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .current_dir("/")
         .env_clear()
         .env("HOME", home(fixture))

@@ -266,10 +266,10 @@ impl Arbitration {
         self.with_grant(|| Ok(()))
     }
 
-    pub(crate) fn with_grant(
+    pub(crate) fn with_grant<T>(
         &self,
-        crossing: impl FnOnce() -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
+        crossing: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         let _grant = self.grant().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,

@@ -188,7 +188,10 @@ impl ChildExecutionRelay {
         let (parent_control, child_control) = UnixStream::pair()?;
         let grant = owner.with_connection(None, true, |connection| {
             Ok(ChildExecutionGrant {
-                admission: connection.admission().clone(),
+                admission: connection
+                    .admission()
+                    .ok_or(io::ErrorKind::NotConnected)?
+                    .clone(),
                 connection: connection.connection_id().clone(),
                 capabilities: connection.capabilities().clone(),
                 user_root: connection.user_root().to_owned(),
@@ -981,7 +984,11 @@ fn run_control(
                 ControlRequest::Health { nonce } => {
                     control.health().map(|()| ControlReply::Healthy { nonce })
                 }
-                ControlRequest::CancelMutation { ticket } if authority.owns_ticket(ticket) => {
+                ControlRequest::CancelMutation { context, ticket }
+                    if owner.admission().is_some_and(|admission| {
+                        context == rustx_execution_protocol::machine::ContextId::from(admission)
+                    }) && authority.owns_ticket(ticket) =>
+                {
                     control.cancel_mutation(ticket).map(|disposition| {
                         ControlReply::MutationCancelled {
                             ticket,
@@ -1620,8 +1627,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let mut client_proc = tokio::process::Command::new(client_bin)
             .arg("--binding-file")
             .arg(bundle.canonicalize().unwrap())
-            .arg("--workspace")
-            .arg(&root)
             .env_clear()
             .env("TMPDIR", scratch.path())
             .kill_on_drop(true)
@@ -1663,6 +1668,13 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             write_record(&mut ctrl_server, &hello).unwrap();
             let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
             write_record(&mut ctrl_peer, &reply).unwrap();
+            use rustx_execution_protocol::machine::MachineRequest;
+            let open = read_record::<MachineRequest>(&mut data_server).unwrap();
+            assert!(matches!(open, MachineRequest::OpenContext { .. }));
+            write_record(&mut data_peer, &open).unwrap();
+            let opened = read_record::<ClientReply>(&mut data_peer).unwrap();
+            assert_eq!(opened, ClientReply::ContextOpened);
+            write_record(&mut data_server, &opened).unwrap();
             assert!(matches!(
                 admit_ctrl.join().unwrap().unwrap(),
                 super::super::EndpointAdmission::Live
@@ -1672,11 +1684,16 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             let mut data_peer_rx = data_peer.try_clone().unwrap();
             let mut data_server_tx = data_server.try_clone().unwrap();
             let request_fwd = std::thread::spawn(move || {
-                while let Ok(req) = read_record::<ClientRequest>(&mut data_server) {
+                while let Ok(wire) = read_record::<MachineRequest>(&mut data_server) {
+                    let req = match &wire {
+                        MachineRequest::Session { request, .. } => request.clone(),
+                        MachineRequest::Ping => ClientRequest::Ping,
+                        other => panic!("unexpected machine request: {other:?}"),
+                    };
                     if matches!(req, ClientRequest::Mcp(McpRequest::Open { .. })) {
                         open_count_wire.fetch_add(1, Ordering::SeqCst);
                     }
-                    if write_record(&mut data_peer, &req).is_err() {
+                    if write_record(&mut data_peer, &wire).is_err() {
                         break;
                     }
                 }

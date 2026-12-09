@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use constant_time_eq::constant_time_eq_32;
+use rustx_execution_protocol::machine::{
+    BrowseDirectory, ContextId, DirectoryError, DirectoryIdentity, MachineAdmission, MachinePaths,
+    MachineRequest,
+};
 use rustx_execution_protocol::process::ServerIncarnation;
 #[cfg(test)]
 use rustx_execution_protocol::transport::{read_record, write_record};
@@ -32,8 +36,8 @@ use rustx_execution_protocol::{
     MAX_DOCUMENT_SOURCE_BYTES, MAX_EDIT_FILE_BYTES, MAX_EDIT_REPLACEMENTS, MAX_EDIT_REQUEST_BYTES,
     MAX_RAW_CHUNK_BYTES, MAX_SEARCH_CONTEXT_LINES, MAX_SEARCH_PATTERN_BYTES, MAX_TEXT_BYTES,
     MAX_TEXT_LINES, MAX_WRITE_BYTES, PROTOCOL_VERSION, PageEntry, PairingNonce, PeerHello,
-    ProcessCancelDisposition, ReadError, Reject, SearchSpec, SessionId, TextReplacement,
-    TreeMutation, WriteExpectation, is_normalized_absolute_path,
+    ProcessCancelDisposition, ReadError, Reject, SearchSpec, TextReplacement, TreeMutation,
+    WriteExpectation, is_normalized_absolute_path,
     transport::{
         CONTROL_COMMAND_TIMEOUT, CONTROL_FRAME_TIMEOUT, EncodedRecord, MAX_CONTROL_COMMANDS,
         PAGE_REQUEST_TIMEOUT, encode_record,

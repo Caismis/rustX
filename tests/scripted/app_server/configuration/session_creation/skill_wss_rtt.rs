@@ -433,8 +433,6 @@ impl ColdClient {
         )
         .arg("--binding-file")
         .arg(binding)
-        .arg("--workspace")
-        .arg(published.workspace())
         .current_dir("/")
         .env_clear()
         .env("HOME", client_home.path())

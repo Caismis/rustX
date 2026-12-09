@@ -1,0 +1,514 @@
+//! Data and control ownership for Session contexts on one Client.
+
+use std::collections::HashMap;
+use std::io;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use rustx_confined_fs::PackageDirectory;
+use rustx_execution_protocol::machine::{
+    ContextId, DirectoryIdentity, MachineAdmission, MachinePaths, MachineRequest,
+};
+use rustx_execution_protocol::transport::{EncodedRecord, encode_record};
+use rustx_execution_protocol::{
+    Admission, ClientReply, ClientRequest, Generation, ReadError, SessionId,
+};
+use rustx_execution_transport::RecordChannel;
+
+#[cfg(test)]
+use super::ClientControlWorker;
+use super::{
+    CLIENT_TEARDOWN_BUDGET, ClientRevocation, DataState, browse, changes, managed_python, mcp,
+    mcp_environment, mutation, process, read_error, saves, skill_worker, skills, watch,
+};
+
+pub(super) struct ContextControl {
+    pub(super) operations: Arc<process::Operations>,
+    pub(super) arbitration: Arc<mutation::Arbitration>,
+    pub(super) watches: Arc<watch::Watches>,
+    saves: Arc<Mutex<saves::Saves>>,
+    python: managed_python::SourceCleanup,
+    mcp: Arc<mcp::Lane>,
+    closing: AtomicBool,
+}
+
+impl ContextControl {
+    fn fence_lane(&self) {
+        self.arbitration.request_revoke();
+        self.mcp.cancel();
+    }
+
+    fn stop(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.fence_lane();
+        self.operations.revoke();
+    }
+
+    fn settle(&self, cutoff: Instant) -> bool {
+        let grants = self.arbitration.revoke_by(cutoff);
+        let watches = self.watches.shutdown();
+        let mcp = self.mcp.settle_by(cutoff);
+        let processes = self
+            .operations
+            .finish_revocation(cutoff.saturating_duration_since(Instant::now()));
+        let python = self.python.close();
+        let saves = saves::Saves::close_by(&self.saves, cutoff);
+        grants && watches && mcp && processes.is_ok() && python && saves
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Contexts(Mutex<HashMap<ContextId, Arc<ContextControl>>>);
+
+impl Contexts {
+    fn snapshot(&self) -> Vec<Arc<ContextControl>> {
+        self.0
+            .lock()
+            .expect("execution contexts")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn get(&self, id: &ContextId) -> Option<Arc<ContextControl>> {
+        self.0
+            .lock()
+            .expect("execution contexts")
+            .get(id)
+            .filter(|context| !context.closing.load(Ordering::Acquire))
+            .cloned()
+    }
+
+    pub(super) fn stop(&self) {
+        for context in self.snapshot() {
+            context.stop();
+        }
+    }
+
+    pub(super) fn fence_lane(&self) {
+        for context in self.snapshot() {
+            context.fence_lane();
+        }
+    }
+
+    pub(super) fn settle(&self, cutoff: Instant) -> bool {
+        let contexts = self.snapshot();
+        for context in &contexts {
+            context.stop();
+        }
+        let mut settled = true;
+        for context in contexts {
+            settled &= context.settle(cutoff);
+        }
+        settled
+    }
+
+    pub(super) fn maintain(&self, stop: &mpsc::Receiver<()>) {
+        while let Err(mpsc::RecvTimeoutError::Timeout) =
+            stop.recv_timeout(Duration::from_millis(250))
+        {
+            for context in self.snapshot() {
+                if let Ok(mut saves) = context.saves.try_lock() {
+                    saves.reap_expired(Instant::now());
+                }
+            }
+        }
+    }
+}
+
+struct Context {
+    control: Arc<ContextControl>,
+    data: DataState,
+    writes: Option<mutation::Writes>,
+}
+
+impl Context {
+    fn new(
+        admission: Admission,
+        plugin_access: skills::PluginAccess,
+        expected: Option<DirectoryIdentity>,
+    ) -> Result<Self, ReadError> {
+        let workspace = &admission.workspace;
+        if !browse::absolute(workspace) {
+            return Err(ReadError::Invalid);
+        }
+        let operations = Arc::new(
+            process::Operations::new(admission.clone()).map_err(|error| read_error(&error))?,
+        );
+        let root = operations.workspace_root();
+        check_identity(root, expected)?;
+        let mut data = DataState {
+            mcp: mcp::Sessions::with_packages(plugin_access),
+            python: managed_python::Catalog::new(workspace),
+            changes: changes::Changes::default(),
+            workspace_observation: changes::WorkspaceObservation::default(),
+        };
+        data.workspace_observation.poll(&operations);
+        let mcp = data.mcp.bind_lane(operations.auxiliary_signal());
+        let control = Arc::new(ContextControl {
+            operations,
+            arbitration: Arc::new(mutation::Arbitration::new()),
+            watches: Arc::new(watch::Watches::new()),
+            mcp,
+            saves: Arc::new(Mutex::new(saves::Saves::new(admission))),
+            python: data.python.cleanup(),
+            closing: AtomicBool::new(false),
+        });
+        let writes = Self::writes(&control);
+        Ok(Self {
+            control,
+            data,
+            writes: Some(writes),
+        })
+    }
+
+    fn writes(control: &ContextControl) -> mutation::Writes {
+        mutation::Writes::new(
+            control.arbitration.clone(),
+            Some(mutation::FileWritePolicy::for_workspace(
+                control.operations.workspace(),
+            )),
+        )
+    }
+
+    fn reset_lane(&mut self, cutoff: Instant) -> bool {
+        let control = &self.control;
+        let mcp = control.mcp.settle_by(cutoff);
+        let watches = control.watches.shutdown();
+        if !mcp || !watches {
+            return false;
+        }
+        let old = self.writes.take().expect("live context has writes");
+        let next_ticket = old.ticket_sequence();
+        drop(old);
+        let operations = control.operations.clone();
+        let mcp = self.data.mcp.bind_lane(operations.auxiliary_signal());
+        self.control = Arc::new(ContextControl {
+            operations,
+            arbitration: Arc::new(mutation::Arbitration::new()),
+            watches: Arc::new(watch::Watches::new()),
+            mcp,
+            saves: control.saves.clone(),
+            python: self.data.python.cleanup(),
+            closing: AtomicBool::new(false),
+        });
+        let mut writes = Self::writes(&self.control);
+        writes.continue_ticket_sequence(next_ticket);
+        self.writes = Some(writes);
+        true
+    }
+
+    fn dispatch(&mut self, request: ClientRequest, lane: &DataLane<'_>) -> io::Result<ClientReply> {
+        let control = &self.control;
+        let operations = &control.operations;
+        super::dispatch_session(
+            request,
+            operations.workspace_root(),
+            &control.arbitration,
+            operations,
+            operations.workspace(),
+            &control.watches,
+            &control.saves,
+            &mut self.data,
+            self.writes.as_mut().expect("live context has writes"),
+            lane,
+        )
+    }
+}
+
+pub(super) struct Machine {
+    pub(super) controls: Arc<Contexts>,
+    contexts: HashMap<ContextId, Context>,
+    /// Using the same generation after close would let old handles address new state.
+    generations: HashMap<SessionId, Generation>,
+    admission: MachineAdmission,
+    paths: MachinePaths,
+    grants: mcp_environment::Grants,
+    pub(super) skills: Arc<Mutex<skills::UserSkills>>,
+    plugin_access: skills::PluginAccess,
+}
+
+pub(super) struct DataLane<'a> {
+    pub(super) arbitration: &'a Arc<mutation::Arbitration>,
+    pub(super) skill_lane: &'a Arc<skill_worker::Lane>,
+    pub(super) revocation: &'a ClientRevocation,
+    pub(super) skills: &'a Arc<Mutex<skills::UserSkills>>,
+    pub(super) grants: &'a mcp_environment::Grants,
+}
+
+impl Machine {
+    pub(super) fn new(
+        admission: MachineAdmission,
+        paths: MachinePaths,
+        grants: mcp_environment::Grants,
+        skills: Arc<Mutex<skills::UserSkills>>,
+        plugin_access: skills::PluginAccess,
+    ) -> Self {
+        Self {
+            controls: Arc::default(),
+            contexts: HashMap::new(),
+            generations: HashMap::new(),
+            admission,
+            paths,
+            grants,
+            skills,
+            plugin_access,
+        }
+    }
+
+    fn open(
+        &mut self,
+        id: ContextId,
+        workspace: PathBuf,
+        expected: Option<DirectoryIdentity>,
+        arbitration: &mutation::Arbitration,
+    ) -> Result<(), ReadError> {
+        if let Some(context) = self.contexts.get(&id) {
+            if context.control.closing.load(Ordering::Acquire) {
+                return Err(ReadError::UnknownContext);
+            }
+            let operations = &context.control.operations;
+            if operations.workspace().as_os_str() != workspace.as_os_str() {
+                return Err(ReadError::Conflict);
+            }
+            let root = operations.workspace_root();
+            root.verify().map_err(|error| read_error(&error))?;
+            return check_identity(root, expected);
+        }
+        if let Some(generation) = self.generations.get(&id.session) {
+            if id.generation <= *generation {
+                return Err(ReadError::UnknownContext);
+            }
+            if self.contexts.contains_key(&ContextId {
+                session: id.session.clone(),
+                generation: *generation,
+            }) {
+                return Err(ReadError::Conflict);
+            }
+        }
+        let admission = self
+            .admission
+            .session(id.session.clone(), id.generation, workspace);
+        let context = Context::new(admission, self.plugin_access.clone(), expected)?;
+        // Admit under the same lock the control worker uses to snapshot the
+        // revoke set. Either the worker sees this context or it never opens.
+        let mut controls = self.controls.0.lock().expect("execution contexts");
+        if arbitration.is_revoked() {
+            return Err(ReadError::Unavailable);
+        }
+        controls.insert(id.clone(), context.control.clone());
+        self.generations.insert(id.session.clone(), id.generation);
+        self.contexts.insert(id, context);
+        Ok(())
+    }
+
+    fn close(&mut self, id: &ContextId, cutoff: Instant) -> Result<(), ReadError> {
+        let context = self.contexts.get_mut(id).ok_or(ReadError::UnknownContext)?;
+        context.control.stop();
+        drop(context.writes.take());
+        if !context.control.settle(cutoff) {
+            return Err(ReadError::Unavailable);
+        }
+        self.controls
+            .0
+            .lock()
+            .expect("execution contexts")
+            .remove(id);
+        self.contexts.remove(id);
+        Ok(())
+    }
+
+    pub(super) fn reset_lane(&mut self, cutoff: Instant) -> bool {
+        let mut closing = Vec::new();
+        for (id, context) in &mut self.contexts {
+            if context.control.closing.load(Ordering::Acquire)
+                || context
+                    .control
+                    .operations
+                    .workspace_root()
+                    .verify()
+                    .is_err()
+            {
+                closing.push(id.clone());
+            } else if !context.reset_lane(cutoff) {
+                return false;
+            }
+        }
+        for id in closing {
+            if self.close(&id, cutoff).is_err() {
+                return false;
+            }
+        }
+        let mut controls = self.controls.0.lock().expect("execution contexts");
+        for (id, context) in &self.contexts {
+            controls.insert(id.clone(), context.control.clone());
+        }
+        true
+    }
+
+    pub(super) fn shutdown(self) -> io::Result<()> {
+        let mut result = Ok(());
+        for (_, context) in self.contexts {
+            context.control.stop();
+            drop(context.writes);
+            if !context
+                .control
+                .settle(Instant::now() + CLIENT_TEARDOWN_BUDGET)
+                && result.is_ok()
+            {
+                result = Err(io::Error::other("unresolved execution context cleanup"));
+            }
+            if let Err(error) = context.control.operations.shutdown()
+                && result.is_ok()
+            {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    pub(super) fn serve(
+        &mut self,
+        channel: &mut RecordChannel,
+        arbitration: &Arc<mutation::Arbitration>,
+        skill_lane: &Arc<skill_worker::Lane>,
+        revocation: &ClientRevocation,
+    ) -> io::Result<()> {
+        loop {
+            let request: MachineRequest = channel.receive(None)?;
+            let encoded = self.dispatch(request, arbitration, skill_lane, revocation)?;
+            channel.send(&encoded, None)?;
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        request: MachineRequest,
+        arbitration: &Arc<mutation::Arbitration>,
+        skill_lane: &Arc<skill_worker::Lane>,
+        revocation: &ClientRevocation,
+    ) -> io::Result<EncodedRecord> {
+        if revocation.started() || arbitration.is_revoked() {
+            return encode_record(&unavailable());
+        }
+        let reply = match request {
+            MachineRequest::Ping => ClientReply::Pong,
+            MachineRequest::ListDirectory { path, filter } => {
+                return browse::list_record(path, &self.paths.home, filter.as_deref());
+            }
+            MachineRequest::CreateDirectory { parent, name } => arbitration
+                .with_grant(|| Ok(browse::create(&parent, &name)))
+                .unwrap_or_else(|_| unavailable()),
+            MachineRequest::OpenContext {
+                context,
+                workspace,
+                expected,
+            } => self
+                .open(context, workspace, expected, arbitration)
+                .map_or_else(context_error, |()| ClientReply::ContextOpened),
+            MachineRequest::CloseContext { context } => self
+                .close(&context, Instant::now() + CLIENT_TEARDOWN_BUDGET)
+                .map_or_else(context_error, |()| ClientReply::ContextClosed),
+            MachineRequest::Session { context, request } => {
+                let Some(context) = self
+                    .contexts
+                    .get_mut(&context)
+                    .filter(|context| !context.control.closing.load(Ordering::Acquire))
+                else {
+                    return encode_record(&context_error(ReadError::UnknownContext));
+                };
+                context.dispatch(
+                    request,
+                    &DataLane {
+                        arbitration,
+                        skill_lane,
+                        revocation,
+                        skills: &self.skills,
+                        grants: &self.grants,
+                    },
+                )?
+            }
+        };
+        encode_record(&reply)
+    }
+}
+
+fn check_identity(
+    root: &PackageDirectory,
+    expected: Option<DirectoryIdentity>,
+) -> Result<(), ReadError> {
+    if let Some(expected) = expected {
+        let descriptor = root
+            .descriptor()
+            .try_clone()
+            .map_err(|error| read_error(&error))?;
+        let actual = std::fs::File::from(descriptor)
+            .metadata()
+            .map_err(|error| read_error(&error))?;
+        if (actual.dev(), actual.ino()) != (expected.device.get(), expected.inode.get()) {
+            return Err(ReadError::Conflict);
+        }
+    }
+    Ok(())
+}
+
+fn context_error(kind: ReadError) -> ClientReply {
+    ClientReply::Error { kind }
+}
+
+fn unavailable() -> ClientReply {
+    context_error(ReadError::Unavailable)
+}
+
+#[cfg(test)]
+pub(super) fn paths_for_test(home: &std::path::Path) -> MachinePaths {
+    MachinePaths {
+        cwd: home.to_owned(),
+        home: home.to_owned(),
+        roots: vec!["/".into()],
+        user_root: home.join("rustx"),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn control_worker_for_test(
+    channel: RecordChannel,
+    arbitration: Arc<mutation::Arbitration>,
+    shutdown: rustx_execution_transport::ChannelShutdown,
+    operations: Arc<process::Operations>,
+    watches: Arc<watch::Watches>,
+    saves: Arc<Mutex<saves::Saves>>,
+    python: managed_python::SourceCleanup,
+    skill_lane: Arc<skill_worker::Lane>,
+    skills: Arc<Mutex<skills::UserSkills>>,
+    mcp: Arc<mcp::Lane>,
+    revocation: Arc<ClientRevocation>,
+) -> ClientControlWorker {
+    let id = ContextId::from(operations.admission());
+    let context = ContextControl {
+        operations,
+        arbitration: arbitration.clone(),
+        watches,
+        saves,
+        python,
+        mcp,
+        closing: AtomicBool::new(false),
+    };
+    let contexts = Arc::new(Contexts(Mutex::new(HashMap::from([(
+        id,
+        Arc::new(context),
+    )]))));
+    super::client_control_worker(
+        channel,
+        arbitration,
+        shutdown,
+        contexts,
+        skill_lane,
+        skills,
+        revocation,
+    )
+}

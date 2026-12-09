@@ -56,11 +56,9 @@ pub(super) fn publish_bootstrap(
         endpoint,
         version: PROTOCOL_VERSION,
         server_incarnation: server_incarnation(),
-        session: reservation.session.clone(),
         environment: reservation.environment.clone(),
         instance: reservation.instance.clone(),
         generation: reservation.generation,
-        workspace: reservation.workspace.clone(),
         credential,
     };
     publish_private(parent, |file| write_record(file, &bootstrap))

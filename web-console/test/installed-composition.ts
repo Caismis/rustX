@@ -11,11 +11,23 @@ if (!url || !runtime || !workspace || (mode !== 'granted' && mode !== 'exact-onl
   throw new Error('Expected the startup URL, runtime path, Workspace and picker mode');
 }
 const rootLabel = 'workspace';
-function clientProcesses(workspacePath: string): number[] {
-  return execFileSync('ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8' })
-    .split('\n')
-    .filter(row => row.includes('/rustx-execution-client ') && row.trimEnd().endsWith(` --workspace ${workspacePath}`))
-    .map(row => Number(row.trimStart().split(/\s+/, 1)[0]));
+function clientProcesses(instance: string): number[] {
+  const processes: number[] = [];
+  const rows = execFileSync('ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8' }).split('\n');
+  for (const row of rows) {
+    const match = /^\s*(\d+)\s+.*\/rustx-execution-client --binding-file (.+?)(?: --(?:mcp-env|tls-ca-file) .*)?$/.exec(row);
+    if (!match) continue;
+    let record: Buffer;
+    try {
+      record = readFileSync(match[2]);
+    } catch (error) {
+      if (['ENOENT', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+      throw error;
+    }
+    if (record.length < 4 || record.readUInt32BE(0) !== record.length - 4) continue;
+    if (JSON.parse(record.toString('utf8', 4)).instance === instance) processes.push(Number(match[1]));
+  }
+  return processes;
 }
 function exited(pid: number): boolean {
   try { process.kill(pid, 0); return false; }
@@ -52,7 +64,7 @@ try {
   function binding(id: string, cwd: string) {
     const lane = JSON.parse(readFileSync(pending(id), 'utf8'));
     expect(lane).toMatchObject({ session: id, workspace: cwd });
-    const processes = clientProcesses(cwd);
+    const processes = clientProcesses(lane.instance);
     expect(processes.length).toBeGreaterThan(0);
     return { id, instance: lane.instance, environment: lane.environment, processes };
   }
@@ -90,7 +102,7 @@ try {
   } else if (mode === 'resumed') {
     const original = JSON.parse(readFileSync(state, 'utf8'));
     expect(existsSync(pending(original.id))).toBe(false);
-    expect(clientProcesses(workspace)).toEqual([]);
+    expect(clientProcesses(original.instance)).toEqual([]);
     await row(original.id).click();
     await expect(page.getByText('Installed tools complete for web-root', { exact: true })).toBeVisible();
     await toolTurn('web-resume', workspace);

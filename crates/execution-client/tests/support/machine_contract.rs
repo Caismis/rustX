@@ -1,0 +1,522 @@
+use super::*;
+use base64::Engine as _;
+use rustx_execution_protocol::machine::{DirectoryError, DirectoryIdentity, MAX_BROWSE_ENTRIES};
+use rustx_execution_protocol::process::{
+    OperationId, OperationState, ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest,
+    ProcessSpec, ProcessStdin, ProcessStream, SettledDisposition, SettledSnapshot,
+};
+use rustx_execution_protocol::{
+    CancelDisposition, DecimalU64, ProcessCancelDisposition, ReadError, WriteExpectation,
+};
+use rustx_execution_server::LocalConnection;
+use std::os::unix::fs::MetadataExt as _;
+
+fn pair(rig: &Rig) -> (LocalConnection, UnixStream, Child) {
+    let mut child = spawn_client(rig);
+    let data = accept(rig, &mut child);
+    let wire = data.try_clone().unwrap();
+    assert!(matches!(
+        rig.binding.accept_local(data).unwrap(),
+        rustx_execution_server::ChannelAccept::Pending
+    ));
+    let control = accept(rig, &mut child);
+    (admit_machine_control(rig, control), wire, child)
+}
+
+fn register(
+    connection: &mut LocalConnection,
+    operation: OperationId,
+    script: &str,
+    value: &str,
+    deadline: Instant,
+) -> ProcessOperationKey {
+    let admission = connection.admission().unwrap();
+    let key = ProcessOperationKey {
+        incarnation: admission.server_incarnation,
+        session: admission.session.clone(),
+        instance: admission.instance.clone(),
+        generation: admission.generation,
+        operation,
+    };
+    let spec = ProcessSpec {
+        cwd: PathBuf::new(),
+        program: ProcessProgram::Argv(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        env: [("RUSTX_CONTEXT_TEST".into(), Some(value.into()))].into(),
+        timeout_ms: 15_000,
+        pty: None,
+        stdin: ProcessStdin::Streamed,
+        capture: true,
+        output_cap: 1024,
+    };
+    assert_eq!(
+        connection
+            .process_until(
+                &ProcessRequest::Register {
+                    key: key.clone(),
+                    fingerprint: spec.fingerprint(),
+                    spec
+                },
+                deadline
+            )
+            .unwrap(),
+        ProcessReply::Registered { key: key.clone() }
+    );
+    key
+}
+
+fn start(
+    connection: &mut LocalConnection,
+    key: &ProcessOperationKey,
+    deadline: Instant,
+) -> OperationState {
+    let reply = connection
+        .process_until(&ProcessRequest::Start { key: key.clone() }, deadline)
+        .unwrap();
+    let ProcessReply::State { state, .. } = reply else {
+        panic!("start returned {reply:?}")
+    };
+    state
+}
+
+fn output_line(
+    connection: &mut LocalConnection,
+    key: &ProcessOperationKey,
+    cursor: &mut DecimalU64,
+    deadline: Instant,
+) -> String {
+    let mut output = Vec::new();
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "shell did not reach its output barrier"
+        );
+        match connection
+            .process_until(
+                &ProcessRequest::OutputPage {
+                    key: key.clone(),
+                    cursor: *cursor,
+                    max_bytes: 1024,
+                },
+                deadline,
+            )
+            .unwrap()
+        {
+            ProcessReply::Output {
+                sequence,
+                stream: ProcessStream::Stdout,
+                delta_base64,
+                ..
+            } => {
+                *cursor = sequence;
+                output.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(delta_base64)
+                        .unwrap(),
+                );
+                if output.ends_with(b"\n") {
+                    return String::from_utf8(output).unwrap();
+                }
+            }
+            ProcessReply::OutputPending { .. } => std::thread::yield_now(),
+            reply => panic!("expected shell output, got {reply:?}"),
+        }
+    }
+}
+
+fn settled(
+    connection: &mut LocalConnection,
+    key: &ProcessOperationKey,
+    deadline: Instant,
+) -> SettledSnapshot {
+    loop {
+        assert!(Instant::now() < deadline, "process did not settle");
+        if let ProcessReply::State {
+            state: OperationState::Settled(snapshot),
+            ..
+        } = connection
+            .process_until(&ProcessRequest::Query { key: key.clone() }, deadline)
+            .unwrap()
+        {
+            return snapshot;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Keep both Session lifetimes and their barriers on one real pair.
+fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
+    let rig = rig();
+    let (_other, other) = private_dir();
+    let (mut connection, mut wire, mut child) = pair(&rig);
+    let a = context_id();
+    let b = ContextId {
+        session: SessionId::new("session-2"),
+        ..a.clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let operation = OperationId::new();
+    let script = "printf '%s:%s\\n' \"$PWD\" \"$RUSTX_CONTEXT_TEST\"; IFS= read -r value; printf 'stdin:%s\\n' \"$value\"";
+    let read = |context| MachineRequest::Session {
+        context,
+        request: ClientRequest::GetMetadata {
+            relative_path: PathBuf::new(),
+        },
+    };
+    write_record(&mut wire, &read(a.clone())).unwrap();
+    let unknown = ClientReply::Error {
+        kind: ReadError::UnknownContext,
+    };
+    assert_eq!(read_record::<ClientReply>(&mut wire).unwrap(), unknown);
+
+    connection
+        .open_context(a.clone(), rig.workspace_path.clone(), None)
+        .unwrap();
+    let control_a = connection.control().unwrap();
+    let process_a = register(&mut connection, operation, script, "A", deadline);
+    let prepared_a = connection
+        .prepare_write(
+            Path::new("ticket"),
+            &WriteExpectation::Absent,
+            b"A",
+            Some(deadline),
+            &|| Ok(()),
+            &|| (),
+        )
+        .unwrap();
+    start(&mut connection, &process_a, deadline);
+    let mut cursor_a = 0.into();
+    assert_eq!(
+        output_line(&mut connection, &process_a, &mut cursor_a, deadline),
+        format!("{}:A\n", rig.workspace_path.display())
+    );
+
+    connection
+        .open_context(b.clone(), other.clone(), None)
+        .unwrap();
+    let control_b = connection.control().unwrap();
+    assert!(control_a.same_pair(&control_b));
+    let process_b = register(&mut connection, operation, script, "B", deadline);
+    let prepared_b = connection
+        .prepare_write(
+            Path::new("ticket"),
+            &WriteExpectation::Absent,
+            b"B",
+            Some(deadline),
+            &|| Ok(()),
+            &|| (),
+        )
+        .unwrap();
+    assert_eq!(prepared_a.ticket, prepared_b.ticket);
+    assert_eq!(
+        connection
+            .commit_prepared(&prepared_a, Some(deadline), &|| Ok(()), &|| ())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        control_a.cancel_mutation(prepared_a.ticket).unwrap(),
+        CancelDisposition::CancelledBeforeCommit
+    );
+    connection
+        .commit_prepared(&prepared_b, Some(deadline), &|| Ok(()), &|| ())
+        .unwrap();
+    assert_eq!(fs::read(other.join("ticket")).unwrap(), b"B");
+    start(&mut connection, &process_b, deadline);
+    let mut cursor_b = 0.into();
+    assert_eq!(
+        output_line(&mut connection, &process_b, &mut cursor_b, deadline),
+        format!("{}:B\n", other.display())
+    );
+    let input = |key| ProcessRequest::WriteStdin {
+        key,
+        sequence: 1.into(),
+        delta_base64: "b25seS1CCg==".into(),
+        close: true,
+    };
+    assert_eq!(
+        connection
+            .process_until(&input(process_a.clone()), deadline)
+            .unwrap(),
+        ProcessReply::Unknown {
+            key: process_a.clone()
+        }
+    );
+    assert_eq!(
+        control_a.cancel_process(&process_a).unwrap(),
+        ProcessCancelDisposition::CancellationRequested
+    );
+    assert_eq!(
+        connection
+            .process_until(&input(process_b.clone()), deadline)
+            .unwrap(),
+        ProcessReply::InputAccepted {
+            key: process_b.clone(),
+            sequence: 1.into()
+        }
+    );
+    assert_eq!(
+        output_line(&mut connection, &process_b, &mut cursor_b, deadline),
+        "stdin:only-B\n"
+    );
+    let snapshot = settled(&mut connection, &process_b, deadline);
+    assert_eq!(
+        (snapshot.disposition, snapshot.exit_code),
+        (SettledDisposition::Known, Some(0))
+    );
+
+    connection.select_context(&a).unwrap();
+    assert_eq!(
+        settled(&mut connection, &process_a, deadline).disposition,
+        SettledDisposition::Cancelled
+    );
+    let never_started = register(
+        &mut connection,
+        OperationId::new(),
+        "touch unexpectedly-started",
+        "A",
+        deadline,
+    );
+    assert_eq!(
+        control_a.cancel_process(&never_started).unwrap(),
+        ProcessCancelDisposition::CancelledBeforeStart
+    );
+    assert!(
+        matches!(start(&mut connection, &never_started, deadline), OperationState::Settled(snapshot) if snapshot.disposition == SettledDisposition::Cancelled)
+    );
+    assert!(!rig.workspace_path.join("unexpectedly-started").exists());
+    assert!(!rig.workspace_path.join("ticket").exists());
+
+    connection.close_context(&a).unwrap();
+    assert_eq!(
+        control_a.cancel_process(&process_a).unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+    write_record(&mut wire, &read(a.clone())).unwrap();
+    assert_eq!(read_record::<ClientReply>(&mut wire).unwrap(), unknown);
+    assert_eq!(
+        connection
+            .open_context(a, rig.workspace_path.clone(), None)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotConnected
+    );
+    connection.select_context(&b).unwrap();
+    assert_eq!(settled(&mut connection, &process_b, deadline), snapshot);
+    connection.close_context(&b).unwrap();
+    connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn context_open_rechecks_the_registered_directory_identity() {
+    let rig = rig();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let metadata = fs::metadata(&rig.workspace_path).unwrap();
+    let correct = DirectoryIdentity {
+        device: metadata.dev().into(),
+        inode: metadata.ino().into(),
+    };
+    let stale = DirectoryIdentity {
+        inode: (metadata.ino() ^ 1).into(),
+        ..correct
+    };
+    let context = context_id();
+    assert!(
+        connection
+            .open_context(context.clone(), rig.workspace_path.clone(), Some(stale))
+            .is_err()
+    );
+    connection
+        .open_context(context.clone(), rig.workspace_path.clone(), Some(correct))
+        .unwrap();
+    assert!(
+        connection
+            .open_context(context.clone(), rig.workspace_path.clone(), Some(stale))
+            .is_err()
+    );
+    connection.close_context(&context).unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
+    use std::os::unix::fs::symlink;
+
+    let rig = rig();
+    let (_tree, tree) = private_dir();
+    let (_alias, alias) = private_dir();
+    let home = alias.join("HOME");
+    symlink(&tree, &home).unwrap();
+    fs::create_dir(tree.join(".hidden")).unwrap();
+    fs::create_dir(tree.join("target")).unwrap();
+    fs::write(tree.join("file"), b"file").unwrap();
+    symlink("target", tree.join("linked")).unwrap();
+    symlink("file", tree.join("file-link")).unwrap();
+    symlink("missing", tree.join("broken")).unwrap();
+    let mut child = client(&rig.bundle)
+        .current_dir(&alias)
+        .env("HOME", &home)
+        .spawn()
+        .unwrap();
+    assert!(matches!(
+        rig.binding.accept_local(accept(&rig, &mut child)).unwrap(),
+        rustx_execution_server::ChannelAccept::Pending
+    ));
+    let mut connection = admit_machine_control(&rig, accept(&rig, &mut child));
+    assert!(connection.admission().is_none());
+    let paths = connection.machine_paths().unwrap();
+    assert_eq!(paths.cwd, alias);
+    assert_eq!(paths.home, home);
+    assert_eq!(paths.user_root, tree.join("rustx"));
+    assert!(paths.roots.contains(&PathBuf::from("/")));
+    assert!(connection.supports(Capability::BrowseDirectories));
+    let listing = connection.list_directory(&home, None).unwrap();
+    assert_eq!(listing.home, home);
+    assert_eq!(listing.breadcrumbs.first().unwrap(), Path::new("/"));
+    assert_eq!(listing.breadcrumbs.last().unwrap(), &home);
+    assert_eq!(
+        listing
+            .entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.hidden, entry.symlink))
+            .collect::<Vec<_>>(),
+        [
+            (".hidden", true, false),
+            ("linked", false, true),
+            ("target", false, false)
+        ]
+    );
+    assert!(!listing.truncated);
+    assert!(
+        connection
+            .list_directory(&tree.join("target"), None)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    for (path, expected) in [
+        (PathBuf::from("relative"), DirectoryError::Invalid),
+        (tree.join("absent"), DirectoryError::NotFound),
+        (tree.join("file"), DirectoryError::NotADirectory),
+    ] {
+        let error = connection.list_directory(&path, None).unwrap_err();
+        assert_eq!(
+            error.get_ref().unwrap().downcast_ref::<DirectoryError>(),
+            Some(&expected)
+        );
+    }
+    for name in ["", ".", "..", "one/two", "one\\two", "nul\0byte"] {
+        assert_eq!(
+            connection.create_directory(&tree, name).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for name in ["target", "file", "linked", "broken"] {
+        assert_eq!(
+            connection.create_directory(&tree, name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    }
+    assert_eq!(
+        connection
+            .create_directory(&tree.join("absent"), "child")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!tree.join("absent").exists());
+    assert_eq!(
+        connection.create_directory(&home, "created").unwrap(),
+        home.join("created")
+    );
+    assert!(tree.join("created").is_dir());
+
+    let many = tree.join("many");
+    fs::create_dir(&many).unwrap();
+    for index in (0..MAX_BROWSE_ENTRIES).rev() {
+        fs::create_dir(many.join(format!("n{index:04}"))).unwrap();
+    }
+    let full = connection.list_directory(&many, None).unwrap();
+    assert_eq!(full.entries.len(), MAX_BROWSE_ENTRIES);
+    assert!(!full.truncated);
+    fs::create_dir(many.join("zLaTe")).unwrap();
+    let truncated = connection.list_directory(&many, None).unwrap();
+    assert_eq!(truncated.entries, full.entries);
+    assert!(truncated.truncated);
+    for index in MAX_BROWSE_ENTRIES..2 * MAX_BROWSE_ENTRIES {
+        fs::create_dir(many.join(format!("n{index:04}"))).unwrap();
+    }
+    assert_eq!(
+        connection.list_directory(&many, None).unwrap().entries,
+        full.entries
+    );
+    let filtered = connection.list_directory(&many, Some("lAtE")).unwrap();
+    assert!(!filtered.truncated);
+    assert_eq!(filtered.entries[0].name, "zLaTe");
+    assert_eq!(filtered.entries.len(), 1);
+    assert!(connection.admission().is_none());
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_listing_over_the_frame_bound_returns_a_truncated_prefix() {
+    let rig = rig();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let names = (0..MAX_BROWSE_ENTRIES)
+        .map(|index| format!("{index:04}{}", "\u{1}".repeat(240)))
+        .collect::<Vec<_>>();
+    for name in &names {
+        fs::create_dir(rig.workspace_path.join(name)).unwrap();
+    }
+    let listing = connection
+        .list_directory(&rig.workspace_path, None)
+        .unwrap();
+    assert!(listing.truncated);
+    assert!(!listing.entries.is_empty());
+    assert!(listing.entries.len() < names.len());
+    assert!(
+        listing
+            .entries
+            .iter()
+            .map(|entry| &entry.name)
+            .eq(names.iter().take(listing.entries.len()))
+    );
+    connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+#[ignore = "benchmark driver for the production paired directory RPC"]
+fn measure_machine_directory_rpc() {
+    let path = PathBuf::from(std::env::var_os("RUSTX_BROWSE_BENCH_PATH").expect("benchmark path"));
+    let filter = std::env::var("RUSTX_BROWSE_BENCH_FILTER").ok();
+    let samples: usize = std::env::var("RUSTX_BROWSE_BENCH_SAMPLES")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rig = rig();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    connection.list_directory(&path, filter.as_deref()).unwrap();
+    let mut durations_ns = Vec::with_capacity(samples);
+    let mut result = None;
+    for _ in 0..samples {
+        let started = Instant::now();
+        let listing = connection.list_directory(&path, filter.as_deref()).unwrap();
+        durations_ns.push(started.elapsed().as_nanos());
+        result = Some((listing.entries.len(), listing.truncated));
+    }
+    let (entries, truncated) = result.unwrap();
+    println!(
+        "rustx-browse-benchmark {}",
+        serde_json::json!({ "path": path, "filter": filter, "entries": entries, "truncated": truncated, "durations_ns": durations_ns })
+    );
+    drop(connection);
+    expect_success(&mut child);
+}

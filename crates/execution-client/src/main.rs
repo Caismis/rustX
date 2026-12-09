@@ -1,20 +1,12 @@
-//! `rustx-execution-client` — the physical Execution Client.
+//! Physical Execution Client. One authenticated pair receives machine operations
+//! and hosts independent execution contexts for the Server's Sessions.
 //!
-//! The Client owns the physical Workspace, filesystem and search operations,
-//! subprocesses, Managed Python, stdio MCP, and temporary output for one
-//! authenticated Session binding. It connects over Unix sockets or WSS.
-//!
-//! The workspace is local policy, never a server request: `--workspace`
-//! must match the bootstrap workspace byte for byte or the client refuses
-//! to connect at all. Secrets never appear in argv or the environment: the
-//! credential exists only inside the `0600` bootstrap file; on a Unix
-//! endpoint the peer's euid is verified before it is sent, and on a `wss`
-//! endpoint certificate and hostname validation complete first — there is
-//! no flag that weakens either. An operator private CA enters only through
-//! `--tls-ca-file`. Every error is a static message; record payloads are
-//! never echoed.
+//! The credential is read from an owner-only bootstrap file. Unix endpoints
+//! verify the peer owner and WSS endpoints validate their TLS identity before
+//! credentials are sent. Record payloads never appear in diagnostics.
 
 use base64::Engine as _;
+use rustx_execution_protocol::machine::{ContextId, MachineAdmission, MachinePaths};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::{self, Read};
@@ -24,7 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
@@ -34,7 +26,7 @@ use rustx_execution_protocol::transport::{
     recoverable_lane_loss,
 };
 use rustx_execution_protocol::{
-    Admission, Bootstrap, BootstrapEndpoint, Capability, ClientReply, ClientRequest, ControlHello,
+    Bootstrap, BootstrapEndpoint, Capability, ClientReply, ClientRequest, ControlHello,
     ControlHelloReply, ControlPoll, ControlReply, ControlRequest, ControlTurn, DataHelloReply,
     DecimalU64, EntryKind, EntryStamp, FileStamp, Hello, LineEnd, MAX_DIRECTORY_NAMES,
     MAX_DIRECTORY_PAGE_ENTRIES, MAX_DOCUMENT_LOGICAL_BYTES, MAX_DOCUMENT_SOURCE_BYTES,
@@ -45,10 +37,9 @@ use rustx_execution_protocol::{
 use rustx_execution_transport::{ExecutionUrl, RecordChannel};
 
 mod bash_capture;
+mod browse;
 mod changes;
-#[cfg(feature = "test-support")]
-#[path = "../tests/support/machine_probe.rs"]
-mod machine_probe;
+mod machine;
 mod managed_python;
 mod mcp;
 mod mcp_environment;
@@ -81,8 +72,13 @@ const _: () = {
     );
 };
 
+static STARTUP_PATHS: OnceLock<MachinePaths> = OnceLock::new();
+
 /// The Client's locally configured home, before resolving User-tree aliases.
 pub(crate) fn client_home_directory() -> Option<PathBuf> {
+    if let Some(paths) = STARTUP_PATHS.get() {
+        return Some(paths.home.clone());
+    }
     env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| is_normalized_absolute_path(home))
@@ -125,13 +121,16 @@ fn resolve_user_root(home: &Path) -> io::Result<PathBuf> {
 
 /// Official User tree in this Client's filesystem namespace.
 pub(crate) fn client_user_root() -> Option<PathBuf> {
+    if let Some(paths) = STARTUP_PATHS.get() {
+        return Some(paths.user_root.clone());
+    }
     client_home_directory()
         .and_then(|home| resolve_user_root(&home).ok())
         .filter(|root| is_normalized_absolute_path(root))
 }
 
 fn main() -> ExitCode {
-    const USAGE: &str = "usage: rustx-client --binding-file PATH --workspace ABSOLUTE_PATH [--tls-ca-file PATH] [--mcp-env SERVICE ORIGIN NAME]...";
+    const USAGE: &str = "usage: rustx-client --binding-file PATH [--tls-ca-file PATH] [--mcp-env SERVICE ORIGIN NAME]...";
     let mut args = env::args_os();
     let _program = args.next();
     let usage = || {
@@ -142,9 +141,7 @@ fn main() -> ExitCode {
         return usage();
     };
     if binding_flag == "--help" && args.len() == 0 {
-        println!(
-            "{USAGE}\nConnect to the Server using its private binding file. The Workspace must match the authorized path."
-        );
+        println!("{USAGE}\nConnect to the Server using its private binding file.");
         return ExitCode::SUCCESS;
     }
     if binding_flag == "--version" && args.len() == 0 {
@@ -154,20 +151,10 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    #[cfg(feature = "test-support")]
-    if binding_flag == "--machine-probe-stdio" && args.len() == 0 {
-        return machine_probe::run();
-    }
     let Some(binding_path) = args.next() else {
         return usage();
     };
-    let Some(workspace_flag) = args.next() else {
-        return usage();
-    };
-    let Some(workspace_path) = args.next() else {
-        return usage();
-    };
-    if binding_flag != OsStr::new("--binding-file") || workspace_flag != OsStr::new("--workspace") {
+    if binding_flag != OsStr::new("--binding-file") {
         return usage();
     }
     let mut ca_file = None;
@@ -197,12 +184,7 @@ fn main() -> ExitCode {
             return usage();
         }
     }
-    match run(
-        &PathBuf::from(binding_path),
-        &PathBuf::from(workspace_path),
-        ca_file.as_deref(),
-        grants,
-    ) {
+    match run(&PathBuf::from(binding_path), ca_file.as_deref(), grants) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("rustx-execution-client: {message}");
@@ -217,17 +199,26 @@ fn main() -> ExitCode {
 )]
 fn run(
     binding_file: &Path,
-    workspace: &Path,
     ca_file: Option<&Path>,
     grants: mcp_environment::Grants,
 ) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u16,
+    }
+
     // The credential endpoint and the socket endpoint must both live under
     // owner-only directories, or either could have been planted — and each
     // check runs against the pinned no-follow parent descriptor, never a
     // re-resolved pathname.
     let binding_parent = require_private_parent(binding_file)?;
     let mut file = open_private_file(&binding_parent, file_name(binding_file)?)?;
-    let bootstrap: Bootstrap = read_record(&mut file).map_err(|_| invalid())?;
+    let wire: Box<serde_json::value::RawValue> = read_record(&mut file).map_err(|_| invalid())?;
+    let version: Version = serde_json::from_str(wire.get()).map_err(|_| invalid())?;
+    if version.version != PROTOCOL_VERSION {
+        return Err(String::from("unsupported protocol version"));
+    }
+    let bootstrap: Bootstrap = serde_json::from_str(wire.get()).map_err(|_| invalid())?;
     // The file is exactly one record; trailing bytes are a corruption.
     match file.read(&mut [0u8; 1]) {
         Ok(0) => {}
@@ -279,38 +270,25 @@ fn run(
         }
     };
 
-    // A bundle naming a protocol this build does not speak is refused
-    // before any workspace or socket work.
-    if bootstrap.version != PROTOCOL_VERSION {
-        return Err(String::from("unsupported protocol version"));
-    }
-
-    // The workspace is local policy: the caller's `--workspace` must be the
-    // bootstrap's exact path byte for byte — the client never silently
-    // follows a path the server named. Fail closed before connecting.
-    if !is_normalized_absolute_path(&bootstrap.workspace)
-        || workspace.as_os_str() != bootstrap.workspace.as_os_str()
-    {
-        return Err(String::from("untrusted workspace"));
-    }
-    // The workspace root is opened once, no-follow component by component,
-    // and held for the whole session; ancestor identities are re-verified
-    // on every read.
-    let root = PackageDirectory::open(&bootstrap.workspace)
-        .map_err(|_| String::from("untrusted workspace"))?;
-
+    let home = client_home_directory().ok_or("Client HOME unavailable")?;
+    let paths = MachinePaths {
+        cwd: env::current_dir().map_err(|error| handshake_error(&error))?,
+        user_root: resolve_user_root(&home).map_err(|_| "Client User directory unavailable")?,
+        home,
+        roots: vec![PathBuf::from("/")],
+    };
+    let _ = STARTUP_PATHS.set(paths.clone());
     let mut hello = Hello {
         version: PROTOCOL_VERSION,
-        session: bootstrap.session,
         environment: bootstrap.environment,
         instance: bootstrap.instance,
         generation: bootstrap.generation,
-        workspace: bootstrap.workspace,
-        user_root: client_user_root().ok_or("Client User directory unavailable")?,
+        paths,
         // Independently known, fixed, actually implemented capabilities —
         // never read from the file.
         capabilities: BTreeSet::from([
             Capability::Connection,
+            Capability::BrowseDirectories,
             Capability::ReadRange,
             Capability::DirectoryMetadata,
             Capability::TreeMutations,
@@ -341,14 +319,17 @@ fn run(
     .map_err(PairFailure::diagnostic)?;
     hello.credential = hello.credential.recovery_credential(&pair.challenge);
     let reconnect = |deadline| pair_endpoint(&endpoint, &hello, deadline, ca_file);
-    serve_session(pair, &root, reconnect, grants)
+    if pair.admission.server_incarnation != bootstrap.server_incarnation {
+        return Err(String::from("untrusted Server incarnation"));
+    }
+    serve_machine(pair, hello.paths.clone(), reconnect, grants)
 }
 
 struct Pair {
     data: RecordChannel,
     control: RecordChannel,
     challenge: PairingNonce,
-    admission: Admission,
+    admission: MachineAdmission,
 }
 
 #[derive(Debug)]
@@ -411,7 +392,7 @@ fn pair_endpoint(
 
 fn recover_pair(
     reconnect: &impl Fn(Instant) -> Result<Pair, PairFailure>,
-    admission: &Admission,
+    admission: &MachineAdmission,
     cutoff: Instant,
 ) -> Result<Option<Pair>, String> {
     let mut pause = Duration::from_millis(100);
@@ -437,159 +418,110 @@ fn recover_pair(
     }
 }
 
-#[allow(clippy::too_many_lines)] // One binding's data/control and MCP ownership lifecycle.
-fn serve_session(
+fn serve_machine(
     pair: Pair,
-    root: &PackageDirectory,
+    paths: MachinePaths,
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
     grants: mcp_environment::Grants,
 ) -> Result<(), String> {
     let skills = skills::UserSkills::from_environment();
     let plugin_access = skills.plugin_access();
-    serve_session_with_cleanup(
-        pair,
-        root,
-        reconnect,
+    let machine = machine::Machine::new(
+        pair.admission.clone(),
+        paths,
         grants,
         Arc::new(Mutex::new(skills)),
         plugin_access,
+    );
+    serve_machine_with_cleanup(
+        pair,
+        machine,
+        reconnect,
         &Arc::new(ClientRevocation::default()),
         rustx_execution_protocol::DETACHED_CLIENT_RETENTION,
         rustx_execution_client::workspace_python::cleanup_process_scratch,
     )
 }
 
-#[allow(
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "one Client binding and lane-recovery lifecycle"
-)]
-fn serve_session_with_cleanup(
+#[allow(clippy::too_many_lines)] // Pair ownership, authenticated recovery and terminal receipts.
+fn serve_machine_with_cleanup(
     mut pair: Pair,
-    root: &PackageDirectory,
+    mut machine: machine::Machine,
     reconnect: impl Fn(Instant) -> Result<Pair, PairFailure>,
-    grants: mcp_environment::Grants,
-    skills: Arc<Mutex<skills::UserSkills>>,
-    plugin_access: skills::PluginAccess,
     revocation: &Arc<ClientRevocation>,
     recovery_retention: Duration,
     cleanup_scratch: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), String> {
     let admission = pair.admission.clone();
-    let saves = Arc::new(Mutex::new(saves::Saves::new(admission.clone())));
+    let skills = machine.skills.clone();
     let mut recovery_cutoff = None;
     let mut exit_cutoff = None;
     let mut failed_reset = None;
-    let operations = Arc::new(
-        process::Operations::new(admission.clone()).map_err(|error| handshake_error(&error))?,
-    );
     let result = std::thread::scope(|scope| {
         let (stop, retired) = std::sync::mpsc::channel();
-        let registry = &saves;
-        let maintenance = std::thread::Builder::new()
+        let contexts = machine.controls.clone();
+        std::thread::Builder::new()
             .name("execution-save-cleanup".to_owned())
-            .spawn_scoped(scope, move || saves::Saves::maintain(registry, &retired));
-        let result = match maintenance {
-            Ok(_) => {
-                let mut state = DataState {
-                    mcp: mcp::Sessions::with_packages(plugin_access),
-                    python: managed_python::Catalog::new(&admission.workspace),
-                    changes: changes::Changes::default(),
-                    workspace_observation: changes::WorkspaceObservation::default(),
-                    skills: skills.clone(),
-                    skill_lane: Arc::default(),
-                    next_ticket: None,
-                    mcp_environment: grants,
-                    #[cfg(test)]
-                    data_hold: None,
-                };
-                state.workspace_observation.poll(&operations);
-                let mut watches = Arc::new(watch::Watches::new());
-                loop {
-                    let arbitration = Arc::new(mutation::Arbitration::new());
-                    let mcp_lane = state.mcp.bind_lane(operations.auxiliary_signal());
-                    state.skill_lane = Arc::default();
-                    let shutdown = pair
-                        .data
-                        .shutdown_handle()
-                        .map_err(|error| handshake_error(&error))?;
-                    let control = client_control_worker(
-                        pair.control,
-                        arbitration.clone(),
-                        shutdown,
-                        operations.clone(),
-                        watches.clone(),
-                        saves.clone(),
-                        state.python.cleanup(),
-                        state.skill_lane.clone(),
-                        skills.clone(),
-                        mcp_lane.clone(),
-                        revocation.clone(),
-                    );
-                    let outcome = serve(
-                        &mut pair.data,
-                        root,
-                        &arbitration,
-                        &operations,
-                        &admission.workspace,
-                        &watches,
-                        &saves,
-                        &mut state,
-                        revocation,
-                    );
-                    let cutoff = state.skill_lane.disconnect(&arbitration) + recovery_retention;
-                    mcp_lane.cancel();
-                    let control_end = control.stop();
-                    pair.data.shutdown();
-                    let cutoff = if revocation.started() {
-                        *recovery_cutoff.get_or_insert(cutoff)
-                    } else {
-                        recovery_cutoff = None;
-                        cutoff
-                    };
-                    exit_cutoff = Some(cutoff);
-                    if !mcp_lane.settle_by(cutoff) {
-                        break Err(String::from("unresolved stdio MCP cleanup"));
-                    }
-                    // During terminal revocation the cleanup worker owns the
-                    // Skill registry. Re-pairing must not wait for its I/O.
-                    if !revocation.started() {
-                        if !watches.shutdown() {
-                            break Err(String::from("unresolved watch cleanup"));
-                        }
-                        watches = Arc::new(watch::Watches::new());
-                        // A recoverable loss discards its private stage while
-                        // preserving catalog leases. Do not admit a replacement
-                        // lane until this physical reset has settled in budget.
-                        let reset = Arc::new(skills::SkillCleanup::default());
-                        if !reset.reset_by(skills.clone(), &revocation.skill_worker, cutoff) {
-                            failed_reset = Some(reset);
-                            break Err(String::from("unresolved User Skill transfer cleanup"));
-                        }
-                    }
-                    if control_end == ControlEnd::Revoked {
-                        break Ok(());
-                    }
-                    if control_end == ControlEnd::Invalid
-                        || !outcome.as_ref().is_err_and(recoverable_lane_loss)
-                    {
-                        break Err(String::from("execution pair violated the protocol"));
-                    }
-                    match recover_pair(&reconnect, &admission, cutoff) {
-                        Ok(Some(recovered)) => pair = recovered,
-                        Ok(None) => break Ok(()),
-                        Err(error) => break Err(error),
-                    }
+            .spawn_scoped(scope, move || contexts.maintain(&retired))
+            .map_err(|error| handshake_error(&error))?;
+        let result = loop {
+            let arbitration = Arc::new(mutation::Arbitration::new());
+            let skill_lane: Arc<skill_worker::Lane> = Arc::default();
+            let shutdown = pair
+                .data
+                .shutdown_handle()
+                .map_err(|error| handshake_error(&error))?;
+            let control = client_control_worker(
+                pair.control,
+                arbitration.clone(),
+                shutdown,
+                machine.controls.clone(),
+                skill_lane.clone(),
+                skills.clone(),
+                revocation.clone(),
+            );
+            let outcome = machine.serve(&mut pair.data, &arbitration, &skill_lane, revocation);
+            let cutoff = skill_lane.disconnect(&arbitration) + recovery_retention;
+            let control_end = control.stop();
+            pair.data.shutdown();
+            let cutoff = if revocation.started() {
+                *recovery_cutoff.get_or_insert(cutoff)
+            } else {
+                recovery_cutoff = None;
+                cutoff
+            };
+            exit_cutoff = Some(cutoff);
+            if control_end == ControlEnd::Revoked {
+                break Ok(());
+            }
+            if control_end == ControlEnd::Invalid
+                || !outcome.as_ref().is_err_and(recoverable_lane_loss)
+            {
+                break Err(String::from("execution pair violated the protocol"));
+            }
+            if !revocation.started() {
+                if !machine.reset_lane(cutoff) {
+                    break Err(String::from("unresolved execution context lane cleanup"));
+                }
+                // Discard private transfers while preserving published catalog leases.
+                let reset = Arc::new(skills::SkillCleanup::default());
+                if !reset.reset_by(skills.clone(), &revocation.skill_worker, cutoff) {
+                    failed_reset = Some(reset);
+                    break Err(String::from("unresolved User Skill transfer cleanup"));
                 }
             }
-            Err(error) => Err(handshake_error(&error)),
+            match recover_pair(&reconnect, &admission, cutoff) {
+                Ok(Some(recovered)) => pair = recovered,
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
+            }
         };
         drop(stop);
         result
     });
     // Skill teardown and independent outputs must all be attempted before
     // reporting any failure. Scratch still depends on physical process settlement.
-    let operations_settled = operations.shutdown();
+    let contexts_settled = machine.shutdown();
     let skills_settled = if let Some(reset) = failed_reset {
         // This reset owns the registry until it settles. A terminal close
         // would duplicate its work or block on the same outstanding I/O.
@@ -618,13 +550,9 @@ fn serve_session_with_cleanup(
         }
         settled
     };
-    let saves_settled = saves.lock().expect("managed output").close();
-    let drained = operations_settled.and_then(|()| cleanup_scratch());
+    let drained = contexts_settled.and_then(|()| cleanup_scratch());
     if !skills_settled {
         return Err(String::from("unresolved User Skill transfer cleanup"));
-    }
-    if !saves_settled {
-        return Err(String::from("unresolved managed output cleanup"));
     }
     match (result, drained) {
         (Ok(()), Ok(())) => Ok(()),
@@ -710,11 +638,9 @@ fn pair_control(
     let mut channel = connect_endpoint(endpoint, deadline, ca_file)?;
     let hello = ControlHello {
         version: PROTOCOL_VERSION,
-        session: data_hello.session.clone(),
         environment: data_hello.environment.clone(),
         instance: data_hello.instance.clone(),
         generation: data_hello.generation,
-        workspace: data_hello.workspace.clone(),
         credential: data_hello.credential.clone(),
         connection_nonce: data.challenge.clone(),
     };
@@ -783,14 +709,14 @@ impl ClientControlWorker {
 struct LaneFence {
     arbitration: std::sync::Arc<mutation::Arbitration>,
     data_shutdown: rustx_execution_transport::ChannelShutdown,
-    mcp_lane: Arc<mcp::Lane>,
+    contexts: Arc<machine::Contexts>,
     skill_lane: Arc<skill_worker::Lane>,
 }
 
 impl Drop for LaneFence {
     fn drop(&mut self) {
         self.skill_lane.disconnect(&self.arbitration);
-        self.mcp_lane.cancel();
+        self.contexts.fence_lane();
         self.data_shutdown.shutdown();
         // The counted process owner records settlement asynchronously;
         // recovery verifies it without blocking this disconnect fence.
@@ -809,42 +735,50 @@ impl Drop for LaneFence {
 /// frame runs under an absolute deadline.
 fn settle_revocation(
     arbitration: &mutation::Arbitration,
-    operations: &process::Operations,
-    watches: &watch::Watches,
-    saves: &std::sync::Arc<std::sync::Mutex<saves::Saves>>,
-    python: &managed_python::SourceCleanup,
+    contexts: &machine::Contexts,
     skills: &Arc<Mutex<skills::UserSkills>>,
     revocation: &ClientRevocation,
 ) -> bool {
-    // Leave time in the Server's command budget for the physical receipt.
+    if revocation.settled() {
+        return true;
+    }
+    revocation
+        .state
+        .store(ClientRevocation::CLOSING, Ordering::Release);
     let cutoff = Instant::now() + CLIENT_TEARDOWN_BUDGET;
     arbitration.request_revoke();
-    operations.revoke();
-    // Transfer physical ownership before another teardown drain can exhaust
-    // this turn's budget; the same worker survives an authenticated re-pair.
     let _ = revocation
         .skills
         .start_by(skills.clone(), &revocation.skill_worker, cutoff);
+    let contexts_settled = contexts.settle(cutoff);
     let grants_settled = arbitration.revoke_by(cutoff);
-    let watches_settled = watches.shutdown();
-    let remaining = cutoff.saturating_duration_since(std::time::Instant::now());
-    let processes_settled = operations.finish_revocation(remaining);
-    let python_settled = python.close();
-    let saves_settled = saves::Saves::close_by(saves, cutoff);
     let skills_settled =
         revocation
             .skills
             .close_by(skills.clone(), &revocation.skill_worker, cutoff);
-    let settled = grants_settled
-        && watches_settled
-        && processes_settled.is_ok()
-        && python_settled
-        && saves_settled
-        && skills_settled;
+    let settled = contexts_settled && grants_settled && skills_settled;
     #[cfg(target_os = "linux")]
     let settled =
         settled && rustx_process_supervisor::client_domain::release_staging(cutoff).is_ok();
-    settled && Instant::now() < cutoff
+    if settled && Instant::now() < cutoff {
+        revocation
+            .state
+            .store(ClientRevocation::SETTLED, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
+fn with_context_control(
+    contexts: &machine::Contexts,
+    context: ContextId,
+    dispatch: impl FnOnce(&machine::ContextControl) -> ControlReply,
+) -> ControlReply {
+    match contexts.get(&context) {
+        Some(owner) => dispatch(&owner),
+        None => ControlReply::UnknownContext { context },
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -852,13 +786,9 @@ fn client_control_worker(
     mut channel: RecordChannel,
     arbitration: std::sync::Arc<mutation::Arbitration>,
     data_shutdown: rustx_execution_transport::ChannelShutdown,
-    operations: std::sync::Arc<process::Operations>,
-    watches: std::sync::Arc<watch::Watches>,
-    saves: std::sync::Arc<std::sync::Mutex<saves::Saves>>,
-    python: managed_python::SourceCleanup,
+    contexts: Arc<machine::Contexts>,
     skill_lane: Arc<skill_worker::Lane>,
     skills: Arc<Mutex<skills::UserSkills>>,
-    mcp_lane: Arc<mcp::Lane>,
     revocation: Arc<ClientRevocation>,
 ) -> ClientControlWorker {
     let worker_arbitration = arbitration.clone();
@@ -873,7 +803,7 @@ fn client_control_worker(
             let _fence = LaneFence {
                 arbitration: worker_arbitration.clone(),
                 data_shutdown,
-                mcp_lane,
+                contexts: contexts.clone(),
                 skill_lane,
             };
             let mut sequence = 1_u64;
@@ -905,7 +835,7 @@ fn client_control_worker(
                 // The turn must answer this exact poll — sequence and
                 // the fresh nonce both echo — before its request counts.
                 if turn.sequence != poll.sequence || turn.health != poll.health {
-                    operations.revoke();
+                    contexts.stop();
                     return ControlEnd::Invalid;
                 }
                 if final_receipt {
@@ -926,40 +856,37 @@ fn client_control_worker(
                 };
                 let reply = match request {
                     ControlRequest::Health { nonce } => ControlReply::Healthy { nonce },
-                    ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
-                        ticket,
-                        disposition: worker_arbitration.cancel(ticket),
-                    },
-                    ControlRequest::Revoke => {
-                        if !revocation.settled() {
-                            revocation
-                                .state
-                                .store(ClientRevocation::CLOSING, Ordering::Release);
-                            if !settle_revocation(
-                                &worker_arbitration,
-                                &operations,
-                                &watches,
-                                &saves,
-                                &python,
-                                &skills,
-                                &revocation,
-                            ) {
-                                return ControlEnd::Detached;
+                    ControlRequest::CancelMutation { context, ticket } => {
+                        with_context_control(&contexts, context, |owner| {
+                            ControlReply::MutationCancelled {
+                                ticket,
+                                disposition: owner.arbitration.cancel(ticket),
                             }
-                            revocation
-                                .state
-                                .store(ClientRevocation::SETTLED, Ordering::Release);
+                        })
+                    }
+                    ControlRequest::Revoke => {
+                        if !settle_revocation(&worker_arbitration, &contexts, &skills, &revocation)
+                        {
+                            return ControlEnd::Detached;
                         }
                         ControlReply::Revoked
                     }
-                    ControlRequest::StopWatch { id } => ControlReply::WatchStopped {
-                        id,
-                        settled: watches.stop(id),
-                    },
-                    ControlRequest::CancelProcess { ref key } => ControlReply::ProcessCancelled {
-                        key: key.clone(),
-                        disposition: operations.cancel(key),
-                    },
+                    ControlRequest::StopWatch { context, id } => {
+                        with_context_control(&contexts, context, |owner| {
+                            ControlReply::WatchStopped {
+                                id,
+                                settled: owner.watches.stop(id),
+                            }
+                        })
+                    }
+                    ControlRequest::CancelProcess { key } => {
+                        with_context_control(&contexts, ContextId::from(&key), |owner| {
+                            ControlReply::ProcessCancelled {
+                                disposition: owner.operations.cancel(&key),
+                                key,
+                            }
+                        })
+                    }
                 };
                 receipt = Some(reply);
                 // A delivered request earns its receipt promptly — the
@@ -1077,13 +1004,11 @@ fn require_socket(dir: &fs::File, name: &OsStr) -> Result<(), String> {
 /// The admission must echo the exact reservation the Hello claimed —
 /// every identity field plus the workspace — or the peer is not the
 /// Server that owns this binding.
-fn verify_admission(hello: &Hello, admission: &Admission) -> Result<(), String> {
+fn verify_admission(hello: &Hello, admission: &MachineAdmission) -> Result<(), String> {
     (admission.version == hello.version
-        && admission.session == hello.session
         && admission.environment == hello.environment
         && admission.instance == hello.instance
-        && admission.generation == hello.generation
-        && admission.workspace == hello.workspace)
+        && admission.generation == hello.generation)
         .then_some(())
         .ok_or_else(|| String::from("untrusted admission"))
 }
@@ -1093,391 +1018,328 @@ struct DataState {
     python: managed_python::Catalog,
     changes: changes::Changes,
     workspace_observation: changes::WorkspaceObservation,
-    skills: Arc<Mutex<skills::UserSkills>>,
-    skill_lane: Arc<skill_worker::Lane>,
-    next_ticket: Option<u64>,
-    mcp_environment: mcp_environment::Grants,
-    #[cfg(test)]
-    data_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One typed data lane.
-fn serve(
-    channel: &mut RecordChannel,
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // One typed Session dispatch.
+fn dispatch_session(
+    request: ClientRequest,
     root: &PackageDirectory,
-    arbitration: &Arc<mutation::Arbitration>,
-    operations: &Arc<process::Operations>,
-    workspace: &Path,
-    watches: &watch::Watches,
-    saves: &Mutex<saves::Saves>,
-    state: &mut DataState,
-    revocation: &ClientRevocation,
-) -> io::Result<()> {
-    let mut writes = mutation::Writes::new(
-        arbitration.clone(),
-        Some(mutation::FileWritePolicy::for_workspace(workspace)),
-    );
-    if let Some(ticket) = state.next_ticket {
-        writes.continue_ticket_sequence(ticket);
-    }
-    let outcome = serve_requests(
-        channel,
-        root,
-        arbitration,
-        operations,
-        workspace,
-        watches,
-        saves,
-        state,
-        &mut writes,
-        revocation,
-    );
-    state.next_ticket = Some(writes.ticket_sequence());
-    outcome
-}
-
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // The typed one-request/one-reply dispatch loop.
-fn serve_requests(
-    channel: &mut RecordChannel,
-    root: &PackageDirectory,
-    arbitration: &Arc<mutation::Arbitration>,
+    arbitration: &mutation::Arbitration,
     operations: &Arc<process::Operations>,
     workspace: &Path,
     watches: &watch::Watches,
     saves: &Mutex<saves::Saves>,
     state: &mut DataState,
     writes: &mut mutation::Writes,
-    revocation: &ClientRevocation,
-) -> io::Result<()> {
-    loop {
-        let request = channel.receive::<ClientRequest>(None)?;
-        #[cfg(test)]
-        if let Some((entered, release)) = state.data_hold.take() {
-            let _ = entered.send(());
-            let _ = release.recv();
-        }
-        if revocation.started() {
-            channel.send(
-                &encode_record(&ClientReply::Error {
-                    kind: ReadError::Unavailable,
-                })?,
-                Some(Instant::now() + PAGE_REQUEST_TIMEOUT),
-            )?;
-            continue;
-        }
-        let reply = match request {
-            ClientRequest::Ping => ClientReply::Pong,
-            ClientRequest::UserSkills(request) => state.skill_lane.dispatch(
-                &revocation.skill_worker,
-                state.skills.clone(),
-                request,
-                arbitration.clone(),
-            )?,
-            ClientRequest::PluginPackages(request) => {
-                let registry = state.skills.clone();
-                let workspace = workspace.to_owned();
-                state.skill_lane.dispatch_work(
-                    &revocation.skill_worker,
-                    arbitration.clone(),
-                    move |grant| {
-                        registry
-                            .lock()
-                            .expect("Plugin packages")
-                            .plugin_reply(&request, &workspace, grant)
-                    },
-                )?
-            }
-            ClientRequest::ReadPluginPackage { reference, request } => {
-                let registry = state.skills.clone();
-                state.skill_lane.dispatch_work(
-                    &revocation.skill_worker,
-                    arbitration.clone(),
-                    move |_| {
-                        let package = registry
-                            .lock()
-                            .expect("Plugin packages")
-                            .plugin_root(&reference);
-                        package.map_or_else(
-                            |error| plugin_packages::error_reply(&error),
-                            |(root, _, _pin)| plugin_packages::read(&root, request),
-                        )
-                    },
-                )?
-            }
-            ClientRequest::WorkspacePythonStatus => {
-                ClientReply::WorkspacePythonStatus(operations.workspace_python_status())
-            }
-            ClientRequest::PrepareWorkspacePython => {
-                if operations.schedule_workspace_python() {
-                    ClientReply::WorkspacePythonScheduled
-                } else {
-                    ClientReply::Error {
-                        kind: ReadError::Unavailable,
-                    }
-                }
-            }
-
-            ClientRequest::Process(process_request) => {
-                ClientReply::Process(operations.dispatch(process_request))
-            }
-            ClientRequest::ReadBashOutput {
-                key,
-                conversation,
-                offset,
-                limit,
-            } => operations
-                .with_bash_file(&key, &conversation, |file| {
-                    file.read(|root, name| read_lines(root, name, offset, limit, None))
-                })
-                .flatten()
-                .unwrap_or(ClientReply::Error {
-                    kind: ReadError::NotFound,
-                }),
-            ClientRequest::SearchBashOutput {
-                key,
-                conversation,
-                spec,
-            } => {
-                if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. }) {
-                    operations
-                        .with_bash_file(&key, &conversation, |file| {
-                            file.read(|root, name| {
-                                search::search(
-                                    root,
-                                    name,
-                                    &spec,
-                                    std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
-                                )
-                            })
-                        })
-                        .flatten()
-                        .unwrap_or(ClientReply::Error {
-                            kind: ReadError::NotFound,
-                        })
-                } else {
-                    ClientReply::Error {
-                        kind: ReadError::Invalid,
-                    }
-                }
-            }
-            ClientRequest::McpEnvironment(request) => {
-                state.mcp_environment.resolve(&request).map_or(
-                    ClientReply::Error {
-                        kind: ReadError::Denied,
-                    },
-                    ClientReply::McpEnvironment,
-                )
-            }
-            ClientRequest::Mcp(request) => {
-                ClientReply::Mcp(state.mcp.exchange(request, operations, &state.python))
-            }
-            ClientRequest::PythonSource(request) => {
-                ClientReply::PythonSource(if arbitration.is_revoked() {
-                    rustx_execution_protocol::mcp::PythonSourceReply::Refused(
-                        ReadError::Unavailable,
-                    )
-                } else {
-                    state.python.exchange(request, operations)
-                })
-            }
-            ClientRequest::Save(request) => ClientReply::Save(if arbitration.is_revoked() {
-                rustx_execution_protocol::save::SaveReply::Refused {
-                    code: rustx_execution_protocol::save::SaveCode::StaleOwner,
-                }
-            } else {
-                saves
-                    .lock()
-                    .expect("managed output")
-                    .dispatch(&request, std::time::Instant::now())
-            }),
-            ClientRequest::ReadSavedOutput {
-                locator,
-                conversation,
-                offset,
-                limit,
-            } => saves
-                .lock()
-                .expect("managed output")
-                .with_published(&locator, &conversation, |root, path| {
-                    read_lines(root, path, offset, limit, None)
-                })
-                .unwrap_or_else(|error| ClientReply::Error {
-                    kind: read_error(&error),
-                }),
-            ClientRequest::ReadSavedOutputRange {
-                locator,
-                conversation,
-                offset,
-            } => saves
-                .lock()
-                .expect("managed output")
-                .with_published(&locator, &conversation, |root, path| {
-                    read_range(
-                        root,
-                        path,
-                        offset,
-                        u32::try_from(rustx_execution_protocol::MAX_TEXT_BYTES)
-                            .expect("bounded saved-output page"),
-                        None,
-                    )
-                })
-                .unwrap_or_else(|error| ClientReply::Error {
-                    kind: read_error(&error),
-                }),
-            ClientRequest::SearchSavedOutput {
-                locator,
-                conversation,
-                spec,
-            } => {
-                if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. }) {
-                    saves
+    lane: &machine::DataLane<'_>,
+) -> io::Result<ClientReply> {
+    let reply = match request {
+        ClientRequest::Ping => ClientReply::Pong,
+        ClientRequest::UserSkills(request) => lane.skill_lane.dispatch(
+            &lane.revocation.skill_worker,
+            lane.skills.clone(),
+            request,
+            lane.arbitration.clone(),
+        )?,
+        ClientRequest::PluginPackages(request) => {
+            let registry = lane.skills.clone();
+            let workspace = workspace.to_owned();
+            lane.skill_lane.dispatch_work(
+                &lane.revocation.skill_worker,
+                lane.arbitration.clone(),
+                move |grant| {
+                    registry
                         .lock()
-                        .expect("managed output")
-                        .with_published(&locator, &conversation, |root, path| {
-                            search::search_as(
+                        .expect("Plugin packages")
+                        .plugin_reply(&request, &workspace, grant)
+                },
+            )?
+        }
+        ClientRequest::ReadPluginPackage { reference, request } => {
+            let registry = lane.skills.clone();
+            lane.skill_lane.dispatch_work(
+                &lane.revocation.skill_worker,
+                lane.arbitration.clone(),
+                move |_| {
+                    let package = registry
+                        .lock()
+                        .expect("Plugin packages")
+                        .plugin_root(&reference);
+                    package.map_or_else(
+                        |error| plugin_packages::error_reply(&error),
+                        |(root, _, _pin)| plugin_packages::read(&root, request),
+                    )
+                },
+            )?
+        }
+        ClientRequest::WorkspacePythonStatus => {
+            ClientReply::WorkspacePythonStatus(operations.workspace_python_status())
+        }
+        ClientRequest::PrepareWorkspacePython => {
+            if operations.schedule_workspace_python() {
+                ClientReply::WorkspacePythonScheduled
+            } else {
+                ClientReply::Error {
+                    kind: ReadError::Unavailable,
+                }
+            }
+        }
+
+        ClientRequest::Process(process_request) => {
+            ClientReply::Process(operations.dispatch(process_request))
+        }
+        ClientRequest::ReadBashOutput {
+            key,
+            conversation,
+            offset,
+            limit,
+        } => operations
+            .with_bash_file(&key, &conversation, |file| {
+                file.read(|root, name| read_lines(root, name, offset, limit, None))
+            })
+            .flatten()
+            .unwrap_or(ClientReply::Error {
+                kind: ReadError::NotFound,
+            }),
+        ClientRequest::SearchBashOutput {
+            key,
+            conversation,
+            spec,
+        } => {
+            if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. }) {
+                operations
+                    .with_bash_file(&key, &conversation, |file| {
+                        file.read(|root, name| {
+                            search::search(
                                 root,
-                                path,
-                                Some(locator.file_name()),
+                                name,
                                 &spec,
                                 std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
                             )
                         })
-                        .unwrap_or_else(|error| ClientReply::Error {
-                            kind: read_error(&error),
-                        })
-                } else {
-                    ClientReply::Error {
-                        kind: ReadError::Invalid,
-                    }
+                    })
+                    .flatten()
+                    .unwrap_or(ClientReply::Error {
+                        kind: ReadError::NotFound,
+                    })
+            } else {
+                ClientReply::Error {
+                    kind: ReadError::Invalid,
                 }
             }
-            ClientRequest::ReadRange {
-                relative_path,
-                offset,
-                max_bytes,
-                expected_revision,
-            } => read_range(
-                root,
-                &relative_path,
-                offset,
-                max_bytes,
-                expected_revision.as_deref(),
-            ),
-            ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
-            ClientRequest::ResolveResourceEntry {
-                relative_path,
-                package_root,
-            } => match package_root {
-                Some(path) => plugin_sources::resolve_entry(root, workspace, &path, &relative_path),
-                None => resolve_resource_entry(root, workspace, &relative_path),
+        }
+        ClientRequest::McpEnvironment(request) => lane.grants.resolve(&request).map_or(
+            ClientReply::Error {
+                kind: ReadError::Denied,
             },
-            ClientRequest::ResolvePluginImportEntry {
-                relative_directory,
-                relative_path,
-                workspace_authority,
-            } => plugin_packages::resolve_import_entry(
-                workspace,
-                &relative_directory,
-                &relative_path,
-                &workspace_authority,
-            ),
-            ClientRequest::PluginSourceAuthority => plugin_sources::authority(root, workspace)
-                .map_or_else(
-                    |error| ClientReply::Error {
-                        kind: read_error(&error),
-                    },
-                    |authority| ClientReply::PluginSourceAuthority { authority },
-                ),
-            ClientRequest::WorkspaceChanges(request) => ClientReply::WorkspaceChanges(
-                state
-                    .changes
-                    .dispatch(operations, operations.workspace(), request),
-            ),
-            ClientRequest::MutateTree(request) => match operations.admit_auxiliary() {
-                Some(_mutation) => tree::mutate(root, arbitration, &request),
-                None => ClientReply::Error {
-                    kind: ReadError::Unavailable,
-                },
-            },
-            ClientRequest::Watch(request) => {
-                let mut reply = watches.dispatch(root, workspace, request);
-                if let rustx_execution_protocol::watch::WatchReply::Changed(change) = &mut reply
-                    && change.id.is_configuration()
-                {
-                    change.resync_required |= state.workspace_observation.poll(operations);
-                }
-                ClientReply::Watch(reply)
+            ClientReply::McpEnvironment,
+        ),
+        ClientRequest::Mcp(request) => {
+            ClientReply::Mcp(state.mcp.exchange(request, operations, &state.python))
+        }
+        ClientRequest::PythonSource(request) => {
+            ClientReply::PythonSource(if arbitration.is_revoked() {
+                rustx_execution_protocol::mcp::PythonSourceReply::Refused(ReadError::Unavailable)
+            } else {
+                state.python.exchange(request, operations)
+            })
+        }
+        ClientRequest::Save(request) => ClientReply::Save(if arbitration.is_revoked() {
+            rustx_execution_protocol::save::SaveReply::Refused {
+                code: rustx_execution_protocol::save::SaveCode::StaleOwner,
             }
-            ClientRequest::ReadDirectory {
-                relative_path,
-                offset,
-                limit,
-                expected_revision,
-                skip_hidden,
-            } => read_directory(
-                root,
-                &relative_path,
-                offset,
-                limit,
-                expected_revision.as_deref(),
-                skip_hidden,
-            ),
-            ClientRequest::PrepareWrite {
-                relative_path,
-                expectation,
-                data_base64,
-            } => writes.prepare(root, &relative_path, &expectation, &data_base64),
-            ClientRequest::BeginWrite {
-                relative_path,
-                expectation,
-                total,
-            } => writes.begin(root, &relative_path, &expectation, total),
-            ClientRequest::WriteChunk {
-                ticket,
-                offset,
-                data_base64,
-            } => writes.chunk(ticket, offset, &data_base64),
-            ClientRequest::PrepareEdit {
-                relative_path,
-                expectation,
-                replacements,
-            } => writes.prepare_edit(root, &relative_path, &expectation, &replacements),
-            ClientRequest::CommitWrite { ticket } => match operations.admit_auxiliary() {
-                Some(_staging) => writes.commit(ticket),
-                None => ClientReply::WriteCancelled { ticket },
-            },
-            ClientRequest::AbortWrite { ticket } => writes.abort(ticket),
-            ClientRequest::ReadLines {
-                relative_path,
-                offset,
-                limit,
-                expected_revision,
-            } => with_file_target(root, &relative_path, |root, path| {
-                read_lines(root, path, offset, limit, expected_revision.as_deref())
+        } else {
+            saves
+                .lock()
+                .expect("managed output")
+                .dispatch(&request, std::time::Instant::now())
+        }),
+        ClientRequest::ReadSavedOutput {
+            locator,
+            conversation,
+            offset,
+            limit,
+        } => saves
+            .lock()
+            .expect("managed output")
+            .with_published(&locator, &conversation, |root, path| {
+                read_lines(root, path, offset, limit, None)
+            })
+            .unwrap_or_else(|error| ClientReply::Error {
+                kind: read_error(&error),
             }),
-            ClientRequest::ReadDocument {
-                relative_path,
-                offset,
-                limit,
-                expected_revision,
-            } => with_file_target(root, &relative_path, |root, path| {
-                read_document(root, path, offset, limit, expected_revision.as_deref())
-            }),
-            ClientRequest::Search {
-                relative_root,
-                spec,
-            } => with_file_target(root, &relative_root, |root, path| {
-                search::search(
+        ClientRequest::ReadSavedOutputRange {
+            locator,
+            conversation,
+            offset,
+        } => saves
+            .lock()
+            .expect("managed output")
+            .with_published(&locator, &conversation, |root, path| {
+                read_range(
                     root,
                     path,
-                    &spec,
-                    std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
+                    offset,
+                    u32::try_from(rustx_execution_protocol::MAX_TEXT_BYTES)
+                        .expect("bounded saved-output page"),
+                    None,
                 )
+            })
+            .unwrap_or_else(|error| ClientReply::Error {
+                kind: read_error(&error),
             }),
-        };
-        let encoded = encode_record(&reply)?;
-        channel.send(&encoded, None)?;
-    }
+        ClientRequest::SearchSavedOutput {
+            locator,
+            conversation,
+            spec,
+        } => {
+            if matches!(spec, rustx_execution_protocol::SearchSpec::Grep { .. }) {
+                saves
+                    .lock()
+                    .expect("managed output")
+                    .with_published(&locator, &conversation, |root, path| {
+                        search::search_as(
+                            root,
+                            path,
+                            Some(locator.file_name()),
+                            &spec,
+                            std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
+                        )
+                    })
+                    .unwrap_or_else(|error| ClientReply::Error {
+                        kind: read_error(&error),
+                    })
+            } else {
+                ClientReply::Error {
+                    kind: ReadError::Invalid,
+                }
+            }
+        }
+        ClientRequest::ReadRange {
+            relative_path,
+            offset,
+            max_bytes,
+            expected_revision,
+        } => read_range(
+            root,
+            &relative_path,
+            offset,
+            max_bytes,
+            expected_revision.as_deref(),
+        ),
+        ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
+        ClientRequest::ResolveResourceEntry {
+            relative_path,
+            package_root,
+        } => match package_root {
+            Some(path) => plugin_sources::resolve_entry(root, workspace, &path, &relative_path),
+            None => resolve_resource_entry(root, workspace, &relative_path),
+        },
+        ClientRequest::ResolvePluginImportEntry {
+            relative_directory,
+            relative_path,
+            workspace_authority,
+        } => plugin_packages::resolve_import_entry(
+            workspace,
+            &relative_directory,
+            &relative_path,
+            &workspace_authority,
+        ),
+        ClientRequest::PluginSourceAuthority => plugin_sources::authority(root, workspace)
+            .map_or_else(
+                |error| ClientReply::Error {
+                    kind: read_error(&error),
+                },
+                |authority| ClientReply::PluginSourceAuthority { authority },
+            ),
+        ClientRequest::WorkspaceChanges(request) => ClientReply::WorkspaceChanges(
+            state
+                .changes
+                .dispatch(operations, operations.workspace(), request),
+        ),
+        ClientRequest::MutateTree(request) => match operations.admit_auxiliary() {
+            Some(_mutation) => tree::mutate(root, arbitration, &request),
+            None => ClientReply::Error {
+                kind: ReadError::Unavailable,
+            },
+        },
+        ClientRequest::Watch(request) => {
+            let mut reply = watches.dispatch(root, workspace, request);
+            if let rustx_execution_protocol::watch::WatchReply::Changed(change) = &mut reply
+                && change.id.is_configuration()
+            {
+                change.resync_required |= state.workspace_observation.poll(operations);
+            }
+            ClientReply::Watch(reply)
+        }
+        ClientRequest::ReadDirectory {
+            relative_path,
+            offset,
+            limit,
+            expected_revision,
+            skip_hidden,
+        } => read_directory(
+            root,
+            &relative_path,
+            offset,
+            limit,
+            expected_revision.as_deref(),
+            skip_hidden,
+        ),
+        ClientRequest::PrepareWrite {
+            relative_path,
+            expectation,
+            data_base64,
+        } => writes.prepare(root, &relative_path, &expectation, &data_base64),
+        ClientRequest::BeginWrite {
+            relative_path,
+            expectation,
+            total,
+        } => writes.begin(root, &relative_path, &expectation, total),
+        ClientRequest::WriteChunk {
+            ticket,
+            offset,
+            data_base64,
+        } => writes.chunk(ticket, offset, &data_base64),
+        ClientRequest::PrepareEdit {
+            relative_path,
+            expectation,
+            replacements,
+        } => writes.prepare_edit(root, &relative_path, &expectation, &replacements),
+        ClientRequest::CommitWrite { ticket } => match operations.admit_auxiliary() {
+            Some(_staging) => writes.commit(ticket),
+            None => ClientReply::WriteCancelled { ticket },
+        },
+        ClientRequest::AbortWrite { ticket } => writes.abort(ticket),
+        ClientRequest::ReadLines {
+            relative_path,
+            offset,
+            limit,
+            expected_revision,
+        } => with_file_target(root, &relative_path, |root, path| {
+            read_lines(root, path, offset, limit, expected_revision.as_deref())
+        }),
+        ClientRequest::ReadDocument {
+            relative_path,
+            offset,
+            limit,
+            expected_revision,
+        } => with_file_target(root, &relative_path, |root, path| {
+            read_document(root, path, offset, limit, expected_revision.as_deref())
+        }),
+        ClientRequest::Search {
+            relative_root,
+            spec,
+        } => with_file_target(root, &relative_root, |root, path| {
+            search::search(
+                root,
+                path,
+                &spec,
+                std::time::Instant::now() + PAGE_REQUEST_TIMEOUT,
+            )
+        }),
+    };
+    Ok(reply)
 }
 
 /// Select the retained workspace root for relative requests, or `/` for an

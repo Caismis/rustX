@@ -3,6 +3,7 @@
 //! every physical dispatch on its single authenticated Client connection.
 
 use super::{ControlHandle, ControlShared, ControlWorker, LocalConnection};
+use rustx_execution_protocol::machine::ContextId;
 use rustx_execution_protocol::transport::{CONTROL_COMMAND_TIMEOUT, encode_record};
 use rustx_execution_protocol::{
     Admission, Capability, ClientReply, ClientRequest, ConnectionId, ControlReply,
@@ -145,6 +146,7 @@ impl LocalConnection {
         shared.arm_stop(control.shutdown_handle()?);
         let handle = ControlHandle {
             shared: shared.clone(),
+            context: Some(ContextId::from(&admission)),
         };
         let join = std::thread::Builder::new()
             .name("subagent-execution-control".into())
@@ -175,9 +177,12 @@ impl LocalConnection {
             usable: true,
             closed: false,
             capabilities,
+            paths: None,
             user_root,
             connection,
-            admission,
+            machine_admission: None,
+            admission: Some(admission),
+            contexts: std::collections::HashMap::new(),
         })
     }
 

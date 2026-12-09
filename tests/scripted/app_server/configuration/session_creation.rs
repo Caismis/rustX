@@ -3781,16 +3781,21 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         // Unsettled durable RecoveryFence without an in-memory slot also refuses fallback.
         let (fenced_binding, _) =
             rustx_execution_server::Binding::reserve(rustx_execution_server::Reservation {
-                session: rustx_execution_protocol::SessionId::new(fixture.sessions[1].id.as_str()),
                 environment: rustx_execution_protocol::EnvironmentId::new("env"),
                 instance: rustx_execution_protocol::ClientInstanceId::new("lost-instance"),
                 generation: rustx_execution_protocol::Generation::new(std::num::NonZeroU64::MIN),
-                workspace: fixture.workspaces[1].clone(),
                 required_capabilities: std::collections::BTreeSet::new(),
             })
             .unwrap();
         let durable_fence = fenced_binding
-            .retain_recovery_fence(fixture.manager.configuration.runtime_root())
+            .retain_recovery_fence(
+                fixture.manager.configuration.runtime_root(),
+                &fenced_binding.admission().session(
+                    rustx_execution_protocol::SessionId::new(fixture.sessions[1].id.as_str()),
+                    rustx_execution_protocol::Generation::new(std::num::NonZeroU64::MIN),
+                    fixture.workspaces[1].clone(),
+                ),
+            )
             .unwrap();
         let response = connection
             .handle_request(Request {
@@ -3901,8 +3906,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let mut client = tokio::process::Command::new(binary)
             .arg("--binding-file")
             .arg(bundle.canonicalize().unwrap())
-            .arg("--workspace")
-            .arg(endpoint.workspace())
             .current_dir("/")
             .env_clear()
             .env("HOME", &fixture.manager.configuration.source_bindings().home_directory)
@@ -3950,6 +3953,13 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             write_record(&mut ctrl_server, &hello).unwrap();
             let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
             write_record(&mut ctrl_peer, &reply).unwrap();
+            use rustx_execution_protocol::machine::MachineRequest;
+            let open = read_record::<MachineRequest>(&mut data_server).unwrap();
+            assert!(matches!(open, MachineRequest::OpenContext { .. }));
+            write_record(&mut data_peer, &open).unwrap();
+            let opened = read_record::<ClientReply>(&mut data_peer).unwrap();
+            assert_eq!(opened, ClientReply::ContextOpened);
+            write_record(&mut data_server, &opened).unwrap();
             admit_ctrl.join().unwrap().unwrap();
             let _ = live_tx.send(());
 
@@ -3958,7 +3968,12 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                 let mut affected_capture = None;
                 let mut captured_digest = None;
                 let mut injected = Some(injected);
-                while let Ok(req) = read_record::<ClientRequest>(&mut data_server) {
+                while let Ok(wire) = read_record::<MachineRequest>(&mut data_server) {
+                    let req = match &wire {
+                        MachineRequest::Session { request, .. } => request.clone(),
+                        MachineRequest::Ping => ClientRequest::Ping,
+                        other => panic!("unexpected machine request: {other:?}"),
+                    };
                     if let ClientRequest::PythonSource(PythonSourceRequest::Capture {
                         name, key, ..
                     }) = &req
@@ -3968,7 +3983,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                             affected_capture = Some(key.clone());
                         }
                     }
-                    if write_record(&mut data_peer, &req).is_err() {
+                    if write_record(&mut data_peer, &wire).is_err() {
                         break;
                     }
                     let Ok(mut reply) = read_record::<ClientReply>(&mut data_peer) else {

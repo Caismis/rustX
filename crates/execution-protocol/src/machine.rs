@@ -1,0 +1,199 @@
+//! Machine admission, Session context routing and ordinary directory RPCs.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::process::{ProcessOperationKey, ServerIncarnation};
+use crate::{ClientInstanceId, ClientRequest, EnvironmentId, Generation, SessionId};
+
+/// Identity of the authenticated machine pair, independent of Session admission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineAdmission {
+    /// Negotiated execution protocol revision.
+    pub version: u16,
+    /// Incarnation used for operation keys on this connection.
+    pub server_incarnation: ServerIncarnation,
+    /// Logical execution environment of this Client.
+    pub environment: EnvironmentId,
+    /// Physical Client instance.
+    pub instance: ClientInstanceId,
+    /// Machine binding generation used in pairing and recovery.
+    pub generation: Generation,
+}
+
+impl MachineAdmission {
+    /// Derive the Session admission on this machine pair.
+    #[must_use]
+    pub fn session(
+        &self,
+        session: SessionId,
+        generation: Generation,
+        workspace: PathBuf,
+    ) -> crate::Admission {
+        crate::Admission {
+            version: self.version,
+            server_incarnation: self.server_incarnation,
+            environment: self.environment.clone(),
+            instance: self.instance.clone(),
+            session,
+            generation,
+            workspace,
+        }
+    }
+}
+
+/// Client-local paths captured at startup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachinePaths {
+    /// Startup working directory.
+    pub cwd: PathBuf,
+    /// Explicit HOME in the Client's namespace.
+    pub home: PathBuf,
+    /// Platform roots offered for navigation.
+    pub roots: Vec<PathBuf>,
+    /// Physical path to the User resource tree.
+    pub user_root: PathBuf,
+}
+
+/// One generation of a Session's execution context on this Client.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextId {
+    /// Session owning the context.
+    pub session: SessionId,
+    /// Generation assigned by the Server for this Session.
+    pub generation: Generation,
+}
+
+impl From<&crate::Admission> for ContextId {
+    fn from(admission: &crate::Admission) -> Self {
+        Self {
+            session: admission.session.clone(),
+            generation: admission.generation,
+        }
+    }
+}
+
+impl From<&ProcessOperationKey> for ContextId {
+    fn from(key: &ProcessOperationKey) -> Self {
+        Self {
+            session: key.session.clone(),
+            generation: key.generation,
+        }
+    }
+}
+
+/// The retained identity of a registered directory in the Client's filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryIdentity {
+    /// Device number.
+    pub device: crate::DecimalU64,
+    /// Inode number.
+    pub inode: crate::DecimalU64,
+}
+
+/// One request on the machine data lane. Delegated relays carry only `ClientRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Session operations dominate this lane and fit in one bounded stack value"
+)]
+pub enum MachineRequest {
+    /// Pair liveness check.
+    Ping,
+    /// An ordinary directory listing on the Client's filesystem.
+    ListDirectory {
+        /// Absolute path on the Client.
+        path: PathBuf,
+        /// Case-insensitive literal substring to match against directory names.
+        filter: Option<String>,
+    },
+    /// A non-recursive directory creation on the Client's filesystem.
+    CreateDirectory {
+        /// Absolute parent path on the Client.
+        parent: PathBuf,
+        /// Single directory name.
+        name: String,
+    },
+    /// Open one Session context at an existing physical workspace root.
+    OpenContext {
+        /// Context to admit.
+        context: ContextId,
+        /// Absolute physical directory on the Client.
+        workspace: PathBuf,
+        /// Registration identity, when the Server has one.
+        expected: Option<DirectoryIdentity>,
+    },
+    /// Close a Session context and settle its resources.
+    CloseContext {
+        /// Context to close.
+        context: ContextId,
+    },
+    /// Scope a request to an already admitted Session.
+    Session {
+        /// Context owning the request and any referenced resources.
+        context: ContextId,
+        /// Operation to execute.
+        request: ClientRequest,
+    },
+}
+
+/// The maximum number of entries in one ordinary directory listing.
+pub const MAX_BROWSE_ENTRIES: usize = 1_000;
+
+/// One directory or symlink to a directory.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseEntry {
+    /// The immediate child name.
+    pub name: String,
+    /// Whether the name starts with a dot.
+    pub hidden: bool,
+    /// Whether this entry links to its target directory.
+    pub symlink: bool,
+}
+
+/// The sorted prefix of a filtered directory listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseDirectory {
+    /// The absolute requested path.
+    pub path: PathBuf,
+    /// The Client's explicit HOME.
+    pub home: PathBuf,
+    /// Absolute ancestors from the platform root through `path`.
+    pub breadcrumbs: Vec<PathBuf>,
+    /// Direct children that matched the filter, up to the count and frame bounds.
+    pub entries: Vec<BrowseEntry>,
+    /// More entries matched than fit in the response.
+    pub truncated: bool,
+}
+
+/// Stable error codes for ordinary directory operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "kebab-case")]
+pub enum DirectoryError {
+    /// The path or name is invalid.
+    #[error("invalid directory path or name")]
+    Invalid,
+    /// The requested directory or an ancestor does not exist.
+    #[error("directory not found")]
+    NotFound,
+    /// A path component is not a directory.
+    #[error("path is not a directory")]
+    NotADirectory,
+    /// A file, directory or link is already at the requested name.
+    #[error("entry already exists")]
+    AlreadyExists,
+    /// The OS denied the operation.
+    #[error("directory access denied")]
+    PermissionDenied,
+    /// The OS could not complete the operation or the reply did not fit.
+    #[error("directory operation unavailable")]
+    Unavailable,
+}

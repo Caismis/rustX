@@ -289,6 +289,7 @@ enum EndpointAuthority {
 
 struct ReservedExecutionEndpoint {
     binding: Binding,
+    context: rustx_execution_protocol::Admission,
     listener: ExecutionListener,
     bootstrap: PathBuf,
     /// The fd-and-dirfd proof of the bundle `create_new` wrote at
@@ -387,19 +388,23 @@ impl LocalExecutionEndpoint {
         // bundle must be normalized absolute children for `reserve_local`.
         let root = private.path().canonicalize()?;
         let reservation = Reservation {
-            session: rustx_execution_protocol::SessionId::new(session.as_str()),
             environment: EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
             instance: ClientInstanceId::new(uuid::Uuid::now_v7().to_string()),
             generation,
-            workspace: workspace.clone(),
             required_capabilities: BTreeSet::from([Capability::Connection]),
         };
         let (binding, listener, bundle) =
             Binding::reserve_local(reservation, &root.join("s"), &root.join("b"))?;
+        let context = binding.admission().session(
+            rustx_execution_protocol::SessionId::new(session.as_str()),
+            generation,
+            workspace.clone(),
+        );
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
                 binding,
+                context,
                 listener: ExecutionListener::Unix(listener),
                 bootstrap: root.join("b"),
                 bundle,
@@ -416,7 +421,7 @@ impl LocalExecutionEndpoint {
     /// owns — a collision with a user file is refused by `create_new` and
     /// left untouched.
     ///
-    /// `public_url`, when given, is the operator's `wss://…/execution/v10`
+    /// `public_url`, when given, is the operator's `wss://…/execution/v11`
     /// ingress endpoint published in the bundle instead of the binding's
     /// dedicated pinned TLS address.
     fn new_websocket(
@@ -434,19 +439,23 @@ impl LocalExecutionEndpoint {
             ));
         }
         let reservation = Reservation {
-            session: rustx_execution_protocol::SessionId::new(session.as_str()),
             environment: EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
             instance: ClientInstanceId::new(uuid::Uuid::now_v7().to_string()),
             generation: Generation::new(NonZeroU64::MIN),
-            workspace: workspace.clone(),
             required_capabilities: BTreeSet::from([Capability::Connection]),
         };
         let (binding, listener, bundle) =
             Binding::reserve_websocket(reservation, listen, advertise, &bootstrap, public_url)?;
+        let context = binding.admission().session(
+            rustx_execution_protocol::SessionId::new(session.as_str()),
+            Generation::new(NonZeroU64::MIN),
+            workspace.clone(),
+        );
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
                 binding,
+                context,
                 listener: ExecutionListener::WebSocket(listener),
                 bootstrap,
                 bundle,
@@ -498,7 +507,7 @@ impl LocalExecutionEndpoint {
         self.recovery_fence = Some(
             self.reservation()
                 .binding
-                .retain_recovery_fence(product_root)?,
+                .retain_recovery_fence(product_root, &self.reservation().context)?,
         );
         Ok(self)
     }
@@ -588,7 +597,7 @@ impl LocalExecutionEndpoint {
             .reservation()
             .binding
             .accept_local_deadline(stream, deadline)?;
-        Ok(self.store(admitted))
+        self.store(admitted)
     }
 
     /// Admits the Client on one accepted WebSocket TCP peer: the RFC 6455
@@ -617,20 +626,47 @@ impl LocalExecutionEndpoint {
             .reservation()
             .binding
             .accept_websocket_deadline(stream, deadline)?;
-        Ok(self.store(admitted))
+        self.store(admitted)
     }
 
     /// Stores only the current paired data lane. Separate accept workers can
     /// finish out of order after loss and recovery; the binding owns that cut.
-    fn store(&self, admitted: rustx_execution_server::ChannelAccept) -> EndpointAdmission {
-        match admitted {
+    fn store(
+        &self,
+        admitted: rustx_execution_server::ChannelAccept,
+    ) -> io::Result<EndpointAdmission> {
+        Ok(match admitted {
             rustx_execution_server::ChannelAccept::Pending => EndpointAdmission::Pending,
-            rustx_execution_server::ChannelAccept::Live(connection) => {
+            rustx_execution_server::ChannelAccept::Live(mut connection) => {
+                if !connection.is_current() {
+                    return Ok(EndpointAdmission::Rejected(
+                        rustx_execution_protocol::Reject::RecoveryRequired,
+                    ));
+                }
+                let admission = if self.dispatch_open() {
+                    let context = &self.reservation().context;
+                    Some(
+                        connection
+                            .open_context(
+                                rustx_execution_protocol::machine::ContextId::from(context),
+                                context.workspace.clone(),
+                                None,
+                            )?
+                            .clone(),
+                    )
+                } else {
+                    None
+                };
+                // A context open is a wire exchange. Keep it outside the slot
+                // lock, so requests during admission still see an unavailable pair.
                 let mut slot = self.connection.lock().expect("endpoint connection");
                 if !connection.is_current() {
-                    return EndpointAdmission::Rejected(
+                    return Ok(EndpointAdmission::Rejected(
                         rustx_execution_protocol::Reject::RecoveryRequired,
-                    );
+                    ));
+                }
+                if let Some(admission) = admission {
+                    let _ = self.admission.set(admission);
                 }
                 // Operation identity and capability coverage remain frozen.
                 let _ = self
@@ -640,7 +676,6 @@ impl LocalExecutionEndpoint {
                     .stdio_mcp
                     .set(connection.supports(Capability::StdioMcp));
                 let _ = self.user_root.set(connection.user_root().to_owned());
-                let _ = self.admission.set(connection.admission().clone());
                 *self
                     .plugin_pair_revision
                     .lock()
@@ -667,9 +702,9 @@ impl LocalExecutionEndpoint {
                         .is_some_and(|host| Instant::now() >= host)
                     {
                         self.close_transport();
-                        return EndpointAdmission::Rejected(
+                        return Ok(EndpointAdmission::Rejected(
                             rustx_execution_protocol::Reject::Revoked,
-                        );
+                        ));
                     }
                     let command_deadline = Instant::now()
                         + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
@@ -693,14 +728,16 @@ impl LocalExecutionEndpoint {
                     if let Err(failure) = result {
                         tracing::warn!(%failure, "recovered Client cleanup is unconfirmed");
                     }
-                    return EndpointAdmission::Rejected(rustx_execution_protocol::Reject::Revoked);
+                    return Ok(EndpointAdmission::Rejected(
+                        rustx_execution_protocol::Reject::Revoked,
+                    ));
                 }
                 EndpointAdmission::Live
             }
             rustx_execution_server::ChannelAccept::Rejected(reject) => {
                 EndpointAdmission::Rejected(reject)
             }
-        }
+        })
     }
 
     /// The live pair's cloneable control handle — health, mutation
@@ -709,7 +746,13 @@ impl LocalExecutionEndpoint {
     #[must_use]
     pub fn control(&self) -> Option<rustx_execution_server::ControlHandle> {
         match &self.authority {
-            EndpointAuthority::Reserved(reservation) => reservation.binding.control(),
+            EndpointAuthority::Reserved(reservation) => {
+                reservation.binding.control().map(|handle| {
+                    handle.for_context(rustx_execution_protocol::machine::ContextId::from(
+                        &reservation.context,
+                    ))
+                })
+            }
             EndpointAuthority::Delegated { control, .. } => Some(control.clone()),
         }
     }
@@ -855,7 +898,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<RangeRead> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection.read_range(&relative, offset, max_bytes, expected_revision)
         })
     }
@@ -1218,7 +1261,7 @@ impl LocalExecutionEndpoint {
     /// and the typed exchange's own errors.
     pub fn entry_metadata(&self, path: &Path) -> io::Result<rustx_confined_fs::FileMetadata> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(&connection.admission().workspace, path)?;
+            let relative = workspace_entry(self.workspace(), path)?;
             connection.entry_metadata(&relative).map(project_metadata)
         })
     }
@@ -1239,7 +1282,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<rustx_confined_fs::DirectoryPage> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(&connection.admission().workspace, path)?;
+            let relative = workspace_entry(self.workspace(), path)?;
             connection
                 .directory_page(&relative, offset, limit, expected_revision)
                 .map(project_page)
@@ -1272,7 +1315,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .read_lines(&relative, offset, limit, expected_revision)
                 .map(project_lines)
@@ -1307,7 +1350,7 @@ impl LocalExecutionEndpoint {
         authorize: impl FnOnce(Option<&FileStamp>) -> io::Result<()>,
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .write_file(&relative, bytes, expected_revision, authorize)
                 .map(project_stamp)
@@ -1320,7 +1363,7 @@ impl LocalExecutionEndpoint {
         authorize: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         self.with_connection(None, false, |connection| {
-            let workspace = &connection.admission().workspace;
+            let workspace = self.workspace();
             match &mut mutation {
                 TreeMutation::CreateDirectory { path, .. } | TreeMutation::Remove { path, .. } => {
                     *path = confined_relative(workspace, path, |byte| *byte == 0)?;
@@ -1345,7 +1388,7 @@ impl LocalExecutionEndpoint {
         authorize: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<(PathBuf, rustx_execution_server::ControlHandle)> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(&connection.admission().workspace, path)?;
+            let relative = workspace_entry(self.workspace(), path)?;
             let lane = connection.control().ok_or(io::ErrorKind::NotConnected)?;
             connection.register_watch(id, &relative, authorize)?;
             Ok((relative, lane))
@@ -1474,7 +1517,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .read_document(&relative, offset, limit, expected_revision)
                 .map(project_document)
@@ -1516,7 +1559,7 @@ impl LocalExecutionEndpoint {
         sent: impl FnOnce(),
     ) -> io::Result<rustx_confined_fs::TextPage> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, false)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             if document {
                 connection
                     .read_document_admitted(&relative, offset, limit, None, deadline, admit, sent)
@@ -1555,7 +1598,7 @@ impl LocalExecutionEndpoint {
         sent: impl FnOnce(),
     ) -> io::Result<SearchResult> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, true)?;
+            let relative = client_file_path(self.workspace(), path, true)?;
             connection.search_admitted(&relative, spec, deadline, admit, sent)
         })
     }
@@ -1574,7 +1617,7 @@ impl LocalExecutionEndpoint {
         cancellation: &ExecutionCancellation,
     ) -> io::Result<Vec<u8>> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .read_bounded_file(
                     &relative,
@@ -1612,7 +1655,7 @@ impl LocalExecutionEndpoint {
         sent: impl Fn(),
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, false)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             connection.prepare_write(&relative, expectation, bytes, Some(deadline), &admit, &sent)
         })
     }
@@ -1634,7 +1677,7 @@ impl LocalExecutionEndpoint {
         sent: impl Fn(),
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, false)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             connection.prepare_edit(
                 &relative,
                 expectation,
@@ -2079,23 +2122,16 @@ impl LocalExecutionEndpoint {
         let binding = &self.reservation().binding;
         let fenced = binding.fence();
         self.accept_stop.cancel();
-        match self.connection.try_lock() {
-            Ok(mut guard) => match guard.as_mut() {
-                // An idle stored connection earns the orderly Close.
-                // The disconnect inside `close` is a no-op against the
-                // already-fenced binding.
-                Some(connection) => connection.close(),
-                // Committed but not yet stored — or never stored: the
-                // seized handles interrupt the physical lanes.
-                None => fenced.shutdown(),
-            },
-            // A live exchange holds the data lock: interrupt the
-            // physical lanes so the dispatch's next I/O fails and the
-            // connection retires on its own. Never wait on the mutex;
-            // a poisoned guard gets the same treatment — the peer is
-            // interrupted either way.
-            Err(TryLockError::WouldBlock | TryLockError::Poisoned(_)) => fenced.shutdown(),
+        // Close an idle stored pair in order. A newly paired Client may
+        // still be opening its context while an older pair occupies the slot.
+        if let Ok(mut guard) = self.connection.try_lock()
+            && let Some(connection) = guard.as_mut()
+        {
+            connection.close();
         }
+        // Interrupt every fenced lane, including an opening context or an
+        // in-flight request that owns the slot.
+        fenced.shutdown();
         self.connection_released.notify_waiters();
     }
 
@@ -4376,8 +4412,7 @@ mod tests {
         let [a, b]: [_; 2] = endpoints.try_into().expect("two endpoints");
         let a_bundle = bundle(&a);
         let b_bundle = bundle(&b);
-        assert_eq!(a_bundle.workspace, b_bundle.workspace);
-        assert_ne!(a_bundle.session, b_bundle.session);
+        assert_ne!(a_bundle.environment, b_bundle.environment);
         assert_ne!(
             socket_path(&a_bundle).to_path_buf(),
             socket_path(&b_bundle).to_path_buf()
@@ -4555,7 +4590,7 @@ mod tests {
     /// A scripted peer: returns its socket after answering exactly one
     /// range request with a checked reply.
     fn answer_range(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadRange {
             relative_path,
             offset,
@@ -4585,7 +4620,7 @@ mod tests {
 
     /// A scripted metadata answer for exactly one `GetMetadata` request.
     fn answer_metadata(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::GetMetadata { relative_path } = request else {
             panic!("expected a metadata request");
         };
@@ -4610,7 +4645,7 @@ mod tests {
 
     /// A scripted page answer for exactly one `ReadDirectory` request.
     fn answer_directory(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadDirectory {
             relative_path,
             offset,
@@ -4654,17 +4689,64 @@ mod tests {
 
     /// The client-side `ControlHello` a paired test lane carries: the
     /// data Hello's exact identity plus the challenge the Server issued.
+    fn scripted_machine_paths() -> rustx_execution_protocol::machine::MachinePaths {
+        rustx_execution_protocol::machine::MachinePaths {
+            cwd: "/client".into(),
+            home: "/client".into(),
+            roots: vec!["/".into()],
+            user_root: "/client/rustx".into(),
+        }
+    }
+
+    fn read_session_request(peer: &mut UnixStream) -> io::Result<ClientRequest> {
+        match read_record(peer)? {
+            rustx_execution_protocol::machine::MachineRequest::Ping => Ok(ClientRequest::Ping),
+            rustx_execution_protocol::machine::MachineRequest::Session { request, .. } => {
+                Ok(request)
+            }
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    fn admit_scripted_control(
+        endpoint: &LocalExecutionEndpoint,
+        accepted: UnixStream,
+        data: &mut UnixStream,
+    ) {
+        use rustx_execution_protocol::machine::{ContextId, MachineRequest};
+        std::thread::scope(|scope| {
+            let reply = scope.spawn(move || {
+                assert_eq!(
+                    read_record::<MachineRequest>(data).unwrap(),
+                    MachineRequest::OpenContext {
+                        context: ContextId::from(&endpoint.reservation().context),
+                        workspace: endpoint.workspace().to_owned(),
+                        expected: None,
+                    }
+                );
+                let before_open = endpoint.with_connection_slot(false, |_| Ok(()));
+                write_record(data, &ClientReply::ContextOpened).unwrap();
+                assert_eq!(before_open.unwrap_err().kind(), io::ErrorKind::NotConnected);
+            });
+            assert_eq!(
+                endpoint.admit_local_stream(accepted).unwrap(),
+                EndpointAdmission::Live
+            );
+            reply.join().unwrap();
+        });
+    }
+
     fn control_peer_hello(
         hello: &Hello,
         challenge: rustx_execution_protocol::PairingNonce,
     ) -> PeerHello {
         PeerHello::Control(rustx_execution_protocol::ControlHello {
             version: hello.version,
-            session: hello.session.clone(),
+
             environment: hello.environment.clone(),
             instance: hello.instance.clone(),
             generation: hello.generation,
-            workspace: hello.workspace.clone(),
+
             credential: hello.credential.clone(),
             connection_nonce: challenge,
         })
@@ -4712,12 +4794,12 @@ mod tests {
             let done = matches!(request, ControlRequest::Revoke);
             receipt = Some(match request {
                 ControlRequest::Health { nonce } => ControlReply::Healthy { nonce },
-                ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
+                ControlRequest::CancelMutation { ticket, .. } => ControlReply::MutationCancelled {
                     ticket,
                     disposition: rustx_execution_protocol::CancelDisposition::Unknown,
                 },
                 ControlRequest::Revoke => ControlReply::Revoked,
-                ControlRequest::StopWatch { id } => {
+                ControlRequest::StopWatch { id, .. } => {
                     ControlReply::WatchStopped { id, settled: true }
                 }
                 ControlRequest::CancelProcess { key } => ControlReply::ProcessCancelled {
@@ -4747,12 +4829,12 @@ mod tests {
         let published = bundle(endpoint);
         let hello = Hello {
             version: PROTOCOL_VERSION,
-            session: published.session.clone(),
+
             environment: published.environment.clone(),
             instance: published.instance.clone(),
             generation: published.generation,
-            workspace: published.workspace.clone(),
-            user_root: "/client/rustx".into(),
+
+            paths: scripted_machine_paths(),
             capabilities: BTreeSet::from([
                 Capability::Connection,
                 Capability::ReadRange,
@@ -4782,10 +4864,7 @@ mod tests {
             ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
         };
         write_record(&mut control, &control_peer_hello(&hello, data.challenge)).unwrap();
-        assert!(matches!(
-            endpoint.admit_local_stream(accepted).unwrap(),
-            EndpointAdmission::Live
-        ));
+        admit_scripted_control(endpoint, accepted, client);
         let reply: ControlHelloReply = read_record(&mut control).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
         std::thread::spawn(move || control_peer_loop(control));
@@ -4877,14 +4956,14 @@ mod tests {
         // reserved prefix before dispatch.
         let answer = std::thread::spawn(move || answer_range(client, Path::new("blob")));
         let range = endpoint
-            .read_range(&published.workspace.join("blob"), 0, 64, None)
+            .read_range(&endpoint.workspace().join("blob"), 0, 64, None)
             .unwrap();
         assert_eq!(range.bytes, b"ab");
         let mut client = answer.join().unwrap();
 
         // The root itself is a legal query target but never a file:
         // `read_range` denies it along with the empty path.
-        for path in [published.workspace.clone(), PathBuf::new()] {
+        for path in [endpoint.workspace().to_owned(), PathBuf::new()] {
             assert_eq!(
                 endpoint.read_range(&path, 0, 64, None).unwrap_err().kind(),
                 io::ErrorKind::PermissionDenied,
@@ -4897,11 +4976,11 @@ mod tests {
         for path in [
             PathBuf::from("/etc/hostname"),
             PathBuf::from("../escape"),
-            published.workspace.join("../escape"),
-            published.workspace.join("a/../../x"),
+            endpoint.workspace().join("../escape"),
+            endpoint.workspace().join("a/../../x"),
             // `components()`/`strip_prefix()` would silently normalize
             // the interior `.` away — the raw segment must be refused.
-            published.workspace.join("./blob"),
+            endpoint.workspace().join("./blob"),
             PathBuf::from("a/./blob"),
             PathBuf::from("a\0b"),
         ] {
@@ -4930,12 +5009,12 @@ mod tests {
         assert!(metadata.is_symlink && !metadata.is_file);
         let client = answer.join().unwrap();
         let answer = std::thread::spawn(move || answer_metadata(client, Path::new("")));
-        let root_meta = endpoint.entry_metadata(&published.workspace).unwrap();
+        let root_meta = endpoint.entry_metadata(endpoint.workspace()).unwrap();
         assert!(root_meta.is_symlink && !root_meta.is_file);
         let client = answer.join().unwrap();
         let answer = std::thread::spawn(move || answer_directory(client, Path::new("")));
         let page = endpoint
-            .directory_page(&published.workspace, 0, 16, None)
+            .directory_page(endpoint.workspace(), 0, 16, None)
             .unwrap();
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[0].file_name, "a");
@@ -4952,9 +5031,9 @@ mod tests {
         for path in [
             PathBuf::from("/etc/hostname"),
             PathBuf::from("../escape"),
-            published.workspace.join("../escape"),
-            published.workspace.join("a/../../x"),
-            published.workspace.join("./blob"),
+            endpoint.workspace().join("../escape"),
+            endpoint.workspace().join("a/../../x"),
+            endpoint.workspace().join("./blob"),
             PathBuf::from("a/./blob"),
             PathBuf::from("a\0b"),
         ] {
@@ -5015,7 +5094,10 @@ mod tests {
         let (_root, manager, sessions) = fixture(2).await;
         let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
         let published = bundle(&endpoint);
-        assert_eq!(published.session.as_str(), sessions[0].as_str());
+        assert_eq!(
+            endpoint.reservation().context.session.as_str(),
+            sessions[0].as_str()
+        );
         assert_eq!(published.generation.get(), 1);
         let again = manager.reserve_local_execution(&sessions[0]).await.unwrap();
         assert!(Arc::ptr_eq(&again, &endpoint));
@@ -5136,12 +5218,12 @@ mod tests {
         let mut client = UnixStream::connect(socket_path(&published)).unwrap();
         let hello = Hello {
             version: PROTOCOL_VERSION,
-            session: published.session.clone(),
+
             environment: published.environment.clone(),
             instance: published.instance.clone(),
             generation: published.generation,
-            workspace: published.workspace.clone(),
-            user_root: "/client/rustx".into(),
+
+            paths: scripted_machine_paths(),
             capabilities,
             credential: published.credential.clone(),
         };
@@ -5164,10 +5246,7 @@ mod tests {
             ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
         };
         write_record(&mut control, &control_peer_hello(&hello, data.challenge)).unwrap();
-        assert!(matches!(
-            endpoint.admit_local_stream(accepted).unwrap(),
-            EndpointAdmission::Live
-        ));
+        admit_scripted_control(endpoint, accepted, &mut client);
         let reply: ControlHelloReply = read_record(&mut control).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
         std::thread::spawn(move || control_loop(control));
@@ -5215,7 +5294,7 @@ mod tests {
             client
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
-            let request = read_record::<ClientRequest>(&mut client).unwrap();
+            let request = read_session_request(&mut client).unwrap();
             assert_eq!(
                 request,
                 ClientRequest::UserSkills(Request::ReleaseLease { lease })
@@ -5442,12 +5521,12 @@ mod tests {
                     }
                     ControlReply::ProcessCancelled { key, disposition }
                 }
-                ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
+                ControlRequest::CancelMutation { ticket, .. } => ControlReply::MutationCancelled {
                     ticket,
                     disposition: rustx_execution_protocol::CancelDisposition::Unknown,
                 },
                 ControlRequest::Revoke => ControlReply::Revoked,
-                ControlRequest::StopWatch { id } => {
+                ControlRequest::StopWatch { id, .. } => {
                     ControlReply::WatchStopped { id, settled: true }
                 }
             });
@@ -5492,7 +5571,7 @@ mod tests {
         // the stream open until the test releases it.
         let data_peer = std::thread::spawn(move || {
             let mut client = client;
-            let _request: ClientRequest = read_record(&mut client).unwrap();
+            let _request: ClientRequest = read_session_request(&mut client).unwrap();
             on_wire_tx.send(()).unwrap();
             let _ = release_rx.recv();
             drop(client);
@@ -5623,7 +5702,7 @@ mod tests {
             let reply = reply.clone();
             move || {
                 assert_eq!(
-                    read_record::<ClientRequest>(&mut peer).unwrap(),
+                    read_session_request(&mut peer).unwrap(),
                     ClientRequest::Process(query)
                 );
                 write_record(&mut peer, &ClientReply::Process(reply)).unwrap();
@@ -5708,7 +5787,7 @@ mod tests {
             dispatched.entry_metadata(&workspace)
         });
         parked_rx.recv().unwrap();
-        match read_record::<ClientRequest>(&mut client).unwrap() {
+        match read_session_request(&mut client).unwrap() {
             ClientRequest::GetMetadata { .. } => {}
             request => panic!("unexpected in-flight request: {request:?}"),
         }
@@ -5747,12 +5826,12 @@ mod tests {
             &mut second,
             &PeerHello::Data(Hello {
                 version: PROTOCOL_VERSION,
-                session: published.session.clone(),
+
                 environment: published.environment.clone(),
                 instance: published.instance.clone(),
                 generation: published.generation,
-                workspace: published.workspace.clone(),
-                user_root: "/client/rustx".into(),
+
+                paths: scripted_machine_paths(),
                 capabilities: BTreeSet::from([Capability::Connection]),
                 credential: published.credential.clone(),
             }),
@@ -5842,7 +5921,7 @@ mod tests {
 
     /// A scripted peer for exactly one `ReadLines` request.
     fn answer_lines(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadLines { relative_path, .. } = request else {
             panic!("expected a lines request");
         };
@@ -5903,7 +5982,7 @@ mod tests {
     ) -> std::thread::JoinHandle<()> {
         use rustx_execution_protocol::{EntryKind, EntryStamp, PageEntry};
         std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let files = peer_files.lock().unwrap().clone();
                 let revision = crate::runtime::hooks::lifecycle::fingerprint(&files);
                 let stamp = |kind, bytes: &[u8], identity: &str| EntryStamp {
@@ -6146,7 +6225,7 @@ mod tests {
         let requested_services = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let requested_for_peer = Arc::clone(&requested_services);
         let peer = std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let reply = match request {
                     ClientRequest::Ping => ClientReply::Pong,
                     ClientRequest::ResolveResourceEntry { relative_path, .. } => {
@@ -6473,7 +6552,8 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (sent, dispatched) = tokio::sync::oneshot::channel();
         let (release, delayed_reply) = std::sync::mpsc::channel();
         let peer = std::thread::spawn(move || {
-            let ClientRequest::McpEnvironment(request) = read_record(&mut client).unwrap() else {
+            let ClientRequest::McpEnvironment(request) = read_session_request(&mut client).unwrap()
+            else {
                 panic!("expected grant request");
             };
             sent.send(()).unwrap();
@@ -6545,7 +6625,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 relative_path,
                 offset,
                 ..
-            } = read_record(&mut client).unwrap()
+            } = read_session_request(&mut client).unwrap()
             else {
                 panic!("expected busy ReadRange request");
             };
@@ -6633,7 +6713,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let ClientRequest::ReadLines { relative_path, .. } = request else {
                     panic!("expected a lines request");
                 };
@@ -6752,7 +6832,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let ClientRequest::ReadLines { relative_path, .. } = request else {
                     panic!("expected a lines request");
                 };
@@ -6850,7 +6930,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let ticket = DecimalU64::new(1);
         let next_ticket = DecimalU64::new(2);
         let peer = std::thread::spawn(move || {
-            assert!(matches!(read_record::<ClientRequest>(&mut client).unwrap(),
+            assert!(matches!(read_session_request(&mut client).unwrap(),
                 ClientRequest::PrepareWrite { relative_path, .. } if relative_path == Path::new("cancelled")));
             arrived.send(()).unwrap();
             prepared_reply.recv().unwrap();
@@ -6863,13 +6943,13 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
             .unwrap();
             assert_eq!(
-                read_record::<ClientRequest>(&mut client).unwrap(),
+                read_session_request(&mut client).unwrap(),
                 ClientRequest::AbortWrite { ticket }
             );
             write_record(&mut client, &ClientReply::WriteAborted { ticket }).unwrap();
             aborted.send(()).unwrap();
             let mut client = answer_lines(client, Path::new("note"));
-            assert!(matches!(read_record::<ClientRequest>(&mut client).unwrap(),
+            assert!(matches!(read_session_request(&mut client).unwrap(),
                 ClientRequest::PrepareWrite { relative_path, .. } if relative_path == Path::new("success")));
             write_record(
                 &mut client,
@@ -6880,7 +6960,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
             .unwrap();
             assert_eq!(
-                read_record::<ClientRequest>(&mut client).unwrap(),
+                read_session_request(&mut client).unwrap(),
                 ClientRequest::CommitWrite {
                     ticket: next_ticket
                 }
@@ -7058,7 +7138,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         mut client: UnixStream,
         reply: &ClientReply,
     ) -> (UnixStream, ClientRequest) {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadRange { .. } = request else {
             panic!("expected a range request");
         };
@@ -7075,7 +7155,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (registry, session, endpoint, mut client, workspace, _dir) = admitted_ranges_endpoint();
         let oversized = crate::tools::artifacts::ARTIFACT_TRANSFER_MAX as u64 + 1;
         let peer = std::thread::spawn(move || {
-            let request: ClientRequest = read_record(&mut client).unwrap();
+            let request: ClientRequest = read_session_request(&mut client).unwrap();
             let ClientRequest::ReadRange {
                 relative_path,
                 offset,
@@ -7146,7 +7226,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 ),
             );
             let mut client = client;
-            let request: ClientRequest = read_record(&mut client).unwrap();
+            let request: ClientRequest = read_session_request(&mut client).unwrap();
             let ClientRequest::ReadRange {
                 offset,
                 expected_revision,
@@ -7251,7 +7331,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 Capability::BoundedSearch,
             ]));
         let peer = std::thread::spawn(move || {
-            let Ok(ClientRequest::Search { spec, .. }) = read_record(&mut client) else {
+            let Ok(ClientRequest::Search { spec, .. }) = read_session_request(&mut client) else {
                 panic!("expected a search request");
             };
             assert!(matches!(
@@ -7270,7 +7350,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
             .unwrap();
             // Dishonest: the count exceeds the requested limit.
-            let Ok(ClientRequest::Search { .. }) = read_record(&mut client) else {
+            let Ok(ClientRequest::Search { .. }) = read_session_request(&mut client) else {
                 panic!("expected a second search request");
             };
             write_record(
@@ -7324,7 +7404,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 Capability::BoundedSearch,
             ]));
         let peer = std::thread::spawn(move || {
-            let Ok(ClientRequest::Search { .. }) = read_record(&mut client) else {
+            let Ok(ClientRequest::Search { .. }) = read_session_request(&mut client) else {
                 panic!("expected a search request");
             };
             write_record(&mut client, &reply).unwrap();

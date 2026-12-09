@@ -140,8 +140,6 @@ fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint) {
     command
         .arg("--binding-file")
         .arg(endpoint.bootstrap_path())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .current_dir("/")
         .env_clear();
     // Local deployment contributes its trusted runtime discovery paths.

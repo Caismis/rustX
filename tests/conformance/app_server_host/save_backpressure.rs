@@ -7,6 +7,7 @@ use rustx::{
     },
     runtime::identity::SessionId,
 };
+use rustx_execution_protocol::machine::MachineRequest;
 use rustx_execution_protocol::{
     Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, PeerHello,
     changes::{ChangeReply, ChangeRequest},
@@ -68,13 +69,13 @@ pub(super) async fn observe_save_receipts(
     });
     let (observed, receipts) = watch::channel(0);
     tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-            send(&mut client, &request).await;
+        while let Ok(wire) = receive::<MachineRequest>(&mut server).await {
+            send(&mut client, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client).await.unwrap();
             if matches!(reply, ClientReply::Save(_)) {
                 observed.send_modify(|count| *count += 1);
             }
-            send(&mut server, &reply).await;
+            send(&mut server, &reply).await.unwrap();
         }
     });
     (child, SaveReceipts(receipts))
@@ -110,10 +111,31 @@ async fn receive<T: serde::de::DeserializeOwned>(socket: &mut UnixStream) -> io:
     serde_json::from_slice(&record).map_err(io::Error::other)
 }
 
-async fn send(socket: &mut UnixStream, value: &impl Serialize) {
+async fn receive_request(socket: &mut UnixStream) -> io::Result<(MachineRequest, ClientRequest)> {
+    let wire = receive(socket).await?;
+    let request = match &wire {
+        MachineRequest::Session { request, .. } => request.clone(),
+        MachineRequest::Ping => ClientRequest::Ping,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    Ok((wire, request))
+}
+
+async fn forward_open_context(client: &mut UnixStream, server: &mut UnixStream) {
+    let open = receive::<MachineRequest>(server).await.unwrap();
+    assert!(matches!(open, MachineRequest::OpenContext { .. }));
+    send(client, &open).await.expect("forward context open");
+    let opened = receive::<ClientReply>(client).await.unwrap();
+    assert_eq!(opened, ClientReply::ContextOpened);
+    send(server, &opened)
+        .await
+        .expect("forward context admission");
+}
+
+async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
     let mut bytes = Vec::new();
-    write_record(&mut bytes, value).unwrap();
-    socket.write_all(&bytes).await.unwrap();
+    write_record(&mut bytes, value)?;
+    socket.write_all(&bytes).await
 }
 
 async fn pair_lane(
@@ -121,7 +143,7 @@ async fn pair_lane(
     listener: &UnixListener,
     server_path: &Path,
     endpoint: Arc<LocalExecutionEndpoint>,
-    expected: EndpointAdmission,
+    data: Option<&mut (UnixStream, UnixStream)>,
 ) -> (UnixStream, UnixStream) {
     let (mut client, _) = proxy.accept().await.unwrap();
     let mut server = UnixStream::connect(server_path).await.unwrap();
@@ -130,9 +152,15 @@ async fn pair_lane(
         endpoint.admit_local_stream(accepted.into_std().unwrap())
     });
     let hello = receive::<PeerHello>(&mut client).await.unwrap();
-    send(&mut server, &hello).await;
+    send(&mut server, &hello).await.unwrap();
     let reply = receive::<serde_json::Value>(&mut server).await.unwrap();
-    send(&mut client, &reply).await;
+    send(&mut client, &reply).await.unwrap();
+    let expected = if let Some((client, server)) = data {
+        forward_open_context(client, server).await;
+        EndpointAdmission::Live
+    } else {
+        EndpointAdmission::Pending
+    };
     assert_eq!(admit.await.unwrap().unwrap(), expected);
     (client, server)
 }
@@ -146,12 +174,12 @@ struct Relay {
 
 impl Relay {
     async fn pair(&self) -> ((UnixStream, UnixStream), (UnixStream, UnixStream)) {
-        let data = pair_lane(
+        let mut data = pair_lane(
             &self.proxy,
             &self.listener,
             &self.server,
             self.endpoint.clone(),
-            EndpointAdmission::Pending,
+            None,
         )
         .await;
         let control = pair_lane(
@@ -159,7 +187,7 @@ impl Relay {
             &self.listener,
             &self.server,
             self.endpoint.clone(),
-            EndpointAdmission::Live,
+            Some(&mut data),
         )
         .await;
         (data, control)
@@ -219,8 +247,6 @@ async fn prepare(
     let child = command
         .arg("--binding-file")
         .arg(bundle.canonicalize().unwrap())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -317,13 +343,13 @@ pub(super) async fn lose_publication_receipt(
         let mut watching_saves = false;
         let mut observations = Vec::new();
         let (owner, locator, length) = loop {
-            let request = receive::<ClientRequest>(&mut data_server).await.unwrap();
+            let (wire, request) = receive_request(&mut data_server).await.unwrap();
             #[cfg(feature = "test-support")]
             assert!(
                 !matches!(request, ClientRequest::Save(SaveRequest::Abort { .. })),
                 "Publish must reach the Client before the losing Abort"
             );
-            send(&mut data_peer, &request).await;
+            send(&mut data_peer, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
             if let (
                 ClientRequest::WorkspaceChanges(ChangeRequest::Begin { key }),
@@ -356,7 +382,7 @@ pub(super) async fn lose_publication_receipt(
                 ));
                 break (key, locator, length.get());
             }
-            send(&mut data_server, &reply).await;
+            send(&mut data_server, &reply).await.unwrap();
         };
         assert_ne!(observations, [] as [ProcessOperationKey; 0]);
         assert!(watching_saves);
@@ -443,11 +469,11 @@ async fn confirm_recovered_release(
     released: oneshot::Sender<()>,
 ) {
     let mut released = Some(released);
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
+    while let Ok((wire, request)) = receive_request(&mut server).await {
         assert!(!matches!(request, ClientRequest::Save(_)), "no Save replay");
-        send(&mut client, &request).await;
+        send(&mut client, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client).await.unwrap();
-        send(&mut server, &reply).await;
+        send(&mut server, &reply).await.unwrap();
         if let ClientRequest::WorkspaceChanges(ChangeRequest::Release { key }) = request
             && observations.contains(&key)
         {
@@ -508,8 +534,8 @@ async fn confirm_storage_failure(
     let mut settled = Some(settled);
     let mut owner = None;
     let mut append_failed = false;
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-        send(&mut client, &request).await;
+    while let Ok((wire, request)) = receive_request(&mut server).await {
+        send(&mut client, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client).await.unwrap();
         match (&request, &reply) {
             (
@@ -541,7 +567,7 @@ async fn confirm_storage_failure(
             }
             _ => {}
         }
-        send(&mut server, &reply).await;
+        send(&mut server, &reply).await.unwrap();
     }
     assert!(settled.is_none());
 }
@@ -556,8 +582,8 @@ async fn proxy_data(
     let mut gate = Some((parked, released));
     let mut cleanup = Some(settled);
     let mut owner = None;
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-        send(&mut client, &request).await;
+    while let Ok((wire, request)) = receive_request(&mut server).await {
+        send(&mut client, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client).await.unwrap();
         match (&request, &reply) {
             (
@@ -586,7 +612,7 @@ async fn proxy_data(
             (ClientRequest::Save(request), _) => panic!("unexpected save beat: {request:?}"),
             _ => {}
         }
-        send(&mut server, &reply).await;
+        send(&mut server, &reply).await.unwrap();
     }
     assert!(gate.is_none() && cleanup.is_none());
 }
@@ -642,12 +668,12 @@ pub(super) async fn hold_seal_receipt(
         let mut winner = None;
         let mut allocations = Vec::new();
         let mut removals = Vec::new();
-        while let Ok(request) = receive::<ClientRequest>(&mut server).await {
+        while let Ok((wire, request)) = receive_request(&mut server).await {
             assert!(
                 !matches!(request, ClientRequest::Save(SaveRequest::Publish { .. })),
                 "cancellation at the seal gate forbids publication"
             );
-            send(&mut client, &request).await;
+            send(&mut client, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client).await.unwrap();
             if matches!(reply, ClientReply::Save(_)) {
                 physical.send_modify(|count| *count += 1);
@@ -695,7 +721,7 @@ pub(super) async fn hold_seal_receipt(
                 }
                 _ => {}
             }
-            send(&mut server, &reply).await;
+            send(&mut server, &reply).await.unwrap();
         }
         assert!(gate.is_none() && confirm.is_none());
     });

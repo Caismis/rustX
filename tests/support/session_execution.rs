@@ -376,8 +376,6 @@ impl ExecutionFixture {
                     .current_dir("/")
                     .arg("--binding-file")
                     .arg(endpoint.bootstrap_path())
-                    .arg("--workspace")
-                    .arg(workspace)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

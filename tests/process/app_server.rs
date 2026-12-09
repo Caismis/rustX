@@ -1611,10 +1611,7 @@ fn remote_exec_command_with(
 /// The operator step of the remote composition: the staged real Client
 /// started independently against the provisioned bundle — no
 /// environment, sealed stdio, exactly the documented invocation.
-fn staged_client_command(
-    bundle: &std::path::Path,
-    workspace: &std::path::Path,
-) -> std::process::Command {
+fn staged_client_command(bundle: &std::path::Path) -> std::process::Command {
     let executable = staged_execution_client();
     assert!(
         executable.is_file(),
@@ -1624,8 +1621,6 @@ fn staged_client_command(
     command
         .arg("--binding-file")
         .arg(bundle)
-        .arg("--workspace")
-        .arg(workspace)
         .current_dir("/")
         .env_clear()
         .stdin(Stdio::null())
@@ -2154,7 +2149,7 @@ async fn remote_execution_serves_session_reads_over_websocket() {
             .unwrap();
         write_record(&mut stale, &obsolete).unwrap();
         drop(stale);
-        let refused = Command::from(staged_client_command(&stale_path, &workspace))
+        let refused = Command::from(staged_client_command(&stale_path))
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .output()
@@ -2163,7 +2158,7 @@ async fn remote_execution_serves_session_reads_over_websocket() {
         assert!(!refused.status.success());
         assert!(String::from_utf8_lossy(&refused.stderr).contains("unsupported protocol version"));
 
-        let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+        let execution = staged_client_command(&bundle).spawn().unwrap();
         let mut execution = ReapChild(execution);
 
         // Admission runs in the background accept loop while management
@@ -2363,9 +2358,9 @@ async fn remote_execution_wildcard_listener_publishes_the_advertised_ip() {
         assert_eq!(address.scheme(), "wss");
         assert_eq!(address.host_str(), Some("127.0.0.1"));
         assert_ne!(address.port(), Some(0));
-        assert_eq!(address.path(), "/execution/v10");
+        assert_eq!(address.path(), "/execution/v11");
 
-        let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+        let execution = staged_client_command(&bundle).spawn().unwrap();
         let mut execution = ReapChild(execution);
         await_admission(&client, &f.sessions[0], &workspace.join("marker")).await;
         let MethodResult::FileChunk { chunk } = result(
@@ -2542,8 +2537,6 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
     bounded(async {
         use rustx::app_server::{protocol::*, session_deletion::SessionDeletionResult};
         use std::path::Path;
-        use rustx_execution_protocol::Bootstrap;
-        use rustx_execution_protocol::transport::read_record;
         use std::os::unix::fs::PermissionsExt as _;
 
         let f = Fixture::new().await;
@@ -2569,10 +2562,10 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
             .unwrap();
         let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
         initialize_client(&client).await;
-        let bootstrap: Bootstrap = read_record(&mut std::fs::File::open(&bundle).unwrap()).unwrap();
-        let id = SessionId::parse(bootstrap.session.as_str()).unwrap();
-        assert!(!f.sessions.contains(&id));
-        assert_eq!(bootstrap.workspace, workspace);
+        let MethodResult::Sessions { sessions, .. } = result(&client, Method::SessionList { query: None, offset: 0, limit: 32 }).await else {
+            panic!("expected the enrolled Session in the catalog");
+        };
+        let id = sessions.into_iter().map(|session| session.id.clone()).find(|id| !f.sessions.contains(id)).expect("enrolled Session");
         assert!(matches!(
             result(&client, Method::SessionRead { session_id: id.clone() }).await,
             MethodResult::Session { session } if session.id == id
@@ -2610,7 +2603,7 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
         );
         assert_eq!(diagnostics(&client).await.loaded, 0);
         std::fs::write(project, b"[broken").unwrap();
-        let execution = ReapChild(staged_client_command(&bundle, &workspace).spawn().unwrap());
+        let execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
         await_admission(&client, &id, &workspace.join("marker")).await;
         assert!(matches!(
             result(&client, browse()).await,
@@ -2973,7 +2966,7 @@ async fn seeded_transcript_over_websocket() -> Vec<String> {
         .expect("spawn staged server");
     let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
     initialize_client(&client).await;
-    let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+    let execution = staged_client_command(&bundle).spawn().unwrap();
     let mut execution = ReapChild(execution);
     await_admission(&client, &f.sessions[0], &workspace.join("marker")).await;
     let transcript = seeded_operations(
@@ -7376,7 +7369,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             original.stdin.take().unwrap(),
         );
         initialize_client(&driver).await;
-        let mut execution = ReapChild(staged_client_command(&bundle, &workspace).spawn().unwrap());
+        let mut execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
         await_admission(&driver, session, &first_probe).await;
         let history = || Method::SessionHistory {
             session_id: session.clone(),
@@ -7725,7 +7718,7 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
         drop(authority);
         let mut guardian = Command::new(bin.path().join("interactive-supervisor"))
             .arg("client-domain").arg(&remote_proof).arg(bin.path().join("rustx-execution-client"))
-            .arg("--binding-file").arg(&bundle).arg("--workspace").arg(&workspace)
+            .arg("--binding-file").arg(&bundle)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut lease = guardian.stdin.take().unwrap();
         lease.write_all(&token).await.unwrap();
@@ -7791,7 +7784,7 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
             .spawn().unwrap();
         let restored = driver::jsonl(replacement.stdout.take().unwrap(), replacement.stdin.take().unwrap());
         initialize_client(&restored).await;
-        let mut new_client = ReapChild(staged_client_command(&fresh, &workspace).spawn().unwrap());
+        let mut new_client = ReapChild(staged_client_command(&fresh).spawn().unwrap());
         await_admission(&restored, session, &probe).await;
         assert!(!proof.exists());
         assert_eq!(std::fs::read(probe).unwrap(), b"unchanged bytes");

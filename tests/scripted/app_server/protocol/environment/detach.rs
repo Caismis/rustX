@@ -2,6 +2,7 @@
 use super::*;
 use crate::app_server::transport::websocket;
 use futures_util::{SinkExt as _, StreamExt as _};
+use rustx_execution_protocol::machine::MachineRequest;
 use rustx_execution_protocol::process::{
     OperationState, ProcessOperationKey, ProcessReply, ProcessRequest, SettledDisposition,
     SettledSnapshot,
@@ -25,6 +26,27 @@ async fn receive<T: serde::de::DeserializeOwned>(socket: &mut UnixStream) -> io:
     let mut bytes = vec![0; length];
     socket.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+async fn receive_request(socket: &mut UnixStream) -> io::Result<(MachineRequest, ClientRequest)> {
+    let wire = receive(socket).await?;
+    let request = match &wire {
+        MachineRequest::Session { request, .. } => request.clone(),
+        MachineRequest::Ping => ClientRequest::Ping,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    Ok((wire, request))
+}
+
+async fn forward_open_context(client: &mut UnixStream, server: &mut UnixStream) {
+    let open = receive::<MachineRequest>(server).await.unwrap();
+    assert!(matches!(open, MachineRequest::OpenContext { .. }));
+    send(client, &open).await.expect("forward context open");
+    let opened = receive::<ClientReply>(client).await.unwrap();
+    assert_eq!(opened, ClientReply::ContextOpened);
+    send(server, &opened)
+        .await
+        .expect("forward context admission");
 }
 
 async fn send(socket: &mut UnixStream, value: &impl serde::Serialize) -> io::Result<()> {
@@ -64,8 +86,8 @@ async fn proxy_data(
 ) -> io::Result<()> {
     let mut gate = Some((parked, resume));
     let mut trace = ProcessTrace::default();
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-        send(&mut client, &request).await?;
+    while let Ok((wire, request)) = receive_request(&mut server).await {
+        send(&mut client, &wire).await?;
         let reply = receive::<ClientReply>(&mut client).await?;
         if matches!(request, ClientRequest::GetMetadata { .. })
             && let Some((parked, resume)) = gate.take()
@@ -232,8 +254,6 @@ async fn proxied_client_with_listener(fixture: &Fixture) -> (ProxiedClient, Unix
     let child = tokio::process::Command::new(client)
         .arg("--binding-file")
         .arg(bundle.canonicalize().unwrap())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .env_clear()
         .env(
             "HOME",
@@ -248,12 +268,13 @@ async fn proxied_client_with_listener(fixture: &Fixture) -> (ProxiedClient, Unix
         .spawn()
         .unwrap();
 
-    let (data, admit) = forward_execution_lane(&proxy, &endpoint).await;
+    let (mut data, admit) = forward_execution_lane(&proxy, &endpoint).await;
     assert!(matches!(
         admit.await.unwrap().unwrap(),
         EndpointAdmission::Pending
     ));
     let (control, admit) = forward_execution_lane(&proxy, &endpoint).await;
+    forward_open_context(&mut data.0, &mut data.1).await;
     assert!(matches!(
         admit.await.unwrap().unwrap(),
         EndpointAdmission::Live
@@ -715,8 +736,8 @@ pub(crate) async fn refused_register_does_not_allocate_a_cancellation_tombstone(
     } = proxied_client(&fixture).await;
     let (refused, mut refusals) = mpsc::unbounded_channel();
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut data_server).await {
-            send(&mut data_peer, &request).await.unwrap();
+        while let Ok((wire, _)) = receive_request(&mut data_server).await {
+            send(&mut data_peer, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
             if let ClientReply::Process(ProcessReply::Refused {
                 key,
@@ -1001,12 +1022,12 @@ pub(crate) async fn queued_capture_discard_hands_off_to_binding_revocation() {
         _scratch: scratch,
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut data_server).await {
+        while let Ok((wire, request)) = receive_request(&mut data_server).await {
             assert!(!matches!(
                 request,
                 ClientRequest::Process(ProcessRequest::DiscardBashOutput { .. })
             ));
-            send(&mut data_peer, &request).await.unwrap();
+            send(&mut data_peer, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
             send(&mut data_server, &reply).await.unwrap();
         }
@@ -1208,7 +1229,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
         let mut trace = Vec::new();
         let mut path = None;
         let mut operation = None;
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut server_data).await {
             if query_busy {
                 assert!(!matches!(
                     request,
@@ -1229,7 +1250,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                     continue;
                 }
             }
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let mut reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             match (&request, &mut reply) {
                 (
@@ -1664,8 +1685,8 @@ pub(crate) async fn lost_input_acceptance_reports_unknown_and_retires_the_bindin
     let (disconnect, cut) = oneshot::channel();
     let data = tokio::spawn(async move {
         loop {
-            let request = receive::<ClientRequest>(&mut server_data).await.unwrap();
-            send(&mut client_data, &request).await.unwrap();
+            let (wire, request) = receive_request(&mut server_data).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if let ClientRequest::Process(ProcessRequest::WriteStdin {
                 key,
@@ -1695,7 +1716,7 @@ pub(crate) async fn lost_input_acceptance_reports_unknown_and_retires_the_bindin
 
         server_data.shutdown().await.unwrap();
         assert_eq!(
-            receive::<ClientRequest>(&mut server_data)
+            receive::<MachineRequest>(&mut server_data)
                 .await
                 .unwrap_err()
                 .kind(),
@@ -1775,7 +1796,7 @@ pub(crate) async fn expired_input_cleanup_settles_the_binding(revoking: bool) {
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
         let mut accepted = 0;
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut server_data).await {
             assert!(
                 !matches!(
                     request,
@@ -1783,7 +1804,7 @@ pub(crate) async fn expired_input_cleanup_settles_the_binding(revoking: bool) {
                 ),
                 "the expired cleanup must fail before sending a frame"
             );
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if matches!(
                 reply,
@@ -1931,8 +1952,8 @@ pub(crate) async fn failed_input_receipt_after_poll_expiry_preserves_the_binding
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
         let mut receipts = Vec::new();
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
-            send(&mut client_data, &request).await.unwrap();
+        while let Ok((wire, request)) = receive_request(&mut server_data).await {
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if let ClientRequest::Process(ProcessRequest::InputReceipt {
                 abandon_pending, ..
@@ -2031,17 +2052,17 @@ pub(crate) async fn queued_workspace_release_hands_off_to_binding_revocation() {
         _scratch,
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
-        let begin = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, begin) = receive_request(&mut server_data).await.unwrap();
         assert!(matches!(
             begin,
             ClientRequest::WorkspaceChanges(ChangeRequest::Begin { .. })
         ));
-        send(&mut client_data, &begin).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
         assert_eq!(reply, ClientReply::WorkspaceChanges(ChangeReply::Accepted));
         send(&mut server_data, &reply).await.unwrap();
         assert!(
-            receive::<ClientRequest>(&mut server_data).await.is_err(),
+            receive::<MachineRequest>(&mut server_data).await.is_err(),
             "Release crossed after Revoke"
         );
     });
@@ -2101,9 +2122,9 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
     let (seen, prepared) = oneshot::channel();
     let (reply, allow_reply) = oneshot::channel();
     let data = tokio::spawn(async move {
-        let request = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, request) = receive_request(&mut server_data).await.unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
-        send(&mut client_data, &request).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let response = receive::<ClientReply>(&mut client_data).await.unwrap();
         let ClientReply::WritePrepared { ticket, .. } = response else {
             panic!("the physical Client must prepare the ticket");
@@ -2112,7 +2133,7 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
         allow_reply.await.unwrap();
         send(&mut server_data, &response).await.unwrap();
         assert!(
-            receive::<ClientRequest>(&mut server_data).await.is_err(),
+            receive::<MachineRequest>(&mut server_data).await.is_err(),
             "terminal settlement owns the ticket without another data request"
         );
     });
@@ -2176,17 +2197,17 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     let (published, written) = oneshot::channel();
     let (deliver_written, held) = oneshot::channel();
     let data = tokio::spawn(async move {
-        let prepare = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, prepare) = receive_request(&mut server_data).await.unwrap();
         assert!(matches!(prepare, ClientRequest::PrepareWrite { .. }));
-        send(&mut client_data, &prepare).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let response = receive::<ClientReply>(&mut client_data).await.unwrap();
         let ClientReply::WritePrepared { ticket, .. } = response else {
             panic!("the physical Client must prepare the ticket");
         };
         send(&mut server_data, &response).await.unwrap();
-        let commit = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, commit) = receive_request(&mut server_data).await.unwrap();
         assert_eq!(commit, ClientRequest::CommitWrite { ticket });
-        send(&mut client_data, &commit).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let response = receive::<ClientReply>(&mut client_data).await.unwrap();
         assert!(
             matches!(response, ClientReply::Written { ticket: echoed, .. } if echoed == ticket)
@@ -2195,7 +2216,7 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
         held.await.unwrap();
         send(&mut server_data, &response).await.unwrap();
         assert!(
-            receive::<ClientRequest>(&mut server_data).await.is_err(),
+            receive::<MachineRequest>(&mut server_data).await.is_err(),
             "the mutation must not be replayed"
         );
     });
@@ -2261,14 +2282,14 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
         _scratch: scratch,
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut server_data).await {
             assert!(!matches!(
                 request,
                 ClientRequest::AbortWrite { .. }
                     | ClientRequest::CommitWrite { .. }
                     | ClientRequest::Process(ProcessRequest::DiscardBashOutput { .. })
             ));
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let response = receive::<ClientReply>(&mut client_data).await.unwrap();
             send(&mut server_data, &response).await.unwrap();
         }
@@ -2388,7 +2409,7 @@ fn with_unproven_process_snapshot(
     tokio::spawn(async move {
         let mut selected = None;
         let mut trace = Vec::new();
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut server_data).await {
             if let ClientRequest::Process(process) = &request {
                 if matches!(
                     process,
@@ -2406,7 +2427,7 @@ fn with_unproven_process_snapshot(
                     }
                 }
             }
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let mut reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if let ClientReply::Process(ProcessReply::State {
                 key,
@@ -2627,12 +2648,12 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
     let (inject_fault, hold_reply) = oneshot::channel();
     let (release_data, hold_data) = oneshot::channel();
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut server_data).await {
             assert!(!matches!(
                 request,
                 ClientRequest::Process(ProcessRequest::Start { .. })
             ));
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if fault.selects(&request) {
                 received.send(reply).unwrap();

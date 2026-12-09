@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 pub mod changes;
+pub mod machine;
 pub mod mcp;
 pub mod mcp_environment;
 pub mod process;
@@ -30,10 +31,10 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// WebSocket path for this wire revision.
-pub const EXECUTION_PATH: &str = "/execution/v10";
+pub const EXECUTION_PATH: &str = "/execution/v11";
 
 /// Maximum size of one encoded transport frame, envelope included (1 MiB).
 /// Enforcement happens at the transport read/parse boundary before
@@ -441,6 +442,8 @@ impl<'de> Deserialize<'de> for Generation {
 pub enum Capability {
     /// Authenticated connection, identity, health round-trips, binding state.
     Connection,
+    /// Ordinary absolute directory listing and creation on the Client.
+    BrowseDirectories,
     /// Workspace file I/O: read, write, conditional replace, metadata,
     /// directory paging, copy/delete, change notifications.
     Files,
@@ -704,18 +707,14 @@ impl<'de> Deserialize<'de> for PairingNonce {
 pub struct Hello {
     /// Wire protocol revision; must equal [`PROTOCOL_VERSION`].
     pub version: u16,
-    /// The Session this binding belongs to.
-    pub session: SessionId,
     /// The logical execution environment.
     pub environment: EnvironmentId,
     /// The physical Client instance asserting the binding.
     pub instance: ClientInstanceId,
     /// The binding generation asserted for this instance.
     pub generation: Generation,
-    /// The exact normalized absolute workspace the Client claims.
-    pub workspace: PathBuf,
-    /// The official Client-local `~/rustx` path used to publish resource locations.
-    pub user_root: PathBuf,
+    /// The Client’s cwd, HOME, browse roots and User resource root.
+    pub paths: machine::MachinePaths,
     /// The capabilities the Client claims to physically own.
     pub capabilities: BTreeSet<Capability>,
     /// The binding credential issued to this reservation.
@@ -726,24 +725,18 @@ impl fmt::Debug for Hello {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hello")
             .field("version", &self.version)
-            .field("session", &self.session)
             .field("environment", &self.environment)
             .field("instance", &self.instance)
             .field("generation", &self.generation)
-            .field("workspace", &self.workspace)
-            .field("user_root", &self.user_root)
+            .field("paths", &self.paths)
             .field("capabilities", &self.capabilities)
             .field("credential", &self.credential)
             .finish()
     }
 }
 
-/// The Server's acceptance of a [`Hello`]: this authenticated connection is
-/// now the one live connection of the binding.
-///
-/// An admission proves connection ownership only. It does not report
-/// workspace, configuration, MCP, or Python readiness, and it does not
-/// grant dispatch by itself.
+/// The identity of a Session execution context on an admitted machine.
+/// Also used when projecting that context onto a delegated relay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admission {
@@ -787,9 +780,6 @@ pub enum Reject {
     /// The protocol revision is not spoken; there is no implicit downgrade.
     #[error("unsupported protocol version")]
     UnsupportedVersion,
-    /// The Session does not match this reservation.
-    #[error("session mismatch")]
-    SessionMismatch,
     /// The environment does not match this reservation.
     #[error("environment mismatch")]
     EnvironmentMismatch,
@@ -799,12 +789,9 @@ pub enum Reject {
     /// The generation does not match this reservation.
     #[error("generation mismatch")]
     GenerationMismatch,
-    /// The workspace is not exactly the reserved normalized absolute path.
-    #[error("workspace mismatch")]
-    WorkspaceMismatch,
-    /// The Client User root is malformed or differs from the admitted root on recovery.
-    #[error("Client User root mismatch")]
-    UserRootMismatch,
+    /// The Client paths are malformed or changed during same-instance recovery.
+    #[error("Client filesystem paths mismatch")]
+    MachinePathsMismatch,
     /// A required capability is absent from the Hello.
     #[error("missing required capability")]
     MissingCapabilities,
@@ -854,16 +841,12 @@ pub enum PeerHello {
 pub struct ControlHello {
     /// Wire protocol revision; must equal [`PROTOCOL_VERSION`].
     pub version: u16,
-    /// The Session this binding belongs to.
-    pub session: SessionId,
     /// The logical execution environment.
     pub environment: EnvironmentId,
     /// The physical Client instance asserting the binding.
     pub instance: ClientInstanceId,
     /// The binding generation asserted for this instance.
     pub generation: Generation,
-    /// The exact normalized absolute workspace the Client claims.
-    pub workspace: PathBuf,
     /// The binding credential issued to this reservation.
     pub credential: BindingCredential,
     /// The pairing challenge the data lane's [`DataAdmission`] issued.
@@ -874,11 +857,9 @@ impl fmt::Debug for ControlHello {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ControlHello")
             .field("version", &self.version)
-            .field("session", &self.session)
             .field("environment", &self.environment)
             .field("instance", &self.instance)
             .field("generation", &self.generation)
-            .field("workspace", &self.workspace)
             .field("credential", &self.credential)
             .field("connection_nonce", &self.connection_nonce)
             .finish()
@@ -893,7 +874,7 @@ impl fmt::Debug for ControlHello {
 #[serde(deny_unknown_fields)]
 pub struct DataAdmission {
     /// The reserved identity this pair binds.
-    pub admission: Admission,
+    pub admission: machine::MachineAdmission,
     /// The fresh single-attempt pairing challenge.
     pub challenge: PairingNonce,
 }
@@ -913,7 +894,7 @@ pub type DataHelloReply = Result<DataAdmission, Reject>;
 
 /// The Server's reply to a [`ControlHello`]: the committed pair's
 /// admission or a typed refusal.
-pub type ControlHelloReply = Result<Admission, Reject>;
+pub type ControlHelloReply = Result<machine::MachineAdmission, Reject>;
 
 /// One command the Server delivers to the Client on the control lane.
 ///
@@ -934,6 +915,8 @@ pub enum ControlRequest {
     /// crossing is prevented when it has not happened yet, and the
     /// honest disposition is reported either way.
     CancelMutation {
+        /// Context owning the ticket.
+        context: machine::ContextId,
         /// The ticket whose commit must not cross.
         ticket: DecimalU64,
     },
@@ -943,6 +926,8 @@ pub enum ControlRequest {
     Revoke,
     /// Calls for physical native observer cleanup.
     StopWatch {
+        /// Context owning the watch.
+        context: machine::ContextId,
         /// The exact registered watch incarnation.
         id: crate::watch::WatchId,
     },
@@ -1002,6 +987,11 @@ pub enum ControlReply {
         ticket: DecimalU64,
         /// What arbitration proved.
         disposition: CancelDisposition,
+    },
+    /// The requested context is unknown or closed.
+    UnknownContext {
+        /// Context named by the request.
+        context: machine::ContextId,
     },
     /// The `Revoke` was arbitrated: local commits are fenced.
     Revoked,
@@ -1435,6 +1425,19 @@ pub enum EditRefusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ClientReply {
+    /// A Session context was opened.
+    ContextOpened,
+    /// A Session context closed and its resources settled.
+    ContextClosed,
+    /// The bounded result of an ordinary directory listing.
+    DirectoryListed(machine::BrowseDirectory),
+    /// An ordinary directory creation succeeded.
+    DirectoryCreated {
+        /// Absolute path of the newly created directory.
+        path: PathBuf,
+    },
+    /// The reported OS or request error for a directory RPC.
+    DirectoryError(machine::DirectoryError),
     /// The reply to a `Ping`.
     Pong,
     /// Stable opaque authority for the admitted Workspace plugin collection.
@@ -1706,6 +1709,8 @@ pub struct PageEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReadError {
+    /// The named Session context is unknown or closed.
+    UnknownContext,
     /// The request was malformed or out of bounds.
     Invalid,
     /// The path escapes the workspace or is otherwise not permitted.
@@ -1769,7 +1774,7 @@ pub enum BootstrapEndpoint {
     },
     /// The authenticated WebSocket execution endpoint.
     WebSocket {
-        /// The exact `wss://IP:PORT/execution/v10` URL the Client connects to.
+        /// The exact `wss://IP:PORT/execution/v11` URL the Client connects to.
         url: String,
         /// Base64 DER of the binding-specific loopback TLS certificate.
         /// An operator-managed public endpoint instead uses its own CA.
@@ -1795,16 +1800,12 @@ pub struct Bootstrap {
     pub version: u16,
     /// The process-wide Server incarnation that assigned this binding.
     pub server_incarnation: crate::process::ServerIncarnation,
-    /// The Session the binding belongs to.
-    pub session: SessionId,
     /// The logical execution environment.
     pub environment: EnvironmentId,
     /// The physical Client instance that must assert the binding.
     pub instance: ClientInstanceId,
     /// The binding generation the instance must assert.
     pub generation: Generation,
-    /// The exact normalized absolute workspace the binding fixes.
-    pub workspace: PathBuf,
     /// The binding credential issued to this reservation.
     pub credential: BindingCredential,
 }
@@ -1858,12 +1859,15 @@ mod tests {
     fn hello() -> Hello {
         Hello {
             version: PROTOCOL_VERSION,
-            session: SessionId::new("session-1"),
             environment: EnvironmentId::new("env-1"),
             instance: ClientInstanceId::new("instance-1"),
             generation: Generation::try_from(1).unwrap(),
-            workspace: PathBuf::from("/work/root"),
-            user_root: "/client/rustx".into(),
+            paths: machine::MachinePaths {
+                cwd: "/work/root".into(),
+                home: "/client".into(),
+                roots: vec!["/".into()],
+                user_root: "/client/rustx".into(),
+            },
             capabilities: BTreeSet::from([Capability::Files, Capability::Process]),
             credential: credential(),
         }
@@ -1990,7 +1994,9 @@ mod tests {
         );
         let decoded: Hello = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(decoded.generation, hello.generation);
-        assert_eq!(decoded.workspace, hello.workspace);
+        assert_eq!(decoded.paths, hello.paths);
+        assert!(json.get("session").is_none());
+        assert!(json.get("workspace").is_none());
 
         let mut wrong_type = json;
         wrong_type["generation"] = serde_json::json!(1);

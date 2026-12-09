@@ -458,8 +458,6 @@ impl Fixture {
         let child = tokio::process::Command::new(launcher.unwrap_or(&binary))
             .arg("--binding-file")
             .arg(endpoint.bootstrap_path())
-            .arg("--workspace")
-            .arg(endpoint.workspace())
             .current_dir("/")
             .env_clear()
             .env(

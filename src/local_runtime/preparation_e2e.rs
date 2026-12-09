@@ -472,13 +472,19 @@ fn spawn_mcp_environment_peer(
     expected_origin: String,
     granted_values: std::collections::BTreeMap<String, String>,
 ) -> (RecordedMcpEnvironmentRequests, std::thread::JoinHandle<()>) {
+    use rustx_execution_protocol::machine::MachineRequest;
     use rustx_execution_protocol::transport::{read_record, write_record};
     use rustx_execution_protocol::{ClientReply, ClientRequest, mcp_environment::Reply};
 
     let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded_for_peer = Arc::clone(&recorded);
     let peer = std::thread::spawn(move || {
-        while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+        while let Ok(wire) = read_record::<MachineRequest>(&mut client) {
+            let request = match wire {
+                MachineRequest::Session { request, .. } => request,
+                MachineRequest::Ping => ClientRequest::Ping,
+                other => panic!("unexpected machine request: {other:?}"),
+            };
             let reply = match request {
                 ClientRequest::Ping => ClientReply::Pong,
                 ClientRequest::McpEnvironment(request) => {
@@ -764,6 +770,7 @@ async fn subagent_receives_parent_hydrated_client_workspace_http_mcp_credentials
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn subagent_prepare_cancels_promptly_while_client_withholds_mcp_environment() {
+    use rustx_execution_protocol::machine::MachineRequest;
     use rustx_execution_protocol::transport::{read_record, write_record};
     use rustx_execution_protocol::{Capability, ClientReply, ClientRequest};
     use std::collections::BTreeSet;
@@ -784,7 +791,12 @@ async fn subagent_prepare_cancels_promptly_while_client_withholds_mcp_environmen
     let seen_tx = std::sync::Mutex::new(Some(seen_tx));
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let peer = std::thread::spawn(move || {
-        while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+        while let Ok(wire) = read_record::<MachineRequest>(&mut client) {
+            let request = match wire {
+                MachineRequest::Session { request, .. } => request,
+                MachineRequest::Ping => ClientRequest::Ping,
+                other => panic!("unexpected machine request: {other:?}"),
+            };
             let reply = match request {
                 ClientRequest::Ping => ClientReply::Pong,
                 ClientRequest::McpEnvironment(_) => {

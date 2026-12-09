@@ -74,12 +74,16 @@ async fn forward_to_cut(
 ) {
     let mut registrations = 0;
     let mut starts = 0;
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
-        if let ClientRequest::Process(operation) = &request {
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
+        if let MachineRequest::Session {
+            request: ClientRequest::Process(operation),
+            ..
+        } = &wire
+        {
             registrations += usize::from(matches!(operation, ProcessRequest::Register { .. }));
             starts += usize::from(matches!(operation, ProcessRequest::Start { .. }));
         }
-        write(&mut client, &request).await.unwrap();
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         if let ClientReply::Process(reply) = &reply
             && cut.reached(reply)
@@ -90,11 +94,14 @@ async fn forward_to_cut(
             if let Ok(Some(diagnostics)) = killed.await
                 && let ProcessReply::State { key, .. } = reply
             {
-                let request = ClientRequest::Process(ProcessRequest::OutputPage {
-                    key: key.clone(),
-                    cursor: rustx_execution_protocol::DecimalU64::new(0),
-                    max_bytes: 4096,
-                });
+                let request = MachineRequest::Session {
+                    context: key.into(),
+                    request: ClientRequest::Process(ProcessRequest::OutputPage {
+                        key: key.clone(),
+                        cursor: rustx_execution_protocol::DecimalU64::new(0),
+                        max_bytes: 4096,
+                    }),
+                };
                 write(&mut client, &request).await.unwrap();
                 let response = read::<ClientReply>(&mut client).await.unwrap();
                 diagnostics.send(response).ok().unwrap();
@@ -107,12 +114,18 @@ async fn forward_to_cut(
 }
 
 async fn reject_process_replay(mut client: UnixStream, mut server: UnixStream) {
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
         assert!(
-            !matches!(request, ClientRequest::Process(_)),
+            !matches!(
+                wire,
+                MachineRequest::Session {
+                    request: ClientRequest::Process(_),
+                    ..
+                }
+            ),
             "replacement never receives an old process request"
         );
-        write(&mut client, &request).await.unwrap();
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         write(&mut server, &reply).await.unwrap();
     }
@@ -285,7 +298,7 @@ if sys.argv[2] == 'stay':
     }
     let replacement = new_started.await.unwrap();
     assert_ne!(replacement.pid, original.pid);
-    assert_eq!(replacement.admission.session, original.admission.session);
+    assert_eq!(replacement.admission.generation.get(), 2);
     assert_ne!(replacement.admission.instance, original.admission.instance);
     assert!(!original.scratch.exists());
 
