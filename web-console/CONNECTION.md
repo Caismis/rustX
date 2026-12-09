@@ -19,8 +19,14 @@ stores only the proof under `rustx-browser-session` in sessionStorage, then call
 The launch token is never stored; the native token never appears in the exchange.
 The printed launch URL can authorize another browser during the same composition.
 
-Every carrier HTTP request must have the exact `127.0.0.1:<bound-port>` Host;
-an Origin, if present, must match the exact `http://127.0.0.1:<port>` origin.
+Every carrier HTTP request must name the listening socket in its Host: an IP
+literal equal to the connection's local address (`::ffff:a.b.c.d` normalized to
+`a.b.c.d`), or `localhost`/`127.0.0.1`/`::1` on a loopback socket. The port is not
+compared, so SSH forwarding may publish a different local port. An Origin, if
+present, must equal `http://<Host>` exactly; WebSocket upgrades must carry it.
+DNS names are refused (DNS-rebinding defense), so a TLS reverse proxy must
+preserve an IP-literal Host. The carrier and App Server bind loopback by default;
+non-loopback binds are plaintext and print a warning.
 Cookies have no authentication authority: browsers deliver host-scoped Cookies to
 other ports regardless of Cookie name, HMAC or SameSite. Instead sessionStorage's
 scheme/host/port boundary isolates delivery. A shared browser HTTP helper attaches

@@ -75,9 +75,14 @@ Installed Web binds its WebUI carrier to `127.0.0.1:7217` and keeps the App Serv
 WebSocket on `127.0.0.1:7218` by default. The WebUI carrier relays the App Server
 WebSocket at the same origin, so URLs, bookmarks and SSH tunnels stay predictable
 and the browser needs only the WebUI port. Pass `--port <N>` or `--app-server-port <N>`
-to override either port; `0` asks the OS for a free ephemeral port. A busy port
-stops startup with one actionable message instead of selecting another port. When
-reaching the machine over SSH, forward one port:
+to override either port; `0` asks the OS for a free ephemeral port. `--host <IP>`
+and `--app-server-host <IP>` choose the bind addresses (default loopback). A
+non-loopback bind is plaintext and prints a warning; a wildcard bind also prints
+a startup URL for each non-internal interface. A busy port stops startup with one
+actionable message instead of selecting another port. The WebUI accepts only an
+IP-literal Host for the listening socket (or `localhost` on loopback), so a
+reverse proxy must preserve an IP-literal Host; use SSH or a TLS reverse proxy on
+untrusted networks. When reaching the machine over SSH, forward one port:
 `ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
 Host and direct clients such as `rustx tui --connect`.
 

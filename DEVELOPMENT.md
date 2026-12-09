@@ -156,13 +156,15 @@ real App Server on `ws://127.0.0.1:7218`, waits for its bound-listener announcem
 and starts the normal Vite carrier on `http://127.0.0.1:7217` with one ephemeral
 Product Host configuration. The WebUI carrier relays the App Server WebSocket at
 the same origin, so the browser reaches both the web assets and the App Server
-through port 7217. Both loopback ports come from the service table in
-`dev/src/arguments.ts`; `--app-server-port <N>` and `--port <N>` override them,
-and `0` asks the OS for a free ephemeral port. A busy port fails startup with one
-actionable line naming the conflicting address and both ways out; the launcher
-never shifts to another port. Vite binds with `strictPort` and reports readiness
-through IPC only after `listen()` completes. There are no readiness sleeps or
-port reservations.
+through port 7217. Ports and bind addresses come from the service table in
+`dev/src/arguments.ts`; `--app-server-port <N>`, `--port <N>`, `--host <IP>` and
+`--app-server-host <IP>` override them, and `0` asks the OS for a free ephemeral
+port. Both hosts default to `127.0.0.1`; a non-loopback bind is plaintext and
+prints a warning. A wildcard bind also prints one startup URL per non-internal
+interface address. A busy port fails startup with one actionable line naming the
+conflicting address and both ways out; the launcher never shifts to another port.
+Vite binds with `strictPort` and reports readiness through IPC only after
+`listen()` completes. There are no readiness sleeps or port reservations.
 The launcher prints one authenticated startup URL and opens the default browser.
 The browser exchanges its launch credential for a random, origin-scoped session
 proof stored only in sessionStorage. A resource-free, no-store exchange page uses
@@ -174,7 +176,10 @@ the URL without opening a browser; SSH launches also suppress automatic opening.
 When reaching the machine over SSH, forward the WebUI port; the carrier relays
 the App Server WebSocket at the same origin:
 `ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
-Host and direct clients such as `rustx tui --connect`.
+Host and direct clients such as `rustx tui --connect`. The WebUI accepts a Host
+header only when it is an IP literal for the listening socket (or `localhost` on
+loopback); DNS names are refused. For access from untrusted networks, use SSH
+forwarding or a TLS reverse proxy that preserves an IP-literal Host.
 Browser opener failure leaves the composition running and points to the printed URL.
 The opener receives only a bounded desktop environment, never provider/MCP credentials.
 It observes OS handoff, not browser lifetime. Only Windows waits for the short-lived
