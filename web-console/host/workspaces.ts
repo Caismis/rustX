@@ -39,7 +39,6 @@ export interface LocalHostConfig {
   /** Launcher-provisioned secret for native file reads. Never sent to browser. */
   productHostToken?: string;
   endpoint: string;
-  roots?: { id: string; cwd: string; displayName: string }[];
   picker: boolean;
   /** Legacy launcher option. The Server advertises Client browsing capabilities. */
   browsePicker?: boolean;

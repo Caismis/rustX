@@ -13,7 +13,7 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
   const endpoint = 'ws://127.0.0.1:8922';
   const metadataFile = join(directory, 'workspaces.json');
   writeFileSync(metadataFile, JSON.stringify([{ id: 'legacy', root: '/server/old' }]));
-  const host = new LocalWorkspaceHost({ endpoint, metadataFile, picker: true, roots: [], productHostToken: 'private' });
+  const host = new LocalWorkspaceHost({ endpoint, metadataFile, picker: true, productHostToken: 'private' });
   let notifyDispatch!: (request: Record<string, unknown>) => void;
   const dispatched = new Promise<Record<string, unknown>>(resolve => { notifyDispatch = resolve; });
   let releaseWrite!: () => void;

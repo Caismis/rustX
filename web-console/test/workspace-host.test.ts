@@ -51,7 +51,7 @@ it('drops legacy Host metadata and takes registrations from the Server', async (
 
 it('disables browsing without the private management credential', async () => {
   const { config } = fixture();
-  const host = new LocalWorkspaceHost({ ...config, roots: [] });
+  const host = new LocalWorkspaceHost(config);
   const catalog = await host.listWorkspaces();
   expect(catalog.picker.kind).toBe('unavailable');
   expect(catalog.workspaces).toEqual([]);

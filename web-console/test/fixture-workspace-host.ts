@@ -7,7 +7,7 @@ type RegistryRow = { id: string; cwd: string; displayName: string };
 type HostAdapters = ConstructorParameters<typeof LocalWorkspaceHost>;
 
 export class FixtureWorkspaceHost extends LocalWorkspaceHost {
-  constructor(config: Omit<LocalHostConfig, 'roots'> & { registrations: RegistryRow[]; readSettings?: (row: ClientWorkspace) => SourceSettings },
+  constructor(config: LocalHostConfig & { registrations: RegistryRow[]; readSettings?: (row: ClientWorkspace) => SourceSettings },
     desktop?: HostAdapters[1], readSession?: HostAdapters[2], observeTerminals?: HostAdapters[3]) {
     const { registrations, readSettings, ...host } = config;
     const available = registrations.map(({ id, cwd, displayName }) => ({ id, path: cwd, display_name: displayName }));
@@ -30,6 +30,6 @@ export class FixtureWorkspaceHost extends LocalWorkspaceHost {
       }
       throw new Error(`Unexpected fixture workspace request: ${request.operation}`);
     }
-    super({ ...host, productHostToken: host.productHostToken ?? 'fixture-product-host', roots: [] }, desktop, readSession, observeTerminals, exchange);
+    super({ ...host, productHostToken: host.productHostToken ?? 'fixture-product-host' }, desktop, readSession, observeTerminals, exchange);
   }
 }

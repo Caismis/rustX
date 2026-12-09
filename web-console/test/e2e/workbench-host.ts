@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
-import { LocalWorkspaceHost } from '../../host/workspaces.ts';
+import { FixtureWorkspaceHost } from '../fixture-workspace-host.ts';
 import { workspaceHandler } from '../../host/http.ts';
 import { PNG } from 'pngjs';
 import { stepRootCases } from '../geometry-step-fixtures.ts';
@@ -39,7 +39,7 @@ export function workbenchFixture(): Plugin {
       writeFileSync(join(root, 'partial-model.step'), roots.partial);
       writeFileSync(join(root, 'empty-wire.step'), roots.emptyWire);
     }
-    const host = new LocalWorkspaceHost({ roots: [{ id: 'A', cwd: root, displayName: 'Workspace A' }, { id: 'B', cwd: otherRoot, displayName: 'Workspace B' }], endpoint: 'ws://localhost:8080', picker: false, metadataFile: join(root, 'registry.json'), nativeFilesystem: 'shared', terminalSupervisor: fileURLToPath(new URL('../../../target/debug/interactive-supervisor', import.meta.url)), transportToken: 'fixture', stepPreviewConverter: executable ? { executable, threads: 1 } : undefined }, undefined, async (_endpoint, _token, target) => { if (target.session_id !== 'A' || target.active_node !== 'node-A') throw new Error('Wrong native Session'); return { cwd: root, ownershipGeneration: '1' }; }, async () => async () => {});
+    const host = new FixtureWorkspaceHost({ registrations: [{ id: 'A', cwd: root, displayName: 'Workspace A' }, { id: 'B', cwd: otherRoot, displayName: 'Workspace B' }], endpoint: 'ws://localhost:8080', picker: false, metadataFile: join(root, 'registry.json'), nativeFilesystem: 'shared', terminalSupervisor: fileURLToPath(new URL('../../../target/debug/interactive-supervisor', import.meta.url)), transportToken: 'fixture', stepPreviewConverter: executable ? { executable, threads: 1 } : undefined }, undefined, async (_endpoint, _token, target) => { if (target.session_id !== 'A' || target.active_node !== 'node-A') throw new Error('Wrong native Session'); return { cwd: root, ownershipGeneration: '1' }; }, async () => async () => {});
     const handler = workspaceHandler(host);
     server.middlewares.use('/product-host/workbench-fixture', (request, response, next) => { request.url = '/product-host' + request.url; void handler(request, response, next); });
     server.httpServer?.on('close', () => { void host.close().then(() => { for (const path of [root, otherRoot]) rmSync(path, { recursive: true, force: true }); }); });

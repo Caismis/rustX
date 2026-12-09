@@ -48,7 +48,7 @@ beforeEach(() => { native.state.requests.length = 0; native.state.waiters.length
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-authority-')); directories.push(directory);
   const a = join(directory, 'A'); mkdirSync(a);
-  const config = { endpoint: 'ws://127.0.0.1:8080/', picker: true, transportToken: 'transport-token', productHostToken: 'private', metadataFile: join(directory, 'preferences.json'), roots: [] };
+  const config = { endpoint: 'ws://127.0.0.1:8080/', picker: true, transportToken: 'transport-token', productHostToken: 'private', metadataFile: join(directory, 'preferences.json') };
   let removed = false;
   let failRead = false;
   const writes: { workspace_id?: string }[] = [];

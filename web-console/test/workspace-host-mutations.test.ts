@@ -35,7 +35,7 @@ function fixture(endpoint = 'ws://localhost:8080/') {
       default: throw new Error(`Unexpected workspace operation ${request.operation}`);
     }
   });
-  const config = { endpoint, picker: true, roots: [], productHostToken: 'private', metadataFile: join(directory, 'preferences.json') };
+  const config = { endpoint, picker: true, productHostToken: 'private', metadataFile: join(directory, 'preferences.json') };
   writeFileSync(config.metadataFile, '[]');
   return { config, directory, host: new LocalWorkspaceHost(config) };
 }
