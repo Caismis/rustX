@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js';
 import type {
   AttachmentTarget,
   CheckpointReadCut,
@@ -120,9 +121,8 @@ function decodeBase64Chunk(data: string): Uint8Array {
   return Uint8Array.from(binary, character => character.charCodeAt(0));
 }
 
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+function sha256Hex(bytes: Uint8Array): string {
+  return [...sha256(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 class SnapshotCorruptionError extends Error {
@@ -264,7 +264,7 @@ export async function readWorkflowRunSnapshot(
       offset = end;
     }
 
-    const digest = await sha256Hex(bytes);
+    const digest = sha256Hex(bytes);
     if (!current()) return { status: 'cancelled' };
     if (digest.toLowerCase() !== header.sha256.toLowerCase()) {
       throw new SnapshotCorruptionError('Snapshot content SHA-256 verification failed.');

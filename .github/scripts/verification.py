@@ -192,7 +192,7 @@ def selected_jobs(profile, surfaces, paths=()):
 # components (FULL always runs them), as `<job>:<component>` step keys. The
 # extracted workspace crates' tests (crates/rustx-*, including rustx-durable's
 # SQLite store contracts) are not a component: rust-fast runs every member lib
-# unconditionally minus the `::scale::` capacity suite.
+# unconditionally.
 COMPONENTS = {
     "rust-fast:app-server": ("src/app_server/**", "src/local_runtime/**", "tests/scripted/app_server/**",
                              "tests/support/**"),

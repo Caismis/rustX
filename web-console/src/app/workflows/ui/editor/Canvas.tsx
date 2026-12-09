@@ -1,4 +1,5 @@
 import type { ArrayEdit } from '../../document/fields';
+import { randomUuid } from '../../../../../../protocol/app-server/random';
 import type { WorkflowNote, WorkflowToolChoice } from '../../../../../../protocol/app-server/v88';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -59,7 +60,7 @@ export const Canvas = memo(function Canvas({ document, path, viewKey, viewEpoch,
   const effectiveEditable = editable && !readOnly;
   const tx = useTranslation(), flow = useReactFlow<SceneNode, SceneEdge>(), initialized = useNodesInitialized(), container = useRef<HTMLDivElement>(null);
   const [stored] = useState(() => persistViewport ? readViewport(viewKey) : undefined);
-  const [source] = useState(() => crypto.randomUUID());
+  const [source] = useState(() => randomUuid());
   const [mode, setMode] = useState<'select' | 'pan'>('select'), [minimap, setMinimap] = useState(true);
   const [moving, setMoving] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());

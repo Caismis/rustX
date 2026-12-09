@@ -226,8 +226,8 @@ jobs:
   # FAST Rust feedback for a pull request push that touches Rust: one
   # compilation of the library test harness and the `process` target (which
   # also places the real executables at target/debug/), the FAST selection of
-  # unit and contract modules without the capacity suite (`::scale::`), and
-  # the real process, stdio and WebSocket App Server workflows. FULL replaces
+  # unit and contract modules, and the real process, stdio and WebSocket App
+  # Server workflows. FULL replaces
   # this job with the complete rust-contracts and rust-boundaries lanes; the
   # lane check proves every test this job omits is executed there.
   rust-fast:
@@ -300,12 +300,11 @@ jobs:
 
       # Unit tests of the extracted workspace crates (rustx-*), including
       # rustx-durable's SQLite store contracts, run here unconditionally so a
-      # crates/** change cannot slip past FAST; only the `::scale::` capacity
-      # module is excluded. `rustx-execution-client` and
+      # crates/** change cannot slip past FAST. `rustx-execution-client` and
       # `rustx-process-supervisor` are staged and run in their own `-p` scopes
       # because their unit/binary tests exec the sibling `bash-supervisor`.
       - name: Run extracted workspace crate tests
-        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked -- --skip ::scale::'
+        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked'
 
       - name: Stage the Process Supervisor harnesses
         run: >-
@@ -1001,7 +1000,7 @@ jobs:
       # `rustx-execution-client` and `rustx-process-supervisor` run in their
       # own staged `-p` scopes so companion binaries sit beside each harness.
       - name: Run extracted workspace crate tests
-        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked -- --skip ::scale::'
+        run: 'cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --all-features --locked'
 
       - name: Stage the Process Supervisor harnesses
         run: >-
@@ -1264,9 +1263,11 @@ jobs:
           node --version
           pnpm --version
 
+      # The shared protocol modules resolve their own runtime dependencies.
       - name: Install dependencies
-        working-directory: tui
-        run: pnpm install --frozen-lockfile
+        run: |
+          (cd tui && pnpm install --frozen-lockfile)
+          (cd protocol/app-server && pnpm install --frozen-lockfile)
 
       - name: Typecheck
         working-directory: tui
@@ -1370,6 +1371,7 @@ jobs:
           corepack enable
           (cd web-console && corepack install && pnpm install --frozen-lockfile)
           (cd tui && pnpm install --frozen-lockfile)
+          (cd protocol/app-server && pnpm install --frozen-lockfile)
       # The TUI Save integration suite drives the shared provider emulator.
       - uses: actions/setup-python@v7
         with:
@@ -1425,10 +1427,12 @@ jobs:
           corepack install
           pnpm install --frozen-lockfile
       # The Web build and the Playwright inventory load the shared TUI
-      # protocol decoder, so the TUI's own dependencies must be present.
-      - name: Install the TUI protocol decoder dependencies
-        working-directory: tui
-        run: pnpm install --frozen-lockfile
+      # protocol decoder and App Server protocol modules, so their own
+      # dependencies must be present.
+      - name: Install the TUI and App Server protocol dependencies
+        run: |
+          (cd tui && pnpm install --frozen-lockfile)
+          (cd protocol/app-server && pnpm install --frozen-lockfile)
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.0"
@@ -1491,9 +1495,10 @@ jobs:
           corepack enable
           corepack install
           pnpm install --frozen-lockfile
-      - name: Install the TUI protocol decoder dependencies
-        working-directory: tui
-        run: pnpm install --frozen-lockfile
+      - name: Install the TUI and App Server protocol dependencies
+        run: |
+          (cd tui && pnpm install --frozen-lockfile)
+          (cd protocol/app-server && pnpm install --frozen-lockfile)
       - name: Install and check development launchers
         working-directory: dev
         run: |
@@ -1545,6 +1550,7 @@ jobs:
           corepack enable
           (cd web-console && corepack install && pnpm install --frozen-lockfile)
           (cd tui && pnpm install --frozen-lockfile)
+          (cd protocol/app-server && pnpm install --frozen-lockfile)
       - uses: ./.github/actions/browser-inputs
       - name: Install OCCT build tooling
         run: |
@@ -1616,6 +1622,7 @@ jobs:
         run: |
           (cd tui && pnpm install --frozen-lockfile)
           (cd dev && pnpm install --frozen-lockfile)
+          (cd protocol/app-server && pnpm install --frozen-lockfile)
       - uses: ./.github/actions/document-runtime
       - uses: actions/setup-python@v7
         with:

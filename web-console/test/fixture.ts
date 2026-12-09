@@ -122,6 +122,7 @@ export class Server {
   authorityId = 'fixture-app-server-authority';
   handlers = new Map<Request['method'], (request: Request) => MethodResult>();
   sockets: FakeSocket[] = [];
+  dials: string[] = [];
   snapshots = new Map<string, RuntimeClientSnapshot>([['A', snapshot('A')], ['B', snapshot('B')]]);
   /** Explicit native catalog metadata; tests never derive preview in the browser. */
   summaries = new Map<string, Partial<SessionSummary>>();
@@ -155,13 +156,15 @@ export class Server {
   // Auxiliary tests declare their feature explicitly; real Native admission is
   // covered by actual-process tests with the generated common capabilities.
   capabilities = { ...capabilities, delivery_access: false };
-  socketFactory = (_url: string, protocols: string[]) => {
+  socketFactory = (url: string, protocols: string[]) => {
+    this.dials.push(url);
     if (protocols[0] !== 'rustx.app-server.v88' || protocols[1] !== credentialSubprotocol(TOKEN)) throw new Error('Wrong browser admission protocol');
     const socket = new FakeSocket((request, source) => this.receive(request, source), () => { this.targets.get(socket)?.clear(); this.reservations.get(socket)?.clear(); },target=>this.registrations.get(JSON.stringify(target)),target=>{const id=`registration-${++this.registrationSequence}`;this.registrations.set(JSON.stringify(target),id);return id;}); socket.onReply=reply=>{for(const wake of this.replyWaiters.splice(0))wake(); if(!this.holdCallbackReplies)queueMicrotask(()=>this.settleReply(reply,socket));}; this.sockets.push(socket);
     queueMicrotask(() => socket.open()); return socket;
   };
   carrierTransfers = 0;
-  client = new AppServerClient(this.socketFactory, 30_000, async () => { this.carrierTransfers++; });
+  carrierEndpoints: (string | undefined)[] = [];
+  client = new AppServerClient(this.socketFactory, 30_000, async (...args) => { this.carrierTransfers++; this.carrierEndpoints.push(args[3]); });
   constructor() { this.client.setSessionAdmission(async () => ({ current: () => true, validate: async () => true })); } // Protocol-only fixture; App installs real Host admission.
   get socket() { return this.sockets[this.sockets.length - 1]; }
   target(id: string, socket = this.socket): AttachmentTarget {

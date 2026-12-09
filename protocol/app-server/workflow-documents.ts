@@ -1,5 +1,6 @@
 /** Native document scratch keeps complete Workflows out of control records.
  * Both Web and Product Host use this carrier; scope and CAS remain native. */
+import { sha256 } from '@noble/hashes/sha2.js';
 import type { MethodResult, Request1, SourceTarget, WorkflowDocumentRef, WorkflowFileDocument, WorkflowCheckReport, WorkflowSource as WireSource, WorkflowEdit as WireEdit } from './v88.ts';
 
 export type WorkflowSource = Omit<WireSource, 'document'> & { document?: WorkflowFileDocument | null };
@@ -38,8 +39,8 @@ function decode(data: string): Uint8Array {
   if (binary.length > CHUNK) throw new Error('Workflow chunk exceeds 64 KiB');
   return Uint8Array.from(binary, character => character.charCodeAt(0));
 }
-async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+function digest(bytes: Uint8Array): string {
+  return [...sha256(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function readContent<T>(reference: { byte_length: number; sha256: string }, read: (offset: number) => Promise<{ offset: number; data: string; next_offset?: number | null }>): Promise<T> {
@@ -52,7 +53,7 @@ async function readContent<T>(reference: { byte_length: number; sha256: string }
     if (chunk.offset !== offset || !data.length || end > bytes.length || (chunk.next_offset ?? null) !== (end < bytes.length ? end : null)) throw new Error('Invalid Workflow content continuation');
     bytes.set(data, offset); offset = end;
   } while (offset < bytes.length);
-  if (await digest(bytes) !== reference.sha256) throw new Error('Workflow content integrity check failed');
+  if (digest(bytes) !== reference.sha256) throw new Error('Workflow content integrity check failed');
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
 }
 
@@ -72,9 +73,9 @@ export async function withWorkflowDocument<T>(connection: object, request: Workf
   return withWorkflowOperation(connection, async () => {
     const bytes = encoder.encode(JSON.stringify(document));
     if (bytes.length > LIMIT) throw new Error('Workflow document transfer exceeds 32 MiB; normalized documents must fit 16 MiB');
-    const sha256 = await digest(bytes);
+    const hash = digest(bytes);
     if (owns && !owns()) throw new Error('Workflow analysis request superseded');
-    const { reference } = await request({ method: 'workflow/documentBegin', params: { target, byte_length: bytes.length, sha256 } }, 'workflow_document');
+    const { reference } = await request({ method: 'workflow/documentBegin', params: { target, byte_length: bytes.length, sha256: hash } }, 'workflow_document');
     try {
       for (let offset = 0; offset < bytes.length; offset += CHUNK) {
         await request({ method: 'workflow/documentWrite', params: { target, reference, offset, data: encode(bytes.subarray(offset, offset + CHUNK)) } }, 'workflow_document_accepted');

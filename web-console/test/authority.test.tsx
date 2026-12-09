@@ -11,7 +11,8 @@ import { Server, TOKEN, endpoint, interaction, snapshot } from './fixture';
 const remote = 'wss://remote.example/';
 function pair() {
   const a = new Server(), b = new Server();
-  const client = new AppServerClient((url, protocols) => (url === endpoint ? a : b).socketFactory(url, protocols));
+  const localDial = `ws://${location.host}/`;
+  const client = new AppServerClient((url, protocols) => (url === endpoint || url === localDial ? a : b).socketFactory(url, protocols));
   client.setSessionAdmission(async () => ({ current: () => true, validate: async () => true }));
   const owner = new ConnectionController(client, async () => new Response(JSON.stringify({ connectionMode: 'local', appServerEndpoint: endpoint, appServerTransportToken: TOKEN, appServerDeliveryToken: 'D'.repeat(43) }), { headers: { 'content-type': 'application/json' } }));
   return { a, b, client, owner };

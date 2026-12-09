@@ -1,4 +1,5 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
+import { randomUuid } from '../../../protocol/app-server/random';
 import type { AttachmentTarget, AuxiliarySegment, AuxiliarySubmissionReceipt, AuxiliaryResult } from '../../../protocol/app-server/v88';
 import type { AppServerClient } from './app-server';
 import { isOutcomeUncertain, RpcFailure } from './errors';
@@ -110,7 +111,7 @@ export class AuxiliaryQuestions {
     if (old && !old.settled) return;
     const context = this.context(id), key = this.key(id), authority = this.client.getSnapshot().authorityId;
     this.reserve(key);
-    const entry: Entry = { target: context.target, authority, question: { correlation: crypto.randomUUID(), question: text, phase: 'submitting', text: '', frontier: 0, complete: false } };
+    const entry: Entry = { target: context.target, authority, question: { correlation: randomUuid(), question: text, phase: 'submitting', text: '', frontier: 0, complete: false } };
     this.entries.set(key, entry); this.emit();
     try {
       await this.client.request({ method: 'auxiliary/btw', params: { target: context.target, submission: { correlation: entry.question.correlation, question: text } } }, 'auxiliary_submitted', ({ receipt }) => {

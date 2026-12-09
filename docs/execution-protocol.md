@@ -536,15 +536,18 @@ queries, fragments, hostnames, and non-ASCII or overlong URLs are refused.
 TLS verifies the certificate and IP SAN before the HTTP upgrade on both
 lanes. The upgrade rejects a wrong path and browser `Origin` headers.
 
-`Binding::reserve_websocket(reservation, listen, bootstrap_path,
-public_url)` reserves a numeric loopback listener. Port `0` selects an
-ephemeral port. A direct reservation generates a fresh TLS identity and
-publishes its `wss://` URL and base64 DER certificate in the owner-only
-bootstrap. That certificate is the Client's only trust anchor for the
+`Binding::reserve_websocket(reservation, listen, advertise, bootstrap_path,
+public_url)` binds `listen` — any numeric IP, including a wildcard — and
+publishes `wss://<advertise>:<bound port>/execution/v10`. `advertise` is
+the address a Client dials and the IP SAN of the fresh certificate the
+direct reservation generates; it defaults to the listen IP and is
+required when the listener binds an unspecified address. Port `0`
+selects an ephemeral port. The base64 DER certificate travels in the
+owner-only bootstrap and is the Client's only trust anchor for the
 reservation. With `--execution-public-url`, the Client validates the
 operator's public ingress using WebPKI and, optionally, `--tls-ca-file`.
-The operator must secure the trusted cleartext hop from that ingress to
-the loopback listener. The Server authenticates the Client Hello and
+That listener is cleartext, so it must bind a loopback address; the
+operator must secure the hop from that ingress to the listener. The Server authenticates the Client Hello and
 ignores proxy headers. Restrict ingress access to provisioned Client
 hosts and enforce per-source connection limits before forwarding,
 including upgraded WebSockets. Initial pairing and same-instance
@@ -589,8 +592,9 @@ instead, so a stuck peer can never stall a fence or a drain;
 revocation and protocol failure close abruptly by the same design.
 
 The operator entry point is `rustx app-server --execution-session
-SESSION --execution-ws-listen 127.0.0.1:PORT --execution-bootstrap-out
-/private/dir/bundle [--execution-public-url wss://…/execution/v10]`,
+SESSION --execution-ws-listen IP:PORT [--execution-advertise-ip IP]
+--execution-bootstrap-out /private/dir/bundle
+[--execution-public-url wss://…/execution/v10]`,
 which conflicts with the local `--local-execution-*` composition flags
 and never launches a Client: the Session's workspace is resolved only
 from the trusted catalog, the reservation is published, and management
@@ -1508,8 +1512,9 @@ envelope.
   execution binding independently of Workspace configuration and runtime
   initialization. Use `--local-execution-workspace` without an existing
   Session ID to enroll and launch locally. Use `--execution-workspace`
-  with `--execution-ws-listen` and `--execution-bootstrap-out` to enroll a
-  remote Session. The enrolled Workspace must be a normalized absolute path
+  with `--execution-ws-listen`, `--execution-bootstrap-out`, and
+  `--execution-advertise-ip` for a wildcard listener without a public URL,
+  to enroll a remote Session. The enrolled Workspace must be a normalized absolute path
   under a configured environment root. The new Session is durable and
   listable if a later Client startup fails. When resuming that setup, use
   the existing Session ID. The credential stays in the private bootstrap.

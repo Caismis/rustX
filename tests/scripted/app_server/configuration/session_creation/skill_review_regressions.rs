@@ -549,6 +549,7 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
         .reserve_websocket_execution(
             &fixture.sessions[0].id,
             "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1".parse().unwrap(),
             bootstrap.to_owned(),
             None,
         )

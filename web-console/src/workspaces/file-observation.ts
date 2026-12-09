@@ -1,10 +1,11 @@
 import { carrierFetch } from '../carrier/http';
+import { randomUuid } from '../../../protocol/app-server/random';
 import { WorkspaceHostError, type WorkspaceAuthorityScope } from './host';
 interface Record { changed(): void; finish(): void; done: Promise<void>; ended: boolean }
 /** A single hint stream avoids the browser's HTTP/1.1 per-origin connection
  * ceiling. Initial probes still have individual settled HTTP acknowledgements. */
 export class FileObservationFeed {
-  readonly id = crypto.randomUUID();
+  readonly id = randomUuid();
   readonly records = new Map<string, Record>();
   private readonly abort = new AbortController();
   private lost = false;

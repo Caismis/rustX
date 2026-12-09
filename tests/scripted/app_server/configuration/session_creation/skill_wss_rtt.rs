@@ -397,6 +397,7 @@ impl ColdClient {
             .reserve_websocket_execution(
                 &fixture.sessions[0].id,
                 "127.0.0.1:0".parse().unwrap(),
+                "127.0.0.1".parse().unwrap(),
                 bootstrap.path().join("original"),
                 None,
             )

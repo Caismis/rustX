@@ -1,4 +1,5 @@
 import type { AppServerClient } from '../../client/app-server';
+import { randomUuid } from '../../../../protocol/app-server/random';
 import type { McpDraftTarget } from '../../../../protocol/app-server/v88';
 import type { ProductHostWorkspaces } from '../../workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
@@ -19,7 +20,7 @@ export class DraftPreparations {
   // outcome is unknown. Only a different logical draft may start new work.
   private submittedBinding?: string;
   private sequence = 0;
-  private readonly identity = crypto.randomUUID();
+  private readonly identity = randomUuid();
   private disposed = false;
   private authoritySubscription?: () => void;
   private clientSubscription: () => void;

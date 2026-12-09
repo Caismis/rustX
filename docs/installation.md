@@ -51,6 +51,10 @@ Server as follows, using a private directory for the bootstrap file.
   --execution-bootstrap-out /private/directory/execution.json
 ```
 
+`--execution-ws-listen` accepts any numeric address. When it binds a
+wildcard address such as `0.0.0.0:0`, also pass `--execution-advertise-ip
+<IP>`: that address is what Clients dial and the certificate IP SAN.
+
 Use the private bootstrap with the separately installed Client.
 
 ```sh
@@ -70,6 +74,24 @@ when recovering an enrolled Session.
 /path/to/rustx/bin/rustx web --workspace /absolute/workspace
 /path/to/rustx/bin/rustx tui --workspace /absolute/workspace
 ```
+
+Installed Web binds its WebUI carrier to `127.0.0.1:7217` and keeps the App Server
+WebSocket on `127.0.0.1:7218` by default. The WebUI carrier relays the App Server
+WebSocket, upload capability sockets and archive downloads at the same origin, so
+URLs, bookmarks and SSH tunnels stay predictable and the browser needs only the
+WebUI port. Pass `--port <N>` or `--app-server-port <N>`
+to override either port; `0` asks the OS for a free ephemeral port. `--host <IP>`
+and `--app-server-host <IP>` choose the bind addresses (default loopback). A
+non-loopback bind is plaintext and prints a warning; a wildcard bind also prints
+a startup URL for each dialable non-internal interface (link-local addresses are
+skipped). A busy port stops startup with one
+actionable message instead of selecting another port. The WebUI accepts only an
+IP-literal Host for the listening socket (or `localhost` on loopback), and an
+`http:` or `https:` Origin naming that Host, so a reverse proxy must preserve an
+IP-literal Host; use SSH or a TLS reverse proxy on
+untrusted networks. When reaching the machine over SSH, forward one port:
+`ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
+Host and direct clients such as `rustx tui --connect`.
 
 Each new Session in the installed Web or self-hosted TUI starts a sibling
 Client over the same paired Unix Execution Protocol. The Server reserves a

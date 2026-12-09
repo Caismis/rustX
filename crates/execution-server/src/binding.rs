@@ -69,7 +69,7 @@ pub struct Binding {
     /// stored on the Server.
     verifier: [u8; 32],
     inner: Arc<ConnectionOwner>,
-    loopback_tls: Option<rustx_execution_transport::LoopbackTls>,
+    pinned_tls: Option<rustx_execution_transport::PinnedTls>,
 }
 
 /// The shared arbitration state behind one [`Binding`]: the phase and
@@ -468,7 +468,7 @@ impl Binding {
         let credential = BindingCredential::from_bytes(secret);
         let verifier: [u8; 32] = Sha256::digest(secret).into();
         let binding = Self {
-            loopback_tls: None,
+            pinned_tls: None,
             reservation,
             verifier,
             inner: Arc::new(ConnectionOwner {
@@ -1215,38 +1215,37 @@ impl Binding {
     }
 
     /// Reserves a binding and binds a WebSocket execution listener on an
-    /// explicit numeric loopback address — the endpoint the remote
-    /// composition publishes instead of a Unix socket.
+    /// explicit numeric address — the endpoint the remote composition
+    /// publishes instead of a Unix socket. `advertise` is the address a
+    /// Client dials and the IP SAN of the published certificate; it may
+    /// differ from `listen` when the listener binds a wildcard address.
     ///
-    /// Direct bindings publish the listener's `wss://` address and a
+    /// Direct bindings publish the advertised `wss://` address and a
     /// fresh binding-specific certificate. When `public_url` is set, the
     /// operator's TLS ingress authenticates the public endpoint and
-    /// forwards to the trusted cleartext loopback listener.
+    /// forwards to the trusted cleartext listener.
     ///
     /// Like [`Self::reserve_local`], the binding, listener, and bootstrap
     /// file are created atomically: failure removes anything this call
-    /// created and leaves the binding unreserved. `listen` must be a
-    /// literal loopback address — port `0` selects an ephemeral port for
-    /// tests. `bootstrap_path` must be a new direct child of an
-    /// owner-only (`0700`) directory.
+    /// created and leaves the binding unreserved. Port `0` selects an
+    /// ephemeral port for tests. `bootstrap_path` must be a new direct
+    /// child of an owner-only (`0700`) directory.
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for a non-loopback address,
-    /// an invalid `public_url`, or an untrusted bootstrap path;
-    /// [`io::ErrorKind::AlreadyExists`] when the bootstrap path already
-    /// exists; and the underlying OS error for bind/write failures.
+    /// Returns [`io::ErrorKind::InvalidInput`] for an unspecified
+    /// `advertise` without `public_url`, a non-loopback `listen` with
+    /// `public_url`, an invalid `public_url`, or an
+    /// untrusted bootstrap path; [`io::ErrorKind::AlreadyExists`] when the
+    /// bootstrap path already exists; and the underlying OS error for
+    /// bind/write failures.
     pub fn reserve_websocket(
         reservation: Reservation,
         listen: std::net::SocketAddr,
+        advertise: std::net::IpAddr,
         bootstrap_path: &Path,
         public_url: Option<&str>,
     ) -> io::Result<(Self, TcpListener, PublishedBundle)> {
-        if !listen.ip().is_loopback() {
-            return Err(invalid_input(
-                "WebSocket execution listener must bind a loopback address",
-            ));
-        }
         let bootstrap_slot = require_private_child(bootstrap_path)?;
         if let Some(url) = public_url {
             let validated = rustx_execution_transport::ExecutionUrl::validate(url)
@@ -1256,19 +1255,28 @@ impl Binding {
                     "public execution endpoint must be a wss:// URL",
                 ));
             }
+            if !listen.ip().is_loopback() {
+                return Err(invalid_input(
+                    "the cleartext listener behind a public execution URL must bind a loopback address",
+                ));
+            }
         }
         let (mut binding, credential) = Self::reserve(reservation)?;
         let listener = TcpListener::bind(listen)?;
         let (url, certificate_der) = if let Some(public_url) = public_url {
             (public_url.to_owned(), None)
+        } else if advertise.is_unspecified() {
+            return Err(invalid_input(
+                "direct WebSocket execution requires a concrete advertised IP",
+            ));
         } else {
-            let tls = rustx_execution_transport::LoopbackTls::new(listen.ip())?;
+            let tls = rustx_execution_transport::PinnedTls::new(advertise)?;
             let certificate = base64::engine::general_purpose::STANDARD.encode(tls.certificate());
-            binding.loopback_tls = Some(tls);
+            binding.pinned_tls = Some(tls);
             (
                 format!(
                     "wss://{}{}",
-                    listener.local_addr()?,
+                    std::net::SocketAddr::new(advertise, listener.local_addr()?.port()),
                     rustx_execution_protocol::EXECUTION_PATH
                 ),
                 Some(certificate),
@@ -1296,7 +1304,7 @@ impl Binding {
         stream: std::net::TcpStream,
         deadline: Instant,
     ) -> io::Result<ChannelAccept> {
-        let channel = if let Some(tls) = &self.loopback_tls {
+        let channel = if let Some(tls) = &self.pinned_tls {
             tls.accept(stream, deadline)?
         } else {
             rustx_execution_transport::accept(stream, deadline)?

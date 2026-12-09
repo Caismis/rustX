@@ -51,6 +51,7 @@
     "@lexical/utils": "0.52.0",
     "@lezer/highlight": "1.2.5",
     "@lobehub/icons-static-svg": "1.102.0",
+    "@noble/hashes": "2.5.0",
     "@shikijs/langs": "4.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/charts": "1.1.0",
