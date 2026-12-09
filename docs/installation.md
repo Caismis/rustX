@@ -71,13 +71,15 @@ when recovering an enrolled Session.
 /path/to/rustx/bin/rustx tui --workspace /absolute/workspace
 ```
 
-Installed Web binds its WebUI carrier to `127.0.0.1:7217` and the App Server
-WebSocket to `127.0.0.1:7218` by default, so URLs, bookmarks and SSH tunnels
-stay predictable. Pass `--port <N>` or `--app-server-port <N>` to override
-either port; `0` asks the OS for a free ephemeral port. A busy port stops
-startup with one actionable message instead of selecting another port. When
-reaching the machine over SSH, forward both ports:
-`ssh -L 7217:127.0.0.1:7217 -L 7218:127.0.0.1:7218 <host>`.
+Installed Web binds its WebUI carrier to `127.0.0.1:7217` and keeps the App Server
+WebSocket on `127.0.0.1:7218` by default. The WebUI carrier relays the App Server
+WebSocket at the same origin, so URLs, bookmarks and SSH tunnels stay predictable
+and the browser needs only the WebUI port. Pass `--port <N>` or `--app-server-port <N>`
+to override either port; `0` asks the OS for a free ephemeral port. A busy port
+stops startup with one actionable message instead of selecting another port. When
+reaching the machine over SSH, forward one port:
+`ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
+Host and direct clients such as `rustx tui --connect`.
 
 Each new Session in the installed Web or self-hosted TUI starts a sibling
 Client over the same paired Unix Execution Protocol. The Server reserves a

@@ -3,8 +3,10 @@
 The dev launcher owns the App Server, exact endpoint, transport credential, browser
 launch credential, Host config, carrier and private scratch lifetime. Carrier
 authentication hands admission material to the browser; it adds no App Server RPC,
-proxy, native configuration or Workspace authority. The browser connects directly
-with the existing AppServerClient and App Server protocol **v76**.
+native configuration or Workspace authority. In local mode the browser dials the
+WebUI carrier at the same origin, and the carrier relays raw WebSocket bytes to
+the native App Server endpoint. The native App Server keeps authenticating the
+token in the subprotocol; the browser never dials port 7218 directly.
 
 `GET /?token=<browser-launch-token>` accepts exactly one bounded 43-character
 base64url credential on the root route. Timing-safe comparison follows format checks.

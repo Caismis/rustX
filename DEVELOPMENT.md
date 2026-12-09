@@ -154,7 +154,9 @@ for filesystem and shell tools. An explicit native execution binding selects its
 The launcher starts the
 real App Server on `ws://127.0.0.1:7218`, waits for its bound-listener announcement,
 and starts the normal Vite carrier on `http://127.0.0.1:7217` with one ephemeral
-Product Host configuration. Both loopback ports come from the service table in
+Product Host configuration. The WebUI carrier relays the App Server WebSocket at
+the same origin, so the browser reaches both the web assets and the App Server
+through port 7217. Both loopback ports come from the service table in
 `dev/src/arguments.ts`; `--app-server-port <N>` and `--port <N>` override them,
 and `0` asks the OS for a free ephemeral port. A busy port fails startup with one
 actionable line naming the conflicting address and both ways out; the launcher
@@ -169,9 +171,10 @@ authenticates same-origin bootstrap and Product Host APIs; no auth Cookie is use
 The clean-root app automatically connects to the exact native App Server. Reload
 repeats authenticated bootstrap without credential entry. Use `--no-open` to print
 the URL without opening a browser; SSH launches also suppress automatic opening.
-When reaching the machine over SSH, forward both loopback ports so the printed
-URL and its App Server endpoint are reachable from the client:
-`ssh -L 7217:127.0.0.1:7217 -L 7218:127.0.0.1:7218 <host>`.
+When reaching the machine over SSH, forward the WebUI port; the carrier relays
+the App Server WebSocket at the same origin:
+`ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
+Host and direct clients such as `rustx tui --connect`.
 Browser opener failure leaves the composition running and points to the printed URL.
 The opener receives only a bounded desktop environment, never provider/MCP credentials.
 It observes OS handoff, not browser lifetime. Only Windows waits for the short-lived

@@ -851,7 +851,8 @@ automatic sibling does not forward ambient Host credentials. See the
 Host-authored HTTP services use the Host credential snapshot. Workspace
 stdio runs on the Client with its declared literal environment. The installed
 Web launcher binds its WebUI carrier and App Server to loopback ports 7217 and
-7218 by default; see [Single-machine bundle](installation.md#single-machine-bundle)
+7218 by default; the WebUI carrier relays the App Server WebSocket same-origin,
+so only 7217 needs forwarding; see [Single-machine bundle](installation.md#single-machine-bundle)
 for the CLI overrides and SSH forwarding.
 
 For every Agent, Workflow, Python package and MCP identity, the Workspace
