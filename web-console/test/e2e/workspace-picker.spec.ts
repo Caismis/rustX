@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
-import { connectRemote, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, selectedSessionId, settledSetting } from './shell-actions';
+import { connectRemote, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, selectedSessionId } from './shell-actions';
 import { readEffective } from './source-reading';
 import { wireProbe } from './wire-probe';
 import { routeWorkspaceHost } from './workspace-host';
@@ -27,7 +27,8 @@ test('Client HOME picker adds and configures independent workspaces before start
       const button = sidebar.getByRole('button', { name: 'Add Workspace', exact: true });
       if (!await button.isVisible()) await page.getByRole('button', { name: 'Home', exact: true }).click();
       await button.click();
-      await expect(path).toHaveValue(fixture.fixtureHome);
+      // Opening the picker for the first time starts the machine Client.
+      await expect(path).toHaveValue(fixture.fixtureHome, { timeout: 20_000 });
     };
     const dialog = page.getByRole('dialog', { name: 'Add Workspace', exact: true });
     const path = dialog.getByRole('textbox', { name: 'Absolute path' });
@@ -78,7 +79,8 @@ test('Client HOME picker adds and configures independent workspaces before start
       await enableWorkspaceCustomization(page);
       const tools = page.getByRole('form', { name: 'Built-in tools', exact: true });
       await tools.getByRole('switch', { name: tool, exact: true }).uncheck();
-      await settledSetting(tools);
+      // Wait for the physical Client write and the resulting source observation.
+      await expect(tools).not.toHaveAttribute('data-draft', /./, { timeout: 20_000 });
       const authored = readFileSync(join(directory, 'rustx.toml'), 'utf8');
       expect(authored).not.toContain(`"${tool}"`);
       expect(authored).toContain(tool === 'read' ? '"write"' : '"read"');

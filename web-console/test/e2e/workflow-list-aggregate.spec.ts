@@ -68,7 +68,12 @@ for (const width of [1440, 390])
         await activate('list');
         await panel.getByRole('switch', { name: 'Filter', exact: true }).click();
         const operator = panel.getByRole('combobox', { name: 'Operator', exact: true });
-        expect(await readCossOptions(operator)).not.toContain('contains');
+        // The native analysis of the prefilled input can finish after the Inspector opens.
+        await expect(async () => {
+          const options = await readCossOptions(operator);
+          expect(options).toContain('greater_equal');
+          expect(options).not.toContain('contains');
+        }).toPass({ timeout: 5000 });
         await selectCossOption(operator, 'greater_equal');
         const comparison = panel.getByRole('textbox', { name: 'Comparison value', exact: true });
         await comparison.fill('');
