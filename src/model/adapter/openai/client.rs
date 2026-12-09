@@ -8,6 +8,8 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
 
+use crate::model::adapter::gateway_headers::{GatewaySessionId, apply_gateway_headers};
+
 #[derive(Clone)]
 pub(crate) struct OpenAiTransport {
     client: reqwest::Client,
@@ -24,11 +26,18 @@ impl OpenAiTransport {
         }
     }
 
-    async fn send(&self, path: &str, body: bytes::Bytes) -> Result<Response, OpenAIError> {
-        self.client
+    async fn send(
+        &self,
+        path: &str,
+        body: bytes::Bytes,
+        gateway_session_id: Option<&GatewaySessionId>,
+    ) -> Result<Response, OpenAIError> {
+        let request = self
+            .client
             .post(self.config.url(path))
             .headers(self.config.headers())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json");
+        apply_gateway_headers(request, gateway_session_id)
             .body(body)
             .send()
             .await
@@ -40,8 +49,9 @@ impl OpenAiTransport {
         path: &str,
         body: bytes::Bytes,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
     ) -> Result<async_openai::types::stream::StreamResponse<serde_json::Value>, OpenAIError> {
-        let response = self.send(path, body).await?;
+        let response = self.send(path, body, gateway_session_id.as_ref()).await?;
         let response = if let Some(limit) = response_byte_limit {
             super::super::response_budget::bounded(response, limit)
         } else {
@@ -223,7 +233,7 @@ mod tests {
             });
             for (path, key) in [("left", "fixture-left"), ("right", "fixture-right")] {
                 let client = super::OpenAiTransport::new(key, &format!("{base}/{path}"), None);
-                assert_eq!(client.send("/chat/completions", bytes::Bytes::from_static(b"{}")).await.unwrap().bytes().await.unwrap().as_ref(), b"{}");
+                assert_eq!(client.send("/chat/completions", bytes::Bytes::from_static(b"{}"), None).await.unwrap().bytes().await.unwrap().as_ref(), b"{}");
             }
             let requests = server.await.unwrap();
             for (headers, (path, key)) in requests.iter().zip([("left", "fixture-left"), ("right", "fixture-right")]) {
