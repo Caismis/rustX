@@ -63,6 +63,8 @@ struct Workspace {
     id: Uuid,
     path: PathBuf,
     display_name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    removing: bool,
 }
 
 impl From<WorkspaceRegistration> for Workspace {
@@ -71,6 +73,7 @@ impl From<WorkspaceRegistration> for Workspace {
             id: row.id,
             path: row.path,
             display_name: row.display_name,
+            removing: row.removing,
         }
     }
 }

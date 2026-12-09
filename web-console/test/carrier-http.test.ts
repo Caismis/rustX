@@ -47,6 +47,14 @@ it('browser classification validates results and forwards cancellation', async (
   await expect(new HttpWorkspaceHost().classifyLocations(['/workspace'], 'ws://localhost/')).rejects.toThrow('Invalid Workspace classification');
 });
 
+it('reports a lost workspace removal acknowledgement without replaying the request', async () => {
+  const fetcher = vi.fn(async () => { throw new TypeError('Network connection lost'); });
+  vi.stubGlobal('fetch', fetcher);
+  await expect(new HttpWorkspaceHost().removeWorkspace({ authorityId: 'host', endpoint: 'ws://localhost/' }, 'W'))
+    .rejects.toMatchObject({ uncertain: true });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it('every browser metadata request carries its captured scope and preserves definite refusal', async () => {
   const scope = { authorityId: 'host-A', endpoint: 'ws://localhost/' }, host = new HttpWorkspaceHost();
   const fetcher = vi.fn(async () => new Response('null')); vi.stubGlobal('fetch', fetcher);

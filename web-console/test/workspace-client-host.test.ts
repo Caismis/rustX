@@ -25,7 +25,7 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
     switch (request.operation) {
       case 'list-workspaces': return [a, b];
       case 'browse-info': return { home: '/client', cwd: '/client', roots: ['/'], capabilities: ['connection'] };
-      case 'list-directory': return { path: request.path, home: '/client', breadcrumbs: ['/'], entries: [], truncated: false };
+      case 'list-directory': return { path: request.path, home: '/client', breadcrumbs: ['/'], entries: [], hidden_count: 0, truncated: false };
       case 'read-settings': return { workspace: { revision: request.workspace_id } };
       case 'write-settings': notifyDispatch(request); await release; return { revision: 'saved' };
       default: throw new Error(`Unexpected workspace operation ${request.operation}`);

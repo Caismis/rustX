@@ -394,12 +394,9 @@ impl SessionRuntimeManager {
         let owner = self.clone();
         let result = async {
             let machine = self.workspace_machine().await.map_err(error)?;
-            let id = rustx_execution_protocol::machine::ContextId {
-                session: rustx_execution_protocol::SessionId::new(session.as_str()),
-                generation: self.execution.machine.generation().map_err(error)?,
-            };
+            let context_session = rustx_execution_protocol::SessionId::new(session.as_str());
             let endpoint = tokio::task::spawn_blocking(move || {
-                owner.open_registered_session(&machine, &id, &row, &claim)
+                owner.open_registered_session(&machine, context_session, &row, &claim)
             })
             .await
             .map_err(error)?

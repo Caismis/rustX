@@ -136,6 +136,7 @@ pub enum MachineRequest {
         path: PathBuf,
     },
     /// Open one Session context at an existing physical workspace root.
+    /// New contexts use strictly increasing generations across the machine pair.
     OpenContext {
         /// Context to admit.
         context: ContextId,
@@ -162,7 +163,7 @@ pub enum MachineRequest {
 pub const MAX_BROWSE_ENTRIES: usize = 1_000;
 
 /// One directory or symlink to a directory.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseEntry {
     /// The immediate child name.
@@ -185,6 +186,8 @@ pub struct BrowseDirectory {
     pub breadcrumbs: Vec<PathBuf>,
     /// Direct children that matched the filter, up to the count and frame bounds.
     pub entries: Vec<BrowseEntry>,
+    /// All hidden directories matching the filter, including omitted entries.
+    pub hidden_count: usize,
     /// More entries matched than fit in the response.
     pub truncated: bool,
 }

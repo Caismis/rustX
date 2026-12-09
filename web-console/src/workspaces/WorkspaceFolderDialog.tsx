@@ -90,7 +90,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
 
   function mkdir() {
     if (!listing || name === undefined || pending) return;
-    if (!uncertain && (!name || name === '.' || name === '..' || /[/\\\0]/u.test(name))) {
+    if (!uncertain && (!name || name === '.' || name === '..' || /[/\0]/u.test(name))) {
       setFailure(new WorkspaceHostError('', 'invalid'));
       return;
     }
@@ -142,7 +142,8 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
   const busy = pending === 'mkdir' || pending === 'add';
   const locked = busy || !!uncertain || !!registered;
   const entries = listing?.entries.filter(entry => hidden || !entry.hidden) ?? [];
-  const hiddenCount = listing?.entries.filter(entry => entry.hidden).length ?? 0;
+  const hiddenCount = listing?.hidden_count ?? 0;
+  const onlyHidden = !hidden && hiddenCount > 0;
   const up = listing?.breadcrumbs.at(-2);
 
   return <Modal open title={tx('workspace:workspace-navigation.add-workspace')}
@@ -188,7 +189,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
             <IconFolderClose16 aria-hidden="true" />{entry.name}
             {entry.symlink && <span className="text-xs [color:var(--dsw-alias-label-secondary)]">{tx('workspace:folder-browser.symlink')}</span>}
           </Button></li>)}
-          {entries.length === 0 && !listing.truncated && <li className="p-3 text-sm">{tx(hiddenCount ? 'workspace:folder-browser.only-hidden' : 'workspace:folder-browser.empty')}</li>}
+          {entries.length === 0 && (onlyHidden || !listing.truncated) && <li className="p-3 text-sm">{tx(onlyHidden ? 'workspace:folder-browser.only-hidden' : 'workspace:folder-browser.empty')}</li>}
         </ul>
         {listing.truncated && <p role="status" className="text-sm">{tx('workspace:folder-browser.truncated')}</p>}
         {name === undefined ? <Button className="justify-self-start" variant="outline" size="sm" disabled={locked || !!pending} onClick={() => setName('')}>{tx('workspace:folder-browser.new-folder')}</Button>

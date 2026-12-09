@@ -239,7 +239,20 @@ async fn proxy_launch(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_deletion_waits_for_machine_reconnection_and_closes_only_its_context() {
+    retry_after_machine_disconnect(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn installed_machine_workspace_removal_retries_after_disconnect() {
+    retry_after_machine_disconnect(true).await;
+}
+
+async fn retry_after_machine_disconnect(remove_workspace: bool) {
+    use super::super::app_server::picker_request;
     use rustx::app_server::session_deletion::SessionDeletionResult;
+    use serde_json::json;
+
+    const PICKER_SECRET: &str = "remove-workspace-with-disconnected-client-0123456789";
 
     tokio::time::timeout(Duration::from_secs(30), async {
         let Some(provider) = ProviderEmulator::start("app_server_host_broadcast").await else {
@@ -265,6 +278,12 @@ async fn session_deletion_waits_for_machine_reconnection_and_closes_only_its_con
                 "--local-execution-workspace",
             ])
             .arg(&workspace);
+        if remove_workspace {
+            let token = root.path().join("picker-token");
+            std::fs::write(&token, PICKER_SECRET).unwrap();
+            std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+            command.arg("--product-host-token-file").arg(&token);
+        }
         let server = tokio::spawn(launch(command));
         let (old, (client_data, server_data), (mut control, mut server_control)) =
             proxy_launch(&witness, scratch.path(), 1).await;
@@ -289,30 +308,55 @@ async fn session_deletion_waits_for_machine_reconnection_and_closes_only_its_con
         assert!(control.await.unwrap_err().is_cancelled());
         data.await.unwrap();
 
-        let MethodResult::Deletion {
-            result: SessionDeletionResult::Preview { preview },
-        } = peer
-            .rpc(Method::SessionDeletePreview {
+        let picker = |request| picker_request(&endpoint, PICKER_SECRET, request);
+        let list = || json!({"operation": "list-workspaces"});
+        let mut removal = None;
+        let mut delete = None;
+        if remove_workspace {
+            let rows = picker(list()).await;
+            let id = rows["Ok"][0]["id"].as_str().expect("registered Workspace");
+            let request = json!({"operation": "remove", "workspace_id": id});
+            let failed = picker(request.clone()).await;
+            assert!(
+                failed.get("Err").is_some(),
+                "missing physical settlement: {failed}"
+            );
+            let pending = picker(list()).await;
+            assert_eq!(
+                pending["Ok"][0]["id"], id,
+                "removal remains retryable: {pending}"
+            );
+            assert_eq!(pending["Ok"][0]["removing"], true);
+            removal = Some((id.to_owned(), request));
+        } else {
+            let MethodResult::Deletion {
+                result: SessionDeletionResult::Preview { preview },
+            } = peer
+                .rpc(Method::SessionDeletePreview {
+                    session_id: session.clone(),
+                })
+                .await
+            else {
+                panic!("deletion preview")
+            };
+            let request = Method::SessionDelete {
                 session_id: session.clone(),
-            })
-            .await
-        else {
-            panic!("deletion preview")
-        };
-        let delete = || Method::SessionDelete {
-            session_id: session.clone(),
-            expected_target_revision: preview.target_revision.clone(),
-        };
-        let Response::Failure(failure) = peer.response(delete()).await else {
-            panic!("a disconnected machine with an unproven settlement cannot delete its Session");
-        };
-        assert_eq!(failure.error.data, Some(ErrorData::OperationFailed));
-        assert!(
-            failure
-                .error
-                .message
-                .contains("requires physical settlement")
-        );
+                expected_target_revision: preview.target_revision,
+            };
+            let Response::Failure(failure) = peer.response(request.clone()).await else {
+                panic!(
+                    "a disconnected machine with an unproven settlement cannot delete its Session"
+                );
+            };
+            assert_eq!(failure.error.data, Some(ErrorData::OperationFailed));
+            assert!(
+                failure
+                    .error
+                    .message
+                    .contains("requires physical settlement")
+            );
+            delete = Some(request);
+        }
         let check_catalog = || Method::SessionList {
             query: None,
             offset: 0,
@@ -343,15 +387,28 @@ async fn session_deletion_waits_for_machine_reconnection_and_closes_only_its_con
         let control = tokio::spawn(async move {
             tokio::io::copy_bidirectional(&mut control, &mut server_control).await
         });
-        assert!(matches!(peer.rpc(delete()).await, MethodResult::Deletion {
-            result: SessionDeletionResult::Deleted { session_id },
-        } if session_id == session));
+        if let Some((id, request)) = removal {
+            assert_eq!(picker(request).await, json!({"Ok": null}));
+            assert_eq!(picker(list()).await, json!({"Ok": []}));
+            let registered = picker(json!({"operation": "register", "path": workspace})).await;
+            assert!(registered["Ok"]["id"].is_string(), "{registered}");
+            assert_ne!(registered["Ok"]["id"], id);
+        } else {
+            assert!(
+                matches!(peer.rpc(delete.expect("delete request")).await, MethodResult::Deletion {
+                result: SessionDeletionResult::Deleted { session_id },
+            } if session_id == session)
+            );
+        }
         close_observed.await.unwrap();
         assert!(!data.is_finished() && !control.is_finished());
         let MethodResult::Sessions { sessions, .. } = peer.rpc(check_catalog()).await else {
             panic!("Session catalog after cleanup")
         };
-        assert!(sessions.iter().all(|record| record.id != session));
+        assert_eq!(
+            sessions.iter().any(|record| record.id == session),
+            remove_workspace
+        );
         assert!(matches!(
             peer.response(read_probe()).await,
             Response::Failure(_)

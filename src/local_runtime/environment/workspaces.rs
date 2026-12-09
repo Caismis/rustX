@@ -40,20 +40,32 @@ impl Workspaces {
                 values.retain(|row| {
                     row.get("root").is_none() && row.pointer("/folder/root").is_none()
                 });
-                let discarded_legacy = values.len() != count;
+                let discarded_legacy = count - values.len();
                 let records = values
                     .into_iter()
                     .map(serde_json::from_value)
                     .collect::<Result<_, _>>()?;
                 (records, discarded_legacy)
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), 0),
             Err(error) => return Err(error),
         };
         let mut registry = Self { path, records };
-        if discarded_legacy {
-            let retained = std::mem::take(&mut registry.records);
-            registry.publish(retained)?;
+        if discarded_legacy > 0 {
+            tracing::info!(
+                discarded_legacy,
+                "Discarding obsolete Workspace registrations"
+            );
+            if registry.records.is_empty() {
+                // An obsolete registry provides no registration history. An
+                // absent file allows launcher seeds, while an explicitly
+                // emptied modern registry continues to suppress them.
+                fs::remove_file(&registry.path)?;
+                fs::File::open(runtime)?.sync_all()?;
+            } else {
+                let retained = std::mem::take(&mut registry.records);
+                registry.publish(retained)?;
+            }
         }
         Ok(registry)
     }
@@ -65,7 +77,7 @@ impl Workspaces {
     pub(crate) fn list(&self, environment: &EnvironmentId) -> Vec<WorkspaceRegistration> {
         self.records
             .iter()
-            .filter(|row| !row.removing && &row.environment_id == environment)
+            .filter(|row| &row.environment_id == environment)
             .cloned()
             .collect()
     }

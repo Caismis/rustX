@@ -3481,7 +3481,7 @@ async fn json_response(socket: &mut Socket) -> serde_json::Value {
     }
 }
 
-async fn picker_request(
+pub(super) async fn picker_request(
     endpoint: &str,
     token: &str,
     record: serde_json::Value,
@@ -3694,7 +3694,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         assert_eq!(response.status(), 401);
         let request = |record| picker_request(&endpoint, SECRET, record);
         assert_eq!(request(json!({"operation": "list-workspaces"})).await["Ok"], json!([]));
-        assert_eq!(std::fs::read(&registry).unwrap(), b"[]");
+        assert!(!registry.exists());
         let browse = request(json!({"operation": "browse-info"})).await;
         assert!(browse["Ok"]["home"].as_str().is_some_and(|path| std::path::Path::new(path).is_absolute()), "{browse}");
         let listing = request(json!({"operation": "list-directory", "path": fixture.root.path()})).await;
@@ -3793,6 +3793,85 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
     })).await;
+}
+
+#[tokio::test]
+async fn installed_machine_workspace_seeds_legacy_registry_and_retries_interrupted_removal() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    bounded(async {
+        const SECRET: &str = "workspace-restart-authority-0123456789abcdef";
+        let fixture = Fixture::new().await;
+        let workspace = fixture.root.path().join("a");
+        let registry = fixture.root.path().join("runtime/workspaces.json");
+        std::fs::write(&registry, json!([{"root": workspace}]).to_string()).unwrap();
+        let token = fixture.root.path().join("picker-token");
+        std::fs::write(&token, SECRET).unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (_bin, executable) = isolated_server_pair();
+        let spawn = || {
+            fixture
+                .command_with_program(executable.clone(), "ws://127.0.0.1:0")
+                .arg("--token-file")
+                .arg(fixture.root.path().join("token"))
+                .arg("--product-host-token-file")
+                .arg(&token)
+                .arg("--local-session-root")
+                .arg(&workspace)
+                .spawn()
+                .unwrap()
+        };
+        let list = json!({"operation": "list-workspaces"});
+        let mut server = spawn();
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let rows = picker_request(&endpoint, SECRET, list.clone()).await;
+        assert_eq!(
+            rows["Ok"][0]["path"],
+            json!(workspace),
+            "launcher seed: {rows}"
+        );
+        let id = rows["Ok"][0]["id"].clone();
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        // The registry is at the durable begin-remove cut after a Server exit.
+        let mut pending: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+        pending[0]["removing"] = true.into();
+        std::fs::write(&registry, pending.to_string()).unwrap();
+        let mut server = spawn();
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let request = |record| picker_request(&endpoint, SECRET, record);
+        let rows = request(list.clone()).await;
+        assert_eq!(
+            rows["Ok"][0]["id"], id,
+            "retry remains visible after restart: {rows}"
+        );
+        assert_eq!(rows["Ok"][0]["removing"], true);
+        let register = json!({"operation": "register", "path": workspace});
+        let blocked = request(register.clone()).await;
+        assert_eq!(blocked["Err"]["code"], "busy", "{blocked}");
+        let removed = request(json!({"operation": "remove", "workspace_id": id})).await;
+        assert_eq!(removed, json!({"Ok": null}), "{removed}");
+        assert!(workspace.is_dir());
+        assert_eq!(request(list.clone()).await, json!({"Ok": []}));
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        let mut server = spawn();
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        assert_eq!(
+            picker_request(&endpoint, SECRET, list).await,
+            json!({"Ok": []})
+        );
+        let added = picker_request(&endpoint, SECRET, register).await;
+        assert!(added["Ok"]["id"].is_string(), "{added}");
+        assert_ne!(added["Ok"]["id"], id);
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+    })
+    .await;
 }
 
 #[cfg(target_os = "linux")]

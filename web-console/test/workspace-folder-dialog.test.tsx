@@ -5,7 +5,7 @@ import { WorkspaceHostError, type ClientDirectory, type ProductHostWorkspaces } 
 
 const scope = { authorityId: 'host', endpoint: 'ws://localhost/' };
 const home = '/client';
-const listing = (path: string): ClientDirectory => ({ path, home, breadcrumbs: path === '/' ? ['/'] : ['/', path], truncated: false, entries: [] });
+const listing = (path: string): ClientDirectory => ({ path, home, breadcrumbs: path === '/' ? ['/'] : ['/', path], truncated: false, entries: [], hidden_count: 0 });
 const error = (kind: string, uncertain = false) => new WorkspaceHostError('Native diagnostic', kind, uncertain);
 
 function mount(list = vi.fn<NonNullable<ProductHostWorkspaces['listClientDirectory']>>(async (_scope, path) => listing(path))) {
@@ -24,6 +24,26 @@ const pathInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'A
 function navigate(path: string) { fireEvent.change(pathInput(), { target: { value: path } }); click('Go'); }
 
 afterEach(cleanup);
+
+it('reports every hidden match and explains a truncated hidden-only listing', async () => {
+  mount(vi.fn(async () => ({ ...listing(home), truncated: true, hidden_count: 1200,
+    entries: [{ name: '.hidden', hidden: true, symlink: false }] })));
+  await screen.findByText('Only hidden folders match');
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Show hidden (1200)' }));
+  expect(screen.getByRole('button', { name: '.hidden' })).toBeTruthy();
+});
+
+it('submits a Unix directory name containing a backslash', async () => {
+  const { host } = mount();
+  await screen.findByRole('list', { name: home });
+  const name = 'one\\two';
+  host.createClientDirectory.mockResolvedValueOnce(home + '/' + name);
+  click('New folder');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Folder name' }), { target: { value: name } });
+  click('Create folder');
+  await screen.findByRole('list', { name: home + '/' + name });
+  expect(host.createClientDirectory).toHaveBeenCalledWith(scope, home, name, expect.any(AbortSignal));
+});
 
 it('keeps the last successful directory after a failure and ignores older replies', async () => {
   let older!: (value: ClientDirectory) => void;

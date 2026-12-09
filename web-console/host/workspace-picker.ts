@@ -4,6 +4,7 @@ export interface ClientWorkspace {
   id: string;
   path: string;
   display_name: string;
+  removing?: true;
 }
 
 type Request = { operation: string } & Record<string, unknown>;

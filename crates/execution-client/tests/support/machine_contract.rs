@@ -152,7 +152,7 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
     let a = context_id();
     let b = ContextId {
         session: SessionId::new("session-2"),
-        ..a.clone()
+        generation: Generation::new(NonZeroU64::new(2).unwrap()),
     };
     let deadline = Instant::now() + Duration::from_secs(12);
     let operation = OperationId::new();
@@ -297,13 +297,21 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
     assert_eq!(read_record::<ClientReply>(&mut wire).unwrap(), unknown);
     assert_eq!(
         connection
-            .open_context(a, rig.workspace_path.clone(), None)
+            .open_context(a.clone(), rig.workspace_path.clone(), None)
             .unwrap_err()
             .kind(),
         io::ErrorKind::NotConnected
     );
     connection.select_context(&b).unwrap();
     assert_eq!(settled(&mut connection, &process_b, deadline), snapshot);
+    let replacement = ContextId {
+        generation: Generation::new(NonZeroU64::new(3).unwrap()),
+        ..a
+    };
+    connection
+        .open_context(replacement.clone(), rig.workspace_path.clone(), None)
+        .unwrap();
+    connection.close_context(&replacement).unwrap();
     connection.close_context(&b).unwrap();
     connection.ping().unwrap();
     drop(connection);
@@ -319,7 +327,7 @@ fn unread_process_output_stays_bounded_while_the_other_context_browses_and_cance
     let a = context_id();
     let b = ContextId {
         session: SessionId::new("session-2"),
-        ..a.clone()
+        generation: Generation::new(NonZeroU64::new(2).unwrap()),
     };
     let deadline = Instant::now() + Duration::from_secs(12);
     connection
@@ -506,9 +514,9 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
             .map(|entry| (entry.name.as_str(), entry.hidden, entry.symlink))
             .collect::<Vec<_>>(),
         [
-            (".hidden", true, false),
             ("linked", false, true),
-            ("target", false, false)
+            ("target", false, false),
+            (".hidden", true, false)
         ]
     );
     assert!(!listing.truncated);
@@ -530,7 +538,7 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
             Some(&expected)
         );
     }
-    for name in ["", ".", "..", "one/two", "one\\two", "nul\0byte"] {
+    for name in ["", ".", "..", "one/two", "nul\0byte"] {
         assert_eq!(
             connection.create_directory(&tree, name).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
@@ -555,6 +563,10 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
         home.join("created")
     );
     assert!(tree.join("created").is_dir());
+    assert_eq!(
+        connection.create_directory(&tree, "one\\two").unwrap(),
+        tree.join("one\\two")
+    );
 
     let many = tree.join("many");
     fs::create_dir(&many).unwrap();
@@ -584,6 +596,89 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
     expect_success(&mut child);
 }
 
+#[test]
+fn prepared_write_budget_is_shared_and_released_when_a_context_closes() {
+    let rig = rig();
+    let (mut connection, mut wire, mut child) = pair(&rig);
+    let begin = |wire: &mut UnixStream, context: &ContextId, relative_path: &str| {
+        write_record(
+            wire,
+            &MachineRequest::Session {
+                context: context.clone(),
+                request: ClientRequest::BeginWrite {
+                    relative_path: relative_path.into(),
+                    expectation: WriteExpectation::Absent,
+                    total: DecimalU64::new(rustx_execution_protocol::MAX_WRITE_BYTES as u64),
+                },
+            },
+        )
+        .unwrap();
+        read_record::<ClientReply>(wire).unwrap()
+    };
+    let mut contexts = Vec::new();
+    for index in 1..=5 {
+        let context = ContextId {
+            session: SessionId::new(format!("session-{index}")),
+            generation: Generation::new(NonZeroU64::new(index).unwrap()),
+        };
+        connection
+            .open_context(context.clone(), rig.workspace_path.clone(), None)
+            .unwrap();
+        contexts.push(context);
+    }
+    let busy = ClientReply::Error {
+        kind: ReadError::Busy,
+    };
+    for (index, context) in contexts[..4].iter().enumerate() {
+        assert!(matches!(
+            begin(&mut wire, context, &format!("file-{index}")),
+            ClientReply::WritePrepared { .. }
+        ));
+    }
+    assert_eq!(begin(&mut wire, &contexts[4], "file-4"), busy);
+    connection.close_context(&contexts[0]).unwrap();
+    assert!(matches!(
+        begin(&mut wire, &contexts[4], "file-4"),
+        ClientReply::WritePrepared { .. }
+    ));
+    for context in &contexts[1..] {
+        connection.close_context(context).unwrap();
+    }
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn hidden_names_cannot_displace_visible_directories() {
+    let rig = rig();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    for index in 0..=MAX_BROWSE_ENTRIES {
+        fs::create_dir(rig.workspace_path.join(format!(".hidden-{index:04}"))).unwrap();
+    }
+    fs::create_dir(rig.workspace_path.join("visible")).unwrap();
+    let listing = connection
+        .list_directory(&rig.workspace_path, None)
+        .unwrap();
+    assert!(listing.truncated);
+    assert_eq!(listing.entries[0].name, "visible");
+    assert_eq!(listing.hidden_count, MAX_BROWSE_ENTRIES + 1);
+    let hidden = connection
+        .list_directory(&rig.workspace_path, Some("hidden"))
+        .unwrap();
+    assert!(hidden.truncated);
+    assert!(hidden.entries.iter().all(|entry| entry.hidden));
+    assert_eq!(hidden.hidden_count, MAX_BROWSE_ENTRIES + 1);
+    assert_eq!(
+        connection
+            .list_directory(&rig.workspace_path, Some("visible"))
+            .unwrap()
+            .hidden_count,
+        0
+    );
+    drop(connection);
+    expect_success(&mut child);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_listing_over_the_frame_bound_returns_a_truncated_prefix() {
@@ -609,6 +704,52 @@ fn a_listing_over_the_frame_bound_returns_a_truncated_prefix() {
             .eq(names.iter().take(listing.entries.len()))
     );
     connection.ping().unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn listing_leaves_room_for_the_workspace_picker_envelope() {
+    let rig = rig();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let empty = connection
+        .list_directory(&rig.workspace_path, None)
+        .unwrap();
+    let overhead = serde_json::to_vec(&ClientReply::DirectoryListed(empty))
+        .unwrap()
+        .len();
+    let entry_overhead = serde_json::to_vec(&rustx_execution_protocol::machine::BrowseEntry {
+        name: "0000".into(),
+        hidden: false,
+        symlink: false,
+    })
+    .unwrap()
+    .len();
+    let escaped_bytes = rustx_execution_protocol::transport::MAX_RECORD_BYTES
+        - overhead
+        - MAX_BROWSE_ENTRIES * (entry_overhead + 1)
+        + 1;
+    for index in 0..MAX_BROWSE_ENTRIES {
+        let bytes = escaped_bytes / MAX_BROWSE_ENTRIES
+            + usize::from(index < escaped_bytes % MAX_BROWSE_ENTRIES);
+        let name = format!(
+            "{index:04}{}{}",
+            "\u{1}".repeat(bytes / 6),
+            "x".repeat(bytes % 6)
+        );
+        fs::create_dir(rig.workspace_path.join(name)).unwrap();
+    }
+    let listing = connection
+        .list_directory(&rig.workspace_path, None)
+        .unwrap();
+    let picker = serde_json::json!({"id": u64::MAX, "result": {"Ok": listing}});
+    assert!(
+        serde_json::to_vec(&picker).unwrap().len()
+            <= rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES
+    );
+    assert!(listing.truncated);
+    assert!(!listing.entries.is_empty());
     drop(connection);
     expect_success(&mut child);
 }

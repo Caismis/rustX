@@ -41,7 +41,7 @@ function hostFixture(picker = true) {
     renameWorkspace: vi.fn(async (_scope, id, displayName) => { rows = rows.map(row => row.id === id ? { ...row, displayName } : row); }),
     selectWorkspace: async () => {}, reorderWorkspace: vi.fn(async () => {}), removeWorkspace: vi.fn(async (_scope, id) => { rows = rows.filter(row => row.id !== id); }),
     workspaceBrowseInfo: vi.fn(async () => ({ environment_id: 'client', home: '/workspace/C', cwd: '/workspace', roots: ['/'], capabilities: ['browse-directories'] })),
-    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], truncated: false })),
+    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], hidden_count: 0, truncated: false })),
     registerClientWorkspace: vi.fn(async () => {
       rows = [...rows, { id: 'wC', displayName: 'Workspace C', location: 'wC', displayPath: '/workspace/C' }];
       return 'wC';

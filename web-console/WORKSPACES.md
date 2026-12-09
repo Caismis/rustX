@@ -162,12 +162,10 @@ even while the browser's A observation still appears current.
 
 The settlement fence separately prevents a legitimately executed A mutation's late
 response from changing B's display. `captureMutation()` returns the captured dispatch
-scope together with `current()` and `commit()` for display settlement. Sidebar
-metadata dialogs and the Composer Add Workspace picker retain that capability and
-their picker inputs from opening, rather than recapturing replacement authority at
-confirmation. Composer observes catalogs through the shared authority owner and
-commits through the shared display owner before its own navigation continuation.
-Neither owner performs the Host write: UI orchestration passes the scope to the Host.
+scope together with `current()` and `commit()` for display settlement. The sidebar
+metadata dialogs and Add Workspace picker capture the scope when they open and
+carry it through confirmation. The picker commits the observed registration
+through the shared display owner before selecting it.
 Host metadata mutation authority, native App Server authority, display association
 evidence, and native operation admission remain separate. These metadata preconditions
 do not change read, configuration, resolution or native admission APIs.

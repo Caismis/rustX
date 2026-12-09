@@ -76,7 +76,7 @@ export type WorkflowHostResult =
   | { kind: 'check'; report: WorkflowCheckReport }
   | { kind: 'write'; commit: WorkflowCommit };
 /** Product Host contract. No rustX trust, configuration, or Session ownership. */
-export interface ProductHostWorkspace { id: string; displayName: string; location: string; displayPath: string }
+export interface ProductHostWorkspace { id: string; displayName: string; location: string; displayPath: string; removing?: true }
 export interface WorkspaceAuthorityScope {
   /** Product Host process identity, independent of registration metadata. */
   readonly authorityId: string;
@@ -95,6 +95,7 @@ export interface ClientDirectory {
   home: string;
   breadcrumbs: string[];
   entries: { name: string; hidden: boolean; symlink: boolean }[];
+  hidden_count: number;
   truncated: boolean;
 }
 export interface WorkspaceCatalog extends WorkspaceAuthorityScope {

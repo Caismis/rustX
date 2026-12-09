@@ -311,14 +311,43 @@ impl Arbitration {
     }
 }
 
-/// The staged-write state of one authenticated connection.
+/// Planned payload capacity shared by the write owners on one machine pair.
+#[derive(Clone, Default)]
+pub(super) struct WriteBudget(std::sync::Arc<Mutex<usize>>);
+
+impl WriteBudget {
+    fn reserve(&self, bytes: usize) -> Option<WriteReservation> {
+        let mut planned = self.0.lock().expect("machine write budget");
+        if *planned + bytes > 4 * MAX_WRITE_BYTES {
+            return None;
+        }
+        *planned += bytes;
+        Some(WriteReservation {
+            budget: self.clone(),
+            bytes,
+        })
+    }
+}
+
+struct WriteReservation {
+    budget: WriteBudget,
+    bytes: usize,
+}
+
+impl Drop for WriteReservation {
+    fn drop(&mut self) {
+        *self.budget.0.lock().expect("machine write budget") -= self.bytes;
+    }
+}
+
+/// The staged-write state of one execution context.
 ///
 /// A preparation retains the verified `WriteTarget` and keeps its
 /// bounded planned bytes in memory — nothing is staged on disk before
 /// the authorization grant, so a preapproval payload is never
 /// enumerable by search, metadata, reads, or another mutation. At most
-/// `MAX_PREPARATIONS_PER_CONNECTION` preparations are live, and their
-/// payloads share one per-connection budget.
+/// `MAX_PREPARATIONS_PER_CONNECTION` preparations are live per context.
+/// Planned payloads draw from both its own and the shared machine budget.
 pub(super) struct Writes {
     /// The next ticket to issue; tickets start at 1 and only ever grow.
     next: u64,
@@ -326,6 +355,7 @@ pub(super) struct Writes {
     prepared: std::collections::BTreeMap<u64, Preparation>,
     /// Planned bytes currently held across all live preparations.
     payload_bytes: usize,
+    pub(super) budget: WriteBudget,
     /// The per-ticket publish arbitration shared with the control lane.
     arbitration: std::sync::Arc<Arbitration>,
     policy: Option<FileWritePolicy>,
@@ -717,17 +747,28 @@ struct Preparation {
     payload: Vec<u8>,
     /// The declared complete payload length.
     expected: usize,
+    reservation: WriteReservation,
 }
 
 impl Writes {
+    #[cfg(test)]
     pub(super) fn new(
         arbitration: std::sync::Arc<Arbitration>,
         policy: Option<FileWritePolicy>,
+    ) -> Self {
+        Self::with_budget(arbitration, policy, WriteBudget::default())
+    }
+
+    pub(super) fn with_budget(
+        arbitration: std::sync::Arc<Arbitration>,
+        policy: Option<FileWritePolicy>,
+        budget: WriteBudget,
     ) -> Self {
         Self {
             next: 1,
             prepared: std::collections::BTreeMap::new(),
             payload_bytes: 0,
+            budget,
             arbitration,
             policy,
         }
@@ -817,6 +858,9 @@ impl Writes {
         {
             return error(ReadError::Busy);
         }
+        let Some(reservation) = self.budget.reserve(expected) else {
+            return error(ReadError::Busy);
+        };
         let Some(ticket) = self.next_ticket() else {
             return error(ReadError::Unavailable);
         };
@@ -830,6 +874,7 @@ impl Writes {
                 target,
                 payload,
                 expected,
+                reservation,
             },
         );
         self.arbitration.prepared(ticket);
@@ -1036,6 +1081,7 @@ impl Writes {
             target,
             payload,
             expected,
+            reservation: _reservation,
         } = self
             .prepared
             .remove(&ticket.get())

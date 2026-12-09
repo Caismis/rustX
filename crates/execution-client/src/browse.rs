@@ -10,8 +10,15 @@ use rustx_execution_protocol::machine::{
     BrowseDirectory, BrowseEntry, DirectoryError, DirectoryIdentity, MAX_BROWSE_ENTRIES,
     ResolvedDirectory,
 };
-use rustx_execution_protocol::transport::{EncodedRecord, encode_record};
+use rustx_execution_protocol::transport::{EncodedRecord, MAX_RECORD_BYTES, encode_record};
 use rustx_execution_protocol::{ClientReply, is_normalized_absolute_path};
+
+// Leave space for the Product Host JSON envelope, including a maximum-width request ID.
+const MAX_BROWSE_RECORD_BYTES: usize = MAX_RECORD_BYTES - 64;
+
+fn entry_order(a: &BrowseEntry, b: &BrowseEntry) -> std::cmp::Ordering {
+    a.hidden.cmp(&b.hidden).then_with(|| a.name.cmp(&b.name))
+}
 
 pub(super) fn absolute(path: &Path) -> bool {
     is_normalized_absolute_path(path) && !path.as_os_str().as_encoded_bytes().contains(&0)
@@ -40,6 +47,7 @@ fn list(
         .filter(|filter| !filter.is_empty())
         .map(str::to_lowercase);
     let mut entries = Vec::new();
+    let mut hidden_count = 0;
     let mut truncated = false;
     for item in fs::read_dir(&path).map_err(|error| directory_error(&error))? {
         let Ok(item) = item else { continue };
@@ -59,20 +67,22 @@ fn list(
         {
             continue;
         }
+        let hidden = name.starts_with('.');
+        hidden_count += usize::from(hidden);
         entries.push(BrowseEntry {
-            hidden: name.starts_with('.'),
             name,
+            hidden,
             symlink,
         });
         if entries.len() == 2 * MAX_BROWSE_ENTRIES {
-            // Keep only the sorted prefix's candidates between batches, while
-            // still scanning the whole directory for late names and matches.
-            entries.select_nth_unstable(MAX_BROWSE_ENTRIES);
+            // Keep the visible prefix ahead of hidden names, while scanning
+            // the entire directory for matches and counting all hidden matches.
+            entries.select_nth_unstable_by(MAX_BROWSE_ENTRIES, entry_order);
             entries.truncate(MAX_BROWSE_ENTRIES);
             truncated = true;
         }
     }
-    entries.sort_unstable();
+    entries.sort_unstable_by(entry_order);
     truncated |= entries.len() > MAX_BROWSE_ENTRIES;
     entries.truncate(MAX_BROWSE_ENTRIES);
     let mut breadcrumbs: Vec<_> = path.ancestors().map(Path::to_owned).collect();
@@ -82,6 +92,7 @@ fn list(
         home: home.to_owned(),
         breadcrumbs,
         entries,
+        hidden_count,
         truncated,
     })
 }
@@ -97,9 +108,9 @@ pub(super) fn list_record(
     };
     while let ClientReply::DirectoryListed(page) = &listing {
         match encode_record(&listing) {
-            Ok(record) => return Ok(record),
-            Err(_) if page.entries.is_empty() => break,
-            Err(_) => {
+            Ok(record) if record.as_bytes().len() <= MAX_BROWSE_RECORD_BYTES => return Ok(record),
+            _ if page.entries.is_empty() => break,
+            _ => {
                 let ClientReply::DirectoryListed(page) = &mut listing else {
                     unreachable!()
                 };
@@ -138,7 +149,7 @@ pub(super) fn create(parent: &Path, name: &str) -> ClientReply {
     if !absolute(parent)
         || name.is_empty()
         || matches!(name, "." | "..")
-        || name.contains(['/', '\\', '\0'])
+        || name.contains(|ch| ch == '\0' || std::path::is_separator(ch))
     {
         return ClientReply::DirectoryError(DirectoryError::Invalid);
     }

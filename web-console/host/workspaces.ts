@@ -62,7 +62,7 @@ export async function startLocalWorkspaceHost(config: LocalHostConfig): Promise<
   }
 }
 type WorkspacePreference = { id: string; displayName?: string; selected?: true };
-type Registration = WorkspacePreference & { path: string; displayName: string; location: string };
+type Registration = WorkspacePreference & { path: string; displayName: string; location: string; removing?: true };
 export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly terminals: WorkspaceTerminals;
   private terminalObserver?: Promise<() => Promise<void>>;
@@ -129,7 +129,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     rows.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
     this.registrations = rows.map(row => {
       const preference = this.preferences[order.get(row.id) ?? -1];
-      return { ...preference, id: row.id, location: row.id, path: row.path, displayName: preference?.displayName ?? row.display_name };
+      return { ...preference, id: row.id, location: row.id, path: row.path, displayName: preference?.displayName ?? row.display_name, ...(row.removing ? { removing: true as const } : {}) };
     });
   }
   private registered(id: string) {
@@ -137,15 +137,20 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     if (!row) throw new WorkspaceHostError('Unknown Workspace registration', 'workspace_unavailable');
     return row;
   }
-  private cwd(id: string) { return this.registered(id).path; }
+  private cwd(id: string) {
+    const row = this.registered(id);
+    if (row.removing) throw new WorkspaceHostError('Workspace removal is pending', 'workspace_unavailable');
+    return row.path;
+  }
+  private activeRoots() { return this.registrations.filter(row => !row.removing).map(row => row.path); }
   private route(endpoint: string) {
     if (!sameEndpoint(endpoint, this.config.endpoint)) throw new Error('Workspace Host belongs to a different rustX process');
   }
   async listWorkspaces(signal?: AbortSignal): Promise<WorkspaceCatalog> {
     await this.refreshRegistrations(signal);
-    const preferredWorkspace = this.registrations.find(row => row.selected)?.id;
+    const preferredWorkspace = this.registrations.find(row => row.selected && !row.removing)?.id;
     return { authorityId: this.authorityId, endpoint: this.config.endpoint,
-      workspaces: this.registrations.map(({ id, location, displayName, path }) => ({ id, location, displayName, displayPath: path })),
+      workspaces: this.registrations.map(({ id, location, displayName, path, removing }) => ({ id, location, displayName, displayPath: path, ...(removing ? { removing } : {}) })),
       ...(preferredWorkspace ? { preferredWorkspace } : {}),
       ...(this.stepPreview ? { nativeStepPreview: true as const } : {}),
       ...(this.config.productHostToken ? { workspaceManagement: true as const } : {}) };
@@ -186,7 +191,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.mutationScope(scope); validateDeliveryRead(read);
     if (!this.config.productHostToken) throw new Error('Product Host native file mapping unavailable');
     return this.openPreviewOwner(scope, signal, async (active, acquire) => {
-      const roots = this.registrations.map(row => this.cwd(row.location));
+      const roots = this.activeRoots();
       if (!roots.length || roots.length > 32) throw new Error('Product Host file roots unavailable');
       return acquire(() => openNativeDeliveryPreview(this.config.endpoint, this.config.productHostToken!, read, roots, active));
     });
@@ -319,7 +324,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     };
     return this.observeAuthorizedFile(scope, async signal => {
       if (!this.config.productHostToken) throw new Error('Product Host native file mapping unavailable');
-      const roots = this.registrations.map(row => this.cwd(row.location));
+      const roots = this.activeRoots();
       if (this.fileReads.size >= 2) throw new Error('Session file read capacity reached');
       const admission = new AbortController(); this.fileReads.add(admission);
       let authority: Awaited<ReturnType<typeof observeNativeDelivery>>, settled = true;
@@ -328,7 +333,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       finally { if (settled) this.fileReads.delete(admission); }
       try {
         if (!sameSessionFile(authority.file, file)) throw new Error('Delivery identity changed');
-        const root = this.registrations.map(row => this.cwd(row.location)).find(path => {
+        const root = this.activeRoots().find(path => {
           const stat = statSync(path, { bigint: true }); return String(stat.dev) === file.scope.device && String(stat.ino) === file.scope.inode;
         });
         if (!root) throw new Error('Authorized observation root unavailable');
@@ -393,7 +398,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     signal?.addEventListener('abort', abort, { once: true });
     try {
       signal?.throwIfAborted();
-      const roots = this.registrations.map(row => this.cwd(row.location));
+      const roots = this.activeRoots();
       if (!roots.length || roots.length > 32) throw new Error('Product Host file roots unavailable');
       const bytes = await readNativeDelivery(this.config.endpoint, this.config.productHostToken, read, roots, operation.signal, maxBytes);
       this.mutationScope(scope);
@@ -643,7 +648,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     // Validate inside the lane, when the queued write actually executes.
     return this.lane(id, async () => {
       this.mutationScope(scope); this.registered(id);
-      await this.requestWorkspace<null>({ operation: 'remove', workspace_id: id });
+      try {
+        await this.requestWorkspace<null>({ operation: 'remove', workspace_id: id });
+      } catch (error) {
+        if (!(error instanceof WorkspaceHostError && error.uncertain)) throw error;
+        try { await this.refreshRegistrations(); } catch { throw error; }
+        if (this.registrations.some(row => row.id === id)) throw error;
+      }
+      this.mutationScope(scope);
       this.commit(this.registrations.filter(row => row.id !== id));
       for (const [owner, workspace] of this.previewOwners) {
         if (workspace === id) owner.abort();
@@ -885,7 +897,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     return cwds.map(cwd => this.classifyLocation(cwd));
   }
   private classifyLocation(cwd: string): SessionLocation {
-    const registration = this.registrations.find(row => row.path === cwd);
+    const registration = this.registrations.find(row => !row.removing && row.path === cwd);
     return registration ? { authorized: true, workspaceId: registration.id } : { authorized: false, reason: 'denied' };
   }
 }

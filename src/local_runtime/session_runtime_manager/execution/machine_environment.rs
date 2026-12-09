@@ -395,7 +395,7 @@ impl SessionRuntimeManager {
     pub(super) fn open_registered_session(
         &self,
         machine: &Arc<LocalExecutionEndpoint>,
-        context: &ContextId,
+        session: rustx_execution_protocol::SessionId,
         registration: &WorkspaceRegistration,
         slot: &super::Slot,
     ) -> io::Result<Arc<LocalExecutionEndpoint>> {
@@ -406,11 +406,13 @@ impl SessionRuntimeManager {
                 .filter(|row| row.id == registration.id && !row.removing)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "workspace was removed"))?;
             self.require_context_workspace_settled(records, row)?;
-            RecoveryFence::require_session_settled(
-                self.configuration.runtime_root(),
-                &context.session,
-            )?;
-            let endpoint = machine.open_machine_context(context, row)?;
+            RecoveryFence::require_session_settled(self.configuration.runtime_root(), &session)?;
+            // Registry serialization orders new generations with their OpenContext frames.
+            let context = ContextId {
+                session,
+                generation: environment.generation()?,
+            };
+            let endpoint = machine.open_machine_context(&context, row)?;
             if !slot.publish(&endpoint) {
                 endpoint.fence_connection_by(Instant::now() + PAGE_REQUEST_TIMEOUT)?;
                 return Err(io::ErrorKind::Interrupted.into());
@@ -561,19 +563,31 @@ impl SessionRuntimeManager {
     pub(crate) async fn remove_workspace(&self, id: Uuid) -> io::Result<()> {
         let environment = &self.execution.machine;
         let runtime = self.configuration.runtime_root();
-        let registration = environment.with_workspaces(runtime, |records| {
-            records.begin_remove(&environment.id(), id)
+        let machine_reserved =
+            environment.remote.get().is_some() || environment.local.lock().await.is_some();
+        let endpoints = environment.with_workspaces(runtime, |records| {
+            let registration = records.begin_remove(&environment.id(), id)?;
+            if !machine_reserved {
+                // After a Server crash the old contexts are gone from memory.
+                // The domain receipt is the durable proof that they settled.
+                RecoveryFence::require_session_settled(
+                    runtime,
+                    &rustx_execution_protocol::SessionId::new(LOCAL_RECOVERY_KEY),
+                )?;
+            }
+            self.require_context_workspace_settled(records, &registration)?;
+            let mut endpoints = self.execution.close_workspace_admission(&registration.path);
+            if let Some(observation) = environment
+                .observations
+                .lock()
+                .expect("workspace observations")
+                .get(&id)
+            {
+                observation.close_dispatch();
+                endpoints.push(observation.clone());
+            }
+            Ok(endpoints)
         })?;
-        let mut endpoints = self.execution.close_workspace_admission(&registration.path);
-        if let Some(observation) = environment
-            .observations
-            .lock()
-            .expect("workspace observations")
-            .get(&id)
-        {
-            observation.close_dispatch();
-            endpoints.push(observation.clone());
-        }
         let results = futures_util::future::join_all(
             endpoints.into_iter().map(LocalExecutionEndpoint::settle),
         )

@@ -130,6 +130,7 @@ impl Context {
         admission: Admission,
         plugin_access: skills::PluginAccess,
         expected: Option<DirectoryIdentity>,
+        budget: mutation::WriteBudget,
     ) -> Result<Self, ReadError> {
         let workspace = &admission.workspace;
         if !browse::absolute(workspace) {
@@ -157,7 +158,7 @@ impl Context {
             python: data.python.cleanup(),
             closing: AtomicBool::new(false),
         });
-        let writes = Self::writes(&control);
+        let writes = Self::writes(&control, budget);
         Ok(Self {
             control,
             data,
@@ -165,12 +166,13 @@ impl Context {
         })
     }
 
-    fn writes(control: &ContextControl) -> mutation::Writes {
-        mutation::Writes::new(
+    fn writes(control: &ContextControl, budget: mutation::WriteBudget) -> mutation::Writes {
+        mutation::Writes::with_budget(
             control.arbitration.clone(),
             Some(mutation::FileWritePolicy::for_workspace(
                 control.operations.workspace(),
             )),
+            budget,
         )
     }
 
@@ -183,6 +185,7 @@ impl Context {
         }
         let old = self.writes.take().expect("live context has writes");
         let next_ticket = old.ticket_sequence();
+        let budget = old.budget.clone();
         drop(old);
         let operations = control.operations.clone();
         let mcp = self.data.mcp.bind_lane(operations.auxiliary_signal());
@@ -195,7 +198,7 @@ impl Context {
             python: self.data.python.cleanup(),
             closing: AtomicBool::new(false),
         });
-        let mut writes = Self::writes(&self.control);
+        let mut writes = Self::writes(&self.control, budget);
         writes.continue_ticket_sequence(next_ticket);
         self.writes = Some(writes);
         true
@@ -222,9 +225,11 @@ impl Context {
 pub(super) struct Machine {
     pub(super) controls: Arc<Contexts>,
     contexts: HashMap<ContextId, Context>,
-    /// Using the same generation after close would let old handles address new state.
-    generations: HashMap<SessionId, Generation>,
+    active_generations: HashMap<SessionId, Generation>,
+    /// A machine-wide high-water mark rejects retired IDs without tombstones.
+    latest_generation: Option<Generation>,
     admission: MachineAdmission,
+    write_budget: mutation::WriteBudget,
     paths: MachinePaths,
     grants: mcp_environment::Grants,
     pub(super) skills: Arc<Mutex<skills::UserSkills>>,
@@ -250,8 +255,10 @@ impl Machine {
         Self {
             controls: Arc::default(),
             contexts: HashMap::new(),
-            generations: HashMap::new(),
+            active_generations: HashMap::new(),
+            latest_generation: None,
             admission,
+            write_budget: mutation::WriteBudget::default(),
             paths,
             grants,
             skills,
@@ -278,21 +285,26 @@ impl Machine {
             root.verify().map_err(|error| read_error(&error))?;
             return check_identity(root, expected);
         }
-        if let Some(generation) = self.generations.get(&id.session) {
-            if id.generation <= *generation {
-                return Err(ReadError::UnknownContext);
-            }
-            if self.contexts.contains_key(&ContextId {
-                session: id.session.clone(),
-                generation: *generation,
-            }) {
-                return Err(ReadError::Conflict);
-            }
+        if self
+            .latest_generation
+            .is_some_and(|latest| id.generation <= latest)
+        {
+            return Err(ReadError::UnknownContext);
+        }
+        if self.active_generations.contains_key(&id.session) {
+            // A failed close can be retried with the same ID. Its generation
+            // retains ownership until cleanup actually settles.
+            return Err(ReadError::Conflict);
         }
         let admission = self
             .admission
             .session(id.session.clone(), id.generation, workspace);
-        let context = Context::new(admission, self.plugin_access.clone(), expected)?;
+        let context = Context::new(
+            admission,
+            self.plugin_access.clone(),
+            expected,
+            self.write_budget.clone(),
+        )?;
         // Admit under the same lock the control worker uses to snapshot the
         // revoke set. Either the worker sees this context or it never opens.
         let mut controls = self.controls.0.lock().expect("execution contexts");
@@ -300,7 +312,9 @@ impl Machine {
             return Err(ReadError::Unavailable);
         }
         controls.insert(id.clone(), context.control.clone());
-        self.generations.insert(id.session.clone(), id.generation);
+        self.active_generations
+            .insert(id.session.clone(), id.generation);
+        self.latest_generation = Some(id.generation);
         self.contexts.insert(id, context);
         Ok(())
     }
@@ -318,6 +332,7 @@ impl Machine {
             .expect("execution contexts")
             .remove(id);
         self.contexts.remove(id);
+        self.active_generations.remove(&id.session);
         Ok(())
     }
 

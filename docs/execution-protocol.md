@@ -801,12 +801,15 @@ ticket, original }`. A payload over `MAX_RAW_CHUNK_BYTES` transfers as
 `ClientRequest::BeginWrite { relative_path, expectation, total }`
 followed by `WriteChunk { ticket, offset, data_base64 }` records at
 deterministic absolute offsets — a foreign ticket, gap, or overrun is
-`invalid` — up to `MAX_WRITE_BYTES` total. The ticket is a
-`DecimalU64` the Client issues monotonically from `1` per admitted
-connection, never reused and never issued past `u64::MAX`; at most
-`MAX_PREPARATIONS_PER_CONNECTION` (8) preparations are live per
-connection and their planned payloads share a `8 × MAX_WRITE_BYTES`
-in-memory budget — a full map or budget is a stable `busy` reply.
+`invalid`. `MAX_WRITE_BYTES` is 16 MiB per ticket. Chunking lets
+large Workspace resource writes use bounded records while keeping the
+complete planned payload in Client memory until the commit grant. The
+Client issues `DecimalU64` tickets monotonically from `1` per context.
+A context can hold eight preparations and reserve 16 MiB of planned
+payload. All contexts on the machine pair share a 64 MiB planned-payload
+budget. A single context can consume at most one quarter of that budget.
+A full map or budget returns `busy`. Commit, abort, context close and
+lane reset release the reservations.
 `ClientRequest::CommitWrite { ticket }` and `ClientRequest::AbortWrite
 { ticket }` act only on the exact live ticket — a zero, foreign,
 stale, or repeated ticket is a stable `invalid` and leaves the live

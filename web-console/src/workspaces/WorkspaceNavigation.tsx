@@ -107,7 +107,10 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
       setDialog(undefined);
       if (committed && current()) metadataChanged(removed);
     }
-    catch (cause) { setError(actionError(cause)); }
+    catch (cause) {
+      if (removed && mutation?.current()) associations.refresh();
+      setError(actionError(cause));
+    }
     finally { setBusy(false); }
   };
   const rank = new Map(pinned.map((id, index) => [id, index]));
@@ -124,7 +127,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
 
   };
   const groupNodes: GroupNode[] = (bound ? catalog?.workspaces ?? [] : []).map(row => ({ key: row.id, workspaceId: row.id,
-    cwd: row.displayPath, createdAt: undefined, label: row.displayName, expanded: true,
+    cwd: row.displayPath, createdAt: undefined, label: row.displayName, removing: row.removing, expanded: true,
     containsCurrent: row.id === workspace,
     sessionCount: rows.filter(item => item.group === row.id).length, sessions: rows.filter(item => item.group === row.id).map(item => toNode(item.session)) }));
   return <>
@@ -146,7 +149,7 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
       }} />
       : dialog && <Modal closeLabel={tx('workspace:workspace-navigation.close-dialog')} open title={dialog.kind === 'remove' ? tx('workspace:workspace-navigation.unregister-value', { p0: dialog.name }) : tx('workspace:rename.workspace')} onClose={() => { if (!busy) setDialog(undefined); }}>
       {error && <p role="alert">{error}</p>}
-      {dialog.kind === 'remove' ? <><p>{tx('workspace:workspace-navigation.only-the-navigation-registration-is-removed-sessions-cwd-history')}</p><Button disabled={busy} onClick={() => void mutate(() => host.removeWorkspace(dialog.mutation.scope, dialog.id), dialog.mutation, dialog.id)}>{tx('workspace:workspace-navigation.unregister')}</Button></>
+      {dialog.kind === 'remove' ? <><p>{tx('workspace:workspace-navigation.only-the-navigation-registration-is-removed-sessions-cwd-history')}</p><Button disabled={busy} onClick={() => void mutate(() => host.removeWorkspace(dialog.mutation.scope, dialog.id), dialog.mutation, dialog.id)}>{tx(catalog?.workspaces.find(row => row.id === dialog.id)?.removing ? 'workspace:workspace-navigation.retry-unregister' : 'workspace:workspace-navigation.unregister')}</Button></>
             : <form onSubmit={event => { event.preventDefault(); void mutate(async () => {
               await host.renameWorkspace(dialog.mutation.scope, dialog.id, name);
             }, dialog.mutation); }}><Input autoFocus disabled={busy} onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }} aria-label={tx('workspace:workspace-navigation.name')} value={name} onChange={event => setName(event.target.value)} /><Button type="submit" disabled={busy || !name.trim()}>{tx('workspace:workspace-navigation.save-name')}</Button></form>}

@@ -173,7 +173,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     this.workspaceMutation('create-directory', { scope, parent, name }, signal);
   registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName, signal) =>
     this.workspaceMutation('register-workspace', { scope, path, displayName }, signal);
-  private async workspaceMutation(method: string, body: unknown, signal?: AbortSignal): Promise<string> {
+  private async workspaceMutation<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
     try { return await this.call(method, body, signal); }
     catch (error) {
@@ -184,7 +184,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   renameWorkspace = (scope: WorkspaceAuthorityScope, id: string, displayName: string) => this.call<void>('rename', { scope, id, displayName });
   reorderWorkspace = (scope: WorkspaceAuthorityScope, id: string, before?: string) => this.call<void>('reorder', { scope, id, before });
   selectWorkspace = (scope: WorkspaceAuthorityScope, id: string, intent: import('./host.ts').WorkspaceSelectionIntent) => this.call<void>('select', { scope, id, intent }, undefined, true);
-  removeWorkspace = (scope: WorkspaceAuthorityScope, id: string) => this.call<void>('remove', { scope, id });
+  removeWorkspace = (scope: WorkspaceAuthorityScope, id: string) => this.workspaceMutation<void>('remove', { scope, id });
   resolveWorkspace = (id: string, endpoint: string) => this.call<{ cwd: string }>('resolve', { id, endpoint });
   classifyLocations = async (cwds: readonly string[], endpoint: string, authorityId?: string, signal?: AbortSignal) => {
     const result = await this.call<unknown>('classify', { cwds, endpoint, authorityId }, signal);
