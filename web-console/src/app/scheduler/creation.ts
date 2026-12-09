@@ -1,4 +1,5 @@
 import { parseAbsolute } from '@internationalized/date';
+import { randomUuid } from '../../../../protocol/app-server/random';
 import type { ScheduleCommand, ScheduleTiming, SessionModelConfig } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
 import type { OperationAdmission } from '../../client/contracts';
@@ -110,7 +111,7 @@ export class TaskCreation {
     }
     const copy = structuredClone(draft);
     const operation: Operation = { draft: copy, endpoint: state.endpoint, authorityId: state.authorityId, authorityRevision: state.authorityRevision,
-      command: { command_id: crypto.randomUUID(), mutation: { type: 'create', title: copy.title, text: copy.text, timing: copy.timing } } };
+      command: { command_id: randomUuid(), mutation: { type: 'create', title: copy.title, text: copy.text, timing: copy.timing } } };
     this.operation = operation; this.pending = true;
     this.publish({ phase: 'creating', locked: true, retryable: false });
     let sent = false;

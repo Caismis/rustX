@@ -1,6 +1,7 @@
 import {newerThreadStatus, ThreadStatusNotifications} from '../../../protocol/app-server/thread-status';
 import type {ThreadStatusEntry} from '../../../protocol/app-server/v88';
 import {credentialSubprotocol} from '../../../protocol/app-server/auth';
+import {randomUuid} from '../../../protocol/app-server/random';
 import { ServerCallbacks, type HostToolHandler } from '../../../protocol/app-server/callbacks';
 import { AuxiliaryQuestions } from './auxiliary';
 import { parseTransportJson } from '../../shared/json-numbers';
@@ -1125,7 +1126,7 @@ export class AppServerClient {
     // admits a fresh attempt, a running one drains the mailbox at a safe boundary.
     // The request pipeline owns unresolved transport and its acknowledgement
     // handoff. No MessageId or queue identity is invented before acceptance.
-    const inputId=crypto.randomUUID();
+    const inputId=randomUuid();
     if(acknowledged)this.inputAcknowledgements.set(inputId,{authorityId:this.state.authorityId,conversationId:target.conversation_id,acknowledge:acknowledged});
     const acknowledge: typeof acknowledged = result => { this.inputAcknowledgements.delete(inputId); acknowledged?.(result); };
     try {

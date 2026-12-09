@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import { randomUuid } from '../../../../protocol/app-server/random';
 import type { ScheduleHeader, ScheduleSnapshot, ScheduleMutation, ScheduleCommand, ScheduleCommandResult, ScheduledWorkflowRecovery, SessionSummary, ScheduleCatalogCursor } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain, RpcFailure, RequestNotDispatched } from '../../client/errors';
@@ -245,7 +246,7 @@ export class SchedulerModel {
     if (!current()) throw new TaskChangeError('failed');
     const key = taskKey(ref), digest = JSON.stringify(mutation), previous = this.changes.get(key);
     if (previous && (previous.pending || previous.digest !== digest)) throw new TaskChangeError('uncertain');
-    const operation = previous ?? { digest, command: { command_id: crypto.randomUUID(), mutation }, pending: false };
+    const operation = previous ?? { digest, command: { command_id: randomUuid(), mutation }, pending: false };
     operation.pending = true; this.changes.set(key, operation);
     if (!previous) this.editors.get(this.editorKey(ref))?.dispatched(operation.command.command_id);
     let acknowledged = false;

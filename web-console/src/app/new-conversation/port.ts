@@ -1,4 +1,5 @@
 import { UploadFailure } from '../../client/uploads';
+import { randomUuid } from '../../../../protocol/app-server/random';
 import { RequestNotDispatched } from '../../client/errors';
 import { modelPreferences } from '../model-preference';
 import { sameEndpoint } from '../../workspaces/endpoint';
@@ -57,7 +58,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
       if (!endpoint || !draft.workspaceId) throw new Error('Choose a registered Workspace first.');
       const catalog = await host.listWorkspaces();
       if (!sameEndpoint(catalog.endpoint, endpoint) || !catalog.workspaces.some(workspace => workspace.id === draft.workspaceId)) throw new Error('Workspace authority changed before submission.');
-      const submission = draft.preparation ?? { draft_id: crypto.randomUUID(), generation: 1, host_authority: catalog.authorityId };
+      const submission = draft.preparation ?? { draft_id: randomUuid(), generation: 1, host_authority: catalog.authorityId };
       if (submission.host_authority !== catalog.authorityId) throw new Error('Workspace Host authority changed before submission.');
       const { cwd } = await host.resolveWorkspace(draft.workspaceId, endpoint);
       const [initialLocation] = await host.classifyLocations([cwd], endpoint, catalog.authorityId);

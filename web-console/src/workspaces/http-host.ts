@@ -1,5 +1,6 @@
 /** Browser HTTP adapter. Never imported by the Node Product Host. */
 import { carrierFetch } from '../carrier/http.ts';
+import { randomUuid } from '../../../protocol/app-server/random';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { FileObservationFeed } from './file-observation';
@@ -16,7 +17,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   }
   private async observeFile(scope: WorkspaceAuthorityScope, coordinates: unknown, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
     signal.throwIfAborted();
-    const operationId = crypto.randomUUID();
+    const operationId = randomUuid();
     let feed = this.observations;
     if (!feed || feed.scope.authorityId !== scope.authorityId || feed.scope.endpoint !== scope.endpoint) {
       const created = new FileObservationFeed(this.base, scope, () => { if (this.observations === created) this.observations = undefined; });
@@ -71,7 +72,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
    * Host settlement; fetch cancellation is not a settlement witness. */
   private async settledFileCall<T>(kind: 'document' | 'file' | 'workbench', scope: WorkspaceAuthorityScope, coordinates: unknown, signal?: AbortSignal, previewMethod?: string): Promise<T> {
     signal?.throwIfAborted();
-    const operationId = crypto.randomUUID(), method = previewMethod ?? (kind === 'document' ? 'document-preview' : kind === 'workbench' ? 'workbench-preview' : 'file-read');
+    const operationId = randomUuid(), method = previewMethod ?? (kind === 'document' ? 'document-preview' : kind === 'workbench' ? 'workbench-preview' : 'file-read');
     const unknown = kind === 'workbench' ? 'document_settlement_unknown' : `${kind}_settlement_unknown`;
     let response: Response;
     try {

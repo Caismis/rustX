@@ -1,11 +1,12 @@
 import { endpointIdentity } from './endpoint';
+import { randomUuid } from '../../../protocol/app-server/random';
 
 const KEY = 'rustx-workspace-selection-v1';
 /** Explicit browser preference, scoped to the endpoint rather than a process
  * incarnation. A current Host catalog must still admit the stored registration. */
 export class WorkspaceSelectionPreference {
   private values: Record<string, string> = {};
-  private readonly client = crypto.randomUUID();
+  private readonly client = randomUuid();
   private sequence = 0;
   constructor(private readonly storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     try {
