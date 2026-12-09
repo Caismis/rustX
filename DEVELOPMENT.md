@@ -14,6 +14,7 @@ From the repository root:
 cargo build --workspace --bins
 pnpm --dir dev install --frozen-lockfile
 pnpm --dir tui install --frozen-lockfile
+pnpm --dir protocol/app-server install --frozen-lockfile
 pnpm --dir web-console install --frozen-lockfile
 ```
 

@@ -63,6 +63,7 @@ archives and the single-machine Web/TUI bundle. For a source checkout, see
 cargo build --bins
 pnpm --dir dev install --frozen-lockfile
 pnpm --dir tui install --frozen-lockfile
+pnpm --dir protocol/app-server install --frozen-lockfile
 pnpm --dir dev tui -- --workspace /absolute/path/to/project
 ```
 
