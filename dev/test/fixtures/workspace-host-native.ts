@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { LocalWorkspaceHost } from '../../../web-console/host/workspaces.ts';
+import { FixtureWorkspaceHost } from '../../../web-console/test/fixture-workspace-host.ts';
 import { workspaceHandler } from '../../../web-console/host/http.ts';
 import { WorkspaceHostError, validateLocations } from '../../../web-console/src/workspaces/host.ts';
 
@@ -17,7 +17,7 @@ try {
   const cwd = join(directory, 'workspace');
   mkdirSync(cwd);
   const endpoint = 'ws://127.0.0.1:8080/';
-  const host = new LocalWorkspaceHost({ endpoint, picker: true, metadataFile: join(directory, 'registrations.json'), roots: [{ id: 'root', cwd, displayName: 'Workspace' }] });
+  const host = new FixtureWorkspaceHost({ endpoint, picker: true, metadataFile: join(directory, 'registrations.json'), registrations: [{ id: 'root', cwd, displayName: 'Workspace' }] });
   const catalog = await host.listWorkspaces();
   const rows = await host.classifyLocations([cwd, directory], endpoint, catalog.authorityId);
   validateLocations(rows, 2);

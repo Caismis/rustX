@@ -7,7 +7,7 @@ import { formatHost, isLoopbackHost, isWildcardHost, parseIp, services, type Arg
 import { AddressInUse, spawnOwned, type Spawn, type OwnedChild, type ChildSpec } from './process.ts';
 import { handoff, openBrowser } from './browser.ts';
 import { isNativeConfigurationCommand } from '../../tui/src/configuration-command.ts';
-import { workspaceRegistry } from './workspace-registry.ts';
+import { workspacePreferencesFile } from './workspace-registry.ts';
 
 export interface WebReady { url: string; endpoint: string; tokenFile: string; hostConfigFile: string; workspaces: string[] }
 
@@ -111,23 +111,22 @@ export class Launcher {
         this.#child({ component: 'tui', command: process.execPath, args: [join(this.#root, 'tui/src/main.ts'), ...binding, ...args.forwarded], cwd: process.cwd(), terminal: true }, true);
         return;
       }
-      for (const workspace of args.workspaces) if (!statSync(workspace).isDirectory()) throw new Error(`Workspace is not a directory: ${workspace}`);
       this.#active();
       const transportToken = randomBytes(32).toString('base64url');
       const tokenFile = this.#write('transport-token', transportToken);
       let productHostToken: string;
       do { productHostToken = randomBytes(32).toString('base64url'); } while (productHostToken === transportToken);
       const productHostTokenFile = this.#write('product-host-token', productHostToken);
-      const registry = workspaceRegistry(args.workspaces, args.forwarded, this.#stateDirectory);
-      // An explicit native execution binding keeps its own Session and Workspace scope.
-      const roots = args.explicitWebExecution ? [] : registry.roots.flatMap(({ cwd }) => ['--local-session-root', cwd]);
+      const metadataFile = workspacePreferencesFile(args.workspaces, args.forwarded, this.#stateDirectory);
+      const seeds = args.explicitWebExecution || args.remoteWebExecution
+        ? [] : args.workspaces.flatMap(path => ['--local-session-root', path]);
       const appServerHost = args.hosts['app-server'];
       const announced = await this.#ready(this.#child({ component: 'app-server', command: args.binary,
-        args: ['app-server', ...args.forwarded, ...roots, '--listen', `ws://${formatHost(appServerHost)}:${args.ports['app-server']}`, '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
+        args: ['app-server', ...args.forwarded, ...seeds, '--listen', `ws://${formatHost(appServerHost)}:${args.ports['app-server']}`, '--token-file', tokenFile, '--local-workspace-picker', '--product-host-token-file', productHostTokenFile], cwd: process.cwd(), readiness: 'app-server' }));
       const endpoint = dialableEndpoint(announced);
       if (!isLoopbackHost(appServerHost)) process.stderr.write(warning(services['app-server'].label, appServerHost, new URL(endpoint).port, 'WebSocket'));
-      const config: LocalHostConfig = { nativeFilesystem: 'shared', terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, picker: true, browsePicker: true,
-        ...registry };
+      const config: LocalHostConfig = { nativeFilesystem: args.remoteWebExecution ? undefined : 'shared',
+        terminalSupervisor: join(binaryDirectory, 'interactive-supervisor'), endpoint, transportToken, productHostToken, picker: true, metadataFile };
       const hostConfigFile = this.#write('host-config.json', JSON.stringify(config));
       let browserLaunchToken: string;
       do { browserLaunchToken = randomBytes(32).toString('base64url'); } while ([transportToken, productHostToken].includes(browserLaunchToken));

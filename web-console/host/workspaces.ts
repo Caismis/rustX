@@ -39,7 +39,7 @@ export interface LocalHostConfig {
   /** Launcher-provisioned secret for native file reads. Never sent to browser. */
   productHostToken?: string;
   endpoint: string;
-  roots: { id: string; cwd: string; displayName: string }[];
+  roots?: { id: string; cwd: string; displayName: string }[];
   picker: boolean;
   /** Legacy launcher option. The Server advertises Client browsing capabilities. */
   browsePicker?: boolean;
@@ -76,9 +76,11 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly readSession: typeof readDesktopSession;
   private readonly observeTerminals: typeof observeTerminalOwnership;
   private readonly pickerLifetime = new AbortController();
+  private readonly workspaceExchange: typeof workspaceRequest;
   constructor(config: LocalHostConfig, desktop = new DesktopAdapter(), readSession = readDesktopSession,
-    observeTerminals = observeTerminalOwnership, private readonly workspaceExchange = workspaceRequest) {
+    observeTerminals = observeTerminalOwnership, workspaceExchange = workspaceRequest) {
     this.observeTerminals = observeTerminals;
+    this.workspaceExchange = workspaceExchange;
     this.terminals = new WorkspaceTerminals(config.terminalSupervisor);
     this.desktop = desktop; this.readSession = readSession;
     this.config = config;
