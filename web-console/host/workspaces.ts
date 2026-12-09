@@ -134,7 +134,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   }
   private registered(id: string) {
     const row = this.registrations.find(row => row.id === id);
-    if (!row) throw new WorkspaceHostError('Unknown workspace', 'workspace_unavailable');
+    if (!row) throw new WorkspaceHostError('Unknown Workspace registration', 'workspace_unavailable');
     return row;
   }
   private cwd(id: string) { return this.registered(id).path; }

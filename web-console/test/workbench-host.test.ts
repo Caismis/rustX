@@ -24,7 +24,7 @@ it('admits registered workspace files before a native Session exists and rejects
     await expect(host.workbench({ ...scope, authorityId: 'retired' }, { target, request: { kind: 'files', path: '' } })).rejects.toThrow('replaced');
     await expect(host.workbench(scope, { target, request: { kind: 'read', path: '../hello.txt' } })).rejects.toThrow();
     await host.removeWorkspace(scope, target.workspace_id);
-    await expect(host.workbench(scope, { target, request: { kind: 'files', path: '' } })).rejects.toThrow('Unknown workspace');
+    await expect(host.workbench(scope, { target, request: { kind: 'files', path: '' } })).rejects.toThrow('Unknown Workspace registration');
     expect(native).not.toHaveBeenCalled();
     const pendingRead = expect(host.workbench(scope, { target: { workspace_id: scope.workspaces[1]!.id }, request: { kind: 'files', path: '' } })).rejects.toThrow('replaced');
     await host.close(); await pendingRead;
@@ -53,7 +53,7 @@ it('workspace PTYs stay isolated, survive native connection loss, and settle whe
     const pid = Number(/WORKSPACE_PID_(\d+)/.exec(output)![1]);
     await host.removeWorkspace(scope, target.workspace_id);
     expect(() => process.kill(pid, 0)).toThrow();
-    await expect(host.workbench(scope, { target, request: { kind: 'input', id, data: 'echo leaked\r' } })).rejects.toThrow('Unknown workspace');
+    await expect(host.workbench(scope, { target, request: { kind: 'input', id, data: 'echo leaked\r' } })).rejects.toThrow('Unknown Workspace registration');
     await host.workbench(scope, { target, request: { kind: 'close', id } });
   } finally { await expect(host.close()).rejects.toThrow('settlement failed'); }
 });

@@ -15,6 +15,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
   let navigation = navigationCurrent;
   let publication: { id: string } | undefined;
   let opened: ReturnType<typeof preparePublication> | undefined;
+  let createdWorkspace: { id: string; authority: string } | undefined;
   const current = () => {
     const state = client.getSnapshot();
     // Existing Sessions keep the workspace assigned by App Server. The create
@@ -60,6 +61,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
       if (submission.host_authority !== catalog.authorityId) throw new Error('Workspace Host authority changed before submission.');
       const { cwd } = await host.resolveWorkspace(workspaceId, endpoint);
       requireCurrent();
+      createdWorkspace = { id: workspaceId, authority: catalog.authorityId };
       const result = await client.request({ method: 'thread/start', params: { submission, settings: { cwd, ...(draft.model ? { model: draft.model } : {}) } } }, 'session_transition', result => {
         acknowledged({ id: result.session.id, node: result.session.active_node, conversation: result.session.active_conversation_id, diagnostic: result.durability_diagnostic ?? undefined });
         const state = client.getSnapshot();
@@ -87,7 +89,18 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
       if (existing) {
         await client.waitForAttachment(session.id, current);
         bindSession(session);
-      } else await client.attach(session.id, session.node, current, attached => { target = attached; });
+      } else {
+        const workspace = createdWorkspace;
+        if (workspace) {
+          const catalog = await host.listWorkspaces();
+          requireCurrent();
+          if (catalog.authorityId !== workspace.authority || !sameEndpoint(catalog.endpoint, endpoint)
+            || !catalog.workspaces.some(entry => entry.id === workspace.id)) {
+            throw new RequestNotDispatched('Workspace registration was removed before attachment.');
+          }
+        }
+        await client.attach(session.id, session.node, current, attached => { target = attached; });
+      }
       requireCurrent();
       if (!target) throw new Error('Created Session was not attached.');
       if (target.conversation_id !== session.conversation) throw new Error('Created Session attached a different Conversation.');

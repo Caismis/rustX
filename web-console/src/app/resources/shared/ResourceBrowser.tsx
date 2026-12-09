@@ -62,12 +62,10 @@ export function ResourceBrowser({ active, client, source: observedSource, target
   // request is pending. The response that supplies the rows also gates edits.
   const catalogAuthority = effective?.authority;
   const clientAuthority = effective?.clientAuthority;
-  const canEditCatalog = catalogAuthority === 'authoring';
-  // The authored selection policy has its own source and revision. A
-  // discovery failure cannot invalidate an independent source, but Client
-  // authority or a typed execution refusal withdraws authoring claims.
-  const canAuthorPolicy = scope === 'user' || canEditCatalog
-    || (!executionSession && catalogAuthority !== 'client' && !clientAuthority);
+  // Registered Workspace editing also reads its catalog from the Client.
+  // A Client catalog scoped to a Session is a read-only observation.
+  const canEditCatalog = catalogAuthority === 'authoring' || (catalogAuthority === 'client' && !executionSession);
+  const canAuthorPolicy = scope === 'user' || canEditCatalog || (!executionSession && !clientAuthority);
   const source = canAuthorPolicy ? observedSource : undefined;
   if (scope === 'workspace' && !canEditCatalog && deleting) setDeleting(undefined);
   const reportCatalogState = useRef(onCatalogState);
