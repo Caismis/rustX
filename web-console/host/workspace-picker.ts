@@ -33,7 +33,12 @@ export function workspaceRequest<T>(endpoint: string, credential: string, reques
   return new Promise((resolve, reject) => {
     let dispatched = false;
     const finish = () => { signal.removeEventListener('abort', abort); socket.close(); };
-    const abort = () => { finish(); reject(signal.reason); };
+    const abort = () => {
+      finish();
+      reject(mutation && dispatched
+        ? new WorkspaceHostError('Workspace operation outcome is unconfirmed.', 'unavailable', true)
+        : signal.reason);
+    };
     signal.addEventListener('abort', abort, { once: true });
     socket.addEventListener('open', () => {
       if (signal.aborted) return abort();

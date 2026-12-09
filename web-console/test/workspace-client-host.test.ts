@@ -53,20 +53,28 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
   }
 });
 
-it.each(['create-directory', 'write-settings'])('reports a lost %s acknowledgement without replaying the request', async operation => {
+it.each([
+  ['create-directory', 'close'],
+  ['write-settings', 'close'],
+  ['write-settings', 'abort'],
+])('reports a lost %s acknowledgement after %s without replaying the request', async (operation, event) => {
   const { workspaceRequest: exchange } = await vi.importActual<typeof import('../host/workspace-picker.ts')>('../host/workspace-picker.ts');
+  const controller = new AbortController();
   const dispatched = vi.fn();
   class ClosingSocket extends EventTarget {
     constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
     send(payload: string) {
       dispatched(JSON.parse(payload));
-      queueMicrotask(() => this.dispatchEvent(new Event('close')));
+      queueMicrotask(() => {
+        if (event === 'abort') controller.abort();
+        else this.dispatchEvent(new Event('close'));
+      });
     }
     close() {}
   }
   vi.stubGlobal('WebSocket', ClosingSocket);
   try {
-    await expect(exchange('ws://127.0.0.1:8922/', 'private', { operation }, new AbortController().signal))
+    await expect(exchange('ws://127.0.0.1:8922/', 'private', { operation }, controller.signal))
       .rejects.toMatchObject({ uncertain: true });
     expect(dispatched.mock.calls).toEqual([[{ operation }]]);
   } finally { vi.unstubAllGlobals(); }
