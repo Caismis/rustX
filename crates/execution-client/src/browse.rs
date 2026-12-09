@@ -2,11 +2,13 @@
 
 use std::{
     fs, io,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
 
 use rustx_execution_protocol::machine::{
-    BrowseDirectory, BrowseEntry, DirectoryError, MAX_BROWSE_ENTRIES,
+    BrowseDirectory, BrowseEntry, DirectoryError, DirectoryIdentity, MAX_BROWSE_ENTRIES,
+    ResolvedDirectory,
 };
 use rustx_execution_protocol::transport::{EncodedRecord, encode_record};
 use rustx_execution_protocol::{ClientReply, is_normalized_absolute_path};
@@ -107,6 +109,29 @@ pub(super) fn list_record(
         }
     }
     encode_record(&ClientReply::DirectoryError(DirectoryError::Unavailable))
+}
+
+pub(super) fn resolve(path: &Path) -> ClientReply {
+    fn resolve_directory(path: &Path) -> Result<ResolvedDirectory, DirectoryError> {
+        if !absolute(path) {
+            return Err(DirectoryError::Invalid);
+        }
+        let path = path
+            .canonicalize()
+            .map_err(|error| directory_error(&error))?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| directory_error(&error))?;
+        if !metadata.is_dir() {
+            return Err(DirectoryError::NotADirectory);
+        }
+        Ok(ResolvedDirectory {
+            path,
+            identity: DirectoryIdentity {
+                device: metadata.dev().into(),
+                inode: metadata.ino().into(),
+            },
+        })
+    }
+    resolve_directory(path).map_or_else(ClientReply::DirectoryError, ClientReply::DirectoryResolved)
 }
 
 pub(super) fn create(parent: &Path, name: &str) -> ClientReply {

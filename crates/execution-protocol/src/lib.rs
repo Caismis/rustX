@@ -1436,6 +1436,8 @@ pub enum ClientReply {
         /// Absolute path of the newly created directory.
         path: PathBuf,
     },
+    /// The Client's canonical directory path and identity.
+    DirectoryResolved(machine::ResolvedDirectory),
     /// The reported OS or request error for a directory RPC.
     DirectoryError(machine::DirectoryError),
     /// The reply to a `Ping`.

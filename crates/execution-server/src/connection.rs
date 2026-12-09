@@ -338,6 +338,27 @@ impl LocalConnection {
         }
     }
 
+    /// Resolve an absolute Client directory and capture its device and inode.
+    ///
+    /// # Errors
+    /// Returns the physical directory error or a failed machine exchange.
+    pub fn resolve_directory(
+        &mut self,
+        path: &Path,
+    ) -> io::Result<rustx_execution_protocol::machine::ResolvedDirectory> {
+        match self.exchange_machine(&MachineRequest::ResolveDirectory {
+            path: path.to_owned(),
+        })? {
+            ClientReply::DirectoryResolved(directory)
+                if is_normalized_absolute_path(&directory.path) =>
+            {
+                Ok(directory)
+            }
+            ClientReply::DirectoryError(error) => Err(directory_error(error)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
     fn exchange_machine(&mut self, request: &MachineRequest) -> io::Result<ClientReply> {
         if self.machine_admission.is_none() {
             return Err(io::ErrorKind::Unsupported.into());

@@ -402,6 +402,7 @@ impl Machine {
             MachineRequest::CreateDirectory { parent, name } => arbitration
                 .with_grant(|| Ok(browse::create(&parent, &name)))
                 .unwrap_or_else(|_| unavailable()),
+            MachineRequest::ResolveDirectory { path } => browse::resolve(&path),
             MachineRequest::OpenContext {
                 context,
                 workspace,

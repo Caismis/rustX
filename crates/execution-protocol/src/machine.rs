@@ -96,6 +96,16 @@ pub struct DirectoryIdentity {
     pub inode: crate::DecimalU64,
 }
 
+/// The canonical Client path and physical identity captured during registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedDirectory {
+    /// Absolute directory path with aliases resolved on the Client.
+    pub path: PathBuf,
+    /// Identity of the directory at registration time.
+    pub identity: DirectoryIdentity,
+}
+
 /// One request on the machine data lane. Delegated relays carry only `ClientRequest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -119,6 +129,11 @@ pub enum MachineRequest {
         parent: PathBuf,
         /// Single directory name.
         name: String,
+    },
+    /// Resolve a directory alias and capture its identity for registration.
+    ResolveDirectory {
+        /// Absolute path supplied to registration.
+        path: PathBuf,
     },
     /// Open one Session context at an existing physical workspace root.
     OpenContext {
