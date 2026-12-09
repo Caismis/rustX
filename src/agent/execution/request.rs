@@ -699,6 +699,7 @@ impl AgentExecution<'_> {
         );
         let protocol = staged.request.protocol();
         let request = crate::model::adapter::validation::prepare_request(staged.request, protocol)
+            .map(|prepared| prepared.with_conversation_id(&self.request.conversation_id))
             .map_err(|error| Terminal::Failed {
                 failure: AttemptFailure::Runtime {
                     error: RuntimeError::Unsupported {

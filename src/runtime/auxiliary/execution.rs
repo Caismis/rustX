@@ -247,7 +247,8 @@ impl Execution {
             request,
             self.invocation.adapter().protocol(),
             provider_body_limit,
-        );
+        )
+        .map(|prepared| prepared.with_conversation_id(self.resources.store.conversation_id()));
         authority.check(&self.record.cancellation)?;
         self.prepared = Some(prepared.map_err(|error| {
             let public_submission = matches!(
