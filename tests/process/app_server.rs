@@ -1053,15 +1053,19 @@ export XDG_DATA_HOME="$HOME/.local/share"
         assert!(matches!(&deletion, MethodResult::Deletion {
             result: SessionDeletionResult::Deleted { session_id }
         } if session_id == session), "{deletion:?}");
-        assert_eq!(store.read_dir().unwrap().count(), 1);
-        for stage in staging {
-            assert!(!stage.path().exists(), "authenticated Revoke confirmed staging removal");
+        assert_eq!(store.read_dir().unwrap().count(), 1 + staging.len());
+        for stage in &staging {
+            assert!(stage.path().exists(), "Session deletion leaves the machine's staging root live");
         }
         assert!(installed.path().join("source/common.py").is_file());
         assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\n");
         peer.close().await;
         detach_then_shutdown(&mut server).await;
         assert!(server.wait().await.unwrap().success());
+        assert_eq!(store.read_dir().unwrap().count(), 1);
+        for stage in staging {
+            assert!(!stage.path().exists(), "machine revocation confirmed staging removal");
+        }
         assert!(installed.path().join("source/common.py").is_file());
     })).await;
 }
