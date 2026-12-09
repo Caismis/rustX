@@ -31,6 +31,12 @@ it('browser decoding retains shared Host error identity, native kinds and uncert
   }
 });
 
+it('a carrier authentication refusal surfaces reopen guidance instead of a JSON parse failure', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('rustX browser authentication required. Reopen the startup URL.', { status: 401, headers: { 'Content-Type': 'text/plain' } })));
+  await expect(new HttpWorkspaceHost().listWorkspaces()).rejects.toSatisfy((error: unknown) =>
+    error instanceof WorkspaceHostError && error.kind === 'browser_authentication_required' && error.message.includes('Reopen the startup URL'));
+});
+
 it('browser classification validates results and forwards cancellation', async () => {
   const controller = new AbortController();
   const fetcher = vi.fn(async () => new Response(JSON.stringify([{ authorized: false, reason: 'unavailable' }])));

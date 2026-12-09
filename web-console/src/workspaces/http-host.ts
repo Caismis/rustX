@@ -32,7 +32,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       dispatched = true;
       try { response = await carrierFetch(`${this.base}/file-observe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, ...coordinates as object, channelId: feed.id, operationId }) }); }
       catch { throw new WorkspaceHostError('File observation settlement unavailable', 'file_settlement_unknown'); }
-      if (!response.ok) { dispatched = false; throw hostFailure(await response.json()); }
+      if (!response.ok) { dispatched = false; throw await responseFailure(response); }
       if (response.headers.get('X-Rustx-Observation-Operation') !== operationId) throw new WorkspaceHostError('File observation settlement unavailable', 'file_settlement_unknown');
       signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
       // The independent initial response joins the actual Host probe. Abort
@@ -52,7 +52,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   }
   private async call<T>(method: string, body: unknown = {}, signal?: AbortSignal, keepalive = false): Promise<T> {
     const response = await carrierFetch(`${this.base}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal, keepalive });
-    if (!response.ok) throw hostFailure(await response.json());
+    if (!response.ok) throw await responseFailure(response);
     return response.json();
   }
   workbench = (scope: WorkspaceAuthorityScope, call: import('./workbench').WorkbenchCall, signal?: AbortSignal) => ['preview', 'office'].includes(call.request.kind)
@@ -78,7 +78,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       response = await carrierFetch(`${this.base}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(previewMethod ? { scope, operationId, ...coordinates as object } : { scope, operationId, [kind === 'document' ? 'request' : kind === 'workbench' ? 'call' : 'read']: coordinates }) });
     } catch { throw new WorkspaceHostError('File operation settlement unavailable', unknown); }
-    if (!response.ok) throw hostFailure(await response.json());
+    if (!response.ok) throw await responseFailure(response);
     if (response.headers.get(`X-Rustx-${kind}-Operation`) !== operationId) throw new WorkspaceHostError('File operation settlement unavailable', unknown);
     let cancellation: Promise<void> | undefined;
     const cancel = () => {
@@ -179,6 +179,12 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     validateLocations(result, cwds.length);
     return result;
   };
+}
+
+/** A proof from an earlier launch on this origin is a 401 text page, not a Host failure. */
+async function responseFailure(response: Response) {
+  if (response.status === 401) return new WorkspaceHostError('rustX browser authentication required. Reopen the startup URL printed by the launcher.', 'browser_authentication_required');
+  return hostFailure(await response.json());
 }
 
 interface HostFailure { message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v88.ts').ErrorData } }

@@ -146,3 +146,67 @@ compat = { chat_reasoning_replay = "omit" }
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('a restart on the same fixed origin rejects the old browser session and ignores stale navigation hints', async ({ page }) => {
+  const directory = mkdtempSync(join(tmpdir(), 'rustx-dev-origin-'));
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const first = join(directory, 'first workspace'), second = join(directory, 'second workspace');
+  mkdirSync(first); mkdirSync(second);
+  const settings = join(directory, 'rustx.toml'); writeFileSync(settings, `[agent.model]
+model = "local/local-model"
+[providers.local]
+protocol = "openai_chat_completions"
+base_url = "http://127.0.0.1:1/v1"
+api_key = "launcher-test-unused"
+[models."local/local-model"]
+provider = "local"
+id = "local-model"
+context_window = 128000
+max_output_tokens = 4096
+capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
+`);
+  const start = async (workspace: string, ports: string[]) => {
+    const launcher = new Launcher(root, spawnOwned, join(directory, 'state'));
+    const ready = await launcher.start(parseArguments(['web', '--no-open', '--config', settings, '--runtime-root', join(directory, 'runtime'),
+      '--workspace', workspace, ...ports], root));
+    if (!ready) throw new Error(`Launcher failed: ${await launcher.done}`);
+    return { launcher, ready };
+  };
+  const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  let a: Awaited<ReturnType<typeof start>> | undefined, b: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    a = await start(first, ['--port', '0', '--app-server-port', '0']);
+    const origin = new URL(a.ready.url).origin, endpoint = a.ready.endpoint;
+    await page.goto(a.ready.url);
+    await chooseWorkspace(page, 'first workspace');
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
+    const staleProof = await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE);
+    expect(staleProof).toBeTruthy();
+    await page.evaluate(([key, endpoint]) => localStorage.setItem(key, JSON.stringify({ endpoint, openViews: ['stale-session'], route: { kind: 'session', sessionId: 'stale-session' } })), ['rustx-console-view-v3', endpoint]);
+    expect(await a.launcher.settle(130)).toBe(130);
+    a = undefined;
+
+    b = await start(second, ['--port', new URL(origin).port, '--app-server-port', new URL(endpoint).port]);
+    expect(new URL(b.ready.url).origin).toBe(origin);
+    expect(b.ready.endpoint).toBe(endpoint);
+    expect((await page.request.get(`${origin}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: staleProof! } })).status()).toBe(401);
+    await page.reload();
+    await expect(page.getByText('Reopen the startup URL printed by the launcher.')).toBeVisible();
+    await expect(page.getByText('SyntaxError')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reconnect now' })).toBeVisible();
+
+    await page.goto(b.ready.url);
+    await expect(page).toHaveURL(`${origin}/`);
+    expect(await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE)).not.toBe(staleProof);
+    await expect(page.getByRole('button', { name: 'Select Workspace second workspace' })).toBeVisible();
+    await expect(page.getByText('first workspace')).toHaveCount(0);
+    await expect(page.getByText('stale-session')).toHaveCount(0);
+    await chooseWorkspace(page, 'second workspace');
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
+    expect(errors).toEqual([]);
+  } finally {
+    await a?.launcher.settle(1);
+    await b?.launcher.settle(1);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
