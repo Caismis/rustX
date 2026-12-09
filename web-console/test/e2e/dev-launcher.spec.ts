@@ -52,6 +52,7 @@ compat = { chat_reasoning_replay = "omit" }
       socket.onerror = () => resolve();
     });
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+    const websockets: string[] = []; page.on('websocket', socket => websockets.push(socket.url()));
     await page.goto(ready.url);
     const clean = new URL('/', ready.url).href;
     await expect(page).toHaveURL(clean);
@@ -85,6 +86,9 @@ compat = { chat_reasoning_replay = "omit" }
     await selectCossOption(page.getByLabel('Connection mode'), 'remote');
     await expect(page.getByText('Active mode: Local', { exact: true })).toBeVisible();
     await expect(page.locator('.connection-status')).toHaveText('Connected');
+    expect(websockets.length).toBeGreaterThan(0);
+    expect(websockets.every(url => url.startsWith(`ws://127.0.0.1:${new URL(clean).port}/`))).toBe(true);
+    expect(websockets.some(url => new URL(url).port === new URL(ready.endpoint).port)).toBe(false);
     await page.getByLabel('WebSocket endpoint').fill('ws://user:password@127.0.0.1:1/');
     await page.getByLabel('Access token').fill(token);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
