@@ -179,7 +179,7 @@ it.each([false, true])('first-submit creation with six cold peers; registration 
   }
 });
 
-it('a Session with a confirmed create receipt remains attachable after its registration is removed', async () => {
+it('revocation fences first submission while a confirmed Session remains attachable from history', async () => {
   const server = new Server(); await server.connect();
   const f = realHost(server); const acknowledged = vi.fn();
   try {
@@ -191,7 +191,9 @@ it('a Session with a confirmed create receipt remains attachable after its regis
     server.reply(request);
     const session = await creating;
     expect(acknowledged).toHaveBeenCalledTimes(1);
-    await port.attach(session);
+    await expect(port.attach(session)).rejects.toThrow('Workspace registration was removed before attachment.');
+    expect(server.requests.filter(row => ['thread/resume', 'inbound/queue'].includes(row.request.method))).toHaveLength(0);
+    await server.client.attach(session.id, session.node);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
     expect(f.classifyLocations).not.toHaveBeenCalled();
   } finally { server.client.disconnect(); }
