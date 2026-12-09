@@ -407,8 +407,8 @@ pub fn connect_provisioned(
     deadline: Instant,
     certificate_der: &[u8],
 ) -> io::Result<RecordChannel> {
-    if !endpoint.secure || !endpoint.address.ip().is_loopback() {
-        return Err(invalid("provisioned TLS requires a loopback wss endpoint"));
+    if !endpoint.secure {
+        return Err(invalid("provisioned TLS requires a wss endpoint"));
     }
     connect_with_trust(endpoint, deadline, None, Some(certificate_der))
 }
@@ -490,22 +490,20 @@ pub fn accept(stream: TcpStream, deadline: Instant) -> io::Result<RecordChannel>
     accept_with_tls(stream, deadline, None)
 }
 
-/// The ephemeral TLS identity of a directly connected loopback binding.
-pub struct LoopbackTls {
+/// The pinned TLS identity of a directly connected binding.
+pub struct PinnedTls {
     server: Arc<rustls::ServerConfig>,
     certificate: Vec<u8>,
 }
 
-impl LoopbackTls {
-    /// Creates a fresh key and a certificate for this listener's literal IP.
+impl PinnedTls {
+    /// Creates a fresh key and a certificate whose IP SAN is `ip` — the
+    /// address the Client dials from the bootstrap bundle.
     ///
     /// # Errors
     ///
-    /// Returns an error for non-loopback addresses or a certificate setup failure.
+    /// Returns a certificate setup failure.
     pub fn new(ip: std::net::IpAddr) -> io::Result<Self> {
-        if !ip.is_loopback() {
-            return Err(invalid("provisioned TLS requires a loopback address"));
-        }
         let rcgen::CertifiedKey { cert, key_pair } =
             rcgen::generate_simple_self_signed(vec![ip.to_string()]).map_err(io::Error::other)?;
         let server = rustls::ServerConfig::builder_with_provider(Arc::new(

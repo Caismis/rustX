@@ -229,8 +229,8 @@ fn run(
     // The endpoint is validated before any connect or credential
     // transmission: the Unix socket gets the same owner-only path checks
     // as before, and the WebSocket URL must satisfy the strict numeric-IP
-    // numeric-IP TLS policy. A directly provisioned identity is the
-    // only trust anchor for the loopback listener.
+    // TLS policy. A directly provisioned identity is the only trust
+    // anchor for the pinned listener.
     let endpoint = match &bootstrap.endpoint {
         BootstrapEndpoint::Unix { socket_path } => {
             if ca_file.is_some() {
@@ -260,10 +260,7 @@ fn run(
             let certificate = certificate_der
                 .as_ref()
                 .map(|encoded| {
-                    if encoded.len() > 4096
-                        || ca_file.is_some()
-                        || !validated.address().ip().is_loopback()
-                    {
+                    if encoded.len() > 4096 || ca_file.is_some() {
                         return Err(String::from("untrusted endpoint"));
                     }
                     base64::engine::general_purpose::STANDARD

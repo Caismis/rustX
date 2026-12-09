@@ -36,7 +36,7 @@ pub use channel::{ChannelShutdown, RecordChannel};
 pub use endpoint::ExecutionUrl;
 pub use path::open_dir_nofollow;
 
-pub use channel::{LoopbackTls, accept, connect, connect_provisioned};
+pub use channel::{PinnedTls, accept, connect, connect_provisioned};
 
 pub(crate) use rustx_execution_protocol::EXECUTION_PATH;
 
