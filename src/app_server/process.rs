@@ -417,11 +417,10 @@ async fn run(options: Request) -> Result<(), String> {
             .ok_or("listen must be stdio or ws://IP:PORT")?
             .parse::<std::net::SocketAddr>()
             .map_err(|error| error.to_string())?;
-        if options.local_workspace_picker && !address.ip().is_loopback() {
-            return Err("local Workspace selection requires a loopback App Server listener".into());
-        }
-        if !options.local_session_roots.is_empty() && !address.ip().is_loopback() {
-            return Err("local Session execution requires a loopback App Server listener".into());
+        if !address.ip().is_loopback() {
+            eprintln!(
+                "rustx app-server: WARNING: plaintext WebSocket listener on {address} is reachable beyond this machine"
+            );
         }
         // Validate before composition/listening; including loopback, there is
         // no unauthenticated network configuration.
