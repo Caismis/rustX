@@ -533,6 +533,10 @@ impl SessionRuntimeManager {
         &self,
         target: &super::super::configuration::settings::SourceTarget,
     ) -> Result<(), SourceSettingsError> {
+        let endpoint = self
+            .workspace_source_endpoint(target)
+            .await
+            .map_err(SourceSettingsError::Source)?;
         let owner = self.clone();
         let target = target.clone();
         tokio::task::spawn_blocking(move || {
@@ -550,6 +554,9 @@ impl SessionRuntimeManager {
                 owner.repair_sources(&target);
             }
             let mut application = owner.applications.lock();
+            if let Some(endpoint) = &endpoint {
+                owner.configuration.repair_bound_source(endpoint);
+            }
             let bound = if authored {
                 owner.capture_source_consumers(&mut application, &target)
             } else {
@@ -663,6 +670,24 @@ impl SessionRuntimeManager {
                 directory: locations.workspace,
             },
         );
+    }
+
+    pub(super) fn repair_bound_workspace(&self, endpoint: &super::LocalExecutionEndpoint) {
+        use super::super::configuration::{repair::RepairOutcome, settings::SourceTarget};
+        if endpoint.workspace_registration_id().is_none() {
+            return;
+        }
+        let mut application = self.applications.lock();
+        if self.configuration.repair_bound_source(endpoint) == RepairOutcome::Committed {
+            let target = SourceTarget::Workspace {
+                directory: endpoint.workspace().to_path_buf(),
+            };
+            let bound = self.collect_configuration_consumers(&mut application, &target, false);
+            self.applications.notify(&application);
+            drop(application);
+            self.applications.run(self.clone());
+            self.capture_bound_consumers(bound);
+        }
     }
 
     pub(super) fn capture_source_consumers(
@@ -814,6 +839,9 @@ impl SessionRuntimeManager {
         let Some(input) = self.bound_watch_input(session) else {
             return false;
         };
+        if native_change && endpoint.workspace_registration_id().is_some() {
+            self.configuration.repair_bound_source(endpoint);
+        }
         // A new watch plan also resynchronizes the source. The previous
         // physical lane may still hold a ticket after a pair replacement.
         let ticket = application.begin_bound_capture(session.clone());
@@ -1188,6 +1216,11 @@ impl SessionRuntimeManager {
                 .agents
                 .extend(settings::bound_agent_views(&endpoint)?);
             result.target = target.clone();
+            (
+                result.repair_sequence,
+                result.user_repair,
+                result.workspace_repair,
+            ) = owner.configuration.repairs().snapshot(&target);
             result.global_guidance = None;
             result.process_bindings = Some(owner.process_policy());
             result.application = owner.applications.lock().view(&target.application_scope());
@@ -1201,31 +1234,30 @@ impl SessionRuntimeManager {
                 .configuration
                 .capture_session_application(&input, credentials, Some(&endpoint))
                 .and_then(|captured| captured.context);
-            let models = capture.and_then(|capture| {
-                result.resolved = Some(settings::redact(capture.effective));
-                result.provenance = capture.provenance;
-                result.prospective_approval_mode = Some(capture.config.approval_mode);
-                result.prospective_resources = Some(capture.inspection);
-                result.prospective_diagnostic = None;
-                result.resource_revisions.extend(capture.source_revisions);
-                let model = capture
-                    .config
-                    .agent
-                    .model
-                    .clone()
-                    .ok_or("No default model configured")?;
-                let catalog = capture
-                    .models
-                    .resolve(credentials)
-                    .map_err(|error| error.to_string())?;
-                let catalog = crate::model::invocation::ModelBindingRegistry::new(catalog)
-                    .map_err(|error| error.to_string())?
-                    .catalog_view();
-                Ok(SessionModelsView::Available {
-                    catalog,
-                    default_model: Box::new(model),
-                })
-            });
+            let models =
+                capture.and_then(|capture| {
+                    result.resolved = Some(settings::redact(capture.effective));
+                    result.provenance = capture.provenance;
+                    result.prospective_approval_mode = Some(capture.config.approval_mode);
+                    result.prospective_resources = Some(capture.inspection);
+                    result.prospective_diagnostic = None;
+                    result.resource_revisions.extend(capture.source_revisions);
+                    let model =
+                        capture.config.agent.model.clone().ok_or(
+                            super::super::configuration::application::NO_CONVERSATION_MODEL,
+                        )?;
+                    let catalog = capture
+                        .models
+                        .resolve(credentials)
+                        .map_err(|error| error.to_string())?;
+                    let catalog = crate::model::invocation::ModelBindingRegistry::new(catalog)
+                        .map_err(|error| error.to_string())?
+                        .catalog_view();
+                    Ok(SessionModelsView::Available {
+                        catalog,
+                        default_model: Box::new(model),
+                    })
+                });
             result.session_models = Some(models.unwrap_or_else(|diagnostic| {
                 result.prospective_diagnostic = Some(diagnostic.clone());
                 SessionModelsView::Unavailable { diagnostic }

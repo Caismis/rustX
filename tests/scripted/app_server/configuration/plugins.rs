@@ -33,7 +33,11 @@ async fn register_workspace(fixture: &Fixture) {
     fixture.manager.enable_workspace_machine();
     fixture
         .manager
-        .register_workspace(fixture.workspaces[0].clone(), None)
+        .register_workspace(
+            fixture.workspaces[0].clone(),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
         .await
         .unwrap();
 }

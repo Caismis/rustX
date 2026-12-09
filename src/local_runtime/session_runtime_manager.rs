@@ -742,8 +742,7 @@ impl SessionRuntimeManager {
     }
 
     pub(crate) fn mcp_draft_scope(&self) -> super::mcp_drafts::McpDraftScope {
-        self.mcp_drafts
-            .open(self.configuration.clone(), self.credentials.clone())
+        self.mcp_drafts.open(self.clone())
     }
     #[must_use]
     /// # Panics

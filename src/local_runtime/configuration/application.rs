@@ -1386,7 +1386,8 @@ impl ApplicationState {
     }
 }
 
-const NO_CONVERSATION_MODEL: &str = "No model is available. Add or enable a model in Settings.";
+pub(crate) const NO_CONVERSATION_MODEL: &str =
+    "No model is available. Add or enable a model in Settings.";
 
 #[cfg(test)]
 mod tests {

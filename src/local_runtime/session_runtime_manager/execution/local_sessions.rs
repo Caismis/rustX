@@ -173,15 +173,15 @@ impl SessionRuntimeManager {
             .start_claimed_local_client(session, claim, grant, slot, None, registration)
             .await
             .map_err(creation_error)?;
-        let configuration = self.configuration.clone();
-        let credentials = self.credentials.clone();
+        let owner = self.clone();
         let input = input.clone();
         let endpoint = pending.endpoint().clone();
         let captured = tokio::task::spawn_blocking(move || {
+            owner.repair_bound_workspace(&endpoint);
             ApplicationState::initial_bound_session(
-                &configuration,
+                &owner.configuration,
                 &input,
-                &credentials,
+                &owner.credentials,
                 &endpoint,
                 false,
             )

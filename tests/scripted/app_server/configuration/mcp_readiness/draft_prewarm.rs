@@ -1567,9 +1567,10 @@ async fn a_bound_session_settles_the_authored_http_draft_before_ordinary_admissi
         .unwrap()
         .unwrap();
         let claim = scope.claim(&target(1), SubmissionIntent::now());
+        let execution = fixture.manager.execution_scope(&fixture.sessions[0].id);
         assert!(
             claim
-                .consume(&paths, &CancellationSignal::new())
+                .consume(&paths, Some(&execution), &CancellationSignal::new())
                 .await
                 .unwrap()
                 .is_none()

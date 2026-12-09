@@ -993,9 +993,51 @@ impl UserConfigManager {
             Err(_) => return RepairOutcome::Unchanged,
         };
         let before = super::super::settings::revision(Some(&original));
-        let unresolved = |changes, diagnostic: String| {
+        let Some(plan) = self.candidate_for_repair(target, &scope.target, &before, &original)
+        else {
+            return RepairOutcome::Unchanged;
+        };
+        self.commit_repair(
+            target,
+            source,
+            scope.workspace.as_ref(),
+            name,
+            &before,
+            &original,
+            plan,
+        )
+    }
+
+    /// Repair the exact document admitted by the Client context. The private
+    /// backup is Server-owned and publication uses the Client's source CAS.
+    pub(crate) fn repair_bound_source(
+        &self,
+        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+    ) -> RepairOutcome {
+        let directory = endpoint.workspace();
+        if super::capture::storage_disjoint(self.runtime_root(), directory).is_err() {
+            return RepairOutcome::Unchanged;
+        }
+        let target = SourceTarget::Workspace {
+            directory: directory.to_path_buf(),
+        };
+        let file = Path::new("rustx.toml");
+        let Ok(snapshot) = endpoint.workspace_document(file) else {
+            return RepairOutcome::Unchanged;
+        };
+        let Some((original, stamp)) = snapshot.document else {
+            self.repairs.clear_unresolved(&SourceKey::from(&target));
+            return RepairOutcome::Unchanged;
+        };
+        let before = super::super::settings::revision(Some(&original));
+        let Some(RepairPlan { changes, candidate }) =
+            self.candidate_for_repair(&target, &target, &before, &original)
+        else {
+            return RepairOutcome::Unchanged;
+        };
+        if let Err(diagnostic) = self.backup_original(&target, None, &before, &original) {
             self.repairs.record(receipt(
-                target,
+                &target,
                 &before,
                 Observation {
                     status: ConfigRepairStatus::Unresolved,
@@ -1005,32 +1047,97 @@ impl UserConfigManager {
                     diagnostic: Some(diagnostic),
                 },
             ));
-            RepairOutcome::Unchanged
+            return RepairOutcome::Unchanged;
+        }
+        let (status, after_revision, diagnostic, outcome) = match endpoint.write_workspace_document(
+            &directory.join(file),
+            &candidate,
+            Some(&stamp.revision),
+        ) {
+            Ok(_) => (
+                ConfigRepairStatus::Repaired,
+                Some(super::super::settings::revision(Some(&candidate))),
+                None,
+                RepairOutcome::Committed,
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return RepairOutcome::Superseded;
+            }
+            Err(error) => {
+                use crate::local_runtime::plugin_management::directory::source_io;
+                if matches!(source_io(error), SettingsError::Committed) {
+                    (
+                        ConfigRepairStatus::CommitUncertain,
+                        None,
+                        Some("publication was not durably confirmed; reread the source before editing".into()),
+                        RepairOutcome::Committed,
+                    )
+                } else {
+                    (
+                        ConfigRepairStatus::Unresolved,
+                        None,
+                        Some("the repaired candidate could not be durably published; the source is unchanged".into()),
+                        RepairOutcome::Unchanged,
+                    )
+                }
+            }
         };
-        let plan = match plan(&original) {
+        self.repairs.record(receipt(
+            &target,
+            &before,
+            Observation {
+                status,
+                after_revision,
+                changes,
+                backup_available: true,
+                diagnostic,
+            },
+        ));
+        outcome
+    }
+
+    fn candidate_for_repair(
+        &self,
+        target: &SourceTarget,
+        scope: &SourceTarget,
+        before: &str,
+        original: &[u8],
+    ) -> Option<RepairPlan> {
+        let path = self.config_path(target);
+        let unresolved = |changes, diagnostic: String| {
+            self.repairs.record(receipt(
+                target,
+                before,
+                Observation {
+                    status: ConfigRepairStatus::Unresolved,
+                    after_revision: None,
+                    changes,
+                    backup_available: false,
+                    diagnostic: Some(diagnostic),
+                },
+            ));
+            None
+        };
+        let plan = match plan(original) {
             Ok(plan) => plan,
             Err(uneditable) => return unresolved(Vec::new(), uneditable.diagnostic()),
         };
         if plan.changes.is_empty() {
-            // Nothing is eligible, which proves nothing: the source is healthy
-            // only under the source-intrinsic contract. Composition facts
-            // another scope may supply are never this source's failure.
+            // Composition facts another scope may supply are never this
+            // source's failure.
             let workspace = target.scope() == SourceScope::Workspace;
-            return match intrinsic_health(&path, &original, workspace) {
+            return match intrinsic_health(&path, original, workspace) {
                 Ok(_) => {
-                    self.repairs.clear_unresolved(&key);
-                    RepairOutcome::Unchanged
+                    self.repairs.clear_unresolved(&SourceKey::from(target));
+                    None
                 }
                 Err(diagnostic) => unresolved(Vec::new(), diagnostic),
             };
         }
-        if let Err(diagnostic) =
-            self.validate_candidate(target, &scope.target, &path, &plan.candidate)
-        {
+        if let Err(diagnostic) = self.validate_candidate(target, scope, &path, &plan.candidate) {
             return unresolved(plan.changes, diagnostic);
         }
-        let workspace = scope.workspace.as_ref();
-        self.commit_repair(target, source, workspace, name, &before, &original, plan)
+        Some(plan)
     }
 
     /// Admit the composition of one repair boundary before any of its source

@@ -108,10 +108,6 @@ impl AppServerConnection {
     /// change; a reader between its check and its wait keeps the stored
     /// permit. Re-addressing an admitted source changes nothing it delivers.
     pub(super) async fn observe_repair_source(&self, method: &Method) {
-        // Client-backed workspaces surface their own source diagnostics.
-        if self.host.manager().workspace_machine_enabled() {
-            return;
-        }
         let directory = match method {
             Method::McpCatalog {
                 target,
@@ -136,24 +132,51 @@ impl AppServerConnection {
                 execution_session: None,
                 ..
             } => target
-                .validate()
-                .ok()
-                .and_then(|()| target.workspace().map(std::path::Path::to_path_buf)),
-            Method::SessionCreate { settings, .. } => std::fs::canonicalize(&settings.cwd).ok(),
+                .workspace()
+                .map(|directory| (directory.to_path_buf(), false)),
+            Method::SessionCreate { settings, .. } => Some((settings.cwd.clone(), true)),
             Method::SessionAttach { thread_id } => {
                 if let Ok(thread) = self.sessions.thread(thread_id).await {
                     self.sessions
                         .read_settings(&thread.session_id)
                         .await
                         .ok()
-                        .and_then(|(_, settings)| std::fs::canonicalize(&settings.cwd).ok())
+                        .map(|(_, settings)| (settings.cwd, true))
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
+        if let Some((directory, resolves_authored_path)) = directory {
+            self.observe_repair_workspace(&directory, resolves_authored_path);
+        }
+    }
+
+    pub(super) fn observe_repair_workspace(
+        &self,
+        directory: &std::path::Path,
+        resolves_authored_path: bool,
+    ) {
+        let manager = self.host.manager();
+        let directory = if manager.workspace_machine_enabled() {
+            manager
+                .registered_workspace(directory)
+                .ok()
+                .flatten()
+                .filter(|row| !row.removing)
+                .map(|row| row.path)
+        } else if resolves_authored_path {
+            std::fs::canonicalize(directory)
+                .ok()
+                .filter(|path| path.is_dir())
+        } else {
+            let target = crate::local_runtime::configuration::settings::SourceTarget::Workspace {
+                directory: directory.to_path_buf(),
+            };
+            target.validate().ok().map(|()| directory.to_path_buf())
+        };
+        if let Some(directory) = directory {
             let admitted = self
                 .source_repairs
                 .lock()

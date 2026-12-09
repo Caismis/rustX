@@ -98,17 +98,6 @@ impl AppServerConnection {
             .admit_request(
                 RequestLane::for_method(&request.call),
                 |_owner| match &request.call {
-                    // Machine Workspaces have no Server-local draft source. Their
-                    // ordinary Session admission discovers resources through the Client.
-                    Method::McpDraftPrepare { target, cwd }
-                        if self.host.manager().workspace_machine_enabled() =>
-                    {
-                        if target.validate() && cwd.is_absolute() {
-                            Ok(())
-                        } else {
-                            Err(domain(ErrorData::InvalidParams))
-                        }
-                    }
                     Method::McpDraftPrepare { target, cwd } => self
                         .mcp_draft
                         .select(target.clone(), cwd.clone())
@@ -173,11 +162,14 @@ impl AppServerConnection {
         let admitted = self.host.admit_request(RequestLane::Metadata, |owner| {
             let claim = self.mcp_draft.claim(target, receipt);
             let sessions = self.sessions.clone();
+            let connection = self.clone();
             let (send, receive) = tokio::sync::oneshot::channel();
             let association = association.clone();
             tokio::spawn(async move {
                 let _owner = owner;
                 let _association = association;
+                connection.observe_repair_workspace(&settings.cwd, true);
+                drop(connection);
                 let result = async {
                     let settings = manager
                         .resolve_session_input_references(settings, input_references)

@@ -564,7 +564,9 @@ impl SessionRuntimeManager {
             } else {
                 self.configuration_endpoint_for_admission(flight, session)?
             };
-            if endpoint.is_none() {
+            if let Some(endpoint) = &endpoint {
+                self.repair_bound_workspace(endpoint);
+            } else {
                 self.require_workspace_settled(&input.cwd)?;
                 self.repair_session_sources(&input);
             }

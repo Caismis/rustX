@@ -1973,9 +1973,15 @@ impl LocalExecutionEndpoint {
                 Err(TryLockError::Poisoned(error)) => error.into_inner(),
             }
         };
+        let unavailable = if matches!(&self.authority, EndpointAuthority::Reserved(reservation) if reservation.machine_only)
+        {
+            io::ErrorKind::NotConnected
+        } else {
+            io::ErrorKind::PermissionDenied
+        };
         if !self.dispatch_open() {
             return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+                unavailable,
                 "execution dispatch admission is closed",
             ));
         }
@@ -1989,7 +1995,7 @@ impl LocalExecutionEndpoint {
                 // a waiting dispatch for its own observation of this gap.
                 io::Error::new(io::ErrorKind::WouldBlock, "execution pair is recovering")
             } else if slot_was_populated {
-                io::Error::new(io::ErrorKind::PermissionDenied, "execution pair is retired")
+                io::Error::new(unavailable, "execution pair is retired")
             } else {
                 io::Error::new(io::ErrorKind::NotConnected, "no client is admitted")
             });

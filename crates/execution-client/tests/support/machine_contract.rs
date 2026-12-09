@@ -311,6 +311,127 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
 }
 
 #[test]
+fn unread_process_output_stays_bounded_while_the_other_context_browses_and_cancels() {
+    let rig = rig();
+    let (_other, other) = private_dir();
+    fs::create_dir(other.join("visible")).unwrap();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let a = context_id();
+    let b = ContextId {
+        session: SessionId::new("session-2"),
+        ..a.clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(12);
+    connection
+        .open_context(a.clone(), rig.workspace_path.clone(), None)
+        .unwrap();
+    let process_a = register(
+        &mut connection,
+        OperationId::new(),
+        "head -c 8388608 /dev/zero && touch produced && read value",
+        "A",
+        deadline,
+    );
+    start(&mut connection, &process_a, deadline);
+    let produced = rig.workspace_path.join("produced");
+    while !produced.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "Client stalled while A's output was unread"
+        );
+        std::thread::yield_now();
+    }
+
+    connection
+        .open_context(b.clone(), other.clone(), None)
+        .unwrap();
+    let control_b = connection.control().unwrap();
+    let process_b = register(
+        &mut connection,
+        OperationId::new(),
+        "printf 'waiting\\n'; read value",
+        "B",
+        deadline,
+    );
+    start(&mut connection, &process_b, deadline);
+    assert_eq!(
+        output_line(&mut connection, &process_b, &mut 0.into(), deadline),
+        "waiting\n"
+    );
+    assert_eq!(
+        connection.list_directory(&other, None).unwrap().entries[0].name,
+        "visible"
+    );
+    assert_eq!(
+        control_b.cancel_process(&process_b).unwrap(),
+        ProcessCancelDisposition::CancellationRequested
+    );
+    assert_eq!(
+        settled(&mut connection, &process_b, deadline).disposition,
+        SettledDisposition::Cancelled
+    );
+
+    connection.select_context(&a).unwrap();
+    assert_eq!(
+        connection
+            .process_until(
+                &ProcessRequest::WriteStdin {
+                    key: process_a.clone(),
+                    sequence: 1.into(),
+                    delta_base64: "Cg==".into(),
+                    close: true,
+                },
+                deadline
+            )
+            .unwrap(),
+        ProcessReply::InputAccepted {
+            key: process_a.clone(),
+            sequence: 1.into()
+        }
+    );
+    let snapshot = settled(&mut connection, &process_a, deadline);
+    assert_eq!(
+        (snapshot.disposition, snapshot.exit_code),
+        (SettledDisposition::Known, Some(0))
+    );
+    assert_eq!(snapshot.stdout_total, 8_388_608.into());
+    assert!(snapshot.stdout_truncated && snapshot.physical_settlement_proven);
+    let mut cursor = 0.into();
+    let mut retained = 0;
+    while cursor != snapshot.final_sequence {
+        let reply = connection
+            .process_until(
+                &ProcessRequest::OutputPage {
+                    key: process_a.clone(),
+                    cursor,
+                    max_bytes: 1024,
+                },
+                deadline,
+            )
+            .unwrap();
+        let ProcessReply::Output {
+            sequence,
+            delta_base64,
+            ..
+        } = reply
+        else {
+            panic!("expected retained output, got {reply:?}");
+        };
+        assert!(sequence.get() > cursor.get());
+        cursor = sequence;
+        retained += base64::engine::general_purpose::STANDARD
+            .decode(delta_base64)
+            .unwrap()
+            .len();
+    }
+    assert_eq!(retained, 1024);
+    connection.close_context(&a).unwrap();
+    connection.close_context(&b).unwrap();
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
 fn context_open_rechecks_the_registered_directory_identity() {
     let rig = rig();
     let (mut connection, _wire, mut child) = pair(&rig);

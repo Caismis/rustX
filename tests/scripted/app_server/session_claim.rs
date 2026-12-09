@@ -789,7 +789,7 @@ async fn installed_grant_retirement_removes_the_settled_local_client_claim() {
             assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
         }
         f.manager.enable_workspace_machine();
-        f.manager.register_workspace(workspace.clone(), None).await.unwrap();
+        f.manager.register_workspace(workspace.clone(), None, tokio_util::sync::CancellationToken::new()).await.unwrap();
         let MethodResult::Skills { page, authority } = super::protocol::call(&connection, 61, list(None)).await else {
             panic!("an unscoped catalog can use the registered workspace on the shared Client");
         };

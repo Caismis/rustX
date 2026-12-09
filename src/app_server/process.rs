@@ -88,8 +88,8 @@ pub(crate) struct AppServerArgs {
         conflicts_with = "execution_public_url"
     )]
     execution_advertise_ip: Option<std::net::IpAddr>,
-    /// The `0600` bootstrap bundle the operator hands to the remote
-    /// Client; its parent is created or must already be owner-only 0700.
+    /// Machine enrollment bundle for `rustx-client --binding-file`.
+    /// The file is 0600 and its parent is created or must already be owner-only 0700.
     #[arg(long)]
     execution_bootstrap_out: Option<PathBuf>,
     /// A separate owner-only grant for the trusted remote lifecycle host.
