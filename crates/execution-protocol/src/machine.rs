@@ -159,7 +159,7 @@ pub enum MachineRequest {
     },
 }
 
-/// The maximum number of entries in one ordinary directory listing.
+/// The maximum number of visible entries and, separately, hidden entries in a listing.
 pub const MAX_BROWSE_ENTRIES: usize = 1_000;
 
 /// One directory or symlink to a directory.

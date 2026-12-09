@@ -16,8 +16,11 @@ use rustx_execution_protocol::{ClientReply, is_normalized_absolute_path};
 // Leave space for the Product Host JSON envelope, including a maximum-width request ID.
 const MAX_BROWSE_RECORD_BYTES: usize = MAX_RECORD_BYTES - 64;
 
-fn entry_order(a: &BrowseEntry, b: &BrowseEntry) -> std::cmp::Ordering {
-    a.hidden.cmp(&b.hidden).then_with(|| a.name.cmp(&b.name))
+fn keep_prefix(entries: &mut Vec<BrowseEntry>) {
+    if entries.len() > MAX_BROWSE_ENTRIES {
+        entries.select_nth_unstable_by(MAX_BROWSE_ENTRIES, |a, b| a.name.cmp(&b.name));
+        entries.truncate(MAX_BROWSE_ENTRIES);
+    }
 }
 
 pub(super) fn absolute(path: &Path) -> bool {
@@ -46,9 +49,12 @@ fn list(
     let filter = filter
         .filter(|filter| !filter.is_empty())
         .map(str::to_lowercase);
-    let mut entries = Vec::new();
+    // Scan every match for the hidden count and maintain independent prefixes
+    // so either visibility class remains available when the other is full.
+    let mut visible = Vec::new();
+    let mut hidden_entries = Vec::new();
+    let mut visible_count = 0;
     let mut hidden_count = 0;
-    let mut truncated = false;
     for item in fs::read_dir(&path).map_err(|error| directory_error(&error))? {
         let Ok(item) = item else { continue };
         let Ok(name) = item.file_name().into_string() else {
@@ -68,30 +74,34 @@ fn list(
             continue;
         }
         let hidden = name.starts_with('.');
-        hidden_count += usize::from(hidden);
+        let (entries, count) = if hidden {
+            (&mut hidden_entries, &mut hidden_count)
+        } else {
+            (&mut visible, &mut visible_count)
+        };
+        *count += 1;
         entries.push(BrowseEntry {
             name,
             hidden,
             symlink,
         });
         if entries.len() == 2 * MAX_BROWSE_ENTRIES {
-            // Keep the visible prefix ahead of hidden names, while scanning
-            // the entire directory for matches and counting all hidden matches.
-            entries.select_nth_unstable_by(MAX_BROWSE_ENTRIES, entry_order);
-            entries.truncate(MAX_BROWSE_ENTRIES);
-            truncated = true;
+            keep_prefix(entries);
         }
     }
-    entries.sort_unstable_by(entry_order);
-    truncated |= entries.len() > MAX_BROWSE_ENTRIES;
-    entries.truncate(MAX_BROWSE_ENTRIES);
+    for entries in [&mut visible, &mut hidden_entries] {
+        keep_prefix(entries);
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    }
+    let truncated = visible.len() < visible_count || hidden_entries.len() < hidden_count;
+    visible.append(&mut hidden_entries);
     let mut breadcrumbs: Vec<_> = path.ancestors().map(Path::to_owned).collect();
     breadcrumbs.reverse();
     Ok(BrowseDirectory {
         path,
         home: home.to_owned(),
         breadcrumbs,
-        entries,
+        entries: visible,
         hidden_count,
         truncated,
     })
@@ -115,7 +125,13 @@ pub(super) fn list_record(
                     unreachable!()
                 };
                 page.truncated = true;
-                page.entries.truncate(page.entries.len() / 2);
+                let visible = page.entries.partition_point(|entry| !entry.hidden);
+                let hidden = page.entries.len() - visible;
+                if visible >= hidden && visible > 1 || hidden == 0 {
+                    page.entries.drain(visible / 2..visible);
+                } else {
+                    page.entries.truncate(visible + hidden / 2);
+                }
             }
         }
     }
