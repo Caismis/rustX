@@ -102,8 +102,11 @@ rustx app-server \
   --execution-session ses_01900000-0000-7000-8000-000000000001 \
   --execution-ws-listen 127.0.0.1:0 \
   --execution-bootstrap-out /private/dir/bootstrap
+# A wildcard --execution-ws-listen (0.0.0.0:0 or [::]:0) requires
+# --execution-advertise-ip <IP>: the address Clients dial and the
+# certificate IP SAN.
 # Optionally add --execution-public-url wss://IP:PORT/execution/v10 when a
-# trusted ingress terminates TLS and forwards to the loopback listener.
+# trusted ingress terminates TLS and forwards to the listener.
 
 # On the Client host, out of band:
 rustx-execution-client --binding-file /private/dir/bootstrap \
@@ -113,11 +116,13 @@ rustx-execution-client --binding-file /private/dir/bootstrap \
 
 The three `--execution-*` flags conflict with `--local-execution-*` and
 never launch a Client; the workspace is resolved only from the Session's
-trusted catalog. `--execution-ws-listen` must be a numeric loopback
-address. A direct binding publishes a `wss` URL and its own certificate
-in the `0600` bundle. The Client uses that certificate as its only trust
-anchor. With `--execution-public-url`, the operator provides and secures
-the ingress and its cleartext loopback hop. The Client may use
+trusted catalog. `--execution-ws-listen` accepts any numeric `IP:PORT`.
+A direct binding advertises the listen IP by default, or
+`--execution-advertise-ip` for a wildcard listener, and publishes a `wss`
+URL and its own certificate in the `0600` bundle. The Client uses that
+certificate as its only trust anchor. With `--execution-public-url`, the
+operator provides and secures the ingress and its cleartext hop to the
+listener; `--execution-advertise-ip` conflicts with it. The Client may use
 `--tls-ca-file` for that ingress. It validates the numeric IP and the
 exact `/execution/v10` path and completes TLS before sending a credential.
 
