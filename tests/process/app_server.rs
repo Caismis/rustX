@@ -3656,6 +3656,7 @@ async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
 #[allow(clippy::too_many_lines)]
 async fn installed_machine_workspaces_keep_configuration_and_contexts_separate() {
     use rustx::app_server::protocol::{Method, MethodResult, Response, WorkspaceCatalogAuthority};
+    use rustx::app_server::session_deletion::SessionDeletionResult;
     use rustx::local_runtime::configuration::settings::SourceTarget;
     use serde_json::json;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -3680,6 +3681,8 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         }
         // A malformed workspace cannot interfere with a directory-only RPC.
         std::fs::write(a.join("rustx.toml"), b"invalid [").unwrap();
+        let registry = fixture.root.path().join("runtime/workspaces.json");
+        std::fs::write(&registry, json!([{"root": a}, {"folder": {"root": b}}]).to_string()).unwrap();
         let (_bin, executable) = isolated_server_pair();
         let token_file = fixture.root.path().join("picker-token");
         std::fs::write(&token_file, SECRET).unwrap();
@@ -3702,6 +3705,8 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         };
         assert_eq!(response.status(), 401);
         let request = |record| picker_request(&endpoint, SECRET, record);
+        assert_eq!(request(json!({"operation": "list-workspaces"})).await["Ok"], json!([]));
+        assert_eq!(std::fs::read(&registry).unwrap(), b"[]");
         let browse = request(json!({"operation": "browse-info"})).await;
         assert!(browse["Ok"]["home"].as_str().is_some_and(|path| std::path::Path::new(path).is_absolute()), "{browse}");
         let listing = request(json!({"operation": "list-directory", "path": fixture.root.path()})).await;
@@ -3768,10 +3773,21 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             assert_eq!(effective_tool_deadline(&client, attached).await, deadline);
             sessions.push(session.id);
         }
+        let MethodResult::SessionTransition { session: spare, .. } = result(&client, Method::SessionCreate {
+            settings: SessionPersistentState::from_input(&SessionConfigInput::new(a.clone())),
+            input_references: None, submission: None, dynamic_tools: Vec::new(),
+        }).await else { panic!("another context on the same Client") };
+        let MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } } = result(&client,
+            Method::SessionDeletePreview { session_id: spare.id.clone() }
+        ).await else { panic!("Session deletion preview") };
+        assert!(matches!(result(&client, Method::SessionDelete {
+            session_id: spare.id, expected_target_revision: preview.target_revision,
+        }).await, MethodResult::Deletion { result: SessionDeletionResult::Deleted { .. } }));
+        let read = |session_id, path: &std::path::Path| Method::FsReadFile { session_id, path: path.join("marker").display().to_string(), offset: 0, max_bytes: 32, expected_revision: None };
+        assert!(matches!(result(&client, read(sessions[0].clone(), &a)).await, MethodResult::FileChunk { .. }));
         let removed = request(json!({"operation": "remove", "workspace_id": a_id})).await;
         assert!(removed.get("Ok").is_some(), "{removed}");
         assert!(a.join("rustx.toml").is_file());
-        let read = |session_id, path: &std::path::Path| Method::FsReadFile { session_id, path: path.join("marker").display().to_string(), offset: 0, max_bytes: 32, expected_revision: None };
         assert!(matches!(result(&client, read(sessions[1].clone(), &b)).await, MethodResult::FileChunk { .. }));
         assert!(matches!(rpc(&client, 53, read(sessions[0].clone(), &a)).await, Response::Failure(_)));
         assert!(matches!(result(&client, Method::SessionRead { session_id: sessions[0].clone() }).await, MethodResult::Session { .. }));
@@ -3845,6 +3861,10 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
             tokio::task::yield_now().await;
         };
         assert!(listing["Ok"]["entries"].as_array().unwrap().iter().any(|entry| entry["name"] == "client-only"), "{listing}");
+        let created = request(json!({"operation": "create-directory", "parent": workspace, "name": "created-by-client"})).await;
+        assert_eq!(created["Ok"], json!(workspace.join("created-by-client")));
+        assert!(physical.join("created-by-client").is_dir());
+        assert!(!workspace.join("created-by-client").exists());
         let row = request(json!({"operation": "register", "path": workspace})).await;
         let id = row["Ok"]["id"].as_str().expect("Client directory registration");
         let settings = request(json!({"operation": "read-settings", "workspace_id": id})).await;
@@ -3921,6 +3941,18 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(removed.get("Ok").is_some(), "{removed}");
         assert!(!physical.join(".agents/workflows/review.yaml").exists());
         assert!(!workspace.join(".agents").exists());
+        std::fs::write(physical.join("client-only/marker"), b"from the Client").unwrap();
+        let MethodResult::SessionTransition { session, .. } = result(&app, Method::SessionCreate {
+            settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
+            input_references: None, submission: None, dynamic_tools: Vec::new(),
+        }).await else { panic!("Session on the Client mount") };
+        let MethodResult::FileChunk { chunk } = result(&app, Method::FsReadFile {
+            session_id: session.id, path: workspace.join("client-only/marker").display().to_string(),
+            offset: 0, max_bytes: 32, expected_revision: None,
+        }).await else { panic!("read a file on the Client mount") };
+        use base64::Engine as _;
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(chunk.data_base64).unwrap(), b"from the Client");
+        assert!(!workspace.join("client-only").exists());
         app.close().await;
         terminate(&server);
         assert!(server.wait().await.unwrap().success());

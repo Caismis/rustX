@@ -967,8 +967,22 @@ impl LocalExecutionEndpoint {
         max_bytes: u32,
         expected_revision: Option<&str>,
     ) -> io::Result<RangeRead> {
+        let relative = workspace_relative(self.workspace(), path)?;
+        if matches!(self.authority, EndpointAuthority::Context { .. }) {
+            let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+            return self.with_bounded_data_connection(deadline, |connection| {
+                connection.read_range_admitted(
+                    &relative,
+                    offset,
+                    max_bytes,
+                    expected_revision,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
+            });
+        }
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(self.workspace(), path)?;
             connection.read_range(&relative, offset, max_bytes, expected_revision)
         })
     }
@@ -2151,7 +2165,6 @@ impl LocalExecutionEndpoint {
         &self,
         machine: &Self,
         id: &rustx_execution_protocol::machine::ContextId,
-        lane: &rustx_execution_server::ControlHandle,
         deadline: Instant,
     ) -> io::Result<()> {
         self.lifetime.cancel();
@@ -2165,35 +2178,50 @@ impl LocalExecutionEndpoint {
             Settlement::Open | Settlement::Closing => state.phase = Settlement::Revoking,
         }
         drop(state);
+        // The machine binding authenticates a recovered lane as the same Client.
+        // Only cleanup may address an old context through that lane.
         let result = machine
-            .with_bounded_data_connection(deadline, |connection| {
-                if connection
-                    .control()
-                    .is_none_or(|live| !live.same_pair(lane))
-                {
-                    return Err(io::ErrorKind::NotConnected.into());
-                }
-                Ok(connection.close_context(id))
-            })
+            .with_bounded_data_connection(deadline, |connection| Ok(connection.close_context(id)))
             .and_then(std::convert::identity)
-            .map_err(Arc::new);
-        let outcome = settlement_result(&result);
+            .or_else(|error| {
+                let absent = error.get_ref().is_some_and(|reason| {
+                    reason
+                        .downcast_ref::<rustx_execution_server::PhysicalError>()
+                        .is_some_and(|reason| {
+                            reason.0 == rustx_execution_protocol::ReadError::UnknownContext
+                        })
+                });
+                let machine_settled = matches!(
+                    machine
+                        .settlement
+                        .lock()
+                        .expect("execution machine settlement")
+                        .phase,
+                    Settlement::Finished(Ok(()))
+                );
+                if absent || machine_settled {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            });
         self.settlement
             .lock()
             .expect("execution context settlement")
-            .phase = Settlement::Finished(result);
+            .phase = if result.is_ok() {
+            Settlement::Finished(Ok(()))
+        } else {
+            Settlement::Closing
+        };
         self.settlement_changed.notify_all();
-        outcome
+        result
     }
 
     /// Own or join this incarnation's terminal settlement. The result
     /// survives deletion cancellation and remains available to Host drain.
     pub(super) fn fence_connection_by(&self, deadline: Instant) -> io::Result<()> {
-        if let EndpointAuthority::Context {
-            machine, id, lane, ..
-        } = &self.authority
-        {
-            return self.settle_machine_context(machine, id, lane, deadline);
+        if let EndpointAuthority::Context { machine, id, .. } = &self.authority {
+            return self.settle_machine_context(machine, id, deadline);
         }
         {
             let binding = &self.reservation().binding;

@@ -1410,7 +1410,21 @@ impl SessionRuntimeManager {
                 (None, None) => Ok(()),
             }
             .map(|()| super::super::settings::revision(candidate.as_deref()))
-            .map_err(directory::source_io);
+            .or_else(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    let observed = endpoint
+                        .workspace_document_with_limit(file, byte_limit)
+                        .map_err(directory::source_io)?;
+                    let actual = super::super::settings::revision(
+                        observed
+                            .document
+                            .as_ref()
+                            .map(|(bytes, _)| bytes.as_slice()),
+                    );
+                    return Err(directory::conflict(&target, &expected, &actual));
+                }
+                Err(directory::source_io(error))
+            });
             owner.finish_plugin_transaction(&target, true, owner.applications.lock(), write)
         })
         .await

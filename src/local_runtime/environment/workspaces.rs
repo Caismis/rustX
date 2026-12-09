@@ -30,21 +30,29 @@ pub(crate) struct Workspaces {
 impl Workspaces {
     pub(crate) fn open(runtime: &Path) -> io::Result<Self> {
         let path = runtime.join("workspaces.json");
-        let records = match fs::read(&path) {
+        let (records, discarded_legacy) = match fs::read(&path) {
             Ok(bytes) => {
-                let values: Vec<serde_json::Value> = serde_json::from_slice(&bytes)?;
-                values
+                let mut values: Vec<serde_json::Value> = serde_json::from_slice(&bytes)?;
+                let count = values.len();
+                values.retain(|row| {
+                    row.get("root").is_none() && row.pointer("/folder/root").is_none()
+                });
+                let discarded_legacy = values.len() != count;
+                let records = values
                     .into_iter()
-                    .filter(|row| {
-                        row.get("root").is_none() && row.pointer("/folder/root").is_none()
-                    })
                     .map(serde_json::from_value)
-                    .collect::<Result<_, _>>()?
+                    .collect::<Result<_, _>>()?;
+                (records, discarded_legacy)
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), false),
             Err(error) => return Err(error),
         };
-        Ok(Self { path, records })
+        let mut registry = Self { path, records };
+        if discarded_legacy {
+            let retained = std::mem::take(&mut registry.records);
+            registry.publish(retained)?;
+        }
+        Ok(registry)
     }
 
     pub(crate) fn published(&self) -> bool {
