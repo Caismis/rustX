@@ -21,7 +21,7 @@ The base speaks Execution Protocol v12 at `/execution/v10`. The machine change s
 
 Server workspace registrations retain the Client environment ID, canonical path and directory identity. The Server opens a management context on demand and reuses it for settings, Skills and MCP draft reads. Automatic configuration repair keeps its private backup on the Server and publishes the candidate in the Client with a source revision check. MCP draft prewarm reads the Client source and shares HTTP discovery with the first Session only when admission still agrees on the Client, registration and exact MCP bindings. Stdio MCP starts in the Session context.
 
-Each directory browse scans once and retains the first 1,000 sorted results with a bounded heap, then applies the encoded frame budget. The Client reports truncation and filters the full scan. One paired Client serves local and remote directory requests; successful registration requires no Session. Disconnect closes dispatch on the affected pair and preserves registration. Mutation outcomes require a receipt or are reported as uncertain.
+Each directory browse scans once, periodically partitions the candidates to retain the first 1,000 names, then sorts the selected prefix and applies the encoded frame budget. The Client reports truncation and filters the full scan. One paired Client serves local and remote directory requests; successful registration requires no Session. Disconnect closes dispatch on the affected pair and preserves registration. Mutation outcomes require a receipt or are reported as uncertain.
 
 ## Observation method
 
@@ -38,6 +38,12 @@ and the returned count and truncation flag for each directory.
 ```sh
 python3 -B benchmarks/app-server/machine_client.py /usr/lib /proc --samples 120
 ```
+
+On the Phase E Linux host, 120 warmed RPCs per directory gave a median/P99 of
+0.585/0.653 ms for `/usr/lib` (140 entries) and 6.079/7.336 ms for `/proc`
+(1,000 entries, truncated). The test-profile harness and Client used the
+production pair. The times include the request, response and decode on the
+same host. They exclude process startup, WebSocket transport and browser work.
 
 ## Phase A reproduction
 
