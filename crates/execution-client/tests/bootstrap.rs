@@ -20,6 +20,10 @@ use rustx_execution_protocol::{
 };
 use rustx_execution_server::{Binding, BindingPhase, RefusedEdit, Reservation};
 
+#[cfg(target_os = "linux")]
+#[path = "support/machine_baseline.rs"]
+mod machine_baseline;
+
 const ACCEPT_DEADLINE: Duration = Duration::from_secs(30);
 
 fn reservation(workspace: &Path) -> Reservation {

@@ -46,6 +46,9 @@ use rustx_execution_transport::{ExecutionUrl, RecordChannel};
 
 mod bash_capture;
 mod changes;
+#[cfg(feature = "test-support")]
+#[path = "../tests/support/machine_probe.rs"]
+mod machine_probe;
 mod managed_python;
 mod mcp;
 mod mcp_environment;
@@ -150,6 +153,10 @@ fn main() -> ExitCode {
             env!("CARGO_PKG_VERSION")
         );
         return ExitCode::SUCCESS;
+    }
+    #[cfg(feature = "test-support")]
+    if binding_flag == "--machine-probe-stdio" && args.len() == 0 {
+        return machine_probe::run();
     }
     let Some(binding_path) = args.next() else {
         return usage();
