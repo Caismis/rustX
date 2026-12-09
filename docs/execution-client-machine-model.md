@@ -176,15 +176,16 @@ filter. These are functional bounds, with no production RSS estimate.
 
 ### E5. Isolated Web flow
 
-The installed development bundle completed the local picker flow through the
-Client HOME, directory creation, registration, pre-Session Workspace settings,
-and a Session that ran tools and read its Workspace Skill. In the Linux
-bubblewrap run, the packaged Web stack reached the same tool and Skill checks
-with a separate Client filesystem. The Client-only directory was invisible to
-the Server, and the Server's same-path configuration decoy stayed byte-for-byte
-unchanged. The first run's disconnect request returned a permission error for a
-retired Client. Final disconnect and versioned archive results are tracked with
-the Phase E verification.
+The installed Linux development bundle completed the local and
+bubblewrap Web loops using the production launcher and browser carrier. Both
+started at Client HOME, created and registered a directory, wrote Workspace
+settings before any Session, and ran Read, Bash and Write in the resulting
+Session. The Skills view then read the Client's Workspace Skill. In the isolated
+case, the Client-only directory was invisible to the Server and the Server's
+same-path configuration decoy stayed byte-for-byte unchanged. After the Client
+stopped, the browser issued one mkdir request, displayed the unavailable state,
+and created nothing in either filesystem. The release conformance fixture runs
+these checks against the extracted archives.
 
 ### E6. HOME semantics
 

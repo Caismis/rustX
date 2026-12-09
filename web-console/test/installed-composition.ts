@@ -8,7 +8,7 @@ import { chromium, expect } from '@playwright/test';
 import { chooseWorkspace, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, selectedSessionId, settledSetting } from './e2e/shell-actions.ts';
 
 const [url, runtime, workspace, mode, clientBinary, bootstrap, physical, scratch] = process.argv.slice(2);
-if (!url || !runtime || !workspace || !['local', 'resumed', 'fresh', 'remote'].includes(mode)) {
+if (!url || !runtime || !workspace || !clientBinary || !['local', 'resumed', 'fresh', 'remote'].includes(mode)) {
   throw new Error('Expected the startup URL, runtime path, Workspace and picker mode');
 }
 let remoteClient: ChildProcess | undefined;
@@ -27,15 +27,17 @@ async function stopRemoteClient() {
   await exited;
 }
 const rootLabel = 'workspace';
-function clientProcesses(instance: string): number[] {
+function clientProcesses(executable: string, instance: string): number[] {
   const processes: number[] = [];
   const rows = execFileSync('ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8' }).split('\n');
+  const prefix = `${executable} --binding-file `;
   for (const row of rows) {
-    const match = /^\s*(\d+)\s+.*\/rustx-execution-client --binding-file (.+?)(?: --(?:mcp-env|tls-ca-file) .*)?$/.exec(row);
-    if (!match) continue;
+    const match = /^\s*(\d+)\s+(.*)$/.exec(row);
+    if (!match || !match[2].startsWith(prefix)) continue;
+    const binding = match[2].slice(prefix.length).split(/ --(?:mcp-env|tls-ca-file) /, 1)[0];
     let record: Buffer;
     try {
-      record = readFileSync(match[2]);
+      record = readFileSync(binding);
     } catch (error) {
       if (['ENOENT', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
       throw error;
@@ -74,7 +76,7 @@ try {
   const row = (id: string) => page.locator(`button[data-session-id="${id}"]`);
   function machine() {
     const { instance } = JSON.parse(readFileSync(machineMarker, 'utf8'));
-    const processes = clientProcesses(instance);
+    const processes = clientProcesses(clientBinary!, instance);
     expect(processes).toHaveLength(1);
     return { instance, processes };
   }
@@ -193,7 +195,7 @@ try {
     }
   } else if (mode === 'resumed') {
     const original = JSON.parse(readFileSync(state, 'utf8'));
-    expect(clientProcesses(original.instance)).toEqual([]);
+    expect(clientProcesses(clientBinary, original.instance)).toEqual([]);
     const owner = machine();
     expect(owner.instance).not.toBe(original.instance);
     await row(original.id).click();

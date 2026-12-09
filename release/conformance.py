@@ -354,7 +354,7 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
     config = cwd / "config.toml" if resume else configure(binary, cwd, environment, endpoint)
     arguments = [binary, "web", "--no-open", "--port", "0", "--app-server-port", "0",
                  "--runtime-root", native, "--config", config]
-    remote_args = []
+    client_args = [binary.resolve().with_name("rustx-execution-client")]
     if remote_client:
         physical = cwd / "client-files"
         (physical / "shared").mkdir(parents=True)
@@ -367,7 +367,7 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
         scratch.mkdir()
         bundle = cwd / "private/client.bootstrap"
         arguments += ["--execution-ws-listen", "127.0.0.1:0", "--execution-bootstrap-out", bundle]
-        remote_args = [remote_client, bundle, physical, scratch]
+        client_args = [remote_client, bundle, physical, scratch]
     elif not fresh:
         arguments += ["--workspace", workspace]
     started = time.monotonic()
@@ -452,7 +452,7 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
             if browser:
                 mode = "remote" if remote_client else "resumed" if resume else "fresh" if fresh else "local"
                 run = subprocess.run([shutil.which("node"), ROOT / "web-console/test/installed-composition.ts",
-                                      startup.decode(), native, workspace, mode, *remote_args],
+                                      startup.decode(), native, workspace, mode, *client_args],
                                      cwd=cwd, env=environment, timeout=180)
                 require(run.returncode == 0, "Installed Web browser proof failed")
                 print(f"Installed Web browser proof passed ({mode})", flush=True)
