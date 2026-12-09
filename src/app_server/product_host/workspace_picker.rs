@@ -87,11 +87,17 @@ impl From<io::Error> for Failure {
     }
 }
 
+impl From<serde_json::Error> for Failure {
+    fn from(error: serde_json::Error) -> Self {
+        io::Error::other(error).into()
+    }
+}
+
 async fn manage(
     host: &AppServerHost,
     request: Request,
     cancelled: CancellationToken,
-) -> io::Result<Value> {
+) -> Result<Value, Failure> {
     let _operation = host
         .admit_request(RequestLane::Ordinary, |owner| owner)
         .map_err(|_| {
@@ -101,7 +107,7 @@ async fn manage(
             )
         })?;
     if cancelled.is_cancelled() {
-        return Err(io::ErrorKind::Interrupted.into());
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let manager = host.manager();
     Ok(match request {
@@ -149,22 +155,27 @@ async fn manage(
 
 fn settings_error(
     error: crate::local_runtime::session_runtime_manager::SourceSettingsError,
-) -> io::Error {
+) -> Failure {
     use crate::local_runtime::configuration::settings::SettingsError;
     use crate::local_runtime::session_runtime_manager::SourceSettingsError;
     match error {
-        SourceSettingsError::Source(SettingsError::Io(error)) => error,
-        SourceSettingsError::Source(SettingsError::Conflict { .. }) => io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "workspace settings revision changed",
-        ),
-        SourceSettingsError::Source(SettingsError::Invalid) => {
-            io::Error::new(io::ErrorKind::InvalidInput, "invalid workspace edit")
-        }
-        SourceSettingsError::Source(SettingsError::Committed) => {
-            io::Error::other("workspace edit commitment is unconfirmed")
-        }
-        SourceSettingsError::Source(_) => io::Error::other("workspace settings are unavailable"),
+        SourceSettingsError::Source(SettingsError::Io(error)) => error.into(),
+        SourceSettingsError::Source(SettingsError::Conflict { .. }) => Failure {
+            code: "source_conflict",
+            message: "workspace settings revision changed".into(),
+        },
+        SourceSettingsError::Source(SettingsError::Invalid) => Failure {
+            code: "invalid",
+            message: "invalid workspace edit".into(),
+        },
+        SourceSettingsError::Source(SettingsError::Committed) => Failure {
+            code: "committed_durability_uncertain",
+            message: "workspace edit commitment is unconfirmed".into(),
+        },
+        SourceSettingsError::Source(_) => Failure {
+            code: "unavailable",
+            message: "workspace settings are unavailable".into(),
+        },
     }
 }
 
@@ -195,7 +206,7 @@ where
         () = shutdown.cancelled() => None,
         () = authority.cancelled() => None,
         _ = socket.next() => None,
-        result = &mut work => Some(result.map_err(Failure::from)),
+        result = &mut work => Some(result),
     };
     let Some(result) = result else {
         cancelled.cancel();

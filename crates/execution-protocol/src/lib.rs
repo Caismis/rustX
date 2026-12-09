@@ -1060,6 +1060,12 @@ pub enum TreeMutation {
         path: PathBuf,
         expected_revision: String,
     },
+    /// Retire a Workspace Skill only if its package and instructions still match.
+    RetireSkill {
+        path: PathBuf,
+        directory_revision: String,
+        instruction_revision: String,
+    },
     /// Copy a file or directory without overwriting an existing entry.
     Copy {
         source: PathBuf,

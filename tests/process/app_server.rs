@@ -3568,17 +3568,17 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
         let target = SourceTarget::Workspace { directory: workspace };
         let MethodResult::Skills { page, authority } = result(&client, Method::SkillsList {
             target: target.clone(), execution_session: None, offset: 0, limit: 32, expected_revision: None,
-        }).await else { panic!("unscoped Workspace Skills use a private Client") };
+        }).await else { panic!("Workspace Skills use the shared Client") };
         assert_eq!(authority, WorkspaceCatalogAuthority::Client);
         let [skill] = page.data.as_slice() else { panic!("expected one Skill, got {page:?}") };
         assert_eq!(skill.catalog.name, "local-guide");
-        assert!(skill.operation_revision.is_none());
+        assert!(skill.operation_revision.is_some());
         let MethodResult::SkillContent { content } = result(&client, Method::SkillsRead {
             target, execution_session: None, name: "local-guide".into(),
             kind: SkillContentKind::Instructions, offset: 0, max_bytes: 1024, expected_revision: None,
-        }).await else { panic!("private Client read the Workspace instructions") };
+        }).await else { panic!("shared Client read the Workspace instructions") };
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(content.data_base64).unwrap(), instructions);
-        assert_eq!(markers(), before, "both private Clients settled before the replies");
+        assert_eq!(markers(), before, "workspace observation reused the machine connection");
         client.close().await;
         expect_clean_stdio_shutdown(server).await;
         assert_eq!(markers(), Vec::<PathBuf>::new());
@@ -3655,7 +3655,7 @@ async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn installed_machine_workspaces_keep_configuration_and_contexts_separate() {
-    use rustx::app_server::protocol::{Method, MethodResult, WorkspaceCatalogAuthority};
+    use rustx::app_server::protocol::{Method, MethodResult, Response, WorkspaceCatalogAuthority};
     use rustx::local_runtime::configuration::settings::SourceTarget;
     use serde_json::json;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -3671,7 +3671,11 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             let skill = directory.join(".agents/skills").join(marker);
             std::fs::create_dir_all(&skill).unwrap();
             std::fs::write(skill.join("SKILL.md"), format!("---\nname: {marker}\ndescription: {marker} skill.\n---\n{marker} instructions\n")).unwrap();
-            std::fs::write(directory.join(".agents/mcp.toml"), format!("[mcp_servers.{marker}]\ncommand = '/missing/{marker}'\n")).unwrap();
+            let started = directory.join("mcp-started");
+            std::fs::write(directory.join(".agents/mcp.toml"), format!(
+                "[mcp_servers.{marker}]\ncommand = '/bin/sh'\nargs = ['-c', 'touch \"$1\"', 'fixture-mcp', {}]\n",
+                serde_json::to_string(&started).unwrap(),
+            )).unwrap();
             std::fs::write(directory.join("marker"), marker).unwrap();
         }
         // A malformed workspace cannot interfere with a directory-only RPC.
@@ -3680,11 +3684,17 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let token_file = fixture.root.path().join("picker-token");
         std::fs::write(&token_file, SECRET).unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let spawn = || fixture.command_with_program(executable.clone(), "ws://127.0.0.1:0")
-            .arg("--token-file").arg(fixture.root.path().join("token"))
-            .arg("--product-host-token-file").arg(&token_file)
-            .arg("--local-workspace-picker").spawn().unwrap();
-        let mut server = spawn();
+        let spawn = |seed: bool| {
+            let mut command = fixture.command_with_program(executable.clone(), "ws://127.0.0.1:0");
+            command.arg("--token-file").arg(fixture.root.path().join("token"))
+                .arg("--product-host-token-file").arg(&token_file)
+                .arg("--local-workspace-picker");
+            if seed {
+                command.arg("--local-session-root").arg(&a).arg("--local-session-root").arg(&b);
+            }
+            command.spawn().unwrap()
+        };
+        let mut server = spawn(false);
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
         let error = tokio_tungstenite::connect_async(picker_upgrade(&endpoint, driver::TOKEN)).await.unwrap_err();
         let tokio_tungstenite::tungstenite::Error::Http(response) = error else {
@@ -3706,6 +3716,8 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let settings = |id: &str| json!({"operation": "read-settings", "workspace_id": id});
         let malformed = request(settings(a_id)).await;
         assert!(malformed["Ok"]["workspace"]["diagnostic"].is_string(), "{malformed}");
+        assert!(!a.join("mcp-started").exists());
+        assert!(!b.join("mcp-started").exists());
         assert!(!b.join("rustx.toml").exists());
         std::fs::remove_file(a.join("rustx.toml")).unwrap();
         let a_settings = request(settings(a_id)).await;
@@ -3725,10 +3737,13 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let b_bytes = std::fs::read_to_string(b.join("rustx.toml")).unwrap();
         assert!(a_bytes.contains("read"), "{a_bytes}");
         assert!(b_bytes.contains("grep"), "{b_bytes}");
+        for (path, bytes, deadline) in [(&a, a_bytes, 31_000), (&b, b_bytes, 32_000)] {
+            std::fs::write(path.join("rustx.toml"), format!("{bytes}\n[tool_deadline_policy]\nhard_deadline_ms = {deadline}\n")).unwrap();
+        }
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
 
-        let mut server = spawn();
+        let mut server = spawn(false);
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
         let request = |record| picker_request(&endpoint, SECRET, record);
         let rows = request(json!({"operation": "list-workspaces"})).await;
@@ -3736,7 +3751,7 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let client = driver::websocket(&endpoint).await;
         initialize_client(&client).await;
         let mut sessions = Vec::new();
-        for (workspace, id, marker) in [(&a, a_id, "alpha"), (&b, b_id, "beta")] {
+        for (workspace, id, marker, deadline) in [(&a, a_id, "alpha", 31_000), (&b, b_id, "beta", 32_000)] {
             let settings = request(settings(id)).await;
             assert!(settings["Ok"]["workspace_mcp"]["authored"].get(marker).is_some(), "{settings}");
             let MethodResult::SessionTransition { session, .. } = result(&client, Method::SessionCreate {
@@ -3749,14 +3764,28 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
             }).await else { panic!("registered Workspace Skills") };
             assert_eq!(authority, WorkspaceCatalogAuthority::Client);
             assert_eq!(page.data.iter().map(|skill| skill.catalog.name.as_str()).collect::<Vec<_>>(), [marker]);
+            let attached = attach(&client, session.id.clone(), 10 + i64::try_from(sessions.len()).unwrap() * 3).await;
+            assert_eq!(effective_tool_deadline(&client, attached).await, deadline);
             sessions.push(session.id);
         }
         let removed = request(json!({"operation": "remove", "workspace_id": a_id})).await;
         assert!(removed.get("Ok").is_some(), "{removed}");
         assert!(a.join("rustx.toml").is_file());
-        let read = Method::FsReadFile { session_id: sessions.pop().unwrap(), path: b.join("marker").display().to_string(), offset: 0, max_bytes: 32, expected_revision: None };
-        assert!(matches!(result(&client, read).await, MethodResult::FileChunk { .. }));
+        let read = |session_id, path: &std::path::Path| Method::FsReadFile { session_id, path: path.join("marker").display().to_string(), offset: 0, max_bytes: 32, expected_revision: None };
+        assert!(matches!(result(&client, read(sessions[1].clone(), &b)).await, MethodResult::FileChunk { .. }));
+        assert!(matches!(rpc(&client, 53, read(sessions[0].clone(), &a)).await, Response::Failure(_)));
+        assert!(matches!(result(&client, Method::SessionRead { session_id: sessions[0].clone() }).await, MethodResult::Session { .. }));
+        assert!(matches!(result(&client, Method::ConfigurationReconcile { target: SourceTarget::User }).await, MethodResult::ConfigurationReceipt { .. }));
+        let rows = request(json!({"operation": "list-workspaces"})).await;
+        assert_eq!(rows["Ok"], json!([b_row["Ok"]]));
         client.close().await;
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        let mut server = spawn(true);
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let rows = picker_request(&endpoint, SECRET, json!({"operation": "list-workspaces"})).await;
+        assert_eq!(rows["Ok"], json!([b_row["Ok"]]));
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
     })).await;
@@ -3829,15 +3858,18 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         assert!(std::fs::read_to_string(physical.join("rustx.toml")).unwrap().contains("read"));
         let app = driver::websocket(&endpoint).await;
         initialize_client(&app).await;
-        let MethodResult::Skills { page, .. } = result(&app, Method::SkillsList {
-            target: SourceTarget::Workspace { directory: workspace.clone() },
-            execution_session: None,
-            offset: 0,
-            limit: 32,
-            expected_revision: None,
-        }).await else { panic!("Client skill page"); };
-        let descriptor = page.data.iter().find(|row| row.catalog.name == "isolated").unwrap();
-        let revision = serde_json::to_value(descriptor).unwrap()["display"]["revision"].clone();
+        let read_skill = || async {
+            let MethodResult::Skills { page, .. } = result(&app, Method::SkillsList {
+                target: SourceTarget::Workspace { directory: workspace.clone() },
+                execution_session: None,
+                offset: 0,
+                limit: 32,
+                expected_revision: None,
+            }).await else { panic!("Client skill page"); };
+            page.data.into_iter().find(|row| row.catalog.name == "isolated").unwrap()
+        };
+        let descriptor = read_skill().await;
+        let revision = serde_json::to_value(&descriptor).unwrap()["display"]["revision"].clone();
         assert!(revision.is_string());
         let written = request(json!({
             "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
@@ -3845,6 +3877,15 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         })).await;
         assert!(written.get("Ok").is_some(), "{written}");
         assert!(std::fs::read_to_string(skill.join("agents/openai.yaml")).unwrap().contains("Client display"));
+        let delete_skill = |revision| request(json!({
+            "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+            "mutation": {"kind": "skill_delete", "name": "isolated"}
+        }));
+        let stale = delete_skill(descriptor.operation_revision.unwrap()).await;
+        assert_eq!(stale["Err"]["code"], "source_conflict", "{stale}");
+        let deleted = delete_skill(read_skill().await.operation_revision.unwrap()).await;
+        assert!(deleted.get("Ok").is_some(), "{deleted}");
+        assert!(!skill.exists());
         let wrote_agent = request(json!({
             "operation": "write-settings", "workspace_id": id,
             "expected_revision": settings["Ok"]["absent_resource_revision"],

@@ -1286,6 +1286,20 @@ impl SessionRuntimeManager {
                     }
                 });
             }
+            if let SourceMutation::SkillDelete { name } = mutation {
+                let result = super::super::skill_management::delete_bound_skill(
+                    &owner.configuration,
+                    &endpoint,
+                    &name,
+                    &expected,
+                );
+                return owner.finish_plugin_transaction(
+                    &target,
+                    true,
+                    owner.applications.lock(),
+                    result,
+                );
+            }
             let resource_file;
             let file = match &mutation {
                 SourceMutation::Config { .. } | SourceMutation::RepairConfig { .. } => {

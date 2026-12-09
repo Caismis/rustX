@@ -1489,7 +1489,8 @@ impl LocalExecutionEndpoint {
             match &mut mutation {
                 TreeMutation::CreateDirectory { path, .. }
                 | TreeMutation::Remove { path, .. }
-                | TreeMutation::RemoveFile { path, .. } => {
+                | TreeMutation::RemoveFile { path, .. }
+                | TreeMutation::RetireSkill { path, .. } => {
                     *path = confined_relative(workspace, path, |byte| *byte == 0)?;
                 }
                 TreeMutation::Copy {

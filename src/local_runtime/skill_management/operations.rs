@@ -7,6 +7,7 @@ use super::super::configuration::{
     },
 };
 use super::super::settings::{SourceDirectory, is_writer_artifact};
+use super::LocalExecutionEndpoint;
 use crate::package_io::{self, PackageDirectory};
 use crate::runtime::{CancellationSignal, resources::SourceScope};
 use crate::skills::{
@@ -15,6 +16,9 @@ use crate::skills::{
     package::{SKILL_MARKDOWN_FILE, validate_skill_name},
 };
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, renameat_with};
+use rustx_execution_protocol::{
+    EntryKind, EntryStamp, TreeMutation, transport::PAGE_REQUEST_TIMEOUT,
+};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, Write};
@@ -79,6 +83,68 @@ pub(super) fn operation_revision(package: &SkillPackage, collection: &Path) -> O
         package.version_id(),
     ))
     .ok()
+}
+
+pub(super) struct BoundOperation<'a> {
+    root: &'a Path,
+    directory: EntryStamp,
+    instruction: EntryStamp,
+}
+
+impl<'a> BoundOperation<'a> {
+    pub(super) fn capture(
+        package: &'a SkillPackage,
+        endpoint: &LocalExecutionEndpoint,
+    ) -> io::Result<Option<Self>> {
+        let collection = endpoint.workspace().join(".agents").join(SKILLS_ROOT);
+        let Some(root) = managed_root(package, &collection) else {
+            return Ok(None);
+        };
+        let deadline = std::time::Instant::now() + PAGE_REQUEST_TIMEOUT;
+        let (directory, instruction) =
+            endpoint.read_workspace_source(root, deadline, |client, path| {
+                Ok((
+                    client.entry_metadata_until(path, deadline)?,
+                    client.entry_metadata_until(&path.join(SKILL_MARKDOWN_FILE), deadline)?,
+                ))
+            })?;
+        Ok(
+            (directory.kind == EntryKind::Directory && instruction.kind == EntryKind::RegularFile)
+                .then_some(Self {
+                    root,
+                    directory,
+                    instruction,
+                }),
+        )
+    }
+
+    pub(super) fn revision(&self, package: &SkillPackage) -> Result<String, SettingsError> {
+        digest(&(
+            self.root,
+            &self.directory.stamp,
+            &self.instruction.stamp,
+            package.version_id(),
+        ))
+        .map_err(|error| SettingsError::Io(io::Error::other(error)))
+    }
+
+    pub(super) fn retire(self, endpoint: &LocalExecutionEndpoint) -> io::Result<()> {
+        let lifetime = endpoint.workspace_lifetime();
+        endpoint.mutate_tree(
+            TreeMutation::RetireSkill {
+                path: self.root.to_path_buf(),
+                directory_revision: self.directory.stamp.revision,
+                instruction_revision: self.instruction.stamp.revision,
+            },
+            || {
+                if lifetime.is_cancelled() {
+                    Err(io::ErrorKind::NotConnected.into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
 }
 
 #[derive(PartialEq, Eq)]

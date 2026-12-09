@@ -392,29 +392,16 @@ impl Transfer {
     ) -> io::Result<Reply> {
         let agents = workspace.child(OsStr::new(".agents"))?;
         let collection = agents.child(OsStr::new("plugins"))?;
-        let retired = ensure_owned(&agents, OsStr::new(".rustx-plugin-retired"))?;
-        let name = reserve_work(&retired, ".stage-")?;
-        let result = arbitration.with_grant(|| {
-            collection.verify()?;
-            retired.verify()?;
-            let stamp = collection.entry_metadata(Path::new(binding))?;
-            if !stamp.is_directory || stamp.revision != expected {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            rustix::fs::renameat_with(
-                collection.descriptor(),
-                binding,
-                retired.descriptor(),
-                name.as_str(),
-                rustix::fs::RenameFlags::NOREPLACE,
-            )?;
-            Ok(())
-        });
-        if result.is_ok() {
-            let _ = remove_tree(&retired, OsStr::new(&name), &mut (MAX_PACKAGE_ENTRIES + 1));
-        }
-        let _ = remove_intent(&retired, &name);
-        result.map(|()| Reply::PluginInstallationChanged)
+        retire_package(
+            &collection,
+            OsStr::new(binding),
+            &agents,
+            ".rustx-plugin-retired",
+            expected,
+            None,
+            arbitration,
+        )?;
+        Ok(Reply::PluginInstallationChanged)
     }
 
     pub(super) fn capture_workspace(
@@ -977,6 +964,48 @@ pub(super) fn ensure_directory(
 }
 
 /// Create only the missing suffix of the Client-selected physical collection.
+pub(super) fn retire_package(
+    collection: &PackageDirectory,
+    leaf: &OsStr,
+    agents: &PackageDirectory,
+    retirement: &str,
+    expected: &str,
+    instruction_revision: Option<&str>,
+    arbitration: &Arbitration,
+) -> io::Result<()> {
+    arbitration.check_grant()?;
+    let retired = ensure_owned(agents, OsStr::new(retirement))?;
+    let name = reserve_work(&retired, ".stage-")?;
+    let result = arbitration.with_grant(|| {
+        collection.verify()?;
+        retired.verify()?;
+        let stamp = collection.entry_metadata(Path::new(leaf))?;
+        if !stamp.is_directory || stamp.revision != expected {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if let Some(expected) = instruction_revision {
+            let package = collection.child(leaf)?;
+            let instructions = package.entry_metadata(Path::new("SKILL.md"))?;
+            if !instructions.is_file || instructions.revision != expected {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
+        rustix::fs::renameat_with(
+            collection.descriptor(),
+            leaf,
+            retired.descriptor(),
+            name.as_str(),
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        Ok(())
+    });
+    if result.is_ok() {
+        let _ = remove_tree(&retired, OsStr::new(&name), &mut (MAX_PACKAGE_ENTRIES + 1));
+    }
+    let _ = remove_intent(&retired, &name);
+    result
+}
+
 fn ensure_selected_collection(path: &Path) -> io::Result<PackageDirectory> {
     if !rustx_execution_protocol::is_normalized_absolute_path(path) {
         return Err(io::ErrorKind::InvalidInput.into());

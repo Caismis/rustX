@@ -274,7 +274,7 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
         message: String(error),
         kind: error instanceof WorkspaceHostError ? error.kind : undefined,
         nativeError: error instanceof AppServerRequestError || error instanceof NativeFileReadError ? error.error : undefined,
-        uncertain: error instanceof UncertainOutcomeError,
+        uncertain: error instanceof UncertainOutcomeError || (error instanceof WorkspaceHostError && error.uncertain),
       }));
     }
   };

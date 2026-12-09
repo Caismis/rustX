@@ -108,28 +108,18 @@ fn execute(
         TreeMutation::RemoveFile {
             path,
             expected_revision,
-        } => {
-            let (directory, leaf) = parent(root, path)?;
-            let file = open(&directory, &leaf)?;
-            let observed = FileMetadata::of(&file)?;
-            if !observed.is_file || observed.revision != *expected_revision {
-                return Err(conflict());
-            }
-            authority.commit(|| {
-                directory.verify()?;
-                let named = FileMetadata::stat(&nix::sys::stat::fstatat(
-                    directory.descriptor(),
-                    leaf.as_os_str(),
-                    nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
-                )?)?;
-                if named != observed {
-                    return Err(conflict());
-                }
-                rustix::fs::unlinkat(directory.descriptor(), &leaf, AtFlags::empty())?;
-                Ok(())
-            })?;
-            rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
-        }
+        } => remove_file(root, path, expected_revision, authority),
+        TreeMutation::RetireSkill {
+            path,
+            directory_revision,
+            instruction_revision,
+        } => retire_skill(
+            root,
+            path,
+            directory_revision,
+            instruction_revision,
+            authority,
+        ),
         TreeMutation::Copy {
             source,
             destination,
@@ -152,6 +142,52 @@ fn execute(
             )
         }
     }
+}
+
+fn remove_file(
+    root: &PackageDirectory,
+    path: &Path,
+    expected: &str,
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    let (directory, leaf) = parent(root, path)?;
+    let file = open(&directory, &leaf)?;
+    let observed = FileMetadata::of(&file)?;
+    if !observed.is_file || observed.revision != expected {
+        return Err(conflict());
+    }
+    authority.commit(|| {
+        if directory.entry_metadata(Path::new(&leaf))? != observed {
+            return Err(conflict());
+        }
+        rustix::fs::unlinkat(directory.descriptor(), &leaf, AtFlags::empty())?;
+        Ok(())
+    })?;
+    rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
+}
+
+fn retire_skill(
+    root: &PackageDirectory,
+    path: &Path,
+    directory_revision: &str,
+    instruction_revision: &str,
+    authority: &Authority<'_>,
+) -> io::Result<()> {
+    let skills = Path::new(".agents/skills");
+    if !path.starts_with(skills) || path == skills {
+        return Err(invalid("skill path must name a Workspace skill package"));
+    }
+    let (collection, leaf) = parent(root, path)?;
+    let agents = root.child(OsStr::new(".agents"))?;
+    super::skill_transfer::retire_package(
+        &collection,
+        &leaf,
+        &agents,
+        ".rustx-skill-retired",
+        directory_revision,
+        Some(instruction_revision),
+        authority.arbitration,
+    )
 }
 
 fn leaf_path(relative: &Path) -> io::Result<&OsStr> {
