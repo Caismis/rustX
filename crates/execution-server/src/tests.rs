@@ -43,6 +43,68 @@ fn valid_hello(credential: &BindingCredential) -> Hello {
 }
 
 #[test]
+fn websocket_reservation_binds_wildcard_and_publishes_the_advertised_ip() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let bundle_path = private.path().join("bootstrap");
+    let (binding, listener, _published) = Binding::reserve_websocket(
+        reservation(),
+        "0.0.0.0:0".parse().unwrap(),
+        "127.0.0.1".parse().unwrap(),
+        &bundle_path,
+        None,
+    )
+    .unwrap();
+    let bound = listener.local_addr().unwrap();
+    assert!(bound.ip().is_unspecified());
+    let mut file = std::fs::File::open(&bundle_path).unwrap();
+    let bundle: rustx_execution_protocol::Bootstrap = read_record(&mut file).unwrap();
+    assert!(matches!(
+        bundle.endpoint,
+        BootstrapEndpoint::WebSocket { url, certificate_der: Some(certificate) }
+            if url == format!("wss://127.0.0.1:{}/execution/v10", bound.port())
+                && !certificate.is_empty()
+    ));
+    assert_eq!(binding.status().phase, BindingPhase::Reserved);
+}
+
+#[test]
+fn direct_websocket_reservation_rejects_an_unspecified_advertised_ip() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = Binding::reserve_websocket(
+        reservation(),
+        "127.0.0.1:0".parse().unwrap(),
+        "0.0.0.0".parse().unwrap(),
+        &private.path().join("bootstrap"),
+        None,
+    )
+    .err()
+    .expect("an unspecified advertised IP is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn public_url_keeps_the_cleartext_listener_on_loopback() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = Binding::reserve_websocket(
+        reservation(),
+        "0.0.0.0:0".parse().unwrap(),
+        "0.0.0.0".parse().unwrap(),
+        &private.path().join("bootstrap"),
+        Some("wss://203.0.113.7:443/execution/v10"),
+    )
+    .err()
+    .expect("a public URL never exposes its cleartext listener");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!private.path().join("bootstrap").exists());
+}
+
+#[test]
 fn concurrent_hellos_commit_exactly_one_live_connection() {
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);

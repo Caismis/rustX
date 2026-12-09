@@ -1,4 +1,5 @@
 import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
+import { randomUuid } from '../../../protocol/app-server/random';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { replaceTranscript } from './transcript';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
@@ -93,7 +94,7 @@ export class SessionControls {
     return current() && observation.current() && this.port.state().views[id]?.attachment === 'attached';
   }
   async editInbound(id: string, expected: PendingInboundRef, text: string): Promise<InboundControlOutcome> {
-    const editId = crypto.randomUUID();
+    const editId = randomUuid();
     return this.controlInbound(id, target => ({ method: 'inbound/edit', params: { target, editId, expected, text } }));
   }
   async removeInbound(id: string, expected: PendingInboundRef): Promise<InboundControlOutcome> {
@@ -145,7 +146,7 @@ export class SessionControls {
     const target = attachment.target, generation = this.port.state().generation;
     const pending = this.compactionRequests.get(id);
     if (pending?.generation === generation && sameTarget(pending.target, target)) return false;
-    const operation: CompactionRequestEvidence = { baselineCount: this.port.state().views[id]?.snapshot?.context?.compaction_count ?? 0, generation, requestId: crypto.randomUUID(), authorityId: this.port.state().authorityId, target, status: 'submitting' };
+    const operation: CompactionRequestEvidence = { baselineCount: this.port.state().views[id]?.snapshot?.context?.compaction_count ?? 0, generation, requestId: randomUuid(), authorityId: this.port.state().authorityId, target, status: 'submitting' };
     this.compactionRequests.set(id, operation);
     this.port.setSession(id, { compactionRequest: operation });
     consume();

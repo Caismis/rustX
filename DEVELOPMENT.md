@@ -14,6 +14,7 @@ From the repository root:
 cargo build --workspace --bins
 pnpm --dir dev install --frozen-lockfile
 pnpm --dir tui install --frozen-lockfile
+pnpm --dir protocol/app-server install --frozen-lockfile
 pnpm --dir web-console install --frozen-lockfile
 ```
 
@@ -102,8 +103,11 @@ rustx app-server \
   --execution-session ses_01900000-0000-7000-8000-000000000001 \
   --execution-ws-listen 127.0.0.1:0 \
   --execution-bootstrap-out /private/dir/bootstrap
+# A wildcard --execution-ws-listen (0.0.0.0:0 or [::]:0) requires
+# --execution-advertise-ip <IP>: the address Clients dial and the
+# certificate IP SAN.
 # Optionally add --execution-public-url wss://IP:PORT/execution/v10 when a
-# trusted ingress terminates TLS and forwards to the loopback listener.
+# trusted ingress terminates TLS and forwards to the listener.
 
 # On the Client host, out of band:
 rustx-execution-client --binding-file /private/dir/bootstrap \
@@ -113,11 +117,13 @@ rustx-execution-client --binding-file /private/dir/bootstrap \
 
 The three `--execution-*` flags conflict with `--local-execution-*` and
 never launch a Client; the workspace is resolved only from the Session's
-trusted catalog. `--execution-ws-listen` must be a numeric loopback
-address. A direct binding publishes a `wss` URL and its own certificate
-in the `0600` bundle. The Client uses that certificate as its only trust
-anchor. With `--execution-public-url`, the operator provides and secures
-the ingress and its cleartext loopback hop. The Client may use
+trusted catalog. `--execution-ws-listen` accepts any numeric `IP:PORT`.
+A direct binding advertises the listen IP by default, or
+`--execution-advertise-ip` for a wildcard listener, and publishes a `wss`
+URL and its own certificate in the `0600` bundle. The Client uses that
+certificate as its only trust anchor. With `--execution-public-url`, the
+operator provides and secures the ingress and its cleartext hop to the
+listener; `--execution-advertise-ip` conflicts with it. The Client may use
 `--tls-ca-file` for that ingress. It validates the numeric IP and the
 exact `/execution/v10` path and completes TLS before sending a credential.
 
@@ -152,10 +158,20 @@ launcher passes each canonical root to the App Server for local Session executio
 New and resumed Sessions in those Workspaces use the sibling `rustx-execution-client`
 for filesystem and shell tools. An explicit native execution binding selects its own scope.
 The launcher starts the
-real App Server on `ws://127.0.0.1:0`, waits for its bound-listener announcement,
-and starts the normal Vite carrier with one ephemeral Product Host configuration.
-Vite selects its own free loopback port and reports readiness through IPC only
-after `listen()` completes. There are no readiness sleeps or port reservations.
+real App Server on `ws://127.0.0.1:7218`, waits for its bound-listener announcement,
+and starts the normal Vite carrier on `http://127.0.0.1:7217` with one ephemeral
+Product Host configuration. The WebUI carrier relays the App Server WebSocket,
+the upload capability socket and archive capability GET/HEAD at the same origin,
+so the browser reaches the web assets and every App Server transfer through port
+7217. Ports and bind addresses come from the service table in
+`dev/src/arguments.ts`; `--app-server-port <N>`, `--port <N>`, `--host <IP>` and
+`--app-server-host <IP>` override them, and `0` asks the OS for a free ephemeral
+port. Both hosts default to `127.0.0.1`; a non-loopback bind is plaintext and
+prints a warning. A wildcard bind also prints one startup URL per non-internal
+interface address. A busy port fails startup with one actionable line naming the
+conflicting address and both ways out; the launcher never shifts to another port.
+Vite binds with `strictPort` and reports readiness through IPC only after
+`listen()` completes. There are no readiness sleeps or port reservations.
 The launcher prints one authenticated startup URL and opens the default browser.
 The browser exchanges its launch credential for a random, origin-scoped session
 proof stored only in sessionStorage. A resource-free, no-store exchange page uses
@@ -164,6 +180,15 @@ authenticates same-origin bootstrap and Product Host APIs; no auth Cookie is use
 The clean-root app automatically connects to the exact native App Server. Reload
 repeats authenticated bootstrap without credential entry. Use `--no-open` to print
 the URL without opening a browser; SSH launches also suppress automatic opening.
+When reaching the machine over SSH, forward the WebUI port; the carrier relays
+the App Server WebSocket, upload sockets and archive downloads at the same
+origin: `ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the
+Product Host and direct clients such as `rustx tui --connect`. The WebUI accepts
+a Host header only when it is an IP literal for the listening socket (or
+`localhost` on loopback); DNS names are refused. An Origin, when present, must be
+`http:` or `https:` and name that Host's authority, so a TLS-terminating proxy
+that preserves the IP-literal Host works. For access from untrusted networks, use
+SSH forwarding or such a proxy.
 Browser opener failure leaves the composition running and points to the printed URL.
 The opener receives only a bounded desktop environment, never provider/MCP credentials.
 It observes OS handoff, not browser lifetime. Only Windows waits for the short-lived

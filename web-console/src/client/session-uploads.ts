@@ -237,7 +237,7 @@ export class SessionUploads {
     }
     try {
       if (!current()) throw new Error('Upload authority changed');
-      await this.port.carrier(transfer, files, policy, this.port.state().endpoint);
+      await this.port.carrier(transfer, files, policy, this.port.state().dialOrigin);
     } catch {
       // No retransmission: the authoritative read below repairs carrier loss.
     }

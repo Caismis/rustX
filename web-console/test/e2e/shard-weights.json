@@ -71,6 +71,7 @@
   "native-tool-details.spec.ts": 9.6,
   "navigation-restoration.spec.ts": 6.5,
   "navigation-shell.spec.ts": 37.5,
+  "plaintext-lan.spec.ts": 25.4,
   "preview-workspace.spec.ts": 22.2,
   "question-panel-parity.spec.ts": 35.4,
   "reading-window.spec.ts": 8.6,

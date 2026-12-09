@@ -1557,14 +1557,25 @@ fn local_exec_command(
     command
 }
 
-/// The remote composition: the App Server binds a loopback WebSocket
-/// listener and publishes the bootstrap bundle for the operator —
-/// never launches a Client itself.
+/// The remote composition: the App Server binds a WebSocket listener and
+/// publishes the bootstrap bundle for the operator — never launches a
+/// Client itself.
 fn remote_exec_command(
     binary: &std::path::Path,
     f: &Fixture,
     session: Option<&str>,
     bundle: &std::path::Path,
+) -> Command {
+    remote_exec_command_with(binary, f, session, bundle, "127.0.0.1:0", None)
+}
+
+fn remote_exec_command_with(
+    binary: &std::path::Path,
+    f: &Fixture,
+    session: Option<&str>,
+    bundle: &std::path::Path,
+    listen: &str,
+    advertise: Option<&str>,
 ) -> Command {
     let mut command = Command::new(binary);
     if let Some(session) = session {
@@ -1583,7 +1594,11 @@ fn remote_exec_command(
         .arg("--runtime-root")
         .arg(f.root.path().join("runtime"))
         .args(["--listen", "stdio"])
-        .args(["--execution-ws-listen", "127.0.0.1:0"])
+        .args(["--execution-ws-listen", listen]);
+    if let Some(advertise) = advertise {
+        command.args(["--execution-advertise-ip", advertise]);
+    }
+    command
         .arg("--execution-bootstrap-out")
         .arg(bundle)
         .stdin(Stdio::piped())
@@ -2298,6 +2313,99 @@ async fn remote_execution_serves_session_reads_over_websocket() {
                 "Client did not exit on channel EOF"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(status.success(), "gracefully closed Client must exit 0");
+    })
+    .await;
+}
+
+/// A wildcard listener is dialable only through `--execution-advertise-ip`:
+/// the bundle publishes the advertised loopback IP with the bound port, and
+/// the real Client connects and serves routed reads.
+#[tokio::test]
+async fn remote_execution_wildcard_listener_publishes_the_advertised_ip() {
+    bounded(async {
+        use base64::Engine as _;
+        use rustx::app_server::protocol::*;
+        use rustx_execution_protocol::transport::read_record;
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = Fixture::new().await;
+        let workspace = std::fs::canonicalize(f.root.path().join("a")).unwrap();
+        grant_environment_roots(&f, std::slice::from_ref(&workspace));
+        std::fs::write(workspace.join("marker"), b"wildcard").unwrap();
+        let (_bin, rustx) = isolated_server_bin();
+        let private = f.root.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bundle = private.join("bootstrap");
+        let mut server = remote_exec_command_with(
+            &rustx,
+            &f,
+            Some(f.sessions[0].as_str()),
+            &bundle,
+            "0.0.0.0:0",
+            Some("127.0.0.1"),
+        )
+        .spawn()
+        .expect("spawn staged server");
+        let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
+        initialize_client(&client).await;
+        let published: rustx_execution_protocol::Bootstrap =
+            read_record(&mut std::fs::File::open(&bundle).unwrap()).unwrap();
+        let rustx_execution_protocol::BootstrapEndpoint::WebSocket {
+            url,
+            certificate_der: Some(_),
+        } = published.endpoint
+        else {
+            panic!("a direct wildcard reservation must publish a pinned wss URL");
+        };
+        let address = url::Url::parse(&url).unwrap();
+        assert_eq!(address.scheme(), "wss");
+        assert_eq!(address.host_str(), Some("127.0.0.1"));
+        assert_ne!(address.port(), Some(0));
+        assert_eq!(address.path(), "/execution/v10");
+
+        let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+        let mut execution = ReapChild(execution);
+        await_admission(&client, &f.sessions[0], &workspace.join("marker")).await;
+        let MethodResult::FileChunk { chunk } = result(
+            &client,
+            Method::FsReadFile {
+                session_id: f.sessions[0].clone(),
+                path: workspace.join("marker").display().to_string(),
+                offset: 0,
+                max_bytes: 64,
+                expected_revision: None,
+            },
+        )
+        .await
+        else {
+            panic!("fs/readFile through the wildcard-advertised WS Client")
+        };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&chunk.data_base64)
+                .unwrap(),
+            b"wildcard"
+        );
+        client.close().await;
+        terminate(&server);
+        let output = server.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bound = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = execution.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < bound,
+                "Client did not exit on channel EOF"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
         assert!(status.success(), "gracefully closed Client must exit 0");
     })

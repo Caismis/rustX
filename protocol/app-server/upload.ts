@@ -1,6 +1,7 @@
+import { randomUuid } from './random.ts';
 import type { UploadDescriptor, UploadPolicy } from './v88.ts';
 
-export function uploadOperationId(): string { return crypto.randomUUID().replaceAll('-', ''); }
+export function uploadOperationId(): string { return randomUuid().replaceAll('-', ''); }
 
 /** Only the selected native origin, or an explicitly owned child's port. */
 export function uploadUrl(transfer: UploadDescriptor, endpoint?: string): string {

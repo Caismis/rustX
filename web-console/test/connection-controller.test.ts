@@ -72,6 +72,32 @@ it('invalid replacement material leaves the active Local connection untouched', 
   await server.client.listSessions(); await owner.disconnect();
 });
 
+it('local mode dials the Web carrier while retaining the bootstrap authority', async () => {
+  const server = new Server(), fetcher = vi.fn(bootstrap), owner = new ConnectionController(server.client, fetcher);
+  await owner.start();
+  expect(server.dials).toEqual([`ws://${location.host}/`]);
+  expect(server.client.getSnapshot().endpoint).toBe(endpoint);
+  await owner.disconnect();
+});
+it('local mode dials wss behind a TLS page and ws on a plaintext page', async () => {
+  const host = location.host;
+  for (const [protocol, scheme] of [['https:', 'wss'], ['http:', 'ws']] as const) {
+    vi.stubGlobal('location', { host, protocol, href: `${protocol}//${host}/`, origin: `${protocol}//${host}` });
+    const server = new Server(), owner = new ConnectionController(server.client, bootstrap);
+    await owner.start();
+    expect(server.dials).toEqual([`${scheme}://${host}/`]);
+    expect(server.client.getSnapshot().endpoint).toBe(endpoint);
+    await owner.disconnect();
+    vi.unstubAllGlobals();
+  }
+});
+it('remote mode dials its exact endpoint', async () => {
+  const server = new Server(), owner = new ConnectionController(server.client, bootstrap);
+  await owner.connectRemote('wss://remote.example/', TOKEN);
+  expect(server.dials).toEqual(['wss://remote.example/']);
+  expect(server.client.getSnapshot().endpoint).toBe('wss://remote.example/');
+  await owner.disconnect();
+});
 it('keeps the ordinary credential through reconnect', async () => {
   const server = new Server(), connect = vi.spyOn(server.client, 'connect'), owner = new ConnectionController(server.client, bootstrap);
   await owner.connectRemote(endpoint, TOKEN);

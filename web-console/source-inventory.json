@@ -992,6 +992,7 @@
       "treatment": "Harness start-page capsule layout adapted to registered Workspace or native Session-scoped Product Host file browsing and PTY tabs; no upstream stores, RPC or execution authority retained. Restored tab-strip navigation, guide replacement, shell menu and bounded two-pane controls. Latest main integration: preserve native preview identity, MCP startup and selected-Workspace ownership as applicable. Combined App Server v63 integration: preserve optimized presentation with native preview identities, selected-Workspace readiness and structured model capability. Review request ownership ends when its last docked or floating content tab closes. Scheduler UI alignment: mandatory App Server v63 imports and native task navigation; original upstream baseline retained. Independent PR review: atomically replace preview content in its current docked or floating seat using existing reversible operations; preserve floating geometry, independent open copies, focus and closed-reader disposal. Issue #536: permanent primary rail, Home-only secondary sidebar and retained independent Settings page; native ownership and pinned upstream attribution preserved. Add source-owned preview operation open/read/close plumbing with FIFO admission for each physical page and final validation; keep idle operation owners outside the physical read budget.",
       "license": "MIT; Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
+        "../../../../protocol/app-server/random",
         "../../client/preview-policy",
         "../../client/session-files",
         "../../locale/react",
@@ -1025,7 +1026,7 @@
         "Harness slot registry",
         "Harness terminal Host and Session store"
       ],
-      "local_sha256": "fe2107075965b1f03c58de48c8e0b024093a4ee71b03cf1e079fed34cb7d557f",
+      "local_sha256": "6972a0cbb4763d3406497eddc6fc69d8843314822f098180b06f26f0b9257de0",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-sidebar-terminal/src/client/TerminalGuide.tsx",

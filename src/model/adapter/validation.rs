@@ -180,11 +180,22 @@ pub struct PreparedModelRequest {
     pub(super) input: std::sync::Arc<ModelRequest>,
     pub(super) body: bytes::Bytes,
     pub(super) tools: std::sync::Arc<ValidatedTools>,
+    pub(super) gateway_session_id: Option<super::gateway_headers::GatewaySessionId>,
     #[cfg(test)]
     body_lifetime: std::sync::Weak<()>,
 }
 
 impl PreparedModelRequest {
+    #[must_use]
+    pub fn with_conversation_id(
+        mut self,
+        conversation_id: &crate::runtime::identity::ConversationId,
+    ) -> Self {
+        self.gateway_session_id =
+            Some(super::gateway_headers::GatewaySessionId::from_conversation_id(conversation_id));
+        self
+    }
+
     pub(crate) fn input(&self) -> &ModelRequest {
         &self.input
     }
@@ -273,6 +284,7 @@ pub(crate) fn prepare_request_with_limit(
         input: std::sync::Arc::new(request),
         body,
         tools: std::sync::Arc::new(tools),
+        gateway_session_id: None,
         #[cfg(test)]
         body_lifetime,
     })

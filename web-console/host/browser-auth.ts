@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE, BROWSER_SESSION_PATTERN } from '../browser-session.ts';
+import { requestAuthority } from './request-authority.ts';
 
 export interface WebBootstrapConfig { appServerEndpoint: string; transportTokenFile: string; browserLaunchToken: string }
 const secretPattern = BROWSER_SESSION_PATTERN;
@@ -19,14 +20,13 @@ export function browserAuth(config: WebBootstrapConfig) {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    const authority = `127.0.0.1:${request.socket.localPort}`;
     const deny = (status = 401) => { response.writeHead(status, { 'Content-Type': 'text/plain' }).end('rustX browser authentication required. Reopen the startup URL.'); };
-    if (request.headers.host !== authority || (request.headers.origin && request.headers.origin !== `http://${authority}`)) return deny(403);
-    const origin = `http://${authority}`;
+    const authority = requestAuthority(request.headers.host, request.headers.origin, request.socket.localAddress);
+    if (!authority) return deny(403);
     let url: URL;
     try {
-      url = new URL(request.url ?? '/', origin);
-      if (url.origin !== origin) throw new Error('Invalid request origin');
+      url = new URL(request.url ?? '/', `http://${authority}`);
+      if (url.origin !== `http://${authority}`) throw new Error('Invalid request origin');
     } catch {
       response.writeHead(400, { 'Content-Type': 'text/plain' }).end('Invalid HTTP request target.');
       return;
@@ -36,7 +36,7 @@ export function browserAuth(config: WebBootstrapConfig) {
       if (sessions.size >= 128) return deny(429);
       let proof: string;
       do { proof = randomBytes(32).toString('base64url'); } while (proof === config.browserLaunchToken || proof === token || sessions.has(proof));
-      sessions.set(proof, origin);
+      sessions.set(proof, authority);
       const script = `try{sessionStorage.setItem(${JSON.stringify(BROWSER_SESSION_STORAGE)},${JSON.stringify(proof)});location.replace('/');}catch{document.getElementById('status').textContent='Browser session storage is required. Enable it and reopen the startup URL.';}`;
       const hash = createHash('sha256').update(script).digest('base64');
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
@@ -48,7 +48,7 @@ export function browserAuth(config: WebBootstrapConfig) {
     const sensitive = url.pathname === '/__rustx/bootstrap' || url.pathname === '/product-host' || url.pathname.startsWith('/product-host/');
     if (!sensitive) return next();
     const proof = request.headers[BROWSER_SESSION_HEADER.toLowerCase()];
-    if (typeof proof !== 'string' || !secretPattern.test(proof) || sessions.get(proof) !== origin) return deny();
+    if (typeof proof !== 'string' || !secretPattern.test(proof) || sessions.get(proof) !== authority) return deny();
     if (request.headers['sec-fetch-site'] === 'cross-site') return deny(403);
     if (url.pathname === '/__rustx/bootstrap') {
       if (request.method !== 'GET' || url.search) return deny(405);

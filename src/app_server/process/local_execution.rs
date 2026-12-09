@@ -98,12 +98,15 @@ pub(super) async fn launch(
 /// # Errors
 ///
 /// Returns a static-prefixed `execution:` message for a malformed Session,
-/// a fenced or conflicting claim, a non-loopback listen address, an
-/// invalid public URL, or an untrusted/colliding bootstrap path.
+/// a fenced or conflicting claim, an unspecified advertised IP without a
+/// public URL, an invalid public URL, or an untrusted/colliding bootstrap
+/// path.
+#[allow(clippy::too_many_arguments)] // one remote reservation's fixed flag set
 pub(super) async fn launch_remote(
     manager: &SessionRuntimeManager,
     id: &str,
     listen: std::net::SocketAddr,
+    advertise: std::net::IpAddr,
     bootstrap: std::path::PathBuf,
     public_url: Option<String>,
     settlement_grant: Option<std::path::PathBuf>,
@@ -130,7 +133,7 @@ pub(super) async fn launch_remote(
         }
     }
     let endpoint = manager
-        .reserve_websocket_execution(&session, listen, bootstrap, public_url)
+        .reserve_websocket_execution(&session, listen, advertise, bootstrap, public_url)
         .await
         .map_err(|error| format!("execution: {error}"))?;
     if let Some(path) = settlement_grant {
@@ -166,8 +169,8 @@ pub(super) async fn launch_remote(
     Ok(tokio::spawn(accept_remote(endpoint, listener, stop)))
 }
 
-/// The loopback accept loop: keeps accepting after a failed or invalid
-/// handshake until drain. An authenticated same-instance recovery still
+/// The accept loop: keeps accepting after a failed or invalid handshake
+/// until drain. An authenticated same-instance recovery still
 /// enters through this listener. In-flight upgrades are
 /// bounded by the permit budget and each runs off the reactor on the
 /// blocking pool, never under a global lock; a job accepted but not yet

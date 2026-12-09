@@ -356,6 +356,7 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
     started = time.monotonic()
     with (cwd / "web.log").open("w+") as errors:
         launcher = subprocess.Popen([binary, "web", "--workspace", workspace, "--no-open",
+                                     "--port", "0", "--app-server-port", "0",
                                      "--runtime-root", native, "--config", config],
                                     cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=errors, start_new_session=True, bufsize=0)

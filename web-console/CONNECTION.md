@@ -3,8 +3,13 @@
 The dev launcher owns the App Server, exact endpoint, transport credential, browser
 launch credential, Host config, carrier and private scratch lifetime. Carrier
 authentication hands admission material to the browser; it adds no App Server RPC,
-proxy, native configuration or Workspace authority. The browser connects directly
-with the existing AppServerClient and App Server protocol **v76**.
+native configuration or Workspace authority. In local mode the browser dials the
+WebUI carrier at the same origin (WebSocket over `wss:` on an HTTPS page, `ws:`
+only on plaintext HTTP), and the carrier relays raw WebSocket bytes to
+the native App Server endpoint. It relays the App Server socket, the short-lived
+upload capability socket and archive capability GET the same way, so an SSH
+forward of the WebUI port reaches all three. The native App Server keeps
+authenticating the token or capability; the browser never dials port 7218 directly.
 
 `GET /?token=<browser-launch-token>` accepts exactly one bounded 43-character
 base64url credential on the root route. Timing-safe comparison follows format checks.
@@ -17,16 +22,28 @@ stores only the proof under `rustx-browser-session` in sessionStorage, then call
 The launch token is never stored; the native token never appears in the exchange.
 The printed launch URL can authorize another browser during the same composition.
 
-Every carrier HTTP request must have the exact `127.0.0.1:<bound-port>` Host;
-an Origin, if present, must match the exact `http://127.0.0.1:<port>` origin.
+Every carrier HTTP request must name the listening socket in its Host: an IP
+literal equal to the connection's local address (`::ffff:a.b.c.d` normalized to
+`a.b.c.d`), or `localhost`/`127.0.0.1`/`::1` on a loopback socket. The port is not
+compared, so SSH forwarding may publish a different local port. An Origin, if
+present, must be `http:` or `https:` and name the Host's authority (`host[:port]`
+with default ports normalized); WebSocket upgrades must carry it. One listener
+per host:port means no other page can claim that authority, so a TLS-terminating
+proxy that preserves Host is accepted. Browser session proofs bind to the
+canonical Host authority without a scheme, so the proof minted by the GET
+exchange (which carries no Origin) validates on later `https:` Origin requests.
+DNS names are refused (DNS-rebinding defense), so a TLS reverse proxy must
+preserve an IP-literal Host. The carrier and App Server bind loopback by default;
+non-loopback binds are plaintext and print a warning.
 Cookies have no authentication authority: browsers deliver host-scoped Cookies to
 other ports regardless of Cookie name, HMAC or SameSite. Instead sessionStorage's
 scheme/host/port boundary isolates delivery. A shared browser HTTP helper attaches
 `X-Rustx-Browser-Session` only to this exact origin's `/__rustx/bootstrap` and
 `/product-host/*`, never redirects or external destinations. Cross-origin navigation
-does not send it. The carrier validates bounded proof format and its exact origin
-registration before Product Host middleware. Origin/Host checks are defenses, not
-substitutes for the proof. No query or Authorization bearer is accepted on APIs.
+does not send it. The carrier validates bounded proof format and its exact
+authority registration before Product Host middleware. Origin/Host checks are
+defenses, not substitutes for the proof. No query or Authorization bearer is
+accepted on APIs.
 
 Proofs are independently random and distinct from launch/native tokens. The carrier
 keeps at most 128 proof/origin registrations in process memory, refuses further

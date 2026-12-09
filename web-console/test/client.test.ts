@@ -330,6 +330,15 @@ describe('native App Server connection', () => {
     const s = server(); await expect(s.client.connect(`${endpoint}?token=secret`, TOKEN)).rejects.toThrow('no credentials');
     expect(s.sockets).toEqual([]);
   });
+  it('uses an explicit dial URL only for the socket while retaining endpoint authority', async () => {
+    const s = server();
+    await s.client.connect('wss://authority.example/', TOKEN, 'replace-authority', undefined, 'ws://127.0.0.1:7217/');
+    expect(s.dials).toEqual(['ws://127.0.0.1:7217/']);
+    expect(s.client.getSnapshot().endpoint).toBe('wss://authority.example/');
+    expect(s.client.getSnapshot().dialOrigin).toBe('ws://127.0.0.1:7217');
+    expect(s.client.isSameAuthority('wss://authority.example/')).toBe(true);
+    expect(s.client.isSameAuthority('ws://127.0.0.1:7217/')).toBe(false);
+  });
 });
 
 describe('exact inbound mutation transport repair', () => {

@@ -168,6 +168,9 @@ def install_ui(source: Path, target: Path, revision: str) -> None:
     runtime_modules(source, "dev", ["open"], target / "dev/node_modules")
     runtime_modules(source, "tui", ["@earendil-works/pi-tui", "ajv", "ajv-formats"], target / "tui/node_modules")
     runtime_modules(source, "web-console", ["node-pty", "saxes", "@deepseek-ai/libreoffice-kit"], web / "node_modules")
+    # The Product Host and the shared protocol modules resolve their own bare
+    # imports from the installation root, not from a sibling project.
+    runtime_modules(source, "web-console", ["@noble/hashes"], target / "node_modules")
     copy(source / "tui/THIRD_PARTY_NOTICES.md", target / "tui/THIRD_PARTY_NOTICES.md")
 
 

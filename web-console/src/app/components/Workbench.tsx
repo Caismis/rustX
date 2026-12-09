@@ -1,4 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness guide and DockLayout port; see PROVENANCE.md. */
+import { randomUuid } from '../../../../protocol/app-server/random';
 import { lazy, Suspense, useMemo, useEffect, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref, useRef, useState, useSyncExternalStore } from 'react';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog } from '../../workspaces/host';
 import type { WorkbenchRequest, WorkbenchTerminal, WorkbenchTarget } from '../../workspaces/workbench';
@@ -136,7 +137,7 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
     if (tab.kind === 'file' && !(replacing && active.kind === 'file') && !reusesFile && files.length >= PREVIEW_POLICY.tabsPerSession) { setError(tx('artifacts:workspace.tabs')); return; }
     navigation.current++;
     if (!replace || !navigatorFor(paneId).open) focusRequest.current = { paneId, origin: document.activeElement };
-    const contentId=tab.kind==='file' ? `file:${tab.path}` : tab.kind==='files' ? `files:${paneId}` : tab.id ?? crypto.randomUUID();
+    const contentId=tab.kind==='file' ? `file:${tab.path}` : tab.kind==='files' ? `files:${paneId}` : tab.id ?? randomUuid();
     if (replacing) dock.replaceContent(active.id, { kind: tab.kind, contentId, title: tab.title ?? tab.path ?? '' });
     else {
       const existing = Object.values(before.tabs).find(candidate => candidate.kind === tab.kind && candidate.contentId === contentId);
@@ -194,7 +195,7 @@ export function Workbench({ renderSideQuestion, renderAgent, renderTask, renderT
   const create=async(paneId:PaneId,selectedShell=shell)=>{
     if(busy || !selectedShell)return;
     const admittedNavigation = ++navigation.current;
-    setBusy(true);setError('');const pending=pendingCreate.current ??= {id:crypto.randomUUID(),shell:selectedShell};
+    setBusy(true);setError('');const pending=pendingCreate.current ??= {id:randomUuid(),shell:selectedShell};
     try {const value=await call({kind:'create',...pending});if(!lifetime.current?.signal.aborted){pendingCreate.current=null;setTerminals(value.terminals ?? []);
       if(navigation.current === admittedNavigation) open(paneId,{kind:'terminal',id:pending.id});
       else {

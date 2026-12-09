@@ -12,5 +12,8 @@
   "devDependencies": {
     "json-schema-to-typescript": "16.0.0",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0"
   }
 }

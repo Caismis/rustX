@@ -82,10 +82,19 @@ pub(crate) struct AppServerArgs {
         conflicts_with_all = ["local_execution_workspace", "local_session_root"]
     )]
     execution_workspace: Option<PathBuf>,
-    /// The numeric loopback `IP:PORT` the execution WebSocket listener
-    /// binds. Port 0 selects an ephemeral port.
+    /// The numeric `IP:PORT` the execution WebSocket listener binds. Port
+    /// 0 selects an ephemeral port.
     #[arg(long)]
     execution_ws_listen: Option<std::net::SocketAddr>,
+    /// The address a remote Client dials and the certificate IP SAN.
+    /// Defaults to the listen IP; required for a wildcard listen unless
+    /// --execution-public-url is given.
+    #[arg(
+        long,
+        requires = "execution_ws_listen",
+        conflicts_with = "execution_public_url"
+    )]
+    execution_advertise_ip: Option<std::net::IpAddr>,
     /// The `0600` bootstrap bundle the operator hands to the remote
     /// Client; its parent is created or must already be owner-only 0700.
     #[arg(long)]
@@ -95,7 +104,7 @@ pub(crate) struct AppServerArgs {
     #[arg(long, requires = "execution_bootstrap_out")]
     execution_settlement_grant_out: Option<PathBuf>,
     /// The public `wss://…/execution/v10` ingress endpoint published in
-    /// the bundle instead of the loopback address.
+    /// the bundle instead of the pinned address.
     #[arg(long, requires = "execution_ws_listen")]
     execution_public_url: Option<String>,
 }
@@ -119,6 +128,7 @@ impl AppServerArgs {
             execution_session: self.execution_session,
             execution_workspace: self.execution_workspace,
             execution_ws_listen: self.execution_ws_listen,
+            execution_advertise_ip: self.execution_advertise_ip,
             execution_bootstrap_out: self.execution_bootstrap_out,
             execution_settlement_grant_out: self.execution_settlement_grant_out,
             execution_public_url: self.execution_public_url,
@@ -146,6 +156,7 @@ pub struct Request {
     execution_session: Option<String>,
     execution_workspace: Option<PathBuf>,
     execution_ws_listen: Option<std::net::SocketAddr>,
+    execution_advertise_ip: Option<std::net::IpAddr>,
     execution_bootstrap_out: Option<PathBuf>,
     execution_settlement_grant_out: Option<PathBuf>,
     execution_public_url: Option<String>,
@@ -292,6 +303,11 @@ fn connection_credential(options: &Request) -> io::Result<websocket::Credential>
     }
 }
 
+/// A mapped IPv4 loopback (`::ffff:127.0.0.1`) is loopback, not a network bind.
+fn warns_plaintext(address: std::net::SocketAddr) -> bool {
+    !address.ip().to_canonical().is_loopback()
+}
+
 async fn serve_transport(
     options: Request,
     host: AppServerHost,
@@ -329,7 +345,14 @@ async fn serve_transport(
         if options.local_workspace_picker {
             host.enable_workspace_picker();
         }
-        let listener = tokio::net::TcpListener::bind(address).await?;
+        let listener = match tokio::net::TcpListener::bind(address).await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                eprintln!("rustx app-server address in use ws://{address}");
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         eprintln!(
             "rustx app-server protocol v{} (runtime-client v{})",
             super::protocol::APP_SERVER_PROTOCOL_VERSION,
@@ -392,6 +415,32 @@ fn inherited_writer(
     }
 }
 
+/// Resolves the IP a direct execution endpoint advertises. A wildcard
+/// listener has no address a Client can dial, so it must name one unless
+/// a public ingress URL carries the address instead.
+fn execution_advertise_ip(
+    listen: Option<std::net::SocketAddr>,
+    advertise: Option<std::net::IpAddr>,
+    public_url: Option<&str>,
+) -> Result<Option<std::net::IpAddr>, String> {
+    let Some(listen) = listen else {
+        return Ok(None);
+    };
+    if let Some(advertise) = advertise {
+        if advertise.is_unspecified() {
+            return Err("--execution-advertise-ip must be a concrete IP address".into());
+        }
+        return Ok(Some(advertise));
+    }
+    if public_url.is_none() && listen.ip().is_unspecified() {
+        return Err(
+            "--execution-advertise-ip is required when --execution-ws-listen binds an unspecified address"
+                .into(),
+        );
+    }
+    Ok(Some(listen.ip()))
+}
+
 #[allow(clippy::too_many_lines)] // One process supervision and bounded shutdown sequence.
 async fn run(options: Request) -> Result<(), String> {
     // Transport selection is native process policy, checked before composition.
@@ -410,16 +459,20 @@ async fn run(options: Request) -> Result<(), String> {
             .ok_or("listen must be stdio or ws://IP:PORT")?
             .parse::<std::net::SocketAddr>()
             .map_err(|error| error.to_string())?;
-        if options.local_workspace_picker && !address.ip().is_loopback() {
-            return Err("local Workspace selection requires a loopback App Server listener".into());
-        }
-        if !options.local_session_roots.is_empty() && !address.ip().is_loopback() {
-            return Err("local Session execution requires a loopback App Server listener".into());
+        if warns_plaintext(address) {
+            eprintln!(
+                "rustx app-server: WARNING: plaintext WebSocket listener on {address} is reachable beyond this machine"
+            );
         }
         // Validate before composition/listening; including loopback, there is
         // no unauthenticated network configuration.
         connection_credential(&options).map_err(|error| error.to_string())?;
     }
+    let execution_advertise = execution_advertise_ip(
+        options.execution_ws_listen,
+        options.execution_advertise_ip,
+        options.execution_public_url.as_deref(),
+    )?;
     // All user-scoped owners and signal listeners exist before readiness.
     let host = compose(&options)?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
@@ -453,6 +506,8 @@ async fn run(options: Request) -> Result<(), String> {
         (session, workspace, Some(listen), Some(bootstrap), public_url)
             if session.is_some() ^ workspace.is_some() =>
         {
+            let advertise =
+                execution_advertise.expect("a configured listen address resolves an advertised IP");
             let enrolled;
             let session = if let Some(id) = session {
                 id
@@ -466,6 +521,7 @@ async fn run(options: Request) -> Result<(), String> {
                     manager,
                     session,
                     listen,
+                    advertise,
                     bootstrap.clone(),
                     public_url.clone(),
                     options.execution_settlement_grant_out.clone(),
@@ -668,6 +724,27 @@ pub async fn run_process(options: Request) -> i32 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn mapped_ipv4_loopback_is_not_warned_as_reachable() {
+        for address in ["127.0.0.1:7000", "[::1]:7000", "[::ffff:127.0.0.1]:7000"] {
+            assert!(
+                !super::warns_plaintext(address.parse().unwrap()),
+                "{address}"
+            );
+        }
+        for address in [
+            "0.0.0.0:7000",
+            "[::]:7000",
+            "192.168.1.5:7000",
+            "[::ffff:192.168.1.5]:7000",
+        ] {
+            assert!(
+                super::warns_plaintext(address.parse().unwrap()),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
     fn private_product_host_credential_rejects_weak_or_truncated_values() {
         let file = tempfile::NamedTempFile::new().unwrap();
         for length in [43, 128] {
@@ -732,5 +809,65 @@ mod tests {
             }
             assert_eq!(request.listen, " stdio ");
         }
+    }
+
+    #[test]
+    fn execution_advertise_ip_defaults_to_the_listen_ip_and_requires_a_wildcard_target() {
+        let listen: std::net::SocketAddr = "127.0.0.1:7000".parse().unwrap();
+        let wildcard: std::net::SocketAddr = "0.0.0.0:7000".parse().unwrap();
+        assert_eq!(
+            super::execution_advertise_ip(Some(listen), None, None).unwrap(),
+            Some(listen.ip())
+        );
+        let error = super::execution_advertise_ip(Some(wildcard), None, None).unwrap_err();
+        assert!(error.contains("--execution-advertise-ip"), "{error}");
+        let error =
+            super::execution_advertise_ip(Some(listen), Some("0.0.0.0".parse().unwrap()), None)
+                .unwrap_err();
+        assert!(error.contains("concrete"), "{error}");
+        assert_eq!(
+            super::execution_advertise_ip(Some(wildcard), Some("127.0.0.1".parse().unwrap()), None)
+                .unwrap(),
+            Some("127.0.0.1".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn execution_advertise_ip_conflicts_with_the_public_url() {
+        let error = crate::local_runtime::cli::parse_command(
+            [
+                "app-server",
+                "--listen",
+                "stdio",
+                "--execution-ws-listen",
+                "127.0.0.1:0",
+                "--execution-advertise-ip",
+                "127.0.0.1",
+                "--execution-public-url",
+                "wss://127.0.0.1:7000/execution/v10",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("execution-advertise-ip"), "{error}");
+        assert!(error.contains("execution-public-url"), "{error}");
+    }
+
+    #[test]
+    fn execution_advertise_ip_requires_a_listener() {
+        let error = crate::local_runtime::cli::parse_command(
+            [
+                "app-server",
+                "--listen",
+                "stdio",
+                "--execution-advertise-ip",
+                "127.0.0.1",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("--execution-ws-listen"), "{error}");
     }
 }

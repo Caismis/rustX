@@ -316,7 +316,7 @@ fn settlement_result(result: &Result<(), Arc<io::Error>>) -> io::Result<()> {
 enum ExecutionTransport {
     /// The owner-only Unix socket of the local sibling composition.
     Unix,
-    /// The loopback TCP WebSocket listener of the remote composition.
+    /// The TCP WebSocket listener of the remote composition.
     WebSocket,
 }
 
@@ -342,7 +342,7 @@ pub enum EndpointAdmission {
 pub enum ExecutionListener {
     /// The Unix listener of the local sibling composition.
     Unix(UnixListener),
-    /// The loopback TCP listener of the remote composition.
+    /// The TCP listener of the remote composition.
     WebSocket(std::net::TcpListener),
 }
 
@@ -408,19 +408,22 @@ impl LocalExecutionEndpoint {
         ))
     }
 
-    /// Reserves a WebSocket binding: the loopback TCP listener plus the
-    /// `0600` bootstrap bundle the operator privately hands to the remote
-    /// Client. `bootstrap` must be a new path inside an existing
-    /// owner-only `0700` directory the caller owns — a collision with a
-    /// user file is refused by `create_new` and left untouched.
+    /// Reserves a WebSocket binding: the TCP listener plus the `0600`
+    /// bootstrap bundle the operator privately hands to the remote Client.
+    /// `advertise` is the address the Client dials and the certificate IP
+    /// SAN; it may differ from a wildcard `listen`. `bootstrap` must be a
+    /// new path inside an existing owner-only `0700` directory the caller
+    /// owns — a collision with a user file is refused by `create_new` and
+    /// left untouched.
     ///
     /// `public_url`, when given, is the operator's `wss://…/execution/v10`
     /// ingress endpoint published in the bundle instead of the binding's
-    /// dedicated loopback TLS address.
+    /// dedicated pinned TLS address.
     fn new_websocket(
         session: &SessionId,
         workspace: PathBuf,
         listen: std::net::SocketAddr,
+        advertise: std::net::IpAddr,
         bootstrap: PathBuf,
         public_url: Option<&str>,
     ) -> io::Result<Self> {
@@ -439,7 +442,7 @@ impl LocalExecutionEndpoint {
             required_capabilities: BTreeSet::from([Capability::Connection]),
         };
         let (binding, listener, bundle) =
-            Binding::reserve_websocket(reservation, listen, &bootstrap, public_url)?;
+            Binding::reserve_websocket(reservation, listen, advertise, &bootstrap, public_url)?;
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
@@ -3972,11 +3975,12 @@ impl SessionRuntimeManager {
     }
 
     /// Reserves the Session's execution endpoint for the remote
-    /// composition: one loopback WebSocket listener plus the `0600`
-    /// bootstrap bundle the operator hands to the Client out of band.
+    /// composition: one WebSocket listener plus the `0600` bootstrap
+    /// bundle the operator hands to the Client out of band. `advertise`
+    /// is the address the Client dials and the certificate IP SAN.
     /// `bootstrap` must be a new path inside an existing owner-only
     /// `0700` directory; `public_url` is the optional `wss` ingress
-    /// endpoint the bundle publishes instead of the loopback address.
+    /// endpoint the bundle publishes instead of the pinned address.
     ///
     /// Workspace authority stays exactly the same as the local path: it
     /// is resolved from the trusted Session catalog under the same
@@ -3985,12 +3989,13 @@ impl SessionRuntimeManager {
     /// # Errors
     ///
     /// Shares [`reserve_local_execution`](Self::reserve_local_execution)'s
-    /// contract, plus `InvalidInput`-shaped failures for a non-loopback
-    /// `listen` or an invalid `public_url`.
+    /// contract, plus `InvalidInput`-shaped failures for an unspecified
+    /// advertised IP without `public_url` or an invalid `public_url`.
     pub async fn reserve_websocket_execution(
         &self,
         session: &SessionId,
         listen: std::net::SocketAddr,
+        advertise: std::net::IpAddr,
         bootstrap: PathBuf,
         public_url: Option<String>,
     ) -> Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError> {
@@ -4004,6 +4009,7 @@ impl SessionRuntimeManager {
                     session,
                     workspace,
                     listen,
+                    advertise,
                     bootstrap,
                     public_url.as_deref(),
                 )
