@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { LocalWorkspaceHost } from '../host/workspaces.ts';
 import { workspaceRequest } from '../host/workspace-picker.ts';
+import { WorkspaceHostError } from '../src/workspaces/host';
 
 vi.mock('../host/workspace-picker.ts', () => ({ workspaceRequest: vi.fn() }));
 
@@ -48,6 +49,37 @@ it('uses Client paths and keeps a settings write on its workspace across selecti
     expect((await host.listWorkspaces()).preferredWorkspace).toBe(b.id);
   } finally {
     releaseWrite();
+    await host.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('refreshes uncertain removal, preserves the pending row, and only retries on request', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'rustx-client-workspace-host-'));
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://127.0.0.1:8922', metadataFile: join(directory, 'workspaces.json'), productHostToken: 'private' });
+  const row = { id: 'workspace-a', path: '/client/A', display_name: 'A' };
+  const uncertain = new WorkspaceHostError('Removal receipt lost', 'unavailable', true);
+  const operations: string[] = [];
+  let state: 'active' | 'pending' | 'removed' = 'active';
+  vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _credential, input) => {
+    const request = input as { operation: string; workspace_id?: string };
+    operations.push(request.operation);
+    if (request.operation === 'list-workspaces') {
+      return state === 'removed' ? [] : [{ ...row, removing: state === 'pending' }];
+    }
+    expect(request).toEqual({ operation: 'remove', workspace_id: row.id });
+    state = state === 'active' ? 'pending' : 'removed';
+    throw uncertain;
+  });
+  try {
+    const scope = await host.listWorkspaces();
+    await expect(host.removeWorkspace(scope, row.id)).rejects.toBe(uncertain);
+    expect(operations).toEqual(['list-workspaces', 'remove', 'list-workspaces']);
+    expect((await host.listWorkspaces()).workspaces).toMatchObject([{ id: row.id, removing: true }]);
+    await expect(host.removeWorkspace(scope, row.id)).resolves.toBeUndefined();
+    expect(operations.filter(operation => operation === 'remove')).toHaveLength(2);
+    expect((await host.listWorkspaces()).workspaces).toEqual([]);
+  } finally {
     await host.close();
     rmSync(directory, { force: true, recursive: true });
   }

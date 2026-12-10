@@ -114,6 +114,28 @@ it('Workspace settings have no trust gate; names and unregister stay Host-owned'
   expect(host.removeWorkspace).toHaveBeenCalledWith({ authorityId: 'fixture-host', endpoint }, 'wA'); expect(server.snapshots.has('A')).toBe(true);
   expect(server.loaded.has('A')).toBe(true); expect(methods()).not.toContain('settings/replace'); expect(methods()).not.toContain('session/delete');
 });
+it('shows pending removal, prevents selection and creation, and offers a retry', async () => {
+  const host = hostFixture();
+  const catalog = await host.listWorkspaces();
+  vi.mocked(host.listWorkspaces).mockResolvedValue({ ...catalog, workspaces: catalog.workspaces.map(row => row.id === 'wA' ? { ...row, removing: true } : row) });
+  vi.mocked(host.removeWorkspace).mockImplementation(async () => {
+    vi.mocked(host.listWorkspaces).mockResolvedValue({ ...catalog, workspaces: catalog.workspaces.filter(row => row.id !== 'wA') });
+  });
+  await mount(host);
+  const label = 'Workspace A · Removal pending';
+  expect(screen.getByText(label)).toBeTruthy();
+  vi.mocked(host.resolveWorkspace).mockClear();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Select Workspace ' + label })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New conversation in ' + label })));
+  expect(host.resolveWorkspace).not.toHaveBeenCalled();
+  expect(methods()).not.toContain('thread/start');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Workspace actions for ' + label })));
+  expect(screen.queryByRole('menuitem', { name: 'Workspace settings' })).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Unregister Workspace' })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry removal' })));
+  expect(host.removeWorkspace).toHaveBeenCalledExactlyOnceWith({ authorityId: 'fixture-host', endpoint }, 'wA');
+  await waitFor(() => expect(screen.queryByText(label)).toBeNull());
+});
 it.each(['same scope', 'replacement Host'] as const)('UX-04 unregister completion commits only to its initiating scope: %s', async kind => {
   await server.connect();
   const host = hostFixture();

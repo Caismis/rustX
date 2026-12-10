@@ -45,6 +45,21 @@ it('submits a Unix directory name containing a backslash', async () => {
   expect(host.createClientDirectory).toHaveBeenCalledWith(scope, home, name, expect.any(AbortSignal));
 });
 
+it('displays the Client’s invalid-name response for a backslash', async () => {
+  const { host } = mount();
+  await screen.findByRole('list', { name: home });
+  const name = 'one\\two';
+  host.createClientDirectory.mockRejectedValueOnce(error('invalid'));
+  click('New folder');
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Folder name' });
+  fireEvent.change(input, { target: { value: name } });
+  click('Create folder');
+  expect((await screen.findByRole('alert')).textContent).toBe('Enter a valid absolute path or single folder name.');
+  expect(host.createClientDirectory).toHaveBeenCalledWith(scope, home, name, expect.any(AbortSignal));
+  expect(input.value).toBe(name);
+  expect(screen.getByRole('list', { name: home })).toBeTruthy();
+});
+
 it('keeps the last successful directory after a failure and ignores older replies', async () => {
   let older!: (value: ClientDirectory) => void;
   const list = vi.fn<NonNullable<ProductHostWorkspaces['listClientDirectory']>>(async (_scope, path) => {
