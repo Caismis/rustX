@@ -708,11 +708,17 @@ impl<'a> AgentExecution<'a> {
                 .collect::<Vec<_>>();
             if !protocol_calls.is_empty() {
                 if protocol_calls.len() != 1 || turn_assembly.tool_calls.len() != 1 {
+                    self.malformed_tool_batches = 0;
                     self.reject_workflow_output_turn(
                         "workflow_output must be the sole tool-shaped call in an Assistant turn",
                         true,
                     );
                     return None;
+                }
+                if self.cancellation.is_cancelled() {
+                    let reason = self.cancellation.reason();
+                    let _ = workflow_output.cancel(reason);
+                    return Some(Terminal::Cancelled { reason });
                 }
                 let malformed = if finish_reason == crate::model::finish::ModelFinishReason::Length
                 {
@@ -727,11 +733,7 @@ impl<'a> AgentExecution<'a> {
                     self.reject_workflow_output_turn(&feedback, true);
                     return self.count_malformed_tool_batch();
                 }
-                if self.cancellation.is_cancelled() {
-                    let reason = self.cancellation.reason();
-                    let _ = workflow_output.cancel(reason);
-                    return Some(Terminal::Cancelled { reason });
-                }
+                self.malformed_tool_batches = 0;
                 match workflow_output.submit(protocol_calls[0].arguments.clone()) {
                     crate::runtime::workflow::WorkflowOutputSubmission::Committed => {
                         self.retire_continuation();
@@ -758,6 +760,7 @@ impl<'a> AgentExecution<'a> {
                 }
             }
             if !has_tool_calls {
+                self.malformed_tool_batches = 0;
                 // Ordinary final Assistant text is not a successful
                 // Workflow Agent result. Keep the AgentRun alive for a
                 // normal corrective model turn, carrying only bounded

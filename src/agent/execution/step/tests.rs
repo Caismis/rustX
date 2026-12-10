@@ -362,6 +362,41 @@ async fn workflow_output_rejections_are_atomic_and_correctable() {
 /// malformed-batch bound. Three in a row terminate the child Agent instead of
 /// feeding corrections forever, and each correction rides the request tail.
 #[tokio::test]
+async fn a_well_formed_workflow_output_resets_the_malformed_streak() {
+    let malformed = |id: &str| {
+        let mut call = workflow_call(id, "workflow_output", serde_json::json!({}));
+        call.arguments_error = Some("EOF while parsing an object".into());
+        call
+    };
+    let schema_invalid = workflow_call(
+        "workflow-schema-invalid",
+        "workflow_output",
+        serde_json::json!({"passed": "not a boolean"}),
+    );
+    let committed = workflow_call(
+        "workflow-committed",
+        "workflow_output",
+        serde_json::json!({"passed": true, "summary": "done"}),
+    );
+    let (result, latch, _store, adapter) = run_workflow_output_script(vec![
+        workflow_output_turn(&[malformed("workflow-malformed-0")], None),
+        workflow_output_turn(&[schema_invalid], None),
+        workflow_output_turn(&[malformed("workflow-malformed-1")], None),
+        workflow_output_turn(&[malformed("workflow-malformed-2")], None),
+        workflow_output_turn(&[committed], None),
+    ])
+    .await;
+
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "a schema rejection breaks the malformed streak: {:?}",
+        result.outcome
+    );
+    assert_eq!(adapter.request_count(), 5);
+    assert!(latch.committed_value().is_some());
+}
+
+#[tokio::test]
 async fn malformed_workflow_output_turns_are_bounded() {
     let mut malformed = [
         workflow_call(
