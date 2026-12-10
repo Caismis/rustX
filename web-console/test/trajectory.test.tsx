@@ -1935,15 +1935,18 @@ it('a blocking compaction folds inside its Turn while a manual summary stays bet
   expect(folded.some(row => row.item?.record.id === 'trace:4')).toBe(true);
 });
 
-it('a proactive compaction Span Links its triggering Turn and navigates there', () => {
+it('a proactive compaction row names its triggering Turn and its Inspector navigates there', () => {
   const records = [
     traceRecord(1, { kind: 'user', request: null, location: { attempt_id: 'turn-a', step_id: '1' }, preview: { text: 'Prompt', truncated: false } }),
     traceRecord(2, { kind: 'assistant', request: null, location: { attempt_id: 'turn-a', step_id: '1' } }),
     traceRecord(3, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
-  const link = within(row('RecordRow', 'trace:3')).getByRole('button', { name: /Triggered by/ });
-  expect(link.textContent).toContain('Turn 1');
+  const compaction = row('RecordRow', 'trace:3');
+  expect(within(compaction).queryByRole('button', { name: /Triggered by/ })).toBeNull();
+  expect(compaction.textContent).toContain('Triggered by Turn 1');
+  fireEvent.click(compaction);
+  const link = within(screen.getByRole('complementary', { name: 'Event details' })).getByRole('button', { name: 'Triggered by Turn 1' });
   fireEvent.click(link);
   expect(row('RecordRow', 'trace:1').getAttribute('aria-selected')).toBe('true');
 });
@@ -1955,7 +1958,8 @@ it('a proactive compaction Span Link activates from the keyboard', () => {
     traceRecord(3, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
-  const link = within(row('RecordRow', 'trace:3')).getByRole('button', { name: /Triggered by/ });
+  fireEvent.click(row('RecordRow', 'trace:3'));
+  const link = within(screen.getByRole('complementary', { name: 'Event details' })).getByRole('button', { name: 'Triggered by Turn 1' });
   fireEvent.keyDown(link, { key: 'Enter' });
   expect(row('RecordRow', 'trace:1').getAttribute('aria-selected')).toBe('true');
 });
@@ -1965,8 +1969,10 @@ it('an unresolvable proactive Span Link id stays plain text without a fake link'
     traceRecord(1, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'not-loaded', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
   ];
   show(cacheOf(records));
-  expect(within(row('RecordRow', 'trace:1')).queryByRole('button', { name: /Triggered by/ })).toBeNull();
-  expect(within(row('RecordRow', 'trace:1')).getByText('not-loaded')).toBeTruthy();
+  fireEvent.click(row('RecordRow', 'trace:1'));
+  const inspector = within(screen.getByRole('complementary', { name: 'Event details' }));
+  expect(inspector.queryByRole('button', { name: /Triggered by/ })).toBeNull();
+  expect(inspector.getByText('not-loaded')).toBeTruthy();
 });
 
 it('compaction Inspector names the owning Turn, or Between turns for a manual summary', () => {

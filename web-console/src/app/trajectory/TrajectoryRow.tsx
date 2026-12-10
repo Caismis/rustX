@@ -30,11 +30,8 @@ export interface TrajectoryRowActions {
   callOwners: ReadonlySet<string>;
   /** Loaded-window Request ordinals, as the dot names them. */
   requestNumbers: ReadonlyMap<string, number>;
-  /** Span Links from a proactive Compaction to the Turns it triggered or waited on. */
-  compactionLinks?: {
-    turnLabel: (attemptId: string) => string | undefined;
-    onFocusTurn: (attemptId: string) => void;
-  };
+  /** Names the loaded Turn of an Attempt, for a proactive Compaction's Span Links. The row is one click target, so it names them; the Inspector navigates. */
+  turnLabel?: (attemptId: string) => string | undefined;
 }
 
 export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded, focusedIds, actions, onKeyDown }: {
@@ -133,8 +130,7 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
         : item && row.kind === 'semantic' ? <>
           <CellContent item={item} />
           {item.record.kind === 'compaction' && <CompactionModeTag record={item.record} />}
-          {item.record.kind === 'compaction' && <CompactionSpanLinks record={item.record}
-            turnLabel={actions.compactionLinks?.turnLabel} onFocusTurn={actions.compactionLinks?.onFocusTurn} />}
+          {item.record.kind === 'compaction' && <CompactionSpanLinks record={item.record} turnLabel={actions.turnLabel} />}
         </> : null}
       {messageFamily && messageHistory && <MessageVersionPager compact family={messageFamily}
         disabled={messageHistory.disabled} onSwitch={messageHistory.switchVersion}/>}

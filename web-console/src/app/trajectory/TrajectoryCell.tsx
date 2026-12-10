@@ -131,7 +131,7 @@ export function CompactionSpanLinks({ record, turnLabel, onFocusTurn }: {
             else event.stopPropagation();
           }}>{prefix} {label}</button>;
       }
-      return <span key={kind} className={trajectoryCss.compactionLinkStatic} data-compaction-link={kind}>{prefix} <code>{id}</code></span>;
+      return <span key={kind} className={trajectoryCss.compactionLinkStatic} data-compaction-link={kind}>{prefix} {label ?? <code>{id}</code>}</span>;
     })}
   </span>;
 }

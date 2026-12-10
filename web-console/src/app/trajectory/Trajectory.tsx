@@ -258,7 +258,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     }, trigger);
   }, [runCanvas, workflowNodes, cache.details, cache.fields, cache.readCuts, completeWorkflowNodes]);
   const actions: TrajectoryRowActions = { select, toggleTurn, toggleCalls, foldableTurns, callOwners, requestNumbers, messageHistory, workflows: workflowMap, openedWorkflows,
-    compactionLinks: { turnLabel: turnLabelOf, onFocusTurn: focusTurn },
+    turnLabel: turnLabelOf,
     openWorkflowNodeCanvas: runCanvas ? openNodeCanvas : undefined,
     openWorkflowRootCanvas: runCanvas ? openRootCanvas : undefined,
     toggleWorkflow: id => {
