@@ -9,7 +9,7 @@ use rustx_execution_protocol::{
     machine::{BrowseDirectory, ContextId, MachinePaths},
     transport::{LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT},
 };
-use rustx_execution_server::{LocalConnection, RecoveryFence};
+use rustx_execution_server::{LocalConnection, RecoveryFence, SessionUploadCleanup};
 use std::{
     io,
     num::NonZeroU64,
@@ -365,13 +365,23 @@ impl SessionRuntimeManager {
                 "the upload's execution environment is unavailable",
             ));
         }
-        let session = rustx_execution_protocol::SessionId::new(session.as_str());
-        let workspace = rustx_execution_protocol::machine::ResolvedDirectory {
+        let owner = rustx_execution_protocol::SessionId::new(session.as_str());
+        let directory = rustx_execution_protocol::machine::ResolvedDirectory {
             path: workspace.path.clone(),
             identity: workspace.identity,
         };
-        self.machine_file(move |connection| connection.remove_session_uploads(workspace, session))
-            .await
+        let outcome = self
+            .machine_file(move |connection| connection.remove_session_uploads(directory, owner))
+            .await?;
+        if outcome == SessionUploadCleanup::WorkspaceReplaced {
+            tracing::warn!(
+                %session,
+                environment = %workspace.environment_id,
+                workspace = %workspace.path.display(),
+                "upload cleanup skipped: workspace replaced"
+            );
+        }
+        Ok(())
     }
 
     pub(crate) async fn workspace_browse_info(

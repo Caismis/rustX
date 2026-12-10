@@ -48,11 +48,16 @@ pub(super) fn remove_session_uploads(
     session: &str,
 ) -> ClientReply {
     with_mutation(arbitration, |authority| {
-        let directory = match root
-            .child(OsStr::new(".agents"))
-            .and_then(|agents| agents.child(OsStr::new("uploads")))
-        {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        let agents = match root.child(OsStr::new(".agents")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return sync_cleanup_parent(root);
+            }
+            result => result?,
+        };
+        let directory = match agents.child(OsStr::new("uploads")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return sync_cleanup_parent(&agents);
+            }
             result => result?,
         };
         let mut remaining = TREE_ENTRIES;
@@ -67,6 +72,16 @@ pub(super) fn remove_session_uploads(
             true,
         )
     })
+}
+
+// Retried cleanup can observe an unlink that has yet to reach durable storage.
+pub(super) fn sync_cleanup_parent(directory: &PackageDirectory) -> io::Result<()> {
+    directory.verify()?;
+    #[cfg(test)]
+    if FAIL_DIRECTORY_SYNC.replace(false) {
+        return Err(io::Error::other("injected directory sync failure"));
+    }
+    rustix::fs::fsync(directory.descriptor()).map_err(Into::into)
 }
 
 fn with_mutation(
@@ -596,6 +611,29 @@ mod tests {
         Authority {
             arbitration,
             changed: Cell::new(false),
+        }
+    }
+
+    #[test]
+    fn missing_upload_ancestors_require_a_successful_directory_sync() {
+        let (temporary, root) = fixture();
+        let directory = PackageDirectory::open(Path::new(&root)).unwrap();
+        let arbitration = Arbitration::new();
+        for agents_exists in [false, true] {
+            if agents_exists {
+                std::fs::create_dir(temporary.path().join(".agents")).unwrap();
+            }
+            FAIL_DIRECTORY_SYNC.set(true);
+            assert_eq!(
+                remove_session_uploads(&directory, &arbitration, "session"),
+                ClientReply::Error {
+                    kind: rustx_execution_protocol::ReadError::Unavailable,
+                }
+            );
+            assert_eq!(
+                remove_session_uploads(&directory, &arbitration, "session"),
+                ClientReply::TreeMutated
+            );
         }
     }
 

@@ -143,10 +143,11 @@ impl CleanupWork {
         if let Some(gate) = &self.cleanup_gate {
             gate.enter();
         }
-        assert!(
-            self.record.upload_workspaces.is_empty(),
-            "upload cleanup requires the machine Client"
-        );
+        if !self.record.upload_workspaces.is_empty() {
+            return Err(std::io::Error::other(
+                "upload cleanup requires the machine Client",
+            ));
+        }
         self.run_private_allocations()
     }
 

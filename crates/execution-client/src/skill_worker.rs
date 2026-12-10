@@ -272,6 +272,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Verify the disconnect and recovery against one journal.
     fn dispatched_skill_io_does_not_extend_disconnect_retention_or_escape_to_a_new_bind() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path().canonicalize().unwrap();

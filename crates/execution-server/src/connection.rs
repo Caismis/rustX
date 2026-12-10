@@ -167,6 +167,15 @@ pub struct SearchResult {
     pub short_lines: bool,
 }
 
+/// Result of cleaning uploads at the Workspace identity recorded by the Server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUploadCleanup {
+    /// The owned allocation is durably absent.
+    Complete,
+    /// The Client found a different Workspace identity and left it untouched.
+    WorkspaceReplaced,
+}
+
 /// This watch no longer covers its path and retains its native cleanup slot.
 #[derive(Debug)]
 pub struct WatchRetiring;
@@ -386,17 +395,20 @@ impl LocalConnection {
     /// Removes an owned Session upload directory from the captured physical Workspace.
     ///
     /// # Errors
-    /// Returns an error if the identity changed or the Client cannot confirm removal.
+    /// Returns an error if the Client cannot settle the cleanup.
     pub fn remove_session_uploads(
         &mut self,
         workspace: rustx_execution_protocol::machine::ResolvedDirectory,
         session: rustx_execution_protocol::SessionId,
-    ) -> io::Result<()> {
+    ) -> io::Result<SessionUploadCleanup> {
         if !self.supports(Capability::TreeMutations) {
             return Err(io::ErrorKind::Unsupported.into());
         }
         match self.exchange_machine(&MachineRequest::RemoveSessionUploads { workspace, session })? {
-            ClientReply::TreeMutated => Ok(()),
+            ClientReply::TreeMutated => Ok(SessionUploadCleanup::Complete),
+            ClientReply::UploadCleanupWorkspaceReplaced => {
+                Ok(SessionUploadCleanup::WorkspaceReplaced)
+            }
             ClientReply::TreeOutcomeUnknown => Err(io::Error::other(WriteOutcomeUnknown)),
             ClientReply::Error { kind } => Err(read_error(kind)),
             _ => Err(self.retire(io::ErrorKind::InvalidData.into())),

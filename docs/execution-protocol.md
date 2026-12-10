@@ -19,11 +19,14 @@ the machine pair and carries its credentials. The WebSocket route is
 `/execution/v11`. Both Unix handshake lanes explicitly reject older revisions.
 
 The Server opens a Session context on the pair using a Session ID, generation,
-and physical Workspace path. For a registered Workspace, it sends the captured
-directory identity and the Client verifies it. After data-lane recovery,
-`ResumeContext` reselects an existing context and verifies its retained
-directory. An unknown context is rejected. Scoped requests carry the context
-ID. The context owns processes, stdin and output, mutation tickets, watches,
+and physical Workspace path. Every production `OpenContext` supplies
+`Some(identity)` from Workspace registration, and the Client verifies it.
+`ResumeContext` carries no expected identity because it verifies the
+identity retained by that original `OpenContext`. Data-lane recovery can
+reselect a retained context on the same Client instance under the original
+machine admission. A replacement machine pair requires a new Session
+execution generation. Unknown and closed contexts are rejected. Scoped
+requests carry the context ID. The context owns processes, stdin and output, mutation tickets, watches,
 and MCP and Python state.
 The same pair can host multiple contexts. Closing a context cancels and settles
 its resources. The control lane continues to carry process and mutation
@@ -54,8 +57,14 @@ allocations for the destination Session. Upload streaming does not reserve
 conditional-write payload memory. Deletion and interrupted fork cleanup use
 `RemoveSessionUploads` on the recorded environment, with the captured directory
 identity. This cleanup can complete while registration removal is pending or
-after the registration is gone. The App Server retries interrupted fork
-cleanup from startup and keeps the claim until the Client confirms removal.
+after the registration is gone. The Client syncs the nearest existing parent
+before acknowledging completion when the recorded Workspace path is absent
+or blocked by a non-directory, or when an upload ancestor is missing. If the
+Workspace identity differs, the Client reports that it skipped cleanup. The
+Server logs `upload cleanup skipped: workspace replaced` with the Session,
+environment, and path, and proceeds with deletion or fork recovery. The
+replacement and any moved original directory are left untouched. Transport
+and filesystem failures still leave the cleanup pending.
 
 This ADR grounds its decisions in the verified server/client separation
 plan `rustx-server-client-development-plan-v1.3-2026-11-16.md`

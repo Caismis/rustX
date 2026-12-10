@@ -498,6 +498,76 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
 }
 
 #[tokio::test]
+async fn deletion_settles_when_the_recorded_workspace_is_missing() {
+    let root = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    for (case, missing_ancestor, replace_with_file) in [
+        ("missing root", false, false),
+        ("missing ancestor", true, false),
+        ("non-directory ancestor", true, true),
+    ] {
+        let ancestor = parent.path().join(case);
+        let workspace = ancestor.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let session = create_session(&manager, &workspace).await;
+        controller
+            .upload(&session.id, None, vec![file("owned", b"bytes")])
+            .await
+            .unwrap();
+        if missing_ancestor {
+            std::fs::remove_dir_all(&ancestor).unwrap();
+        } else {
+            std::fs::remove_dir_all(&workspace).unwrap();
+        }
+        if replace_with_file {
+            std::fs::write(&ancestor, b"keep").unwrap();
+        }
+        delete(&controller, &session.id).await;
+        if replace_with_file {
+            assert_eq!(std::fs::read(&ancestor).unwrap(), b"keep");
+        }
+        assert!(matches!(
+            controller.recover_deletion(&session.id).await,
+            SessionDeleteResult::NotFound { .. }
+        ));
+    }
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
+#[tokio::test]
+async fn deletion_settles_without_touching_a_replacement_workspace() {
+    let root = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let workspace = parent.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, &workspace).await;
+    let uploaded = controller
+        .upload(&session.id, None, vec![file("owned", b"original")])
+        .await
+        .unwrap();
+    let path = Path::new(&uploaded[0].path);
+    let moved_workspace = parent.path().join("moved");
+    std::fs::rename(&workspace, &moved_workspace).unwrap();
+    let moved_file = moved_workspace.join(path.strip_prefix(&workspace).unwrap());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"replacement").unwrap();
+
+    delete(&controller, &session.id).await;
+
+    assert_eq!(std::fs::read(path).unwrap(), b"replacement");
+    assert_eq!(std::fs::read(moved_file).unwrap(), b"original");
+    assert!(matches!(
+        controller.recover_deletion(&session.id).await,
+        SessionDeleteResult::NotFound { .. }
+    ));
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
+#[tokio::test]
 async fn deletion_cleans_uploads_after_workspace_removal_and_while_it_is_pending() {
     use crate::local_runtime::environment::workspaces::Workspaces;
 

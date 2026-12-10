@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -481,14 +481,40 @@ fn remove_session_uploads(
     {
         return context_error(ReadError::Invalid);
     }
-    let root = match PackageDirectory::open(&workspace.path) {
-        Ok(root) => root,
+    if let Err(error) = arbitration.check_grant() {
+        return context_error(read_error(&error));
+    }
+    let root = match open_upload_workspace(&workspace.path) {
+        Ok(Some(root)) => root,
+        Ok(None) => return ClientReply::TreeMutated,
         Err(error) => return context_error(read_error(&error)),
     };
-    if let Err(error) = check_identity(&root, Some(workspace.identity)) {
-        return context_error(error);
+    match check_identity(&root, Some(workspace.identity)) {
+        Ok(()) => super::tree::remove_session_uploads(&root, arbitration, id),
+        Err(ReadError::Conflict) => ClientReply::UploadCleanupWorkspaceReplaced,
+        Err(error) => context_error(error),
     }
-    super::tree::remove_session_uploads(&root, arbitration, id)
+}
+
+fn open_upload_workspace(path: &Path) -> io::Result<Option<PackageDirectory>> {
+    let mut parent = PackageDirectory::open(Path::new("/"))?;
+    // The normalized absolute path has already been validated.
+    for name in path.iter().skip(1) {
+        match parent.child(name) {
+            Ok(child) => parent = child,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                super::tree::sync_cleanup_parent(&parent)?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(parent))
 }
 
 fn check_identity(

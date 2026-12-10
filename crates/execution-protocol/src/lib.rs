@@ -1531,6 +1531,8 @@ pub enum ClientReply {
     },
     /// The requested tree mutation finished.
     TreeMutated,
+    /// Session upload cleanup skipped a different directory at the recorded Workspace path.
+    UploadCleanupWorkspaceReplaced,
     /// Reply from the Client-owned Workspace observation service.
     WorkspaceChanges(changes::ChangeReply),
     /// Physical preparation was scheduled, or was already in flight.

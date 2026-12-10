@@ -1,6 +1,8 @@
 use super::*;
 use base64::Engine as _;
-use rustx_execution_protocol::machine::{DirectoryError, DirectoryIdentity, MAX_BROWSE_ENTRIES};
+use rustx_execution_protocol::machine::{
+    BrowseEntry, DirectoryError, DirectoryIdentity, MAX_BROWSE_ENTRIES,
+};
 use rustx_execution_protocol::process::{
     OperationId, OperationState, ProcessOperationKey, ProcessProgram, ProcessReply, ProcessRequest,
     ProcessSpec, ProcessStdin, ProcessStream, SettledDisposition, SettledSnapshot,
@@ -8,7 +10,7 @@ use rustx_execution_protocol::process::{
 use rustx_execution_protocol::{
     CancelDisposition, DecimalU64, ProcessCancelDisposition, ReadError, WriteExpectation,
 };
-use rustx_execution_server::LocalConnection;
+use rustx_execution_server::{LocalConnection, PhysicalError, SessionUploadCleanup};
 use std::os::unix::fs::MetadataExt as _;
 
 #[test]
@@ -64,6 +66,91 @@ fn pair(rig: &Rig) -> (LocalConnection, UnixStream, Child) {
     ));
     let control = accept(rig, &mut child);
     (admit_machine_control(rig, control), wire, child)
+}
+
+#[test]
+fn retrying_upload_cleanup_accepts_missing_upload_ancestors() {
+    let rig = rig();
+    let workspace = rig.workspace_path.join("workspace");
+    let agents = workspace.join(".agents");
+    let uploads = agents.join("uploads");
+    let session = rustx_execution_protocol::SessionId::new("session");
+    fs::create_dir_all(uploads.join(session.as_str())).unwrap();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let proof = connection.resolve_directory(&workspace).unwrap();
+    assert_eq!(
+        connection
+            .remove_session_uploads(proof.clone(), session.clone())
+            .unwrap(),
+        SessionUploadCleanup::Complete
+    );
+    assert!(!uploads.join(session.as_str()).exists());
+    for missing in [uploads, agents] {
+        fs::remove_dir(&missing).unwrap();
+        assert_eq!(
+            connection
+                .remove_session_uploads(proof.clone(), session.clone())
+                .unwrap(),
+            SessionUploadCleanup::Complete
+        );
+        assert!(!missing.exists());
+    }
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn upload_cleanup_reports_a_replaced_workspace() {
+    let rig = rig();
+    let workspace = rig.workspace_path.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let proof = connection.resolve_directory(&workspace).unwrap();
+    fs::rename(&workspace, workspace.with_extension("moved")).unwrap();
+    let owned = workspace.join(".agents/uploads/session");
+    fs::create_dir_all(&owned).unwrap();
+    assert_eq!(
+        connection
+            .remove_session_uploads(proof, rustx_execution_protocol::SessionId::new("session"))
+            .unwrap(),
+        SessionUploadCleanup::WorkspaceReplaced
+    );
+    assert!(owned.is_dir());
+    drop(connection);
+    expect_success(&mut child);
+}
+
+#[test]
+fn upload_chunks_refuse_a_directory_leaf() {
+    let rig = rig();
+    let relative = PathBuf::from(".agents/uploads/session/batch/directory");
+    let directory = rig.workspace_path.join(&relative);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("keep"), b"original").unwrap();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let identity = connection
+        .resolve_directory(&rig.workspace_path)
+        .unwrap()
+        .identity;
+    connection
+        .open_context(context_id(), rig.workspace_path.clone(), Some(identity))
+        .unwrap();
+    for offset in [0, 1] {
+        let error = connection
+            .mutate_tree(
+                rustx_execution_protocol::TreeMutation::WriteUploadChunk {
+                    path: relative.clone(),
+                    offset: DecimalU64::new(offset),
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(b"chunk"),
+                },
+                || Ok(()),
+            )
+            .unwrap_err();
+        assert!(error.get_ref().unwrap().is::<PhysicalError>());
+        assert_eq!(fs::read(directory.join("keep")).unwrap(), b"original");
+    }
+    drop(connection);
+    expect_success(&mut child);
 }
 
 fn register(
@@ -362,6 +449,7 @@ fn two_contexts_share_one_client_and_keep_processes_and_tickets_isolated() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Run the two contexts and their settlement on the same pair.
 fn unread_process_output_stays_bounded_while_the_other_context_browses_and_cancels() {
     let rig = rig();
     let (_other, other) = private_dir();
@@ -515,6 +603,7 @@ fn context_open_rechecks_the_registered_directory_identity() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Exercise both directory operations on one machine pair.
 fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
     use std::os::unix::fs::symlink;
 
@@ -563,12 +652,12 @@ fn list_and_mkdir_are_machine_operations_with_bounded_sorted_results() {
         ]
     );
     assert!(!listing.truncated);
-    assert!(
+    assert_eq!(
         connection
             .list_directory(&tree.join("target"), None)
             .unwrap()
-            .entries
-            .is_empty()
+            .entries,
+        [] as [BrowseEntry; 0]
     );
     for (path, expected) in [
         (PathBuf::from("relative"), DirectoryError::Invalid),
@@ -752,7 +841,7 @@ fn a_listing_over_the_frame_bound_returns_a_truncated_prefix() {
         .list_directory(&rig.workspace_path, None)
         .unwrap();
     assert!(listing.truncated);
-    assert!(!listing.entries.is_empty());
+    assert_ne!(listing.entries, [] as [BrowseEntry; 0]);
     assert!(listing.entries.len() < names.len());
     assert!(
         listing
@@ -807,7 +896,7 @@ fn listing_leaves_room_for_the_workspace_picker_envelope() {
             <= rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES
     );
     assert!(listing.truncated);
-    assert!(!listing.entries.is_empty());
+    assert_ne!(listing.entries, [] as [BrowseEntry; 0]);
     drop(connection);
     expect_success(&mut child);
 }

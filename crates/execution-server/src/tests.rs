@@ -4310,7 +4310,7 @@ fn independent_domain_receipt_retires_only_the_original_session_incarnation() {
 
 #[cfg(target_os = "linux")]
 fn assert_erred_on_unconfirmed(next: &Binding, root: &Path) {
-    match next.retain_recovery_fence(root, &test_admission(&next)) {
+    match next.retain_recovery_fence(root, &test_admission(next)) {
         Ok(_) => panic!("an unconfirmed binding admitted a replacement"),
         Err(error) => assert_eq!(error.kind(), io::ErrorKind::AlreadyExists),
     }
