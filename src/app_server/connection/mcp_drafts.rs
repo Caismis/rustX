@@ -162,11 +162,14 @@ impl AppServerConnection {
         let admitted = self.host.admit_request(RequestLane::Metadata, |owner| {
             let claim = self.mcp_draft.claim(target, receipt);
             let sessions = self.sessions.clone();
+            let connection = self.clone();
             let (send, receive) = tokio::sync::oneshot::channel();
             let association = association.clone();
             tokio::spawn(async move {
                 let _owner = owner;
                 let _association = association;
+                connection.observe_repair_workspace(&settings.cwd);
+                drop(connection);
                 let result = async {
                     let settings = manager
                         .resolve_session_input_references(settings, input_references)

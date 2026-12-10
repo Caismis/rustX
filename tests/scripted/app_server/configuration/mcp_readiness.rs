@@ -37,7 +37,6 @@ pub(crate) async fn reconcile_waiting_for_client_does_not_retain_the_unloaded_wr
     configure(&fixture, &[("late", &mcp)]);
     let session = create(&fixture).await;
     fixture.sessions.push(session.clone());
-    let mut execution = fixture.start_execution(0).await;
     let managed = fixture.load(0).await.unwrap().unwrap();
     let conversation = managed.conversation_id().clone();
     let runtime = managed.inspect_runtime().unwrap();
@@ -92,7 +91,6 @@ pub(crate) async fn reconcile_waiting_for_client_does_not_retain_the_unloaded_wr
         MethodResult::ConfigurationReceipt { .. }
     ));
     assert_eq!(mcp.control.lists.load(Ordering::SeqCst), discovery_count);
-    assert!(bounded(execution.wait()).await.unwrap().success());
     fixture.close().await;
     mcp.close().await;
 }
@@ -448,7 +446,6 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         write_binding(OLD_CREDENTIAL);
         let session = create(&fixture).await;
         fixture.sessions.push(session.clone());
-        let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&session.id).unwrap();
         let old = runtime.runtime_resources();
@@ -500,7 +497,6 @@ async fn bound_credential_rotation_preserves_the_admitted_attempt_and_closes_aft
         assert_eq!(*closed.borrow(), [OLD_CREDENTIAL]);
         fixture.close().await;
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        assert!(client.wait().await.unwrap().success());
         assert_eq!(*closed.borrow(), [OLD_CREDENTIAL, NEW_CREDENTIAL]);
         mcp.close().await;
     }).await;
@@ -1589,14 +1585,14 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
 
 /// Recovery recognizes accepted work before MCP preparation, including an
 /// adopted answer obligation whose Pending Inbox is already empty.
-#[tokio::test]
+#[test]
 #[allow(clippy::too_many_lines)] // both durable forms share the real clock/admission path
-async fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
+fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
     use crate::app_server::connection::AppServerConnection;
     use crate::app_server::protocol::{Method, MethodResult};
     use crate::durable::InboxStore;
 
-    for adopted in [false, true] {
+    let exercise = |adopted| async move {
         let late = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &late)]);
@@ -1736,6 +1732,14 @@ async fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
         assert_eq!(fixture.provider.request_bodies().len(), 1);
         fixture.close().await;
         late.close().await;
+    };
+    for adopted in [false, true] {
+        // Each real Client handshakes before its test runtime advances time.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(exercise(adopted));
     }
 }
 

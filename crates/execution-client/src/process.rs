@@ -472,6 +472,11 @@ impl Operations {
             && key.generation == self.admission.generation
     }
 
+    #[cfg(test)]
+    pub(crate) fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
     pub(crate) fn workspace(&self) -> &Path {
         &self.workspace
     }
@@ -2832,7 +2837,7 @@ mod tests {
         use nix::unistd::Pid;
         use rustx_execution_protocol::mcp::{Failure, Launch, Reply, Request};
         use rustx_execution_protocol::transport::{read_record, write_record};
-        use rustx_execution_protocol::{ClientRequest, ControlPoll, ControlTurn};
+        use rustx_execution_protocol::{ClientReply, ClientRequest, ControlPoll, ControlTurn};
         use rustx_execution_transport::RecordChannel;
         use std::os::unix::net::UnixStream;
         use std::time::Instant;
@@ -2898,7 +2903,7 @@ mod tests {
         let saves = Arc::new(Mutex::new(crate::saves::Saves::new(ops.admission.clone())));
         let revocation = Arc::new(crate::ClientRevocation::default());
         let skill_lane = Arc::new(crate::skill_worker::Lane::default());
-        let worker = crate::client_control_worker(
+        let worker = crate::machine::control_worker_for_test(
             RecordChannel::unix(control),
             arbitration.clone(),
             data.shutdown_handle().unwrap(),
@@ -2917,32 +2922,19 @@ mod tests {
         let data_worker = std::thread::spawn({
             let ops = ops.clone();
             move || {
-                let root = PackageDirectory::open(&workspace).unwrap();
-                let mut state = crate::DataState {
-                    mcp: sessions,
-                    python,
-                    changes: crate::changes::Changes::default(),
-                    workspace_observation: crate::changes::WorkspaceObservation::default(),
-                    skills: Arc::new(Mutex::new(crate::skills::UserSkills::from_home(None))),
-                    skill_lane,
-                    next_ticket: None,
-                    mcp_environment: crate::mcp_environment::Grants::default(),
-                    data_hold: Some((entered, held)),
-                };
                 let mut data = data;
-                let outcome = crate::serve(
-                    &mut data,
-                    &root,
-                    &arbitration,
-                    &ops,
-                    &workspace,
-                    &watches,
-                    &saves,
-                    &mut state,
-                    &revocation,
+                assert_eq!(
+                    data.receive::<ClientRequest>(None).unwrap(),
+                    ClientRequest::Ping
                 );
-                let refused = state
-                    .mcp
+                entered.send(()).unwrap();
+                held.recv().unwrap();
+                let outcome = data.send(
+                    &rustx_execution_protocol::transport::encode_record(&ClientReply::Pong)
+                        .unwrap(),
+                    None,
+                );
+                let refused = sessions
                     .exchange(
                         Request::Open {
                             key: fresh_key(&ops.admission),
@@ -2950,7 +2942,7 @@ mod tests {
                             launch,
                         },
                         &ops,
-                        &state.python,
+                        &python,
                     )
                     .reply;
                 complete.send((outcome.is_err(), refused)).unwrap();
@@ -3048,7 +3040,7 @@ mod tests {
             .shutdown_handle()
             .unwrap();
         let (data, _server_data) = UnixStream::pair().unwrap();
-        let worker = crate::client_control_worker(
+        let worker = crate::machine::control_worker_for_test(
             RecordChannel::unix(client),
             Arc::new(crate::mutation::Arbitration::new()),
             RecordChannel::unix(data).shutdown_handle().unwrap(),
@@ -3168,7 +3160,7 @@ mod tests {
             .shutdown_handle()
             .unwrap();
         let (data, _server_data) = UnixStream::pair().unwrap();
-        let worker = crate::client_control_worker(
+        let worker = crate::machine::control_worker_for_test(
             RecordChannel::unix(client),
             arbitration.clone(),
             RecordChannel::unix(data).shutdown_handle().unwrap(),
@@ -4598,7 +4590,7 @@ mod tests {
 
             let (client, mut server) = UnixStream::pair().unwrap();
             let (data, _server_data) = UnixStream::pair().unwrap();
-            let worker = crate::client_control_worker(
+            let worker = crate::machine::control_worker_for_test(
                 RecordChannel::unix(client),
                 Arc::new(crate::mutation::Arbitration::new()),
                 RecordChannel::unix(data).shutdown_handle().unwrap(),
@@ -4770,7 +4762,7 @@ mod tests {
 
         let (client, mut server) = UnixStream::pair().unwrap();
         let (data, _server_data) = UnixStream::pair().unwrap();
-        let worker = crate::client_control_worker(
+        let worker = crate::machine::control_worker_for_test(
             RecordChannel::unix(client),
             Arc::new(crate::mutation::Arbitration::new()),
             RecordChannel::unix(data).shutdown_handle().unwrap(),
@@ -4903,7 +4895,7 @@ mod tests {
         let (control_client, mut control_server) = UnixStream::pair().unwrap();
         let (data_client, _data_server) = UnixStream::pair().unwrap();
         let data_client = RecordChannel::unix(data_client);
-        let worker = crate::client_control_worker(
+        let worker = crate::machine::control_worker_for_test(
             RecordChannel::unix(control_client),
             Arc::new(crate::mutation::Arbitration::new()),
             data_client.shutdown_handle().unwrap(),

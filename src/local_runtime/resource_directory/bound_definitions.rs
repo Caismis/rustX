@@ -47,6 +47,18 @@ impl<'a> BoundDefinitions<'a> {
         )
     }
 
+    pub(in crate::local_runtime) fn capture_agents(
+        endpoint: &'a LocalExecutionEndpoint,
+    ) -> Result<Self, RuntimeResourceLoadError> {
+        Self::capture_selected(endpoint, &[(".agents/agents", "toml")])
+    }
+
+    pub(in crate::local_runtime) fn capture_workflows(
+        endpoint: &'a LocalExecutionEndpoint,
+    ) -> Result<Self, RuntimeResourceLoadError> {
+        Self::capture_selected(endpoint, &[(".agents/workflows", "yaml")])
+    }
+
     pub(in crate::local_runtime) fn capture_hooks(
         endpoint: &'a LocalExecutionEndpoint,
     ) -> Result<Self, RuntimeResourceLoadError> {
@@ -104,6 +116,14 @@ impl<'a> BoundDefinitions<'a> {
         path: &Path,
         byte_limit: u64,
     ) -> Result<Vec<u8>, RuntimeResourceLoadError> {
+        self.read_stamped(path, byte_limit).map(|(bytes, _)| bytes)
+    }
+
+    pub(in crate::local_runtime) fn read_stamped(
+        &self,
+        path: &Path,
+        byte_limit: u64,
+    ) -> Result<(Vec<u8>, rustx_execution_protocol::FileStamp), RuntimeResourceLoadError> {
         let stamp = self.collections.iter().find_map(|captured| {
             let name = path.strip_prefix(&captured.root).ok()?.to_str()?;
             let Observation::Directory(collection) = &captured.observation else {
@@ -130,7 +150,7 @@ impl<'a> BoundDefinitions<'a> {
                 "resource changed during capture; rescan to retry",
             ));
         }
-        Ok(bytes)
+        Ok((bytes, actual))
     }
 
     pub(in crate::local_runtime) fn verify(&self) -> Result<(), RuntimeResourceLoadError> {

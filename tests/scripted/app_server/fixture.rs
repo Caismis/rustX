@@ -394,6 +394,8 @@ impl Fixture {
         } else {
             crate::local_runtime::app_server_policy::AppServerPolicy::default()
         };
+        phases.enter("register fixture Workspaces");
+        manager.seed_workspaces(&workspaces).await.unwrap();
         phases.finish();
         Self {
             _root: root,
@@ -423,10 +425,8 @@ impl Fixture {
         let id = self.sessions[index].id.clone();
         tokio::spawn(async move { manager.load(&id, None).await })
     }
-    /// Launches the real staged Execution Client sibling for the Session at
-    /// `index` and admits it on the Session's reserved endpoint — the same
-    /// composition the App Server performs, with the trusted executable
-    /// resolved only as this test harness's sibling.
+    /// Launches the real staged Client, admits the shared machine, and
+    /// opens the registered Workspace context for Session `index`.
     ///
     /// The child is caller-owned: `kill_on_drop` applies, and callers stop
     /// and reap it explicitly. Panics when the preparation stage did not
@@ -443,11 +443,7 @@ impl Fixture {
         index: usize,
         launcher: Option<&std::path::Path>,
     ) -> tokio::process::Child {
-        let endpoint = self
-            .manager
-            .reserve_local_execution(&self.sessions[index].id)
-            .await
-            .unwrap();
+        let endpoint = self.reserve_execution_machine().await;
         let binary = std::env::current_exe()
             .unwrap()
             .with_file_name("rustx-execution-client");
@@ -458,8 +454,6 @@ impl Fixture {
         let child = tokio::process::Command::new(launcher.unwrap_or(&binary))
             .arg("--binding-file")
             .arg(endpoint.bootstrap_path())
-            .arg("--workspace")
-            .arg(endpoint.workspace())
             .current_dir("/")
             .env_clear()
             .env(
@@ -473,12 +467,45 @@ impl Fixture {
             .spawn()
             .unwrap();
         Self::admit_execution_pair(&endpoint).await;
+        self.manager
+            .bind_existing_session_workspace(&self.sessions[index].id)
+            .await
+            .unwrap();
         child
+    }
+
+    pub(super) async fn reserve_execution_machine(
+        &self,
+    ) -> Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint> {
+        self.manager.settle_fixture_local_machine().await.unwrap();
+        let machine = self.manager.reserve_unix_workspace_machine().await.unwrap();
+        self.manager
+            .use_remote_workspace_machine(machine.clone())
+            .unwrap();
+        machine
+    }
+
+    pub(super) async fn reopen_session_context(
+        &self,
+        session: &SessionId,
+    ) -> Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint> {
+        let endpoint = self
+            .manager
+            .execution
+            .close_session_admission(session)
+            .unwrap();
+        endpoint.settle().await.unwrap();
+        self.manager.execution.retire(session);
+        self.manager
+            .bind_existing_session_workspace(session)
+            .await
+            .unwrap()
     }
 
     pub(super) async fn admit_execution_pair(
         endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     ) {
+        let endpoint = endpoint.machine_pair_owner();
         let rustx::local_runtime::session_runtime_manager::ExecutionListener::Unix(std_listener) =
             endpoint.listener()
         else {
@@ -528,6 +555,7 @@ impl Fixture {
                     .unwrap();
             }
         }
+        self.manager.shutdown_workspace_machine().await.unwrap();
     }
 }
 

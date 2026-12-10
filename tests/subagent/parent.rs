@@ -68,7 +68,12 @@ impl Parent {
             let session = controller
                 .create_session(
                     rustx::local_runtime::session::SessionPersistentState::from_input(
-                        &rustx::local_runtime::SessionConfigInput::new(bindings.workspace.clone()),
+                        &rustx::local_runtime::SessionConfigInput::new(
+                            bindings
+                                .workspace
+                                .canonicalize()
+                                .expect("registered Workspace"),
+                        ),
                     ),
                 )
                 .await
@@ -102,6 +107,8 @@ impl Parent {
                 .arg(session_id.as_str())
                 .arg("--local-execution-workspace")
                 .arg(bindings.workspace.canonicalize().expect("bound Workspace"));
+        } else {
+            command.arg("--local-session-root").arg(&bindings.workspace);
         }
         for (key, value) in environment {
             command.env(key, value);

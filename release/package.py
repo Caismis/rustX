@@ -215,7 +215,7 @@ def package(product: str, target: Path, server: Path, client: Path, revision: st
         if product == "rustx":
             install_ui(Path(scratch) / "ui-source", directory / "share/rustx", revision)
         copy(ROOT / "LICENSE", directory / "share/LICENSE")
-        for document in ("installation.md", "execution-protocol.md", "exec-04-evidence.md"):
+        for document in ("installation.md", "execution-protocol.md", "execution-client-machine-model.md", "exec-04-evidence.md"):
             copy(ROOT / "docs" / document, directory / "share" / document)
         files = {}
         for path in sorted(directory.rglob("*")):
@@ -259,8 +259,8 @@ def main() -> None:
     revision = output("git", "rev-parse", "HEAD")
     if output("git", "status", "--porcelain", "--untracked-files=normal"):
         parser.error("Use a clean source checkout before building a versioned archive.")
-    # A versioned Server, Client or combined archive must speak both halves
-    # of the same Session-bound resource protocol.
+    # A versioned Server, Client or combined archive must speak the same
+    # machine and Session-context protocol.
     run("cargo", "run", "--quiet", "--locked", "-p", "rustx-execution-protocol",
         "--example", "verify_bound_resource_protocol",
         "--target-dir", str(client if args.product == "rustx-client" else server))

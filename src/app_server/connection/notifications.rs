@@ -131,25 +131,33 @@ impl AppServerConnection {
                 target,
                 execution_session: None,
                 ..
-            } => target
-                .validate()
-                .ok()
-                .and_then(|()| target.workspace().map(std::path::Path::to_path_buf)),
-            Method::SessionCreate { settings, .. } => std::fs::canonicalize(&settings.cwd).ok(),
+            } => target.workspace().map(std::path::Path::to_path_buf),
+            Method::SessionCreate { settings, .. } => Some(settings.cwd.clone()),
             Method::SessionAttach { thread_id } => {
                 if let Ok(thread) = self.sessions.thread(thread_id).await {
                     self.sessions
                         .read_settings(&thread.session_id)
                         .await
                         .ok()
-                        .and_then(|(_, settings)| std::fs::canonicalize(&settings.cwd).ok())
+                        .map(|(_, settings)| settings.cwd)
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
+        if let Some(directory) = directory {
+            self.observe_repair_workspace(&directory);
+        }
+    }
+
+    pub(super) fn observe_repair_workspace(&self, directory: &std::path::Path) {
+        let manager = self.host.manager();
+        let directory = manager
+            .require_registered_workspace(directory)
+            .ok()
+            .map(|row| row.path);
+        if let Some(directory) = directory {
             let admitted = self
                 .source_repairs
                 .lock()

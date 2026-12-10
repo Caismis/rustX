@@ -7,7 +7,7 @@ function fixture() {
   const server = new Server();
   const state: ClientView = { ...server.client.getSnapshot(), connection: 'connected', endpoint,
     sessions: [{ ...server.summary('A'), updated_at: '2026-11-01T00:00:00Z' }, { ...server.summary('B'), updated_at: '2026-11-06T00:00:00Z' }] };
-  const associations: AssociationSnapshot = { status: 'ready', catalog: { authorityId: 'host', endpoint, picker: { kind: 'unavailable', reason: '' },
+  const associations: AssociationSnapshot = { status: 'ready', catalog: { authorityId: 'host', endpoint,
     workspaces: ['A', 'B'].map(id => ({ id, location: id, displayName: id, displayPath: `/workspace/${id}` })) },
     entries: new Map(state.sessions.map(session => [session.id, { cwd: session.cwd, status: 'ready', confirmed: { workspaceId: session.id } }])) };
   return { state, associations };
@@ -30,9 +30,9 @@ it('keeps Host order for equal activity and for registered Workspaces with no kn
   expect(preferredWorkspace(f.associations, f.state)).toBe('A');
   f.state.sessions = []; expect(preferredWorkspace(f.associations, f.state)).toBe('A');
 });
-it('uses the durable Host preference when a new browser origin has no local choice', () => {
+it('uses the durable Host preference ahead of a remembered browser choice', () => {
   const f = fixture(); f.associations.catalog!.preferredWorkspace = 'A';
-  expect(preferredWorkspace(f.associations, f.state)).toBe('A');
+  expect(preferredWorkspace(f.associations, f.state, undefined, 'B')).toBe('A');
   f.associations.catalog!.preferredWorkspace = 'removed';
   expect(preferredWorkspace(f.associations, f.state)).toBe('B');
 });

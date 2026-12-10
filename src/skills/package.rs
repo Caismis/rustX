@@ -988,7 +988,10 @@ fn collect_automatic_source(
                 Ok((collection, _)) => collection.error.expect("matched failed collection"),
                 Err(error) => error,
             };
-            if bound {
+            let budget_exceeded = error.get_ref().is_some_and(
+                <dyn std::error::Error + Send + Sync>::is::<super::discovery::CollectionLimit>,
+            );
+            if bound && !budget_exceeded {
                 return Err(error);
             }
             diagnostics.push(invalid_collection(root, error));

@@ -20,7 +20,7 @@ export type WorkspacePluginOperation = ({
   kind: 'plugin_mcp_catalog'; query: PluginMcpCatalog;
 }) & { scope: WorkspaceAuthorityScope; native: string; expected_directory?: string; execution_session?: string };
 export type WorkspaceConfigurationOperation =
-  | (({ kind: 'read' | 'reconcile' } | { kind: 'mcp_probe'; id: string; expected_revision: string } | { kind: 'model_probe'; model: string; source: ModelProbeSource } | { kind: 'write'; expected_revision: string; mutation: SourceMutation }) & { expected_directory?: string })
+  | (({ kind: 'read' } | { kind: 'reconcile' } | { kind: 'mcp_probe'; id: string; expected_revision: string } | { kind: 'model_probe'; model: string; source: ModelProbeSource } | { kind: 'write'; expected_revision: string; mutation: SourceMutation }) & { expected_directory?: string })
   | { kind: 'transfer'; scope: WorkspaceAuthorityScope; native: string; expected_directory: string; expected_revision: string; mutation: ResourceTransferMutation };
 /** The separate authoritative read attempted after a confirmed write. It may
  * succeed or fail without changing the fact that the write committed. */
@@ -76,20 +76,35 @@ export type WorkflowHostResult =
   | { kind: 'check'; report: WorkflowCheckReport }
   | { kind: 'write'; commit: WorkflowCommit };
 /** Product Host contract. No rustX trust, configuration, or Session ownership. */
-export interface ProductHostWorkspace { id: string; displayName: string; location: string; displayPath: string }
+export interface ProductHostWorkspace { id: string; displayName: string; location: string; displayPath: string; removing?: true }
 export interface WorkspaceAuthorityScope {
   /** Product Host process identity, independent of registration metadata. */
   readonly authorityId: string;
   /** With authorityId, the authority scope; compared only by normalized identity. */
   readonly endpoint: string;
 }
-export interface WorkspaceFolderSelection { path: string; revision: string }
-export interface WorkspaceFolderListing { displayPath: string; folders: string[]; revision: string }
+export interface ClientBrowseInfo {
+  environment_id: string;
+  home: string;
+  cwd: string;
+  roots: string[];
+  capabilities: string[];
+}
+export interface ClientDirectory {
+  path: string;
+  home: string;
+  breadcrumbs: string[];
+  entries: { name: string; hidden: boolean; symlink: boolean }[];
+  hidden_count: number;
+  truncated: boolean;
+}
+export interface WorkspaceLaunchFailure { path: string; kind?: string; registeredPath?: string }
 export interface WorkspaceCatalog extends WorkspaceAuthorityScope {
+  launchFailures?: WorkspaceLaunchFailure[];
   workspaces: ProductHostWorkspace[];
   preferredWorkspace?: string;
   nativeStepPreview?: true;
-  picker: { kind: 'configured' | 'browser'; locations: { id: string; displayName: string }[] } | { kind: 'unavailable'; reason: string };
+  workspaceManagement?: true;
 }
 export interface WorkspaceSelectionIntent { client: string; sequence: number }
 export type SessionLocation =
@@ -118,6 +133,13 @@ export class WorkspaceHostError extends Error {
     this.kind = kind;
     this.uncertain = uncertain;
     this.native = native;
+  }
+}
+export class WorkspaceRegisteredElsewhere extends WorkspaceHostError {
+  readonly registeredPath: string;
+  constructor(registeredPath: string) {
+    super(`Folder already registered at ${registeredPath}`, 'registered-elsewhere');
+    this.registeredPath = registeredPath;
   }
 }
 /** Source/authority facts shared by content retention and presentation. */
@@ -172,11 +194,11 @@ export interface ProductHostWorkspaces {
    * and before dispatching anything. */
   workflowWorkspace?(scope: WorkspaceAuthorityScope, native: string, id: string, operation: WorkflowHostOperation, signal?: AbortSignal): Promise<WorkflowHostResult>;
   listWorkspaces(signal?: AbortSignal): Promise<WorkspaceCatalog>;
-  /** The Host obtains the path from its desktop chooser. Null means canceled. */
-  browseWorkspace?(scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal): Promise<WorkspaceFolderListing>;
-  registerWorkspaceFolder?(scope: WorkspaceAuthorityScope, location: string, selection: WorkspaceFolderSelection): Promise<string>;
+  workspaceBrowseInfo?(scope: WorkspaceAuthorityScope, signal?: AbortSignal): Promise<ClientBrowseInfo>;
+  listClientDirectory?(scope: WorkspaceAuthorityScope, path: string, filter?: string, signal?: AbortSignal): Promise<ClientDirectory>;
+  createClientDirectory?(scope: WorkspaceAuthorityScope, parent: string, name: string, signal?: AbortSignal): Promise<string>;
+  registerClientWorkspace?(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal): Promise<string>;
   /** Each metadata write must validate this expected scope at execution, before changing registrations. */
-  adoptWorkspace(scope: WorkspaceAuthorityScope, location: string): Promise<void>;
   renameWorkspace(scope: WorkspaceAuthorityScope, id: string, displayName: string): Promise<void>;
   reorderWorkspace(scope: WorkspaceAuthorityScope, id: string, before?: string): Promise<void>;
   selectWorkspace(scope: WorkspaceAuthorityScope, id: string, intent: WorkspaceSelectionIntent): Promise<void>;

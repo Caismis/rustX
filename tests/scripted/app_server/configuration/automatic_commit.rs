@@ -2304,32 +2304,18 @@ async fn standalone_skill_file_notifications_publish_the_live_catalog() {
         };
         assert_eq!(descriptions(), [] as [std::string::String; 0]);
         let facts = configuration_changes(&runtime).len();
-        injected_only(&fixture);
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let edit = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
             let mut changed = fixture.manager.configuration_changes();
             let file = collection.join("guide.md");
-            for (kind, description) in [
-                (
-                    notify::EventKind::Create(notify::event::CreateKind::File),
-                    "First version",
-                ),
-                (
-                    notify::EventKind::Modify(notify::event::ModifyKind::Any),
-                    "Second version",
-                ),
-            ] {
+            for description in ["First version", "Second version"] {
                 std::fs::write(
                     &file,
                     format!("---\nname: guide\ndescription: {description}\n---\nbody\n"),
                 )
                 .unwrap();
-                assert!(
-                    fixture
-                        .manager
-                        .notify_source_watch(notify::Event::new(kind).add_path(file.clone()))
-                );
                 while descriptions() != [description] {
                     changed.changed().await.unwrap();
                 }
@@ -2408,16 +2394,92 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
     .await;
 }
 
-/// A platform rescan names no path, so it recaptures every known source: a
-/// Skill added to Workspace A while notifications were lost is committed
-/// although only Workspace B's document was notified, and a repeated rescan
-/// records nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_source_capture_cannot_publish_after_session_admission_closes() {
+    assert_bound_capture_respects_session_closure(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detached_bound_source_capture_cannot_publish_after_session_admission_closes() {
+    assert_bound_capture_respects_session_closure(true).await;
+}
+
+async fn assert_bound_capture_respects_session_closure(detach: bool) {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    use crate::runtime::conversation_runtime::Gate;
+
+    bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let id = &fixture.sessions[0].id;
+        let client = if detach {
+            Some(fixture.start_execution(0).await)
+        } else {
+            None
+        };
+        fixture.manager.load(id, None).await.unwrap();
+        if let Some(mut client) = client {
+            let endpoint = fixture.manager.execution_endpoint(id).unwrap();
+            endpoint.detach_live_pair_for_test();
+            client.kill().await.unwrap();
+            assert!(endpoint.control().is_none());
+        }
+        let user = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .join("rustx/.agents");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("AGENTS.md"), "new User guidance").unwrap();
+        let before = fixture.manager.applications.lock().bound_source_cut(id);
+        let gate = Arc::new(Gate::default());
+        let release = gate.arm_scoped();
+        fixture
+            .manager
+            .configuration
+            .test_hooks
+            .insert("before_bound_source_publication", {
+                let gate = gate.clone();
+                move || gate.enter()
+            });
+        let capture = tokio::spawn({
+            let manager = fixture.manager.clone();
+            async move { manager.observe_source_change(&SourceTarget::User).await }
+        });
+        gate.wait_entered_async().await;
+        let closed = fixture
+            .manager
+            .execution
+            .close_session_admission(id)
+            .unwrap();
+        drop(release);
+        capture.await.unwrap();
+        let after = fixture.manager.applications.lock().bound_source_cut(id);
+        if detach {
+            // The test reaped the detached Client, so it cannot send a receipt.
+            let _ = fixture.manager.shutdown_workspace_machine().await;
+        } else {
+            closed.settle().await.unwrap();
+            fixture.close().await;
+        }
+        assert_eq!((after.0, after.1), (before.0, before.1));
+    })
+    .await;
+}
+
+/// A pathless platform rescan finds a User Skill whose notifications were lost.
+/// A repeated rescan records no additional configuration fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
     bounded(async {
-        let fixture = Fixture::with_session_count(None, 2).await;
+        let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
-        let skills_root = fixture.workspaces[0].join(".agents/skills");
+        let skills_root = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .join("rustx/.agents/skills");
         let skill = |name: &str| {
             let directory = skills_root.join(name);
             std::fs::create_dir_all(&directory).unwrap();
@@ -2441,7 +2503,7 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(skills(&runtime), ["first"]);
-        injected_only(&fixture);
+        inject_native_events(&fixture);
         let captured = fixture
             .manager
             .registry
@@ -2455,18 +2517,15 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
         let rescan =
             || notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
         let observe = async {
-            watch_settled(&fixture).await;
-            // Added before the watch starts, so no platform notification names it.
+            settled_passes(&fixture)
+                .wait_for(|passes| *passes > 0)
+                .await
+                .unwrap();
+            // Platform events are suppressed so only the injected rescan can find the Skill.
             skill("second");
-            while !fixture.manager.notify_source_watch(rescan()) {
-                tokio::task::yield_now().await;
-            }
-            fixture.manager.notify_source_watch(
-                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
-                    .add_path(fixture.workspaces[1].join("rustx.toml")),
-            );
+            assert!(fixture.manager.notify_source_watch(rescan()));
             captured.entered().await;
-            applied(&fixture, 0).await;
+            let first = applied(&fixture, 0).await;
             assert_eq!(skills(&runtime), ["first", "second"], "the rescan was lost");
             let facts = configuration_changes(&runtime).len();
             captured.release();
@@ -2474,41 +2533,48 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
             captured.arm();
             assert!(fixture.manager.notify_source_watch(rescan()));
             captured.entered().await;
-            applied(&fixture, 0).await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
+            assert_eq!(
+                fixture
+                    .manager
+                    .configuration_application(&id)
+                    .unwrap()
+                    .desired,
+                first.desired
+            );
             assert_eq!(configuration_changes(&runtime).len(), facts);
             captured.release();
             stop.cancel();
         };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
+        // The Client watcher also uses the capture gate. Drive the User watcher
+        // alone so only its rescan can release the observation above.
+        let (watched, ()) = tokio::join!(
+            fixture.manager.run_native_source_watch(stop.clone()),
+            observe
+        );
         watched.unwrap();
         fixture.close().await;
     })
     .await;
 }
 
-/// On a case-folding volume a notification names a source in the case it
-/// was created in, not the fixed names the loaders open: an ordinary edit of
-/// `.Agents/Skills/guide/SKILL.md`, the only notification, still commits the
-/// new Skill version with exactly one fact.
+/// The Client’s file notifications commit one configuration fact for a Skill edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_case_variant_notification_commits_the_source_the_loaders_read() {
+async fn a_workspace_skill_edit_commits_exactly_one_configuration_fact() {
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
-        let agents = fixture.workspaces[0].join(".agents");
-        let skill = |description: &str| {
-            let directory = agents.join("skills/guide");
-            std::fs::create_dir_all(&directory).unwrap();
+        let workspace = &fixture.workspaces[0];
+        let canonical = workspace.join(".agents/skills/guide");
+        let case_variant = workspace.join(".Agents/Skills/guide");
+        let skill = |directory: &std::path::Path, description: &str| {
+            std::fs::create_dir_all(directory).unwrap();
             std::fs::write(
                 directory.join("SKILL.md"),
                 format!("---\nname: guide\ndescription: {description}\n---\nbody\n"),
             )
             .unwrap();
         };
-        skill("Version A");
+        skill(&canonical, "Version A");
         fixture.manager.load(&id, None).await.unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         select_all_skills(&fixture).await;
@@ -2526,36 +2592,20 @@ async fn a_case_variant_notification_commits_the_source_the_loaders_read() {
             tokio::task::yield_now().await;
         }
         let facts = configuration_changes(&runtime).len();
-        injected_only(&fixture);
-        fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_case_aliases = true;
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
-            // Edited before the watch starts: the injected event is the only one.
-            skill("Version B");
-            let edit =
-                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
-                    .add_path(fixture.workspaces[0].join(".Agents/Skills/guide/SKILL.md"));
-            while !fixture.manager.notify_source_watch(edit.clone()) {
-                tokio::task::yield_now().await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
+            let edited = if case_variant.is_dir() {
+                &case_variant
+            } else {
+                &canonical
+            };
+            skill(edited, "Version B");
+            while description(&runtime) != ["Version B"] {
+                changes.changed().await.unwrap();
             }
-            captured.entered().await;
-            applied(&fixture, 0).await;
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
             }
@@ -2565,7 +2615,6 @@ async fn a_case_variant_notification_commits_the_source_the_loaders_read() {
                 "the edit was not routed"
             );
             assert_eq!(configuration_changes(&runtime).len(), facts + 1);
-            captured.release();
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -2610,13 +2659,18 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        // The Skill's directory is also a known Workspace, whose canonical
-        // path on a case-folding volume keeps `RustX`.
-        fixture.manager.applications.lock().record_source(
-            &home.join("RustX/.agents/skills/guide"),
-            &Err("not a Session's workspace".into()),
-        );
-        injected_only(&fixture);
+        // Register the same directory so it is also a Workspace. The
+        // injected event below models an alternate case from the User watcher.
+        fixture
+            .manager
+            .register_workspace(
+                guide.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        inject_native_events(&fixture);
         fixture
             .manager
             .registry
@@ -2636,6 +2690,7 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         let stop = tokio_util::sync::CancellationToken::new();
         let observe = async {
             watch_settled(&fixture).await;
+            let mut changes = fixture.manager.configuration_changes();
             skill("Version B");
             let edit =
                 notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
@@ -2644,7 +2699,9 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
                 tokio::task::yield_now().await;
             }
             captured.entered().await;
-            applied(&fixture, 0).await;
+            while description(&runtime) != ["Version B"] {
+                changes.changed().await.unwrap();
+            }
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
             }
@@ -2689,7 +2746,7 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
+        inject_native_events(&fixture);
         let captured = fixture
             .manager
             .registry
@@ -2700,24 +2757,30 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
             .clone();
         captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
-        let workspace = fixture.workspaces[0].clone();
+        let user = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .join("rustx/.agents");
+        std::fs::create_dir_all(&user).unwrap();
         let observe = async {
             watch_settled(&fixture).await;
-            let config = workspace.join("rustx.toml");
+            let config = user.join("rustx.toml");
             assert!(fixture.manager.notify_source_watch(modified(&config)));
             // The pass is parked after its capture: everything below arrives
             // while the watch is busy.
             captured.entered().await;
-            std::fs::write(workspace.join("AGENTS.md"), "reached by the rescan").unwrap();
+            std::fs::write(user.join("AGENTS.md"), "reached by the rescan").unwrap();
             let pending = pending_notifications(&fixture);
             let bound = super::super::source_watch::PENDING_PATHS;
             for index in 0..4 * bound {
                 fixture
                     .manager
-                    .notify_source_watch(modified(&workspace.join(format!("noise-{index}"))));
+                    .notify_source_watch(modified(&user.join(format!("noise-{index}"))));
                 fixture
                     .manager
-                    .notify_source_watch(modified(&workspace.join("noise-0")));
+                    .notify_source_watch(modified(&user.join("noise-0")));
                 assert!(pending.held().0 <= bound, "{:?}", pending.held());
             }
             assert_eq!(
@@ -2727,21 +2790,19 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
             );
             captured.release();
             captured.parked(0).await;
-            while instructions(&runtime) != "reached by the rescan" {
+            while !system_prompt(&runtime).contains("reached by the rescan") {
                 applied(&fixture, 0).await;
                 tokio::task::yield_now().await;
             }
             // Stopping is not starved by notifications that keep arriving.
             let flooding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let flood = tokio::spawn({
-                let (manager, flooding, workspace) =
-                    (fixture.manager.clone(), flooding.clone(), workspace.clone());
+                let (manager, flooding, user) =
+                    (fixture.manager.clone(), flooding.clone(), user.clone());
                 async move {
                     let mut index = 0_usize;
                     while flooding.load(std::sync::atomic::Ordering::SeqCst) {
-                        manager.notify_source_watch(modified(
-                            &workspace.join(format!("churn-{index}")),
-                        ));
+                        manager.notify_source_watch(modified(&user.join(format!("churn-{index}"))));
                         index = index.wrapping_add(1);
                         tokio::task::yield_now().await;
                     }
@@ -2760,9 +2821,19 @@ async fn a_notification_flood_stays_bounded_and_rescans_into_the_edit() {
     .await;
 }
 
-/// Run the source watch with no platform watches: only injected
-/// notifications arrive, so an edit is observed exactly as the test says.
-fn injected_only(fixture: &Fixture) {
+fn workspace_watch_ready(fixture: &Fixture) -> tokio::sync::oneshot::Receiver<()> {
+    let (ready, observed) = tokio::sync::oneshot::channel();
+    fixture.manager.configuration.test_hooks.insert(
+        "bound_configuration_watch_resynced",
+        move || {
+            let _ = ready.send(());
+        },
+    );
+    observed
+}
+
+/// Isolate the Server's User watcher from platform events to test rescans and aliases.
+fn inject_native_events(fixture: &Fixture) {
     fixture
         .manager
         .registry
@@ -2866,36 +2937,22 @@ async fn hidden_skill_budget_change(create: bool) {
                 .len()
         };
         assert_eq!(catalog_size(), usize::from(create));
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             let before = captured_skills();
             assert_eq!(before.1, usize::from(create));
-            let changed = collection.join(".hidden-2047");
-            let kind = if create {
-                std::fs::write(&changed, "").unwrap();
-                notify::EventKind::Create(notify::event::CreateKind::File)
+            let entry = collection.join(".hidden-2047");
+            if create {
+                std::fs::write(&entry, "").unwrap();
             } else {
-                std::fs::remove_file(&changed).unwrap();
-                notify::EventKind::Remove(notify::event::RemoveKind::File)
-            };
-            assert!(
-                fixture
-                    .manager
-                    .notify_source_watch(notify::Event::new(kind).add_path(changed))
-            );
-            captured.entered().await;
-            applied(&fixture, 0).await;
+                std::fs::remove_file(&entry).unwrap();
+            }
+            while catalog_size() != usize::from(!create) {
+                changes.changed().await.unwrap();
+            }
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
             }
@@ -2910,7 +2967,6 @@ async fn hidden_skill_budget_change(create: bool) {
                 usize::from(!create),
                 "resident skill catalog was not published"
             );
-            captured.release();
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -2933,70 +2989,34 @@ async fn a_newly_selected_file_that_fails_its_first_capture_recovers_from_its_ow
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             let policy = fixture.workspaces[0].join("docs/new-policy.md");
             std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
             std::fs::write(&policy, b"\xff\xfe not UTF-8").unwrap();
             link_workspace_guidance(&fixture, "docs/new-policy.md");
-            let config = modified(&fixture.workspaces[0].join("rustx.toml"));
-            while !fixture.manager.notify_source_watch(config.clone()) {
-                tokio::task::yield_now().await;
+            while !context_failed(&fixture) {
+                changes.changed().await.unwrap();
             }
-            captured.entered().await;
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
             }
             assert!(!project_text(&runtime).contains("Policy fixed"));
-            assert!(
-                fixture
-                    .manager
-                    .applications
-                    .lock()
-                    .source_inputs()
-                    .iter()
-                    .any(|(_, file)| file == &fixture.workspaces[0].join("AGENTS.md")),
-                "the failed input is not observed"
-            );
-            // The pass after this capture watches the failed input and captures
-            // it again, still invalid; only then is it fixed, so its own
-            // notification is what recovers.
-            let passes = *settled_passes(&fixture).borrow();
-            captured.release();
-            captured.parked(0).await;
-            settled_passes(&fixture)
-                .wait_for(|settled| *settled > passes)
-                .await
-                .unwrap();
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
-            assert!(!project_text(&runtime).contains("Policy fixed"));
-            captured.arm();
             std::fs::write(&policy, "Policy fixed").unwrap();
-            assert!(fixture.manager.notify_source_watch(modified(&policy)));
-            captured.entered().await;
-            applied(&fixture, 0).await;
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
+            }
+            while !project_text(&runtime).contains("Policy fixed") {
+                changes.changed().await.unwrap();
             }
             assert!(
                 project_text(&runtime).contains("Policy fixed"),
                 "not recovered: {}",
                 project_text(&runtime)
             );
-            captured.release();
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -3027,34 +3047,20 @@ async fn an_edited_absolute_link_target_reaches_the_resident_runtime() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             std::fs::write(&target, "Policy version B").unwrap();
-            while !fixture.manager.notify_source_watch(modified(&target)) {
-                tokio::task::yield_now().await;
-            }
-            captured.entered().await;
-            applied(&fixture, 0).await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
+            while !project_text(&runtime).contains("Policy version B") {
+                changes.changed().await.unwrap();
             }
             assert!(
                 project_text(&runtime).contains("Policy version B"),
                 "the target edit was not routed: {}",
                 project_text(&runtime)
             );
-            captured.release();
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -3078,36 +3084,25 @@ async fn a_repointed_link_reaches_the_resident_runtime(
     while !fixture.manager.applications.lock().worker_idle() {
         tokio::task::yield_now().await;
     }
-    injected_only(fixture);
-    let captured = fixture
-        .manager
-        .registry
-        .0
-        .lock()
-        .unwrap()
-        .source_watch_captured
-        .clone();
-    captured.arm();
     let stop = tokio_util::sync::CancellationToken::new();
+    let ready = workspace_watch_ready(fixture);
     let observe = async {
-        watch_settled(fixture).await;
+        ready.await.unwrap();
+        let mut changes = fixture.manager.configuration_changes();
         let staged = link.with_extension("next");
         std::os::unix::fs::symlink(to, &staged).unwrap();
         std::fs::rename(&staged, link).unwrap();
-        while !fixture.manager.notify_source_watch(modified(link)) {
-            tokio::task::yield_now().await;
-        }
-        captured.entered().await;
-        applied(fixture, 0).await;
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
+        }
+        while !project_text(&runtime).contains("version 2") {
+            changes.changed().await.unwrap();
         }
         assert!(
             project_text(&runtime).contains("version 2"),
             "the re-pointed link was not routed: {}",
             project_text(&runtime)
         );
-        captured.release();
         stop.cancel();
     };
     let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -3196,71 +3191,36 @@ async fn a_selected_file_beneath_a_non_directory_recovers_when_the_directory_is_
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             let docs = fixture.workspaces[0].join("docs");
             let policy = docs.join("policy.md");
             std::fs::write(&docs, "not a directory").unwrap();
             link_workspace_guidance(&fixture, "docs/policy.md");
-            let config = modified(&fixture.workspaces[0].join("rustx.toml"));
-            while !fixture.manager.notify_source_watch(config.clone()) {
-                tokio::task::yield_now().await;
+            while !context_failed(&fixture) {
+                changes.changed().await.unwrap();
             }
-            captured.entered().await;
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
             }
             assert!(context_failed(&fixture), "the capture did not fail");
-            assert!(
-                fixture
-                    .manager
-                    .applications
-                    .lock()
-                    .source_inputs()
-                    .iter()
-                    .any(|(_, file)| file == &fixture.workspaces[0].join("AGENTS.md")),
-                "the unauthorized input is not observed"
-            );
-            // Let the failed capture's handling finish entirely, including
-            // the pass that watches its input, before repairing anything.
-            let passes = *settled_passes(&fixture).borrow();
-            captured.release();
-            captured.parked(0).await;
-            settled_passes(&fixture)
-                .wait_for(|settled| *settled > passes)
-                .await
-                .unwrap();
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
-            assert!(!project_text(&runtime).contains("Policy repaired"));
-            captured.arm();
             std::fs::remove_file(&docs).unwrap();
             std::fs::create_dir(&docs).unwrap();
             std::fs::write(&policy, "Policy repaired").unwrap();
-            assert!(fixture.manager.notify_source_watch(modified(&docs)));
-            captured.entered().await;
-            applied(&fixture, 0).await;
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
+            }
+            while !project_text(&runtime).contains("Policy repaired") {
+                changes.changed().await.unwrap();
             }
             assert!(
                 project_text(&runtime).contains("Policy repaired"),
                 "not recovered: {}",
                 project_text(&runtime)
             );
-            captured.release();
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -3283,47 +3243,45 @@ async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
+        let (registered, registered_rx) = tokio::sync::oneshot::channel();
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                registered.send(()).unwrap();
+            },
+        );
         let stop = tokio_util::sync::CancellationToken::new();
         let observe = async {
-            watch_settled(&fixture).await;
+            registered_rx.await.unwrap();
             let policy = fixture.workspaces[0].join("docs/policy.md");
             std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
             std::fs::write(&policy, "Policy version A").unwrap();
+            let (captured, captured_rx) = tokio::sync::oneshot::channel();
+            let (resume, resume_rx) = std::sync::mpsc::channel();
+            fixture.manager.configuration.test_hooks.insert(
+                "bound_configuration_watch_resynced",
+                move || {
+                    captured.send(()).unwrap();
+                    let _ = resume_rx.recv();
+                },
+            );
             link_workspace_guidance(&fixture, "docs/policy.md");
-            let config = modified(&fixture.workspaces[0].join("rustx.toml"));
-            while !fixture.manager.notify_source_watch(config.clone()) {
-                tokio::task::yield_now().await;
-            }
-            captured.entered().await;
+            captured_rx.await.unwrap();
             applied(&fixture, 0).await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
             assert!(project_text(&runtime).contains("Policy version A"));
-            // Edited while the watcher is held after the capture that found
-            // the file and before it watches the file's directory.
+            // The Client has captured A but has yet to watch its directory.
             std::fs::write(&policy, "Policy version B").unwrap();
-            captured.release();
+            resume.send(()).unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             while !project_text(&runtime).contains("Policy version B") {
-                tokio::task::yield_now().await;
-            }
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
+                changes.changed().await.unwrap();
             }
             stop.cancel();
         };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
-        watched.unwrap();
+        tokio::join!(
+            fixture.manager.run_bound_source_watch(stop.clone()),
+            observe
+        );
         fixture.close().await;
     })
     .await;
@@ -3347,42 +3305,27 @@ async fn a_replaced_input_directory_recaptures_its_readers() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
-        let captured = fixture
-            .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             let staged = fixture.workspaces[0].join("staged");
             std::fs::create_dir_all(&staged).unwrap();
             std::fs::write(staged.join("policy.md"), "Policy version B").unwrap();
             std::fs::rename(&docs, fixture.workspaces[0].join("old")).unwrap();
             std::fs::rename(&staged, &docs).unwrap();
-            let moved = notify::Event::new(notify::EventKind::Modify(
-                notify::event::ModifyKind::Name(notify::event::RenameMode::To),
-            ))
-            .add_path(docs.clone());
-            while !fixture.manager.notify_source_watch(moved.clone()) {
-                tokio::task::yield_now().await;
-            }
-            captured.entered().await;
-            applied(&fixture, 0).await;
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
+            }
+            while !project_text(&runtime).contains("Policy version B") {
+                changes.changed().await.unwrap();
             }
             assert!(
                 project_text(&runtime).contains("Policy version B"),
                 "the replacement was not captured: {}",
                 project_text(&runtime)
             );
-            captured.release();
             stop.cancel();
         };
         let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
@@ -3424,12 +3367,13 @@ async fn an_edit_before_the_watch_starts_is_captured_by_its_first_pass() {
             tokio::task::yield_now().await;
         }
         std::fs::write(&policy, "Policy version B").unwrap();
-        injected_only(&fixture);
         let stop = tokio_util::sync::CancellationToken::new();
+        let ready = workspace_watch_ready(&fixture);
         let observe = async {
-            watch_settled(&fixture).await;
+            ready.await.unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             while !project_text(&runtime).contains("Policy version B") {
-                tokio::task::yield_now().await;
+                changes.changed().await.unwrap();
             }
             stop.cancel();
         };

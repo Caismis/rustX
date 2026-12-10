@@ -15,7 +15,7 @@ function deferred<T>() {
 }
 const endpoint = 'ws://localhost:8080/';
 const row = (id: string, cwd = `/${id}`) => ({ ownership_generation: '1', id, cwd, updated_at: '0', active_node: `node-${id}` });
-const catalog = (authorityId = 'host-1'): WorkspaceCatalog => ({ authorityId, endpoint, workspaces: ['A', 'B'].map(id => ({ id, location: id, displayName: id, displayPath: `/${id}` })), picker: { kind: 'unavailable', reason: 'test' } });
+const catalog = (authorityId = 'host-1'): WorkspaceCatalog => ({ authorityId, endpoint, workspaces: ['A', 'B'].map(id => ({ id, location: id, displayName: id, displayPath: `/${id}` })) });
 async function fixture(listWorkspaces: ProductHostWorkspaces['listWorkspaces'] = async () => catalog(), ready = true) {
   let state: ClientView = { connection: 'connected', authorityId: 'native-1', authorityRevision: 0, endpoint, generation: 1, sessions: [row('A'), row('B')], views: {}, uncertain: [], interactionOperations: {} };
   const listeners = new Set<() => void>();
@@ -30,7 +30,7 @@ async function fixture(listWorkspaces: ProductHostWorkspaces['listWorkspaces'] =
       maxActive = Math.max(maxActive, ++active);
       readWaiters.get(reads.length)?.(); return gate.promise.finally(() => { --active; });
     }),
-    adoptWorkspace: vi.fn(), removeWorkspace: vi.fn(), renameWorkspace: vi.fn(), selectWorkspace: async () => {}, reorderWorkspace: vi.fn(), resolveWorkspace: vi.fn(),
+    registerClientWorkspace: vi.fn(), removeWorkspace: vi.fn(), renameWorkspace: vi.fn(), selectWorkspace: async () => {}, reorderWorkspace: vi.fn(), resolveWorkspace: vi.fn(),
   };
   const client = { onAuthorityRetired: () => () => {}, onDispose: () => () => {}, recheckAdmissions: () => {}, subscribeSessionDeletion: (listener: (id: string) => void) => { deletions.add(listener); return () => deletions.delete(listener); }, getSnapshot: () => state, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); } } as unknown as AppServerClient;
   const navigation = routeFixture(client);
@@ -57,7 +57,7 @@ it('retains confirmed evidence during cloned, title-only, reordered and disconne
   f.publish({ connection: 'connected' });
   await f.observed(2);
   expect(f.owner.getSnapshot().entries.get('A')).toMatchObject({ confirmed, status: 'refreshing' });
-  expect(f.host.resolveWorkspace).not.toHaveBeenCalled(); expect(f.host.adoptWorkspace).not.toHaveBeenCalled();
+  expect(f.host.resolveWorkspace).not.toHaveBeenCalled(); expect(f.host.registerClientWorkspace).not.toHaveBeenCalled();
   f.stop(); expect(f.listeners.size).toBe(1); // The browser-lifetime Shell authority observer remains.
   f.navigation.stop(); expect(f.listeners.size).toBe(0);
 });
@@ -328,7 +328,7 @@ it('captureMutation(catalog) refuses a capability for a catalog outside the acce
   expect(f.owner.captureMutation(replacement)).toMatchObject({ scope: { authorityId: 'host-2', endpoint } });
   // The stale intent reaches no Product Host metadata write.
   expect(f.host.renameWorkspace).not.toHaveBeenCalled();
-  expect(f.host.adoptWorkspace).not.toHaveBeenCalled();
+  expect(f.host.registerClientWorkspace).not.toHaveBeenCalled();
   expect(f.host.removeWorkspace).not.toHaveBeenCalled();
   f.stop();
 });

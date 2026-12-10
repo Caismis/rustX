@@ -32,6 +32,7 @@ pub(super) struct UserSkills {
 }
 
 /// A data-lane lookup only shares committed leases with the transfer worker.
+#[derive(Clone)]
 pub(super) struct PluginAccess {
     root: Option<PathBuf>,
     leases: Arc<Mutex<super::skill_transfer::LeaseRegistry>>,
@@ -1137,14 +1138,16 @@ mod tests {
     fn session_exit_with_cleanup(scenario: SessionCleanupCase) {
         use rustx_execution_protocol::transport::{read_record, write_record};
         use rustx_execution_protocol::{
-            Admission, ClientInstanceId, ControlPoll, ControlReply, ControlTurn, EnvironmentId,
-            Generation, PROTOCOL_VERSION, PairingNonce, SessionId,
+            ClientInstanceId, ControlPoll, ControlReply, ControlTurn, EnvironmentId, Generation,
+            PROTOCOL_VERSION, PairingNonce,
         };
         use rustx_execution_transport::RecordChannel;
         use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        fn mock_pair(admission: Admission) -> (crate::Pair, std::thread::JoinHandle<()>) {
+        fn mock_pair(
+            admission: crate::MachineAdmission,
+        ) -> (crate::Pair, std::thread::JoinHandle<()>) {
             let (data, server_data) = UnixStream::pair().unwrap();
             let (control, mut server_control) = UnixStream::pair().unwrap();
             server_control
@@ -1272,14 +1275,12 @@ mod tests {
             }
             started.recv_timeout(Duration::from_secs(5)).unwrap();
         }
-        let identity = Admission {
+        let identity = crate::MachineAdmission {
             version: PROTOCOL_VERSION,
             server_incarnation: rustx_execution_protocol::process::ServerIncarnation::generate(),
-            session: SessionId::new("session-cleanup"),
             environment: EnvironmentId::new("env-cleanup"),
             instance: ClientInstanceId::new("client-cleanup"),
             generation: Generation::try_from(1u64).unwrap(),
-            workspace: workspace.clone(),
         };
         let (pair, peer) = mock_pair(identity.clone());
         let extra_peers = Arc::new(Mutex::new(Vec::new()));
@@ -1292,10 +1293,16 @@ mod tests {
         let cleanup_path = scratch.clone();
         let (finished, result) = std::sync::mpsc::channel();
         let session = std::thread::spawn(move || {
-            let root = PackageDirectory::open(&workspace).unwrap();
-            let outcome = crate::serve_session_with_cleanup(
+            let machine = crate::machine::Machine::new(
+                identity.clone(),
+                crate::machine::paths_for_test(&workspace),
+                crate::mcp_environment::Grants::default(),
+                skills,
+                plugin_access,
+            );
+            let outcome = crate::serve_machine_with_cleanup(
                 pair,
-                &root,
+                machine,
                 |_| {
                     let attempt = reconnects.fetch_add(1, Ordering::Relaxed);
                     if recovered {
@@ -1320,9 +1327,6 @@ mod tests {
                         rustx_execution_protocol::Reject::Revoked
                     }))
                 },
-                crate::mcp_environment::Grants::default(),
-                skills,
-                plugin_access,
                 &revocation,
                 if matches!(scenario, SessionCleanupCase::TerminalUnstarted) {
                     Duration::ZERO

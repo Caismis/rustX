@@ -5,11 +5,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConversationComposer } from '../src/app/new-conversation/ConversationComposer';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { routeFixture } from './shell-navigation-fixture';
 import { RpcFailure } from '../src/client/errors';
-import { sameEndpoint } from '../src/workspaces/endpoint';
-import { WorkspaceHostError, type WorkspaceCatalog, type ProductHostWorkspaces } from '../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../src/workspaces/host';
 import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v88';
 import { cfg3Source } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
@@ -39,7 +37,7 @@ async function mount({ current = () => true, source = workspaceSource(), configu
   function Composer({visible = true, binding = 'draft'}: {visible?: boolean; binding?: string}) {
     const generation = useSyncExternalStore(server.client.subscribe, () => server.client.getSnapshot().generation);
     const fenced = useMemo(() => () => current(), [generation]);
-    return <ConversationComposer visible={visible} authority={authority} associations={associations} binding={binding} client={server.client} host={host} initialWorkspace="workspace-a" current={fenced} preparePublication={() => opened}/>;
+    return <ConversationComposer visible={visible} authority={authority} binding={binding} client={server.client} host={host} initialWorkspace="workspace-a" current={fenced} preparePublication={() => opened}/>;
   }
   server = new Server(); await server.connect();
   const base = { ...server.workspaceHost, ...workspaceHost };
@@ -48,11 +46,11 @@ async function mount({ current = () => true, source = workspaceSource(), configu
     resolveWorkspace: vi.fn(async () => ({ cwd: '/workspace' })),
     configureWorkspace: vi.fn<NonNullable<ProductHostWorkspaces['configureWorkspace']>>(configureWorkspace ?? (async () => ({ kind: 'read' as const, projection: source }))),
   };
-  const opened = vi.fn(), authority = new WorkspaceAuthority(host), associations = new WorkspaceAssociations(server.client, authority);
+  const opened = vi.fn(), authority = new WorkspaceAuthority(host);
   const presentation = render(<Composer/>);
   fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'Preserved draft' } });
   if (ready) await waitFor(() => expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false));
-  return { host, opened, authority, associations, present: async (props: {visible?: boolean; binding?: string}) => {
+  return { host, opened, authority, present: async (props: {visible?: boolean; binding?: string}) => {
     await act(async () => presentation.rerender(<Composer {...props}/>));
   } };
 }
@@ -123,39 +121,6 @@ it('loads initial permissions and models silently without replacing the editor o
   expect([input.selectionStart, input.selectionEnd]).toEqual([2, 7]);
   expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('fixture/native');
   expect(screen.getByRole('button', { name: 'Workspace permissions' }).textContent).toBe('Plan');
-});
-it.each(['current', 'replacement'] as const)('Composer Add Workspace dispatches its opened picker scope to the %s Host', async kind => {
-  let catalog: WorkspaceCatalog = { authorityId: 'host-A', endpoint,
-    workspaces: [{ id: 'workspace-a', location: 'a', displayName: 'Workspace A', displayPath: '/workspace' }],
-    picker: { kind: 'configured', locations: [{ id: 'c', displayName: 'Workspace C' }] } };
-  const scope = { authorityId: catalog.authorityId, endpoint }, committed = vi.fn();
-  const adopt = vi.fn<ProductHostWorkspaces['adoptWorkspace']>(async (expected, location) => {
-    if (expected.authorityId !== catalog.authorityId || !sameEndpoint(expected.endpoint, catalog.endpoint)) throw new WorkspaceHostError('Workspace Host authority replaced', 'authority_replaced');
-    committed();
-    catalog = { ...catalog, workspaces: [...catalog.workspaces, { id: 'workspace-c', location, displayName: 'Workspace C', displayPath: '/workspace/C' }] };
-  });
-  const { authority } = await mount({ workspaceHost: { listWorkspaces: async () => catalog, adoptWorkspace: adopt } });
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Choose Workspace' })));
-  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '+ Add Workspace' })));
-  expect(screen.getByRole('button', { name: 'Workspace C' })).toBeTruthy();
-  if (kind === 'replacement') {
-    catalog = { ...catalog, authorityId: 'host-B' };
-    await act(async () => { await authority.observe(); });
-    expect(authority.getCatalog()?.authorityId).toBe('host-B');
-  }
-  const before = catalog;
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Workspace C' })));
-  expect(adopt).toHaveBeenCalledExactlyOnceWith(scope, 'c');
-  if (kind === 'replacement') {
-    expect(catalog).toBe(before); expect(committed).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toContain('authority replaced');
-    expect(screen.getByRole('button', { name: 'Workspace C' })).toBeTruthy();
-  } else {
-    expect(committed).toHaveBeenCalledTimes(1);
-    expect(catalog.workspaces.map(row => row.location)).toContain('c');
-    expect(screen.getByRole('button', { name: 'Choose Workspace' }).textContent).toContain('Workspace C');
-    expect(screen.queryByRole('dialog')).toBeNull();
-  }
 });
 it.each(['resolve', 'create'] as const)('known %s rejection keeps the actual composer editable and retries only on a new gesture', async phase => {
   const { host, opened } = await mount();
@@ -310,7 +275,7 @@ it('a transport drop keeps the draft mounted with no Product Host traffic, and t
 
 it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('existing conversation accepts a prompt during connection: %s', async outcome => {
   server = new Server(); await server.connect();
-  const host = server.workspaceHost, authority = new WorkspaceAuthority(host), associations = new WorkspaceAssociations(server.client, authority);
+  const host = server.workspaceHost, authority = new WorkspaceAuthority(host);
   const navigation = routeFixture(server.client), current = navigation.capture(), opened = vi.fn();
   server.held.add('thread/resume');
   if (outcome === 'rejection') server.handlers.set('thread/resume', () => { throw new RpcFailure({ code: -32000, message: 'Connection failed' }); });
@@ -319,7 +284,7 @@ it.each(['ready', 'navigation', 'disconnect', 'rejection', 'branch'] as const)('
   const request = await server.waitFor('thread/resume', 1);
   function Seat() {
     const state = useSyncExternalStore(server.client.subscribe, server.client.getSnapshot);
-    return <ConversationComposer client={server.client} host={host} authority={authority} associations={associations} binding="existing-A" current={current} preparePublication={() => opened} activeView={state.views.A}
+    return <ConversationComposer client={server.client} host={host} authority={authority} binding="existing-A" current={current} preparePublication={() => opened} activeView={state.views.A}
       active={{ disabled: state.views.A?.attachment !== 'attached', submitDisabled: false, busy: false, active: false, onSend: async () => false, onUpload: async () => [], onCancel: () => {} }}/>;
   }
   await act(async () => { render(<Seat/>); });

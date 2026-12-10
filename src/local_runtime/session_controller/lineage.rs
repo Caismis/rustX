@@ -270,6 +270,9 @@ impl SessionController {
         tree: bool,
         side: super::super::session::LineageSide,
     ) -> Result<SessionTransitionResult, SessionError> {
+        if !tree {
+            self.retry_upload_preparations().await;
+        }
         let snapshot = self.catalog.lock().await.clone();
         let revision = source.surface_revision;
         #[cfg(test)]
@@ -334,6 +337,7 @@ impl SessionController {
         };
         prepared.dynamic_tools.clone_from(&node.dynamic_tools);
         if !tree {
+            prepared.workspace_id = snapshot.workspace_id(id);
             snapshot.copy_saved_label(id, &mut prepared)?;
             let claim = self
                 .catalog
@@ -350,63 +354,74 @@ impl SessionController {
             }
         }
         let editor_result = async {
-            let registry =
-                if tree {
-                    snapshot.upload_registry(id)?
-                } else {
-                    let destination = crate::durable::SqliteConversationStore::open_existing(
-                        prepared.conversation_id.clone(),
-                        &prepared.database_path,
-                    )
-                    .map_err(SessionError::Store)?;
-                    let messages = destination.load_canonical().map_err(SessionError::Store)?;
-                    let references = messages
-                        .iter()
-                        .filter_map(|m| match m {
-                            MessageBlock::User(u) => Some(u.content.as_slice()),
-                            _ => None,
-                        })
-                        .chain(editor_content.as_deref())
-                        .flatten()
-                        .filter_map(|b| match b {
-                            UserContentBlock::UploadedFile(f) => Some(f.clone()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    if !references.is_empty() {
-                        let workspace = prepared.state.cwd.canonicalize().map_err(|e| {
-                            SessionError::Catalog {
-                                detail: e.to_string(),
-                            }
-                        })?;
-                        self.catalog
-                            .lock()
-                            .await
-                            .claim_upload_workspace(&prepared.session_id, &workspace)?;
-                        prepared.uploads = snapshot
-                            .upload_registry(id)?
-                            .copy_required(id, &prepared.session_id, &workspace, &references)
-                            .map_err(|e| SessionError::Catalog {
-                                detail: e.to_string(),
-                            })?;
-                        #[cfg(test)]
-                        {
-                            let gate = self.copy_upload_gate.lock().unwrap().clone();
-                            if let Some(gate) = gate {
-                                tokio::task::spawn_blocking(move || gate.enter())
-                                    .await
-                                    .unwrap();
-                            }
-                        }
-                        prepared
-                            .uploads
-                            .verify_all_materialized(&prepared.session_id)
-                            .map_err(|e| SessionError::Catalog {
-                                detail: e.to_string(),
-                            })?;
+            let registry = if tree {
+                snapshot.upload_registry(id)?
+            } else {
+                let destination = crate::durable::SqliteConversationStore::open_existing(
+                    prepared.conversation_id.clone(),
+                    &prepared.database_path,
+                )
+                .map_err(SessionError::Store)?;
+                let messages = destination.load_canonical().map_err(SessionError::Store)?;
+                let references = messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        MessageBlock::User(u) => Some(u.content.as_slice()),
+                        _ => None,
+                    })
+                    .chain(editor_content.as_deref())
+                    .flatten()
+                    .filter_map(|b| match b {
+                        UserContentBlock::UploadedFile(f) => Some(f.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if !references.is_empty() {
+                    let endpoint = self.upload_endpoint(id).await?;
+                    let workspace = endpoint.upload_workspace().map_err(upload_error)?;
+                    if workspace.path != prepared.state.cwd {
+                        return Err(upload_error(std::io::Error::other(
+                            "upload copy context has another Workspace",
+                        )));
                     }
-                    prepared.uploads.clone()
-                };
+                    self.catalog
+                        .lock()
+                        .await
+                        .claim_upload_workspace(&prepared.session_id, workspace)?;
+                    let registry = snapshot.upload_registry(id)?;
+                    let source = id.clone();
+                    let destination = prepared.session_id.clone();
+                    let copy_endpoint = endpoint.clone();
+                    let (registry, stamps) = tokio::task::spawn_blocking(move || {
+                        registry.copy_required_on_client(
+                            &copy_endpoint,
+                            &source,
+                            &destination,
+                            &references,
+                        )
+                    })
+                    .await
+                    .map_err(|error| upload_error(std::io::Error::other(error)))?
+                    .map_err(upload_error)?;
+                    #[cfg(test)]
+                    {
+                        let gate = self.copy_upload_gate.lock().unwrap().clone();
+                        if let Some(gate) = gate {
+                            tokio::task::spawn_blocking(move || gate.enter())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    tokio::task::spawn_blocking(move || {
+                        super::super::session::uploads::verify_stamps(&endpoint, stamps)
+                    })
+                    .await
+                    .map_err(|error| upload_error(std::io::Error::other(error)))?
+                    .map_err(upload_error)?;
+                    prepared.uploads = registry;
+                }
+                prepared.uploads.clone()
+            };
             editor_content
                 .as_ref()
                 .map(|content| {
@@ -467,14 +482,8 @@ impl SessionController {
         let cleanup = if tree {
             snapshot.discard_prepared_node(prepared)
         } else {
-            match snapshot.cleanup_upload_preparation(&prepared.session_id) {
-                Ok(()) => self
-                    .catalog
-                    .lock()
-                    .await
-                    .finish_upload_preparation(&prepared.session_id),
-                Err(error) => Err(error),
-            }
+            self.clean_upload_preparation(&snapshot, &prepared.session_id)
+                .await
         };
         match cleanup {
             Ok(()) => operation,
@@ -483,5 +492,47 @@ impl SessionController {
                 cleanup: Box::new(cleanup),
             },
         }
+    }
+    async fn clean_upload_preparation(
+        &self,
+        snapshot: &super::super::session::SessionCatalog,
+        id: &SessionId,
+    ) -> Result<(), SessionError> {
+        // Keep the durable workset until every private allocation has settled.
+        snapshot.cleanup_upload_preparation(id)?;
+        self.cleanup_upload_roots(id, snapshot.upload_preparation_roots(id)?)
+            .await
+            .map_err(upload_error)?;
+        self.catalog.lock().await.finish_upload_preparation(id)
+    }
+
+    pub(crate) async fn recover_upload_preparations(&self) {
+        // A live fork owns this mutex across the entire private preparation.
+        let Ok(_preparation) = self.preparation.try_lock() else {
+            return;
+        };
+        self.retry_upload_preparations().await;
+    }
+
+    async fn retry_upload_preparations(&self) {
+        let snapshot = {
+            let catalog = self.catalog.lock().await;
+            if catalog.pending_upload_preparations().is_empty() {
+                return;
+            }
+            catalog.clone()
+        };
+        for id in snapshot.pending_upload_preparations() {
+            if let Err(error) = self.clean_upload_preparation(&snapshot, &id).await {
+                tracing::debug!(session = %id, %error, "fork upload cleanup is still pending");
+            }
+        }
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)] // Converts owned I/O errors via map_err.
+fn upload_error(error: std::io::Error) -> SessionError {
+    SessionError::Catalog {
+        detail: error.to_string(),
     }
 }

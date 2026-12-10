@@ -74,21 +74,8 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
     use crate::local_runtime::configuration::settings::SourceTarget;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 2).await;
-        let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
-        let endpoint = fixture
-            .manager
-            .execution_endpoint(&fixture.sessions[0].id)
-            .unwrap();
-        let (parked, parked_receipt) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
-        let exchange = tokio::task::spawn_blocking(move || {
-            endpoint.hold_data_exchange_for_test(|| {
-                parked.send(()).unwrap();
-                released.recv().unwrap();
-            })
-        });
-        parked_receipt.await.unwrap();
         let (entered, reading) = tokio::sync::oneshot::channel();
         fixture
             .manager
@@ -96,6 +83,7 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
             .test_hooks
             .insert("before_bound_source_read", move || {
                 entered.send(()).unwrap();
+                released.recv().unwrap();
             });
         let manager = fixture.manager.clone();
         let workspace = fixture.workspaces[0].clone();
@@ -104,14 +92,17 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
             "[tool_deadline_policy]\nhard_deadline_ms = 34567\n",
         )
         .unwrap();
-        let reconciliation = tokio::spawn(async move {
+        let mut reconciliation = tokio::spawn(async move {
             manager
                 .reconcile_configuration(&SourceTarget::Workspace {
                     directory: workspace,
                 })
                 .await
         });
-        reading.await.unwrap();
+        tokio::select! {
+            result = &mut reconciliation => panic!("capture completed before the read gate: {result:?}"),
+            result = reading => result.unwrap(),
+        }
         let unrelated = SourceTarget::Workspace {
             directory: fixture.workspaces[1].clone(),
         };
@@ -123,14 +114,13 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
             .unwrap();
         assert!(!reconciliation.is_finished());
         release.send(()).unwrap();
-        exchange.await.unwrap().unwrap();
         reconciliation.await.unwrap().unwrap();
         {
             let state = fixture.manager.applications.lock();
             let applied = state.view(fixture.sessions[0].id.as_ref()).unwrap();
             assert!(applied.desired.input_revision.is_some(), "{applied:?}");
         }
-        client.kill().await.unwrap();
+        fixture.close().await;
     }))
     .await;
 }
@@ -306,21 +296,58 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
         // altering the authored preference or creating a Session on a read.
         let removed = fixture.workspaces[0].parent().unwrap().join("removed");
         std::fs::create_dir(&removed).unwrap();
-        std::fs::write(
-            removed.join("rustx.toml"),
-            "[agent.model]\nmodel = \"local/missing\"\n",
-        )
-        .unwrap();
-        let fallback = fixture
+        let mut missing_credentials = document["providers"]["local"].clone();
+        missing_credentials["api_key"] = "$UNSET_FIXTURE_KEY".into();
+        let mut unselectable = document["models"]["local/a"].clone();
+        unselectable["provider"] = "unconfigured".into();
+        unselectable["id"] = "unselectable".into();
+        let fallback_layer = toml::Table::from_iter([
+            (
+                "agent".into(),
+                toml::from_str("[model]\nmodel = 'local/missing'\n[model.auxiliary]\nmode = 'explicit'\nmodel = 'local/b'\n").unwrap(),
+            ),
+            (
+                "providers".into(),
+                toml::Value::Table(toml::Table::from_iter([("unconfigured".into(), missing_credentials)])),
+            ),
+            (
+                "models".into(),
+                toml::Value::Table(toml::Table::from_iter([("local/0-unselectable".into(), unselectable)])),
+            ),
+        ]);
+        std::fs::write(removed.join("rustx.toml"), toml::to_string(&fallback_layer).unwrap()).unwrap();
+        fixture
             .manager
-            .source_settings(&SourceTarget::Workspace { directory: removed })
+            .register_workspace(
+                removed.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
             .await
             .unwrap();
-        assert!(
-            matches!(fallback.session_models, Some(SessionModelsView::Available {
-            default_model, ..
-        }) if default_model.model.as_str() == "local/a")
-        );
+        let fallback = fixture
+            .manager
+            .source_settings(&SourceTarget::Workspace { directory: removed.clone() })
+            .await
+            .unwrap();
+        let Some(SessionModelsView::Available { default_model, .. }) = fallback.session_models else {
+            panic!("missing primary should fall back to an available model");
+        };
+        assert_eq!(default_model.model.as_str(), "local/a");
+        assert!(matches!(
+            &default_model.auxiliary,
+            crate::model::session::AuxiliaryModelPolicy::Explicit { model, .. }
+                if model.as_str() == "local/b"
+        ));
+        let error = fixture.manager.create_session(SessionPersistentState {
+            cwd: removed,
+            model: Some(crate::model::session::SessionModelConfig::of(
+                crate::model::catalog::ModelRef::parse("local/0-unselectable").unwrap(),
+            )),
+            session_config: None,
+            session_resources: None,
+        }).await.unwrap_err();
+        assert!(error.to_string().contains("UNSET_FIXTURE_KEY"), "{error}");
 
         // An invalid preset for an existing model is still a configuration
         // failure. A read creates no Session where native cannot bind one.
@@ -341,6 +368,15 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
                 .sessions
                 .len()
         };
+        fixture
+            .manager
+            .register_workspace(
+                broken.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let before = count().await;
         let source = fixture
             .manager
@@ -665,6 +701,18 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                 "all hidden is unavailable, never a hidden default"
             );
 
+            let agents = directory.join(".agents/agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(
+                agents.join("reviewer.toml"),
+                "instructions = 'Review'\n[model]\nmodel = 'local/a'\nprofile = 'missing'\n",
+            )
+            .unwrap();
+            std::fs::write(
+                directory.join("rustx.toml"),
+                "[agent]\nagents = ['reviewer']\n",
+            )
+            .unwrap();
             write(&fixture, 0, toggle(false)).await;
             let restored = fixture.manager.source_settings(&target).await.unwrap();
             let Some(SessionModelsView::Available {
@@ -680,6 +728,19 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(source["agent"]["model"]["model"].as_str(), Some("local/a"));
             let restored = create().await.unwrap().session.id;
+            {
+                let bindings = fixture
+                    .manager
+                    .sessions
+                    .configuration_bindings
+                    .lock()
+                    .unwrap();
+                assert_eq!(
+                    bindings[&restored].config.agent.agents,
+                    [] as [rustx_types::runtime::subagent::SubagentName; 0]
+                );
+                assert!(bindings[&restored].subagents.is_empty());
+            }
             fixture.manager.load(&restored, None).await.unwrap();
             assert_eq!(
                 fixture
@@ -1006,24 +1067,26 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
             f.manager.reconcile_configuration(&source).await.unwrap();
             source_settled(&f, &source).await;
             settled(&f, 0).await;
-            // A fresh creation capture really would select B, not merely a changed file.
+            // Inspect the current creation binding through its Workspace observation
+            // while the earlier creator is still parked.
+            let workspace = f
+                .manager
+                .registered_workspace(&f.workspaces[0])
+                .unwrap()
+                .unwrap();
+            let observation = f.manager.workspace_observation(workspace.id).await.unwrap();
+            let endpoint = observation.endpoint().unwrap();
             let fresh = f
                 .manager
                 .applications
                 .lock()
-                .initial_binding(
-                    &f.manager.configuration,
-                    &SessionConfigInput {
-                        authoring:
-                            crate::local_runtime::session_inputs::SessionAuthoredInputs::default(),
-                        cwd: f.workspaces[0].clone(),
-                        model: None,
-                    },
-                    &f.manager.credentials,
-                    false,
-                )
-                .unwrap();
-            assert_eq!(fresh.session_model().model.to_string(), "local/b");
+                .registered_creation_source(&endpoint)
+                .unwrap()
+                .clone();
+            assert_eq!(
+                fresh.config.agent.model.as_ref().unwrap().model.as_str(),
+                "local/b"
+            );
             assert_eq!(guidance(&fresh.project_context_files), "configuration B");
             if uncertain {
                 f.manager
@@ -1538,20 +1601,25 @@ async fn disabled_workflow_external_sources_do_not_block_session_creation_or_rel
 }
 
 #[cfg(target_os = "linux")]
-fn workspace_overlay_launcher(mount: &std::path::Path) -> std::path::PathBuf {
+fn workspace_overlay_launcher(
+    mount: &std::path::Path,
+    workspace: &std::path::Path,
+) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let launcher = mount.join("client");
     let staged = std::env::current_exe()
         .unwrap()
         .with_file_name("rustx-execution-client");
     std::os::unix::fs::symlink(staged, mount.join("client-real")).unwrap();
+    std::os::unix::fs::symlink(workspace, mount.join("workspace")).unwrap();
     std::fs::write(
         &launcher,
         r#"#!/bin/sh
 set -eu
 bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
 unset RUSTX_CLIENT_DOMAIN_STAGING
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${4%/*}" --bind "$bin/physical" "$4" -- "$bin/client-real" "$@"
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${workspace%/*}" --bind "$bin/physical" "$workspace" -- "$bin/client-real" "$@"
 "#,
     ).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1645,13 +1713,12 @@ unset RUSTX_CLIENT_DOMAIN_STAGING
 exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$HOME" --dev /dev -- "$bin/client-real" "$@"
 "#).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut clients = Vec::new();
         let catalog_path = |index: usize| {
             let runtime = fixture.manager.configuration_runtime(&fixture.sessions[index].id).unwrap();
             let resources = runtime.runtime_resources();
             std::path::PathBuf::from(&resources.capability().skills().catalog_entries().iter().find(|entry| entry.name == "global").unwrap().location)
         };
-        clients.push(fixture.start_execution_via(0, Some(&launcher)).await);
+        let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         assert!(runtime.runtime_resources().capability().skills().diagnostics().iter().any(|diagnostic| matches!(
@@ -1666,19 +1733,16 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$
         let first_asset = first_physical.parent().unwrap().join("scripts/run");
         assert_eq!(std::fs::read_to_string(&first_asset).unwrap(), "first attachment");
         std::fs::write(package.join("scripts/run"), "changed attachment").unwrap();
-        clients.push(fixture.start_execution_via(1, Some(&launcher)).await);
         fixture.load(1).await.unwrap().unwrap();
         assert_eq!(catalog_path(1), first);
         assert_eq!(std::fs::read_to_string(&first_asset).unwrap(), "first attachment");
         std::fs::remove_file(&first_physical).unwrap();
-        clients.push(fixture.start_execution_via(2, Some(&launcher)).await);
         fixture.load(2).await.unwrap().unwrap();
         let repaired = catalog_path(2);
         assert_ne!(repaired, first);
         let repaired_physical = physical.path().join(repaired.strip_prefix(&home).unwrap());
         assert_eq!(std::fs::read_to_string(repaired_physical.parent().unwrap().join("scripts/run")).unwrap(), "changed attachment");
         std::fs::write(&marker, "---\nname: global\ndescription: Global Skill\n---\nsecond\n").unwrap();
-        clients.push(fixture.start_execution_via(3, Some(&launcher)).await);
         fixture.load(3).await.unwrap().unwrap();
         let second = catalog_path(3);
         assert_ne!(second, repaired);
@@ -1686,7 +1750,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$
         assert!(std::fs::read_to_string(second_physical).unwrap().contains("second"));
         assert_eq!(std::fs::read_to_string(&first_asset).unwrap(), "first attachment");
         fixture.close().await;
-        for client in &mut clients { let _ = client.kill().await; }
+        assert!(client.wait().await.unwrap().success());
         assert!(marker.is_file());
     })).await;
 }
@@ -1785,7 +1849,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         std::fs::create_dir_all(&package).unwrap();
         let skill_document = b"---\nname: bound-skill\ndescription: Client-only Skill\n---\nClient-only body\n";
         std::fs::write(package.join("SKILL.md"), skill_document).unwrap();
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         assert!(!workspace.exists());
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
@@ -1829,7 +1893,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let [descriptor] = page.data.as_slice() else { panic!("one Skill: {page:?}"); };
         assert_eq!(descriptor.catalog.name, "bound-skill");
         assert_eq!(descriptor.catalog.location, workspace.join(".agents/skills/bound-skill/SKILL.md").display().to_string());
-        assert!(descriptor.operation_revision.is_none());
+        let operation_revision = descriptor.operation_revision.as_ref().expect("Client-owned Skill operation revision");
         let read = |offset, expected_revision| Method::SkillsRead {
             target: source.clone(),
             execution_session: Some(fixture.sessions[0].id.clone()),
@@ -1843,6 +1907,8 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         let MethodResult::SkillContent { content: rest } = call(
             &connection, 52, read(first.next_offset.unwrap(), Some(first.revision.clone())),
         ).await else { panic!("last bounded page"); };
+        assert_eq!(first.skill.operation_revision.as_ref(), Some(operation_revision));
+        assert_eq!(rest.skill.operation_revision.as_ref(), Some(operation_revision));
         assert_eq!(rest.revision, first.revision);
         assert!(rest.next_offset.is_none());
         let decoded: Vec<_> = [first.data_base64, rest.data_base64].into_iter()
@@ -1967,7 +2033,7 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         write_role(&user_agents, "User reviewer");
         write_role(&workspace_agents, "Workspace reviewer");
         write_role(&server_decoy, "Server decoy reviewer");
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
@@ -2058,7 +2124,6 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
 
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
-        let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let catalog = || runtime.runtime_resources();
@@ -2221,8 +2286,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                 format!("{expected}\n\nPass business tool inputs inside the required arguments object. Runtime permission metadata belongs outside arguments."),
             );
         }
-        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        assert!(client.wait().await.unwrap().success());
+        fixture.close().await;
     })).await;
 }
 
@@ -2391,7 +2455,7 @@ async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registrat
             &replacement_package.join("SKILL.md"),
             "Intermediate retarget",
         );
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         assert!(!workspace.exists());
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
@@ -2522,8 +2586,10 @@ async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registrat
         write_marker(&marker, "Current after detach");
         select("../skills-a");
         Fixture::admit_execution_pair(&endpoint).await;
-        assert_eq!(endpoint.admission(), Some(&admission));
-        assert!(!endpoint.control().unwrap().same_pair(&retired_lane));
+        assert!(endpoint.control().is_none());
+        let reopened = fixture.reopen_session_context(&id).await;
+        assert_ne!(reopened.admission(), Some(&admission));
+        assert!(!reopened.control().unwrap().same_pair(&retired_lane));
         rebound.await.unwrap();
         loop {
             let resources = runtime.runtime_resources();
@@ -2597,7 +2663,7 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         write_marker(&original, "Original");
         std::fs::write(replacement.join("SKILL.md"), "broken frontmatter").unwrap();
         std::os::unix::fs::symlink("../../targets/a", collection.join("foo")).unwrap();
-        let launcher = workspace_overlay_launcher(mount.path());
+        let launcher = workspace_overlay_launcher(mount.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
         let id = &fixture.sessions[0].id;
@@ -2702,7 +2768,7 @@ async fn isolate_bound_skill_workspace(
         .unwrap();
     }
     std::os::unix::fs::symlink("../../targets/a", collection.join("foo")).unwrap();
-    let launcher = workspace_overlay_launcher(mount.path());
+    let launcher = workspace_overlay_launcher(mount.path(), &fixture.workspaces[0]);
     let child = fixture.start_execution_via(0, Some(&launcher)).await;
     fixture.load(0).await.unwrap().unwrap();
     (mount, physical, child)
@@ -2917,7 +2983,7 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
         // its verification gate. Waiting on the stale request first can
         // leave the recovery Hello unread for its full transport deadline.
         Fixture::admit_execution_pair(&endpoint).await;
-        assert!(!endpoint.control().unwrap().same_pair(&lane));
+        assert!(endpoint.control().is_none());
         captured.release();
         let Response::Failure(failure) = stale.await.unwrap() else {
             panic!("lost pair accepted");
@@ -2928,6 +2994,8 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
             (revision, original)
         );
         assert_eq!(observe(), before);
+        let reopened = fixture.reopen_session_context(id).await;
+        assert!(!reopened.control().unwrap().same_pair(&lane));
 
         let disk = Arc::new(Gate::default());
         let _release = disk.arm_scoped();
@@ -3268,15 +3336,17 @@ async fn replacing_a_skill_refreshes_the_catalog_while_native_watch_retirement_i
         }
         std::os::unix::fs::symlink("../../physical-skill", skills.join("watched")).unwrap();
         std::os::unix::fs::symlink(test_client, mount.path().join("fixture-client")).unwrap();
+        std::os::unix::fs::symlink(workspace, mount.path().join("workspace")).unwrap();
         let retirement = tokio::net::UnixListener::bind(mount.path().join("retirement")).unwrap();
         let launcher = mount.path().join("client");
         std::fs::write(&launcher, r#"#!/bin/sh
 set -eu
 bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
 unset RUSTX_CLIENT_DOMAIN_STAGING
 export RUSTX_TEST_WATCH_RETIREMENT_PATH=physical-skill
 export RUSTX_TEST_WATCH_RETIREMENT_SOCKET="$bin/retirement"
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${4%/*}" --bind "$bin/physical" "$4" -- "$bin/fixture-client" "$@"
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${workspace%/*}" --bind "$bin/physical" "$workspace" -- "$bin/fixture-client" "$@"
 "#).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
@@ -3354,7 +3424,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
         let resources = overlay.join(".agents");
         std::fs::create_dir_all(&resources).unwrap();
         std::fs::write(resources.join("mcp.toml"), &document).unwrap();
-        let launcher = workspace_overlay_launcher(physical.path());
+        let launcher = workspace_overlay_launcher(physical.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
@@ -3584,13 +3654,14 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
         std::fs::write(host_mcp, "[mcp_servers.inventory]\nurl = 'http://127.0.0.1:9/mcp'\nsensitive_headers = { Authorization = '$RUSTX_612_HOST_TOKEN' }\n").unwrap();
-        let launcher = workspace_overlay_launcher(physical.path());
+        let launcher = workspace_overlay_launcher(physical.path(), workspace);
         std::fs::write(&launcher, format!(r#"#!/bin/sh
 set -eu
 bin=${{0%/*}}
+workspace=$(readlink "$bin/workspace")
 export RUSTX_612_CLIENT_TOKEN='{sentinel}'
 export RUSTX_612_UNREFERENCED='unused-client-value'
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}}" --bind "$bin/physical" "$4" -- "$bin/client-real" "$@" --mcp-env inventory '{origin}' RUSTX_612_CLIENT_TOKEN
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{workspace%/*}}" --bind "$bin/physical" "$workspace" -- "$bin/client-real" "$@" --mcp-env inventory '{origin}' RUSTX_612_CLIENT_TOKEN
 "#)).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
@@ -3676,8 +3747,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{4%/*}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::too_many_lines)]
-async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unavailable_and_live_client()
- {
+async fn workspace_catalog_follows_the_live_session_context() {
     use super::super::protocol::{call, initialize};
     use crate::app_server::{
         connection::AppServerConnection,
@@ -3721,7 +3791,11 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
             expected_revision: None,
         };
 
-        // 1. Confirmed unclaimed Session with no Client -> Authoring authority.
+        let endpoint = fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
         let MethodResult::McpSource {
             authority, source, ..
         } = call(
@@ -3731,10 +3805,10 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         )
         .await
         else {
-            panic!("expected McpSource for unclaimed session");
+            panic!("expected MCP source from the Client");
         };
-        assert_eq!(authority, WorkspaceCatalogAuthority::Authoring);
-        assert!(source.is_none());
+        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
+        assert!(source.is_some());
 
         let MethodResult::Skills { page, authority } = call(
             &connection,
@@ -3743,17 +3817,12 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         )
         .await
         else {
-            panic!("expected Skills for unclaimed session");
+            panic!("expected Workspace Skills from the Client");
         };
-        assert_eq!(authority, WorkspaceCatalogAuthority::Authoring);
+        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
         assert!(page.data.iter().any(|s| s.catalog.name == "authored-skill"));
 
-        // 2. Claimed Session whose Client is unavailable -> ExecutionUnavailable (no fallback).
-        let _reserved = fixture
-            .manager
-            .reserve_local_execution(&fixture.sessions[0].id)
-            .await
-            .unwrap();
+        endpoint.settle().await.unwrap();
         let response = connection
             .handle_request(Request {
                 jsonrpc: JsonRpcVersion::V2,
@@ -3781,16 +3850,21 @@ async fn workspace_catalog_authority_separates_unclaimed_authoring_claimed_unava
         // Unsettled durable RecoveryFence without an in-memory slot also refuses fallback.
         let (fenced_binding, _) =
             rustx_execution_server::Binding::reserve(rustx_execution_server::Reservation {
-                session: rustx_execution_protocol::SessionId::new(fixture.sessions[1].id.as_str()),
                 environment: rustx_execution_protocol::EnvironmentId::new("env"),
                 instance: rustx_execution_protocol::ClientInstanceId::new("lost-instance"),
                 generation: rustx_execution_protocol::Generation::new(std::num::NonZeroU64::MIN),
-                workspace: fixture.workspaces[1].clone(),
                 required_capabilities: std::collections::BTreeSet::new(),
             })
             .unwrap();
         let durable_fence = fenced_binding
-            .retain_recovery_fence(fixture.manager.configuration.runtime_root())
+            .retain_recovery_fence(
+                fixture.manager.configuration.runtime_root(),
+                &fenced_binding.admission().session(
+                    rustx_execution_protocol::SessionId::new(fixture.sessions[1].id.as_str()),
+                    rustx_execution_protocol::Generation::new(std::num::NonZeroU64::MIN),
+                    fixture.workspaces[1].clone(),
+                ),
+            )
             .unwrap();
         let response = connection
             .handle_request(Request {
@@ -3865,17 +3939,13 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let fixture = Fixture::with_session_count(None, 1).await;
         let (healthy, incomplete) = python_fallback_packages(&fixture.workspaces[0]);
 
-        let endpoint = fixture
-            .manager
-            .reserve_local_execution(&fixture.sessions[0].id)
-            .await
-            .unwrap();
+        let machine = fixture.reserve_execution_machine().await;
         let scratch = tempfile::tempdir().unwrap();
         std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let proxy_path = scratch.path().canonicalize().unwrap().join("proxy.sock");
         let proxy = std::os::unix::net::UnixListener::bind(&proxy_path).unwrap();
         let mut bootstrap: Bootstrap =
-            read_record(&mut std::fs::File::open(endpoint.bootstrap_path()).unwrap()).unwrap();
+            read_record(&mut std::fs::File::open(machine.bootstrap_path()).unwrap()).unwrap();
         let BootstrapEndpoint::Unix {
             socket_path: server_socket,
         } = bootstrap.endpoint
@@ -3901,8 +3971,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let mut client = tokio::process::Command::new(binary)
             .arg("--binding-file")
             .arg(bundle.canonicalize().unwrap())
-            .arg("--workspace")
-            .arg(endpoint.workspace())
             .current_dir("/")
             .env_clear()
             .env("HOME", &fixture.manager.configuration.source_bindings().home_directory)
@@ -3914,7 +3982,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             .unwrap();
 
         let crate::local_runtime::session_runtime_manager::ExecutionListener::Unix(server_listener) =
-            endpoint.listener()
+            machine.listener()
         else {
             panic!("Unix listener");
         };
@@ -3925,9 +3993,11 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let (injected, mut injected_wire) = tokio::sync::oneshot::channel();
         let (fail_next_read, requested_failure) = std::sync::mpsc::channel();
         let (observed_read, mut read_observation) = tokio::sync::mpsc::unbounded_channel();
-        let endpoint_ref = endpoint.clone();
+        let endpoint_ref = machine.clone();
         let (live_tx, live_rx) = tokio::sync::oneshot::channel();
         let proxy_join = std::thread::spawn(move || {
+            use rustx_execution_protocol::machine::MachineRequest;
+
             let (mut data_peer, _) = proxy.accept().unwrap();
             let mut data_server = std::os::unix::net::UnixStream::connect(&server_socket).unwrap();
             let (server_data_accepted, _) = server_listener.accept().unwrap();
@@ -3958,7 +4028,17 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                 let mut affected_capture = None;
                 let mut captured_digest = None;
                 let mut injected = Some(injected);
-                while let Ok(req) = read_record::<ClientRequest>(&mut data_server) {
+                while let Ok(wire) = read_record::<MachineRequest>(&mut data_server) {
+                    let req = match &wire {
+                        MachineRequest::Session { request, .. } => request.clone(),
+                        MachineRequest::Ping => ClientRequest::Ping,
+                        _ => {
+                            write_record(&mut data_peer, &wire).unwrap();
+                            let reply = read_record::<ClientReply>(&mut data_peer).unwrap();
+                            write_record(&mut data_server, &reply).unwrap();
+                            continue;
+                        }
+                    };
                     if let ClientRequest::PythonSource(PythonSourceRequest::Capture {
                         name, key, ..
                     }) = &req
@@ -3968,7 +4048,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                             affected_capture = Some(key.clone());
                         }
                     }
-                    if write_record(&mut data_peer, &req).is_err() {
+                    if write_record(&mut data_peer, &wire).is_err() {
                         break;
                     }
                     let Ok(mut reply) = read_record::<ClientReply>(&mut data_peer) else {
@@ -4031,6 +4111,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             let _ = ctrl_c2s.join();
         });
         live_rx.await.unwrap();
+        let endpoint = fixture.manager.bind_existing_session_workspace(&fixture.sessions[0].id).await.unwrap();
 
         fixture.load(0).await.unwrap().unwrap();
         let id = &fixture.sessions[0].id;
@@ -4060,16 +4141,11 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                 registered.send(()).unwrap();
             },
         );
-        if fail_configuration_read {
-            // This fixture drives the Client's Workspace observation clock.
-            // Unrelated Server authoring notices can start separate captures.
-            fixture.manager.registry.0.lock().unwrap().source_watch_platform = false;
-        }
         let stop = tokio_util::sync::CancellationToken::new();
         let watch = tokio::spawn({
             let manager = fixture.manager.clone();
             let stop = stop.clone();
-            async move { manager.run_source_watch(stop).await }
+            async move { manager.run_bound_source_watch(stop).await }
         });
         observed.await.unwrap();
         // Initial watch registration changes the watch plan and performs one full resync.
@@ -4129,7 +4205,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             // watch pass can consume a fault meant for a specific recheck.
             stop.cancel();
             resume.send(()).unwrap();
-            watch.await.unwrap().unwrap();
+            watch.await.unwrap();
             let recheck = || {
                 let manager = fixture.manager.clone();
                 let id = id.clone();
@@ -4181,7 +4257,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let staged = settled(&fixture, 0).await;
         assert_eq!(staged.units[&ApplyUnit::Capabilities], UnitApplication::Ready);
         stop.cancel();
-        watch.await.unwrap().unwrap();
+        watch.await.unwrap();
         let desired = |source: &ToolSourceId| {
             let application = fixture.manager.applications.lock();
             let (capture, _) = application.latest_bound_source(id.as_str()).unwrap();

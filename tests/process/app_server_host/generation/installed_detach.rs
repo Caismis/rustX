@@ -28,9 +28,13 @@ async fn data_lane(
     let mut gate = Some((parked, resume));
     let mut released = Some(released);
     let mut trace = ProcessTrace::default();
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
-        write(&mut client, &request).await.unwrap();
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
+        let MachineRequest::Session { request, .. } = wire else {
+            write(&mut server, &reply).await.unwrap();
+            continue;
+        };
         if matches!(&request, ClientRequest::GetMetadata { relative_path } if relative_path.as_os_str() == "block-data")
             && let Some((parked, resume)) = gate.take()
         {

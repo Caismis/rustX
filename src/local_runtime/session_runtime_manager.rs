@@ -34,12 +34,10 @@ mod schedule;
 mod schedule_catalog;
 mod schedule_driver;
 pub(crate) mod status;
-#[cfg(target_os = "linux")]
-pub(crate) use execution::maintain_local_client;
 #[cfg(all(test, feature = "mcp-fixture"))]
 pub(crate) use execution::{AdmittedTestExecution, admitted_scope_for_workspace};
 pub(crate) use execution::{
-    ChildExecutionGrant, ChildExecutionRelay, ChildExecutionSettlement, LocalClient, OutputBinding,
+    ChildExecutionGrant, ChildExecutionRelay, ChildExecutionSettlement, OutputBinding,
     ReceiveExchange, RetainedPlugin, StandaloneExecution, StdioMcpBinding, UserSkillLease,
     WorkspaceDocumentSnapshot, workspace_entry,
 };
@@ -58,11 +56,10 @@ pub use configuration::SourceSettingsError;
 pub(crate) use configuration::plugins::{PluginRefreshError, client_import, is_plugin_config};
 pub(crate) use model_selection::ModelSelectionError;
 
-/// Execution authority for a source catalog read. A private probe has no
-/// durable Session and its owner remains alive for the entire read.
+/// Execution authority for a catalog read from a Session or workspace context.
 pub(crate) enum SourceCatalogExecution {
     Session(Option<SessionId>),
-    Private(SessionExecutionScope),
+    Workspace(SessionExecutionScope),
 }
 
 impl SourceCatalogExecution {
@@ -73,7 +70,7 @@ impl SourceCatalogExecution {
     ) -> Result<Option<SessionExecutionScope>, RuntimeManagerError> {
         match self {
             Self::Session(session) => manager.source_catalog_scope(session.as_ref(), workspace),
-            Self::Private(scope) => Ok(Some(scope.clone())),
+            Self::Workspace(scope) => Ok(Some(scope.clone())),
         }
     }
 }
@@ -745,8 +742,7 @@ impl SessionRuntimeManager {
     }
 
     pub(crate) fn mcp_draft_scope(&self) -> super::mcp_drafts::McpDraftScope {
-        self.mcp_drafts
-            .open(self.configuration.clone(), self.credentials.clone())
+        self.mcp_drafts.open(self.clone())
     }
     #[must_use]
     /// # Panics
@@ -867,7 +863,9 @@ impl SessionRuntimeManager {
     /// Durable authority shared with connection routing; no runtime is loaded.
     #[must_use]
     pub fn session_controller(&self) -> SessionController {
-        self.sessions.clone()
+        let mut controller = self.sessions.clone();
+        controller.execution = Some(Arc::new(self.clone()));
+        controller
     }
     /// Allocate the process runtime owner once; clone it for request handlers.
     /// The durable controller retains only this allocation claim, never residency.

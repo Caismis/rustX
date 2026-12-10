@@ -192,7 +192,16 @@ async fn c01_c02_c03_zero_session_source_authority_is_inert_and_isolated() {
             let applications = f.manager.applications.lock();
             let mut versions = std::collections::BTreeMap::new();
             while let Some(application) = applications.next_view(&versions) {
-                assert!(application.scope.starts_with("source:") && application.units.len() == 1);
+                assert!(application.scope.starts_with("source:"));
+                assert_eq!(
+                    application.units.len(),
+                    usize::from(
+                        !application
+                            .sources
+                            .iter()
+                            .any(|target| target.workspace().is_some())
+                    )
+                );
                 versions.insert(application.scope, application.version);
             }
         }

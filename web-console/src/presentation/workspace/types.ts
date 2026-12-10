@@ -11,7 +11,7 @@ export interface SessionNode {
 }
 export interface GroupNode {
   key: string; workspaceId: string | undefined; cwd: string | undefined; createdAt: number | undefined;
-  label: string; sessionCount: number; expanded: boolean; containsCurrent: boolean; sessions: readonly SessionNode[];
+  label: string; removing?: true; sessionCount: number; expanded: boolean; containsCurrent: boolean; sessions: readonly SessionNode[];
 }
 export interface SearchResultNode extends Omit<SessionNode, 'updatedAt'> { workspace: string; snippet?: string }
 import type { ReactNode } from 'react';

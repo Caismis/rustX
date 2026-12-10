@@ -238,6 +238,7 @@ impl SessionCatalog {
             prepared.session_id.clone(),
             PersistedSession {
                 ownership_generation: 0,
+                workspace_id: prepared.workspace_id,
                 ordinal: self.document.next_session_ordinal,
                 uploads: prepared.uploads.clone(),
                 id: prepared.session_id.clone(),

@@ -144,6 +144,18 @@ impl RecoveryFence {
     /// # Errors
     /// Refuses an unreadable owner record or inventory beyond the scan bound.
     pub fn workspace_pending(product_root: &Path, workspace: &Path) -> io::Result<bool> {
+        Self::workspace_pending_except(product_root, workspace, &[])
+    }
+
+    /// Checks for an unsettled physical owner other than the supplied machine owners.
+    ///
+    /// # Errors
+    /// Returns an error if the recovery inventory cannot be validated or read.
+    pub fn workspace_pending_except(
+        product_root: &Path,
+        workspace: &Path,
+        machine_owners: &[&str],
+    ) -> io::Result<bool> {
         let root = rustx_execution_transport::open_dir_nofollow(product_root)?;
         let directory = match pending_directory(&root) {
             Ok(directory) => directory,
@@ -191,7 +203,9 @@ impl RecoveryFence {
             if marker_name(&owner.session) != name {
                 return Err(invalid());
             }
-            if owner.workspace.as_os_str() == workspace.as_os_str() {
+            if owner.workspace.as_os_str() == workspace.as_os_str()
+                && !machine_owners.contains(&owner.session.as_str())
+            {
                 return Ok(true);
             }
         }

@@ -2,6 +2,7 @@
 use super::*;
 use crate::app_server::transport::websocket;
 use futures_util::{SinkExt as _, StreamExt as _};
+use rustx_execution_protocol::machine::MachineRequest;
 use rustx_execution_protocol::process::{
     OperationState, ProcessOperationKey, ProcessReply, ProcessRequest, SettledDisposition,
     SettledSnapshot,
@@ -27,6 +28,38 @@ async fn receive<T: serde::de::DeserializeOwned>(socket: &mut UnixStream) -> io:
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
+async fn receive_request(
+    peer: &mut UnixStream,
+    server: &mut UnixStream,
+) -> io::Result<(MachineRequest, ClientRequest)> {
+    loop {
+        let wire = receive(server).await?;
+        let request = match &wire {
+            MachineRequest::Session { request, .. } => request.clone(),
+            MachineRequest::Ping => ClientRequest::Ping,
+            MachineRequest::CloseContext { .. } | MachineRequest::ResumeContext { .. } => {
+                send(peer, &wire).await?;
+                let reply = receive::<ClientReply>(peer).await?;
+                send(server, &reply).await?;
+                continue;
+            }
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        return Ok((wire, request));
+    }
+}
+
+async fn forward_open_context(client: &mut UnixStream, server: &mut UnixStream) {
+    let open = receive::<MachineRequest>(server).await.unwrap();
+    assert!(matches!(open, MachineRequest::OpenContext { .. }));
+    send(client, &open).await.expect("forward context open");
+    let opened = receive::<ClientReply>(client).await.unwrap();
+    assert_eq!(opened, ClientReply::ContextOpened);
+    send(server, &opened)
+        .await
+        .expect("forward context admission");
+}
+
 async fn send(socket: &mut UnixStream, value: &impl serde::Serialize) -> io::Result<()> {
     let mut bytes = Vec::new();
     write_record(&mut bytes, value)?;
@@ -39,7 +72,20 @@ async fn forward_hello(client: &mut UnixStream, server: &mut UnixStream) {
         .unwrap();
     send(server, &hello).await.unwrap();
     let reply = receive::<serde_json::Value>(server).await.unwrap();
-    send(client, &reply).await.unwrap();
+    if let Err(error) = send(client, &reply).await {
+        // A rejected reconnect can lose its peer after the Client finishes
+        // teardown. The server still has to produce a typed terminal reply.
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) && matches!(
+                serde_json::from_value::<rustx_execution_protocol::DataHelloReply>(reply),
+                Ok(Err(rustx_execution_protocol::Reject::Revoked))
+            ),
+            "failed to relay Hello reply: {error}"
+        );
+    }
 }
 
 #[derive(Debug, Default)]
@@ -64,8 +110,8 @@ async fn proxy_data(
 ) -> io::Result<()> {
     let mut gate = Some((parked, resume));
     let mut trace = ProcessTrace::default();
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-        send(&mut client, &request).await?;
+    while let Ok((wire, request)) = receive_request(&mut client, &mut server).await {
+        send(&mut client, &wire).await?;
         let reply = receive::<ClientReply>(&mut client).await?;
         if matches!(request, ClientRequest::GetMetadata { .. })
             && let Some((parked, resume)) = gate.take()
@@ -200,20 +246,22 @@ async fn proxied_client(fixture: &Fixture) -> ProxiedClient {
     proxied_client_with_listener(fixture).await.0
 }
 
-async fn proxied_client_with_listener(fixture: &Fixture) -> (ProxiedClient, UnixListener) {
+async fn proxied_client_with_listener(
+    fixture: &Fixture,
+) -> (
+    ProxiedClient,
+    UnixListener,
+    Arc<rustx::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+) {
     use rustx::local_runtime::session_runtime_manager::EndpointAdmission;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-    let endpoint = fixture
-        .manager
-        .reserve_local_execution(&fixture.sessions[0].id)
-        .await
-        .unwrap();
+    let machine = fixture.reserve_execution_machine().await;
     let scratch = tempfile::tempdir().unwrap();
     std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let proxy_path = scratch.path().canonicalize().unwrap().join("proxy.sock");
     let proxy = UnixListener::bind(&proxy_path).unwrap();
     let mut bootstrap: Bootstrap =
-        read_record(&mut std::fs::File::open(endpoint.bootstrap_path()).unwrap()).unwrap();
+        read_record(&mut std::fs::File::open(machine.bootstrap_path()).unwrap()).unwrap();
     bootstrap.endpoint = BootstrapEndpoint::Unix {
         socket_path: proxy_path,
     };
@@ -232,8 +280,6 @@ async fn proxied_client_with_listener(fixture: &Fixture) -> (ProxiedClient, Unix
     let child = tokio::process::Command::new(client)
         .arg("--binding-file")
         .arg(bundle.canonicalize().unwrap())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .env_clear()
         .env(
             "HOME",
@@ -248,16 +294,28 @@ async fn proxied_client_with_listener(fixture: &Fixture) -> (ProxiedClient, Unix
         .spawn()
         .unwrap();
 
-    let (data, admit) = forward_execution_lane(&proxy, &endpoint).await;
+    let (mut data, admit) = forward_execution_lane(&proxy, &machine).await;
     assert!(matches!(
         admit.await.unwrap().unwrap(),
         EndpointAdmission::Pending
     ));
-    let (control, admit) = forward_execution_lane(&proxy, &endpoint).await;
+    let (control, admit) = forward_execution_lane(&proxy, &machine).await;
     assert!(matches!(
         admit.await.unwrap().unwrap(),
         EndpointAdmission::Live
     ));
+    let session = &fixture.sessions[0].id;
+    let endpoint = fixture.manager.bind_existing_session_workspace(session);
+    let forward = async {
+        let resolve = receive::<MachineRequest>(&mut data.1).await.unwrap();
+        assert!(matches!(resolve, MachineRequest::ResolveDirectory { .. }));
+        send(&mut data.0, &resolve).await.unwrap();
+        let resolved = receive::<ClientReply>(&mut data.0).await.unwrap();
+        send(&mut data.1, &resolved).await.unwrap();
+        forward_open_context(&mut data.0, &mut data.1).await;
+    };
+    let (endpoint, ()) = tokio::join!(endpoint, forward);
+    let endpoint = endpoint.unwrap();
     (
         ProxiedClient {
             data,
@@ -267,6 +325,7 @@ async fn proxied_client_with_listener(fixture: &Fixture) -> (ProxiedClient, Unix
             _scratch: scratch,
         },
         proxy,
+        machine,
     )
 }
 
@@ -484,6 +543,7 @@ pub(crate) async fn lost_control_is_unconfirmed_in_host_drain() {
             _scratch,
         },
         listener,
+        machine,
     ) = proxied_client_with_listener(&fixture).await;
     let (stop, stopped) = oneshot::channel::<()>();
     let control = tokio::spawn(async move {
@@ -502,7 +562,7 @@ pub(crate) async fn lost_control_is_unconfirmed_in_host_drain() {
         eof.send(()).unwrap();
         let _ = data_peer.shutdown().await;
     });
-    let live = endpoint.control().unwrap();
+    let live = machine.control().unwrap();
     bounded(tokio::task::spawn_blocking(move || live.health()))
         .await
         .unwrap()
@@ -515,8 +575,9 @@ pub(crate) async fn lost_control_is_unconfirmed_in_host_drain() {
     // This test withholds recovery. An elapsed drain budget must report the
     // missing receipt while the old instance is still alive, and close
     // cleanup admission without an artificial cut_pair().
-    fixture.host.begin_drain_by(Instant::now());
-    let failures = bounded(fixture.host.drain()).await;
+    let cutoff = Instant::now();
+    fixture.host.begin_drain_by(cutoff);
+    let failures = bounded(rustx::local_runtime::session_runtime_manager::SessionRuntimeManager::settle_execution_bindings(vec![machine.clone()], cutoff)).await;
     assert_eq!(
         failures,
         [
@@ -525,7 +586,7 @@ pub(crate) async fn lost_control_is_unconfirmed_in_host_drain() {
     );
     bounded(data).await.unwrap();
     assert!(child.try_wait().unwrap().is_none());
-    let (_lanes, reject) = forward_execution_lane(&listener, &endpoint).await;
+    let (_lanes, reject) = forward_execution_lane(&listener, &machine).await;
     assert!(matches!(
         reject.await.unwrap().unwrap(),
         crate::local_runtime::session_runtime_manager::EndpointAdmission::Rejected(
@@ -542,11 +603,12 @@ pub(crate) async fn drain_accepts_the_original_receipt_after_revoke_lane_loss() 
         ProxiedClient {
             data: (mut data_peer, mut data_server),
             control: (mut control_peer, mut control_server),
-            endpoint,
+            endpoint: _,
             mut child,
             _scratch,
         },
         listener,
+        machine,
     ) = proxied_client_with_listener(&fixture).await;
     let data = tokio::spawn(async move {
         assert_eq!(data_server.read(&mut [0]).await.unwrap(), 0);
@@ -563,15 +625,14 @@ pub(crate) async fn drain_accepts_the_original_receipt_after_revoke_lane_loss() 
             send(&mut control_peer, &turn).await.unwrap();
         }
     });
-    let drain = tokio::spawn({
-        let host = fixture.host.clone();
-        async move { host.drain().await }
-    });
+    let cutoff = Instant::now() + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
+    fixture.host.begin_drain_by(cutoff);
+    let drain = tokio::spawn(rustx::local_runtime::session_runtime_manager::SessionRuntimeManager::settle_execution_bindings(vec![machine.clone()], cutoff));
     bounded(control).await.unwrap();
     bounded(data).await.unwrap();
     assert!(!drain.is_finished());
     assert!(child.try_wait().unwrap().is_none());
-    let ((mut peer, mut server), admitted) = forward_execution_lane(&listener, &endpoint).await;
+    let ((mut peer, mut server), admitted) = forward_execution_lane(&listener, &machine).await;
     assert!(matches!(
         admitted.await.unwrap().unwrap(),
         EndpointAdmission::Pending
@@ -580,7 +641,7 @@ pub(crate) async fn drain_accepts_the_original_receipt_after_revoke_lane_loss() 
         assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
         let _ = peer.shutdown().await;
     });
-    let ((mut peer, mut server), admitted) = forward_execution_lane(&listener, &endpoint).await;
+    let ((mut peer, mut server), admitted) = forward_execution_lane(&listener, &machine).await;
     let control = tokio::spawn(async move {
         loop {
             let poll: ControlPoll = receive(&mut peer).await.unwrap();
@@ -610,11 +671,12 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
         ProxiedClient {
             data: (mut data_peer, mut data_server),
             control: (mut control_peer, mut control_server),
-            endpoint,
+            endpoint: _,
             mut child,
             _scratch,
         },
         listener,
+        machine,
     ) = proxied_client_with_listener(&fixture).await;
     let (stop, stopped) = oneshot::channel::<()>();
     let control = tokio::spawn(async move {
@@ -629,7 +691,7 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
         assert_eq!(data_server.read(&mut [0]).await.unwrap(), 0);
         let _ = data_peer.shutdown().await;
     });
-    let live = endpoint.control().unwrap();
+    let live = machine.control().unwrap();
     bounded(tokio::task::spawn_blocking(move || live.health()))
         .await
         .unwrap()
@@ -641,7 +703,7 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
     // Data recovery lane arrives BEFORE the Host cutoff, while the Client's
     // control recovery lane is held at a barrier until AFTER the cutoff.
     let ((mut data_peer_2, mut data_server_2), data_admit) =
-        forward_execution_lane(&listener, &endpoint).await;
+        forward_execution_lane(&listener, &machine).await;
     assert!(matches!(
         bounded(data_admit).await.unwrap().unwrap(),
         EndpointAdmission::Pending
@@ -653,11 +715,11 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
     let (mut ctrl_peer_2, socket_path, raw_listener) = {
         use crate::local_runtime::session_runtime_manager::ExecutionListener;
         let bootstrap: Bootstrap =
-            read_record(&mut std::fs::File::open(endpoint.bootstrap_path()).unwrap()).unwrap();
+            read_record(&mut std::fs::File::open(machine.bootstrap_path()).unwrap()).unwrap();
         let BootstrapEndpoint::Unix { socket_path } = bootstrap.endpoint else {
             panic!("local Session")
         };
-        let ExecutionListener::Unix(raw_listener) = endpoint.listener() else {
+        let ExecutionListener::Unix(raw_listener) = machine.listener() else {
             panic!("Unix endpoint")
         };
         raw_listener.set_nonblocking(true).unwrap();
@@ -665,8 +727,9 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
         let (peer, _) = bounded(listener.accept()).await.unwrap();
         (peer, socket_path, raw_listener)
     };
-    fixture.host.begin_drain_by(Instant::now());
-    let failures = bounded(fixture.host.drain()).await;
+    let cutoff = Instant::now();
+    fixture.host.begin_drain_by(cutoff);
+    let failures = bounded(rustx::local_runtime::session_runtime_manager::SessionRuntimeManager::settle_execution_bindings(vec![machine.clone()], cutoff)).await;
     assert_eq!(
         failures.len(),
         1,
@@ -679,8 +742,8 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
     let mut ctrl_server_2 = UnixStream::connect(&socket_path).await.unwrap();
     let (stream, _) = bounded(raw_listener.accept()).await.unwrap();
     let ctrl_admit = tokio::task::spawn_blocking({
-        let endpoint = Arc::clone(&endpoint);
-        move || endpoint.admit_local_stream(stream.into_std().unwrap())
+        let machine = Arc::clone(&machine);
+        move || machine.admit_local_stream(stream.into_std().unwrap())
     });
     forward_hello(&mut ctrl_peer_2, &mut ctrl_server_2).await;
     assert!(matches!(
@@ -694,7 +757,9 @@ pub(crate) async fn drain_rejects_split_lane_recovery_across_cutoff() {
     assert!(
         rustx_execution_server::RecoveryFence::session_pending(
             fixture.manager.configuration.runtime_root(),
-            &rustx_execution_protocol::SessionId::new(fixture.sessions[0].id.as_str()),
+            &rustx_execution_protocol::SessionId::new(
+                crate::local_runtime::environment::workspaces::LOCAL_RECOVERY_KEY
+            ),
         )
         .unwrap(),
         "durable recovery fence remains when cutoff expires unconfirmed"
@@ -715,8 +780,8 @@ pub(crate) async fn refused_register_does_not_allocate_a_cancellation_tombstone(
     } = proxied_client(&fixture).await;
     let (refused, mut refusals) = mpsc::unbounded_channel();
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut data_server).await {
-            send(&mut data_peer, &request).await.unwrap();
+        while let Ok((wire, _)) = receive_request(&mut data_peer, &mut data_server).await {
+            send(&mut data_peer, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
             if let ClientReply::Process(ProcessReply::Refused {
                 key,
@@ -782,44 +847,46 @@ pub(crate) async fn refused_register_does_not_allocate_a_cancellation_tombstone(
 
 pub(crate) async fn delete_revoke_does_not_pin_residency_or_forget_failure() {
     use crate::local_runtime::session::deletion::SessionDeleteResult;
-
-    let fixture = Fixture::with_session_count(None, 2).await;
-    let sibling = fixture.load(1).await.unwrap().unwrap().client();
+    let fixture = Fixture::with_session_count(None, 1).await;
     let (
         ProxiedClient {
-            data: (mut data_peer, mut data_server),
-            control: (mut control_peer, mut control_server),
-            endpoint,
+            data: (mut client_data, mut server_data),
+            control: (mut client_control, mut server_control),
             mut child,
             _scratch,
+            ..
         },
-        listener,
+        _,
+        machine,
     ) = proxied_client_with_listener(&fixture).await;
+    let session = &fixture.sessions[0].id;
+    let closing = session.clone();
+    let (received, closing_request) = oneshot::channel();
+    let (release, hold) = oneshot::channel();
     let data = tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut data_peer, &mut data_server).await;
+        let wire = receive::<MachineRequest>(&mut server_data).await.unwrap();
+        let MachineRequest::CloseContext { context } = &wire else {
+            panic!("expected CloseContext: {wire:?}")
+        };
+        assert_eq!(context.session.as_str(), closing.as_str());
+        send(&mut client_data, &wire).await.unwrap();
+        assert_eq!(
+            receive::<ClientReply>(&mut client_data).await.unwrap(),
+            ClientReply::ContextClosed
+        );
+        received.send(()).unwrap();
+        hold.await.unwrap();
+        // Lose the receipt before the catalog can commit deletion.
     });
-    let (seen, pending) = oneshot::channel();
-    let (fail, release) = oneshot::channel();
     let control = tokio::spawn(async move {
-        while let Ok(poll) = receive::<ControlPoll>(&mut control_peer).await {
-            if matches!(poll.receipt, Some(ControlReply::Revoked)) {
-                seen.send(()).unwrap();
-                release.await.unwrap();
-                return;
-            }
-            send(&mut control_server, &poll).await.unwrap();
-            let turn = receive::<ControlTurn>(&mut control_server).await.unwrap();
-            send(&mut control_peer, &turn).await.unwrap();
-        }
-        panic!("the live Client must acknowledge Revoke");
+        let _ = tokio::io::copy_bidirectional(&mut client_control, &mut server_control).await;
     });
-    let session = fixture.sessions[0].id.clone();
     let SessionDeleteResult::Preview { preview } =
-        fixture.manager.sessions.delete_preview(&session).await
+        fixture.manager.sessions.delete_preview(session).await
     else {
-        panic!("expected a deletable Session")
+        panic!("expected deletable Session");
     };
-    let deleted = tokio::spawn({
+    let deleting = tokio::spawn({
         let manager = fixture.manager.clone();
         let session = session.clone();
         async move {
@@ -828,57 +895,19 @@ pub(crate) async fn delete_revoke_does_not_pin_residency_or_forget_failure() {
                 .await
         }
     });
-    bounded(pending).await.unwrap();
-    let admitted = tokio::task::spawn_blocking(move || sibling.admit_operation().map(|_| ()));
-    // Hold the actual Client receipt while another Session takes the
-    // same global registry mutex to admit a native operation.
-    tokio::time::timeout(std::time::Duration::from_secs(2), admitted)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!deleted.is_finished());
-    fail.send(()).unwrap();
-    bounded(control).await.unwrap();
-    let SessionDeleteResult::CommittedCleanupPending { record, detail } =
-        bounded(deleted).await.unwrap().unwrap()
-    else {
-        panic!("an unconfirmed revoke must preserve the cleanup workset");
-    };
-    assert_eq!(record.session_id, session);
-    assert_eq!(
-        detail,
-        Some(format!(
-            "previous Session execution domain requires physical settlement (Session {})",
-            session.as_str()
-        ))
-    );
+    bounded(closing_request).await.unwrap();
     assert!(
-        fixture
-            .manager
-            .sessions
-            .read_session(&session)
-            .await
-            .is_err()
+        fixture.manager.registry.0.try_lock().is_ok(),
+        "CloseContext must run outside the residency mutex"
     );
-
-    fixture.host.begin_drain_by(Instant::now());
-    let failures = bounded(fixture.host.drain()).await;
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert!(
-        failures[0].contains("Client revocation is unconfirmed"),
-        "{failures:?}"
-    );
-    endpoint.cut_pair();
-    let (_lanes, refused) = forward_execution_lane(&listener, &endpoint).await;
-    assert!(matches!(
-        refused.await.unwrap().unwrap(),
-        crate::local_runtime::session_runtime_manager::EndpointAdmission::Rejected(
-            rustx_execution_protocol::Reject::Revoked
-        )
-    ));
-    assert!(bounded(child.wait()).await.unwrap().success());
+    assert!(!deleting.is_finished());
+    release.send(()).unwrap();
     bounded(data).await.unwrap();
+    assert!(bounded(deleting).await.unwrap().is_err());
+    assert!(fixture.manager.sessions.read_session(session).await.is_ok());
+    machine.cut_pair();
+    bounded(control).await.unwrap();
+    child.kill().await.unwrap();
 }
 
 pub(crate) async fn an_offline_deleted_session_accepts_only_its_original_cleanup_owner() {
@@ -887,104 +916,97 @@ pub(crate) async fn an_offline_deleted_session_accepts_only_its_original_cleanup
     };
     let fixture = Fixture::with_session_count(None, 1).await;
     let session = &fixture.sessions[0].id;
-    let workspace_file = fixture.workspaces[0].join("workspace-remains");
+    let workspace_file = fixture.workspaces[0].join("keep");
     std::fs::write(&workspace_file, b"keep").unwrap();
     let (
         ProxiedClient {
-            data: (mut data_peer, mut data_server),
+            data: (data_peer, mut data_server),
             control: (mut control_peer, mut control_server),
             endpoint,
             mut child,
             _scratch,
         },
         listener,
+        machine,
     ) = proxied_client_with_listener(&fixture).await;
+    let SessionDeleteResult::Preview { preview } =
+        fixture.manager.sessions.delete_preview(session).await
+    else {
+        panic!("expected deletion preview");
+    };
+    let first_close = session.clone();
     let data = tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut data_peer, &mut data_server).await;
+        let request: MachineRequest = receive(&mut data_server).await.unwrap();
+        let MachineRequest::CloseContext { context } = request else {
+            panic!("expected CloseContext: {request:?}");
+        };
+        assert_eq!(context.session.as_str(), first_close.as_str());
+        drop(data_peer);
     });
     let control = tokio::spawn(async move {
         let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
     });
-    let live = endpoint.control().unwrap();
-    bounded(tokio::task::spawn_blocking(move || live.health()))
-        .await
-        .unwrap()
-        .unwrap();
-    control.abort();
-    assert!(bounded(control).await.unwrap_err().is_cancelled());
-    bounded(data).await.unwrap();
-    assert!(endpoint.control().is_none());
-
-    let SessionDeleteResult::Preview { preview } =
-        fixture.manager.sessions.delete_preview(session).await
-    else {
-        panic!("expected an offline deletion preview");
-    };
-    assert!(matches!(
-        fixture
-            .manager
-            .delete_session(session, &preview.target_revision)
-            .await
-            .unwrap(),
-        SessionDeleteResult::CommittedCleanupPending { .. }
-    ));
     assert!(
-        fixture
-            .manager
-            .reserve_local_execution(session)
-            .await
-            .is_err()
+        bounded(
+            fixture
+                .manager
+                .delete_session(session, &preview.target_revision)
+        )
+        .await
+        .is_err()
     );
+    bounded(data).await.unwrap();
+    bounded(control).await.unwrap();
+    assert!(endpoint.control().is_none());
+    assert!(fixture.manager.execution_endpoint(session).is_err());
 
     let ((mut data_peer, mut data_server), admit) =
-        forward_execution_lane(&listener, &endpoint).await;
-    assert!(matches!(
-        admit.await.unwrap().unwrap(),
-        EndpointAdmission::Pending
-    ));
-    let data = tokio::spawn(async move {
-        // The Server may close this lane after Revoke but sends no work.
-        assert_eq!(data_server.read(&mut [0_u8]).await.unwrap(), 0);
-        let _ = data_peer.shutdown().await;
-    });
-    let ((mut control_peer, mut control_server), admit) =
-        forward_execution_lane(&listener, &endpoint).await;
-    let control = tokio::spawn(async move {
-        let mut revoked = 0;
-        while let Ok(poll) = receive::<ControlPoll>(&mut control_peer).await {
-            send(&mut control_server, &poll).await.unwrap();
-            let turn = receive::<ControlTurn>(&mut control_server).await.unwrap();
-            if poll.receipt == Some(ControlReply::Revoked) {
-                assert!(turn.request.is_none());
-                send(&mut control_peer, &turn).await.unwrap();
-                revoked += 1;
-                break;
-            }
-            assert!(turn.request.as_ref().is_none_or(|request| matches!(
-                request,
-                rustx_execution_protocol::ControlRequest::Revoke
-            )));
-            send(&mut control_peer, &turn).await.unwrap();
-        }
-        revoked
-    });
-    assert!(matches!(
+        forward_execution_lane(&listener, &machine).await;
+    assert_eq!(
         bounded(admit).await.unwrap().unwrap(),
-        EndpointAdmission::Rejected(rustx_execution_protocol::Reject::Revoked)
-    ));
-    assert_eq!(bounded(control).await.unwrap(), 1);
-    bounded(data).await.unwrap();
-    assert!(bounded(child.wait()).await.unwrap().success());
+        EndpointAdmission::Pending
+    );
+    let ((mut control_peer, mut control_server), admit) =
+        forward_execution_lane(&listener, &machine).await;
+    assert_eq!(
+        bounded(admit).await.unwrap().unwrap(),
+        EndpointAdmission::Live
+    );
+    let control = tokio::spawn(async move {
+        let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
+    });
+    let closing = session.clone();
+    let (closed, receipt) = oneshot::channel();
+    let data = tokio::spawn(async move {
+        let wire = receive::<MachineRequest>(&mut data_server).await.unwrap();
+        let MachineRequest::CloseContext { context } = &wire else {
+            panic!("expected CloseContext: {wire:?}")
+        };
+        assert_eq!(context.session.as_str(), closing.as_str());
+        send(&mut data_peer, &wire).await.unwrap();
+        let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
+        assert_eq!(reply, ClientReply::ContextClosed);
+        send(&mut data_server, &reply).await.unwrap();
+        closed.send(()).unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut data_peer, &mut data_server).await;
+    });
     assert!(matches!(
-        fixture
-            .manager
-            .recover_session_deletion(session)
-            .await
-            .unwrap(),
+        bounded(
+            fixture
+                .manager
+                .delete_session(session, &preview.target_revision)
+        )
+        .await
+        .unwrap(),
         SessionDeleteResult::Deleted { .. }
     ));
+    bounded(receipt).await.unwrap();
     assert_eq!(std::fs::read(workspace_file).unwrap(), b"keep");
-    assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
+    assert!(machine.control().is_some());
+    bounded(machine.settle()).await.unwrap();
+    assert!(bounded(child.wait()).await.unwrap().success());
+    bounded(data).await.unwrap();
+    bounded(control).await.unwrap();
 }
 
 #[allow(clippy::too_many_lines)] // Keep the capture and Revoke barriers in one scenario.
@@ -1001,12 +1023,12 @@ pub(crate) async fn queued_capture_discard_hands_off_to_binding_revocation() {
         _scratch: scratch,
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut data_server).await {
+        while let Ok((wire, request)) = receive_request(&mut data_peer, &mut data_server).await {
             assert!(!matches!(
                 request,
                 ClientRequest::Process(ProcessRequest::DiscardBashOutput { .. })
             ));
-            send(&mut data_peer, &request).await.unwrap();
+            send(&mut data_peer, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
             send(&mut data_server, &reply).await.unwrap();
         }
@@ -1208,7 +1230,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
         let mut trace = Vec::new();
         let mut path = None;
         let mut operation = None;
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
             if query_busy {
                 assert!(!matches!(
                     request,
@@ -1229,7 +1251,7 @@ pub(crate) async fn foreground_bash_discards_unavailable_capture_after_journal_r
                     continue;
                 }
             }
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let mut reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             match (&request, &mut reply) {
                 (
@@ -1556,7 +1578,11 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
     let fixture = Fixture::with_session_count(None, 3).await;
     grant(&fixture);
     let mut killed = fixture.start_execution(0).await;
-    let mut independent = fixture.start_execution(1).await;
+    fixture
+        .manager
+        .bind_existing_session_workspace(&fixture.sessions[1].id)
+        .await
+        .unwrap();
     let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
     initialize(&connection).await;
 
@@ -1589,24 +1615,21 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
         Some(nix::libc::SIGKILL)
     );
 
-    // These requests are independent of any result or cleanup evidence
-    // from the dead Client's binding.
-    let mut command = parameters(&fixture, &["/bin/sh", "-c", "printf alive"]);
-    command.session_id = fixture.sessions[1].id.clone();
-    command.cwd = fixture.workspaces[1].display().to_string();
-    let MethodResult::CommandExec { result } =
-        call(&connection, 2, Method::CommandExec(command)).await
+    // The shared machine is gone. Both the sibling Session and the cold
+    // Session remain readable while the original command is in doubt.
+    let sibling = &fixture.sessions[1].id;
+    let MethodResult::Session { session } = call(
+        &connection,
+        2,
+        Method::SessionRead {
+            session_id: sibling.clone(),
+        },
+    )
+    .await
     else {
-        panic!("the independent Session must execute");
+        panic!("the sibling Session must remain readable");
     };
-    assert_eq!(result.status, ExecStatus::Completed);
-    assert_eq!(result.exit_code, Some(0));
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(result.stdout_base64)
-            .unwrap(),
-        b"alive"
-    );
+    assert_eq!(&session.id, sibling);
     let cold_session = &fixture.sessions[2].id;
     assert!(fixture.manager.execution_endpoint(cold_session).is_err());
     let MethodResult::Session { session } = call(
@@ -1642,10 +1665,21 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
         b"started\n"
     );
     connection.close();
+    fixture.host.begin_drain_by(Instant::now());
     let unsettled = bounded(fixture.host.drain()).await;
-    assert_eq!(unsettled.len(), 1);
-    assert!(unsettled[0].contains("unconfirmed"));
-    assert!(bounded(independent.wait()).await.unwrap().success());
+    assert_eq!(unsettled.len(), 2, "{unsettled:?}");
+    assert!(
+        unsettled
+            .iter()
+            .any(|failure| failure.starts_with("Client revocation is unconfirmed:")),
+        "{unsettled:?}"
+    );
+    assert!(
+        unsettled
+            .iter()
+            .any(|failure| failure.starts_with("execution machine drain failed:")),
+        "{unsettled:?}"
+    );
 }
 
 pub(crate) async fn lost_input_acceptance_reports_unknown_and_retires_the_binding() {
@@ -1664,8 +1698,10 @@ pub(crate) async fn lost_input_acceptance_reports_unknown_and_retires_the_bindin
     let (disconnect, cut) = oneshot::channel();
     let data = tokio::spawn(async move {
         loop {
-            let request = receive::<ClientRequest>(&mut server_data).await.unwrap();
-            send(&mut client_data, &request).await.unwrap();
+            let (wire, request) = receive_request(&mut client_data, &mut server_data)
+                .await
+                .unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if let ClientRequest::Process(ProcessRequest::WriteStdin {
                 key,
@@ -1695,7 +1731,7 @@ pub(crate) async fn lost_input_acceptance_reports_unknown_and_retires_the_bindin
 
         server_data.shutdown().await.unwrap();
         assert_eq!(
-            receive::<ClientRequest>(&mut server_data)
+            receive::<MachineRequest>(&mut server_data)
                 .await
                 .unwrap_err()
                 .kind(),
@@ -1775,7 +1811,7 @@ pub(crate) async fn expired_input_cleanup_settles_the_binding(revoking: bool) {
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
         let mut accepted = 0;
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
             assert!(
                 !matches!(
                     request,
@@ -1783,7 +1819,7 @@ pub(crate) async fn expired_input_cleanup_settles_the_binding(revoking: bool) {
                 ),
                 "the expired cleanup must fail before sending a frame"
             );
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if matches!(
                 reply,
@@ -1872,22 +1908,22 @@ pub(crate) async fn expired_input_cleanup_settles_the_binding(revoking: bool) {
     let terminal = if let Some((revoked, deliver_revoked)) = revocation {
         let host = fixture.host.clone();
         let drain = tokio::spawn(async move { host.drain().await });
-        bounded(revoked).await.unwrap();
-        Some((drain, deliver_revoked))
+        bounded(endpoint.workspace_lifetime().cancelled()).await;
+        Some((drain, revoked, deliver_revoked))
     } else {
         assert!(endpoint.control().is_some(), "the binding starts live");
         None
     };
     resume_collector.send(()).unwrap();
     assert_eq!(bounded(input).await.unwrap(), ErrorData::OutcomeUnknown);
-    assert_eq!(
-        endpoint.control().is_some(),
-        revoking,
-        "cleanup must respect the terminal owner"
+    assert!(
+        endpoint.control().is_none(),
+        "the old context admits no more work"
     );
     release_data.send(()).unwrap();
     bounded(lock).await.unwrap().unwrap();
-    if let Some((drain, deliver_revoked)) = terminal {
+    if let Some((drain, revoked, deliver_revoked)) = terminal {
+        bounded(revoked).await.unwrap();
         assert!(
             !drain.is_finished(),
             "the actual Revoke receipt is still parked"
@@ -1896,13 +1932,8 @@ pub(crate) async fn expired_input_cleanup_settles_the_binding(revoking: bool) {
         assert_eq!(bounded(drain).await.unwrap(), [] as [String; 0]);
         assert!(bounded(child.wait()).await.unwrap().success());
     } else {
-        assert!(
-            bounded(fixture.host.drain())
-                .await
-                .iter()
-                .any(|error| error.contains("unconfirmed"))
-        );
-        bounded(child.wait()).await.unwrap();
+        assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
+        assert!(bounded(child.wait()).await.unwrap().success());
     }
     assert!(matches!(
         bounded(command).await.unwrap(),
@@ -1931,8 +1962,8 @@ pub(crate) async fn failed_input_receipt_after_poll_expiry_preserves_the_binding
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
         let mut receipts = Vec::new();
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
-            send(&mut client_data, &request).await.unwrap();
+        while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if let ClientRequest::Process(ProcessRequest::InputReceipt {
                 abandon_pending, ..
@@ -2031,18 +2062,22 @@ pub(crate) async fn queued_workspace_release_hands_off_to_binding_revocation() {
         _scratch,
     } = proxied_client(&fixture).await;
     let data = tokio::spawn(async move {
-        let begin = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, begin) = receive_request(&mut client_data, &mut server_data)
+            .await
+            .unwrap();
         assert!(matches!(
             begin,
             ClientRequest::WorkspaceChanges(ChangeRequest::Begin { .. })
         ));
-        send(&mut client_data, &begin).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
         assert_eq!(reply, ClientReply::WorkspaceChanges(ChangeReply::Accepted));
         send(&mut server_data, &reply).await.unwrap();
         assert!(
-            receive::<ClientRequest>(&mut server_data).await.is_err(),
-            "Release crossed after Revoke"
+            receive_request(&mut client_data, &mut server_data)
+                .await
+                .is_err(),
+            "a Session release crossed after context admission closed"
         );
     });
     let (revoked, deliver_revoked, control) = park_revoked_receipt(control);
@@ -2072,10 +2107,11 @@ pub(crate) async fn queued_workspace_release_hands_off_to_binding_revocation() {
     wait_for_data_capacity(&endpoint, MAX_DATA_RECORDS_PER_CONNECTION - 2).await;
     let host = fixture.host.clone();
     let drain = tokio::spawn(async move { host.drain().await });
-    bounded(revoked).await.unwrap();
+    bounded(endpoint.workspace_lifetime().cancelled()).await;
     unblock.send(()).unwrap();
     bounded(busy).await.unwrap();
     bounded(released).await.unwrap();
+    bounded(revoked).await.unwrap();
     assert!(
         !drain.is_finished(),
         "the Client's Revoke receipt is still parked"
@@ -2101,9 +2137,11 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
     let (seen, prepared) = oneshot::channel();
     let (reply, allow_reply) = oneshot::channel();
     let data = tokio::spawn(async move {
-        let request = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, request) = receive_request(&mut client_data, &mut server_data)
+            .await
+            .unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
-        send(&mut client_data, &request).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let response = receive::<ClientReply>(&mut client_data).await.unwrap();
         let ClientReply::WritePrepared { ticket, .. } = response else {
             panic!("the physical Client must prepare the ticket");
@@ -2112,8 +2150,10 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
         allow_reply.await.unwrap();
         send(&mut server_data, &response).await.unwrap();
         assert!(
-            receive::<ClientRequest>(&mut server_data).await.is_err(),
-            "terminal settlement owns the ticket without another data request"
+            receive_request(&mut client_data, &mut server_data)
+                .await
+                .is_err(),
+            "context settlement owns the ticket without another Session request"
         );
     });
     let (revoke, release_revoke, control) = park_revoked_receipt(control);
@@ -2147,10 +2187,11 @@ pub(crate) async fn cancelled_preparation_hands_off_to_binding_revocation() {
 
     let host = fixture.host.clone();
     let drain = tokio::spawn(async move { host.drain().await });
-    bounded(revoke).await.unwrap();
+    bounded(endpoint.workspace_lifetime().cancelled()).await;
     drop(writer);
     wait_for_data_capacity(&endpoint, MAX_DATA_RECORDS_PER_CONNECTION).await;
     bounded(cleanup_done).await.unwrap();
+    bounded(revoke).await.unwrap();
     assert!(!drain.is_finished(), "the real Client receipt is parked");
     release_revoke.send(()).unwrap();
     assert_eq!(bounded(drain).await.unwrap(), [] as [String; 0]);
@@ -2176,17 +2217,21 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     let (published, written) = oneshot::channel();
     let (deliver_written, held) = oneshot::channel();
     let data = tokio::spawn(async move {
-        let prepare = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, prepare) = receive_request(&mut client_data, &mut server_data)
+            .await
+            .unwrap();
         assert!(matches!(prepare, ClientRequest::PrepareWrite { .. }));
-        send(&mut client_data, &prepare).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let response = receive::<ClientReply>(&mut client_data).await.unwrap();
         let ClientReply::WritePrepared { ticket, .. } = response else {
             panic!("the physical Client must prepare the ticket");
         };
         send(&mut server_data, &response).await.unwrap();
-        let commit = receive::<ClientRequest>(&mut server_data).await.unwrap();
+        let (wire, commit) = receive_request(&mut client_data, &mut server_data)
+            .await
+            .unwrap();
         assert_eq!(commit, ClientRequest::CommitWrite { ticket });
-        send(&mut client_data, &commit).await.unwrap();
+        send(&mut client_data, &wire).await.unwrap();
         let response = receive::<ClientReply>(&mut client_data).await.unwrap();
         assert!(
             matches!(response, ClientReply::Written { ticket: echoed, .. } if echoed == ticket)
@@ -2195,7 +2240,9 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
         held.await.unwrap();
         send(&mut server_data, &response).await.unwrap();
         assert!(
-            receive::<ClientRequest>(&mut server_data).await.is_err(),
+            receive_request(&mut client_data, &mut server_data)
+                .await
+                .is_err(),
             "the mutation must not be replayed"
         );
     });
@@ -2221,7 +2268,7 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
 
     let host = fixture.host.clone();
     let drain = tokio::spawn(async move { host.drain().await });
-    bounded(revoke).await.unwrap();
+    bounded(endpoint.workspace_lifetime().cancelled()).await;
     gate.resume.send(()).unwrap();
     bounded(gate.decision_done).await.unwrap();
     assert!(
@@ -2230,12 +2277,14 @@ pub(crate) async fn unknown_mutation_cancel_hands_off_to_binding_revocation() {
     );
     assert!(
         !drain.is_finished(),
-        "the physical Revoked receipt is still parked"
+        "the context still owns the pending write"
     );
     deliver_written.send(()).unwrap();
     let metadata = bounded(commit).await.unwrap().unwrap();
     assert_eq!(metadata.size, 14);
     assert_eq!(std::fs::read(&path).unwrap(), b"committed once");
+    bounded(revoke).await.unwrap();
+    assert!(!drain.is_finished(), "the machine close receipt is parked");
     deliver_revoke.send(()).unwrap();
     assert_eq!(bounded(drain).await.unwrap(), [] as [String; 0]);
     assert!(bounded(child.wait()).await.unwrap().success());
@@ -2260,21 +2309,35 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
         mut child,
         _scratch: scratch,
     } = proxied_client(&fixture).await;
+    let (context_closed, closed) = oneshot::channel();
+    let (deliver_close, close_parked) = oneshot::channel();
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
-            assert!(!matches!(
-                request,
-                ClientRequest::AbortWrite { .. }
-                    | ClientRequest::CommitWrite { .. }
-                    | ClientRequest::Process(ProcessRequest::DiscardBashOutput { .. })
-            ));
-            send(&mut client_data, &request).await.unwrap();
+        while let Ok(wire) = receive::<MachineRequest>(&mut server_data).await {
+            if let MachineRequest::Session { request, .. } = &wire {
+                assert!(!matches!(
+                    request,
+                    ClientRequest::AbortWrite { .. }
+                        | ClientRequest::CommitWrite { .. }
+                        | ClientRequest::Process(ProcessRequest::DiscardBashOutput { .. })
+                ));
+            }
+            send(&mut client_data, &wire).await.unwrap();
             let response = receive::<ClientReply>(&mut client_data).await.unwrap();
+            if matches!(wire, MachineRequest::CloseContext { .. }) {
+                assert_eq!(response, ClientReply::ContextClosed);
+                context_closed.send(()).unwrap();
+                close_parked.await.unwrap();
+                send(&mut server_data, &response).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client_data, &mut server_data).await;
+                return;
+            }
             send(&mut server_data, &response).await.unwrap();
         }
-        let _ = client_data.shutdown().await;
     });
-    let (revoke, release_revoke, control) = park_revoked_receipt(control);
+    let (mut control_peer, mut control_server) = control;
+    let control = tokio::spawn(async move {
+        let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
+    });
     let session = &fixture.sessions[0];
     let conversation = &session.active_conversation_id;
     let tools = ["write", "bash"].map(|name| {
@@ -2356,15 +2419,15 @@ pub(crate) async fn child_relay_joins_the_physical_binding_revocation() {
 
     let host = fixture.host.clone();
     let drain = tokio::spawn(async move { host.drain().await });
-    bounded(revoke).await.unwrap();
+    bounded(closed).await.unwrap();
     assert!(
         !capture.exists(),
-        "the physical Client removed the child capture before replying"
+        "the Client closed the context and removed the child capture before replying"
     );
     let cleanup = tokio::spawn(reaped.after_child_reaped());
     bounded(endpoint.settlement_joined.notified()).await;
     assert!(!cleanup.is_finished());
-    release_revoke.send(()).unwrap();
+    deliver_close.send(()).unwrap();
     assert_eq!(bounded(drain).await.unwrap(), [] as [String; 0]);
     bounded(cleanup).await.unwrap().unwrap();
     assert!(bounded(child.wait()).await.unwrap().success());
@@ -2388,7 +2451,7 @@ fn with_unproven_process_snapshot(
     tokio::spawn(async move {
         let mut selected = None;
         let mut trace = Vec::new();
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
             if let ClientRequest::Process(process) = &request {
                 if matches!(
                     process,
@@ -2406,7 +2469,7 @@ fn with_unproven_process_snapshot(
                     }
                 }
             }
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let mut reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if let ClientReply::Process(ProcessReply::State {
                 key,
@@ -2553,8 +2616,7 @@ async fn unproven_child_settlement(journal_released: bool) {
         endpoint.control().is_none(),
         "unconfirmed Open binding retires"
     );
-    let failures = bounded(fixture.host.drain()).await;
-    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(bounded(fixture.host.drain()).await, [] as [String; 0]);
     let trace = bounded(data).await.unwrap();
     let releases: Vec<_> = trace
         .iter()
@@ -2627,12 +2689,12 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
     let (inject_fault, hold_reply) = oneshot::channel();
     let (release_data, hold_data) = oneshot::channel();
     let data = tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut server_data).await {
+        while let Ok((wire, request)) = receive_request(&mut client_data, &mut server_data).await {
             assert!(!matches!(
                 request,
                 ClientRequest::Process(ProcessRequest::Start { .. })
             ));
-            send(&mut client_data, &request).await.unwrap();
+            send(&mut client_data, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client_data).await.unwrap();
             if fault.selects(&request) {
                 received.send(reply).unwrap();
@@ -2838,7 +2900,14 @@ async fn withhold_delegated_reply(fault: WithheldDelegatedReply) {
     if let Some(path) = &capture {
         assert!(path.is_file(), "Client cleanup is still gated");
     }
-    assert_eq!(bounded(fixture.host.drain()).await.len(), 1);
+    fixture.host.begin_drain_by(Instant::now());
+    let failures = bounded(fixture.host.drain()).await;
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains("unconfirmed")),
+        "{failures:?}"
+    );
     release_control.send(()).unwrap();
     release_data.send(()).unwrap();
     bounded(data).await.unwrap();

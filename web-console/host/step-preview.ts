@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, type FilePreviewOperation, type NativeStepPreviewTiming } from '../shared/file-preview.ts';
 import { WorkspaceHostError } from '../src/workspaces/host.ts';
+import type { WorkspaceRoot } from './workbench.ts';
 import { descriptorVersion, openPreviewPath, openWorkspaceBytePreview, reopenPreviewPath } from './workspace-preview.ts';
 
 export interface StepPreviewConverterConfig {
@@ -66,7 +67,7 @@ export class NativeStepPreview {
     this.timeoutMs = timeoutMs;
   }
 
-  async open(root: string, path: string, reauthorize: () => Promise<void>, signal: AbortSignal): Promise<FilePreviewOperation> {
+  async open(root: WorkspaceRoot, path: string, reauthorize: () => Promise<void>, signal: AbortSignal): Promise<FilePreviewOperation> {
     signal.throwIfAborted();
     if (this.converting) throw new WorkspaceHostError('Native STEP conversion capacity reached', 'capacity');
     this.converting = true;

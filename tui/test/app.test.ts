@@ -1830,7 +1830,7 @@ describe("RustxTuiApp lifecycle", () => {
         catalog: {
           createSession: async () => ({
             session: sessionView({ id: "ses_5d906140-8048-712d-8539-25aed45333a1", name: "committed fork" }),
-            editorContent: [{ type: "text", text: prompt }],
+            editor: { content: [{ type: "text", text: prompt }], unavailableAttachments: 0 },
             durabilityDiagnostic: "catalog visibility committed; durability uncertain",
           }),
         },

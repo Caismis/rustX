@@ -9,15 +9,14 @@ New Conversation built its model menu from `SourceSettings.resolved.models`, a
 source-resolution document. That made the browser a second model-selection
 authority beside `session/models`.
 
-Native owns the answer now. `ApplicationState::creation_capture` is the one path
-from a Workspace to the capture a new Session binds. It returns the published
-`available` capture, or the capture creation would validate on first use.
-`initial_binding` (`session/create`) publishes that capture.
-`session_creation_models` only reads it: it resolves the capture's catalog with the
-process credentials, builds the `ModelBindingRegistry` and returns its
-`catalog_view()`. `SessionRuntimeManager::source_settings` projects the result as
-`SourceSettings.session_models` for Workspace targets, under the same application
-lock that already projects `application`:
+Native owns the model menu. `prepare_local_session` captures the registered
+Workspace through its execution Client, and `initial_registered_binding`
+validates the configuration and selects the Session's initial model.
+`read_registered_workspace_settings` uses the same Workspace authority for the
+menu. It resolves the published creation catalog when available and validates
+a fresh capture otherwise. It resolves model credentials and uses
+`ModelBindingRegistry::catalog_view` to project `SourceSettings.session_models`.
+The projection has two states.
 
 - `available { catalog }`: the Session catalog in native order, with protocol,
   declared and effective capabilities, reasoning profiles, default profile and

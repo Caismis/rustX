@@ -282,7 +282,12 @@ impl ExecutionFixture {
         self.temporary.path().join("home").join(MANAGED_STORE)
     }
 
-    #[allow(dead_code)] // used by the native Managed Python boundary suites
+    #[allow(dead_code)] // The in-crate compaction suite creates native uploads.
+    pub(crate) fn session_controller(&self) -> SessionController {
+        self.manager.session_controller()
+    }
+
+    #[allow(dead_code)] // Used by the native Managed Python and upload boundary suites.
     pub async fn settle(mut self) {
         let host = rustx::app_server::host::AppServerHost::new(
             self.manager.clone(),
@@ -350,9 +355,10 @@ impl ExecutionFixture {
             )
             .expect("session runtime manager");
             let endpoint = manager
-                .reserve_local_execution(&session)
+                .reserve_unix_workspace_machine()
                 .await
-                .expect("reserved local execution");
+                .expect("reserved execution machine");
+            manager.use_remote_workspace_machine(endpoint.clone()).unwrap();
             let mut command = if let Some(physical) = physical {
                 let scratch = temporary.path().join("scratch");
                 std::fs::create_dir(&scratch).expect("Client scratch mount point");
@@ -376,8 +382,6 @@ impl ExecutionFixture {
                     .current_dir("/")
                     .arg("--binding-file")
                     .arg(endpoint.bootstrap_path())
-                    .arg("--workspace")
-                    .arg(workspace)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -432,6 +436,7 @@ impl ExecutionFixture {
                 }
             }
 
+            let endpoint = manager.bind_existing_session_workspace(&session).await.unwrap();
             let scope = manager.execution_scope(&session);
             Self {
                 scope,

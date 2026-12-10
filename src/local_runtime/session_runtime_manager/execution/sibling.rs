@@ -1,8 +1,5 @@
-//! Launches one explicitly owned Session Client over its reserved Unix endpoint.
+//! Launches an owned Client over its reserved Unix endpoint.
 
-use super::super::super::session::SessionId;
-#[cfg(target_os = "linux")]
-use super::super::SessionRuntimeManager;
 use super::super::{RuntimeManagerError, error};
 use super::{ExecutionListener, LocalExecutionEndpoint};
 use rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT;
@@ -11,17 +8,18 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use tokio::process::{Child, Command};
-#[cfg(target_os = "linux")]
-use tokio_util::sync::CancellationToken;
 
 pub(crate) async fn launch_sibling(
     endpoint: Arc<LocalExecutionEndpoint>,
+    home: Option<&Path>,
 ) -> Result<SiblingClient, RuntimeManagerError> {
     #[cfg(test)]
-    endpoint.reach_startup_hook("before_local_client_startup");
+    endpoint
+        .reach_startup_hook("before_local_client_startup")
+        .await;
     let startup = endpoint.begin_client_startup()?;
     let mut unconfirmed = None;
-    let result = start_sibling(endpoint.clone(), &mut unconfirmed).await;
+    let result = start_sibling(endpoint.clone(), home, &mut unconfirmed).await;
     startup.finish(unconfirmed);
     match result {
         Ok(child) => Ok(child),
@@ -136,12 +134,10 @@ async fn supervisor_report<'a>(
         .ok_or_else(invalid_supervisor_report)
 }
 
-fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint) {
+fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint, home: Option<&Path>) {
     command
         .arg("--binding-file")
         .arg(endpoint.bootstrap_path())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .current_dir("/")
         .env_clear();
     // Local deployment contributes its trusted runtime discovery paths.
@@ -150,6 +146,9 @@ fn client_arguments(command: &mut Command, endpoint: &LocalExecutionEndpoint) {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
+    }
+    if let Some(home) = home {
+        command.env("HOME", home);
     }
 }
 
@@ -168,6 +167,7 @@ fn delay_local_domain_authority_sync_for_test() {
 fn spawn(
     sibling: &Path,
     endpoint: &LocalExecutionEndpoint,
+    home: Option<&Path>,
 ) -> io::Result<(SiblingClient, rustx_execution_server::LocalDomainGrant)> {
     let guardian = rustx_process_supervisor::invocation::companion_binary("interactive-supervisor");
     #[cfg(feature = "test-support")]
@@ -178,7 +178,7 @@ fn spawn(
         .arg("client-domain")
         .arg(grant.receipt())
         .arg(sibling);
-    client_arguments(&mut command, endpoint);
+    client_arguments(&mut command, endpoint, home);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -229,7 +229,9 @@ async fn start_supervisor(
         }
     }
     #[cfg(test)]
-    endpoint.reach_startup_hook("after_local_supervisor_ready");
+    endpoint
+        .reach_startup_hook("after_local_supervisor_ready")
+        .await;
     // The startup owner prevents settlement from removing the domain proof
     // before the supervisor has reaped, even if retirement wins here.
     if !endpoint.dispatch_open() {
@@ -245,9 +247,13 @@ async fn start_supervisor(
 }
 
 #[cfg(not(target_os = "linux"))]
-fn spawn(sibling: &Path, endpoint: &LocalExecutionEndpoint) -> io::Result<SiblingClient> {
+fn spawn(
+    sibling: &Path,
+    endpoint: &LocalExecutionEndpoint,
+    home: Option<&Path>,
+) -> io::Result<SiblingClient> {
     let mut command = Command::new(sibling);
-    client_arguments(&mut command, endpoint);
+    client_arguments(&mut command, endpoint, home);
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -259,6 +265,7 @@ fn spawn(sibling: &Path, endpoint: &LocalExecutionEndpoint) -> io::Result<Siblin
 
 async fn start_sibling(
     endpoint: Arc<LocalExecutionEndpoint>,
+    home: Option<&Path>,
     unconfirmed: &mut Option<Arc<io::Error>>,
 ) -> Result<SiblingClient, RuntimeManagerError> {
     // Trusted resolution only: the executable shipped beside this Server.
@@ -282,10 +289,10 @@ async fn start_sibling(
     let listener = tokio::net::UnixListener::from_std(std_listener)
         .map_err(|failure| error(format!("local execution: {failure}")))?;
     #[cfg(target_os = "linux")]
-    let (mut child, grant) = spawn(&sibling, &endpoint)
+    let (mut child, grant) = spawn(&sibling, &endpoint, home)
         .map_err(|failure| error(format!("local execution: client spawn failed: {failure}")))?;
     #[cfg(not(target_os = "linux"))]
-    let mut child = spawn(&sibling, &endpoint)
+    let mut child = spawn(&sibling, &endpoint, home)
         .map_err(|failure| error(format!("local execution: client spawn failed: {failure}")))?;
     // Launch publishes and syncs the durable domain authority before spawning
     // the supervisor. Budget namespace setup and both lanes from process spawn.
@@ -421,152 +428,4 @@ async fn reap_failed(
     };
     *unconfirmed = Some(Arc::new(io::Error::other(failure.clone())));
     error(format!("{cause}; {failure}"))
-}
-
-pub(crate) struct LocalClient {
-    pub(crate) child: SiblingClient,
-    #[cfg(target_os = "linux")]
-    session: SessionId,
-    pub(super) endpoint: Arc<LocalExecutionEndpoint>,
-    #[cfg(target_os = "linux")]
-    admitted_at: tokio::time::Instant,
-}
-
-impl LocalClient {
-    pub(crate) async fn launch(
-        session: SessionId,
-        endpoint: Arc<LocalExecutionEndpoint>,
-    ) -> Result<Self, RuntimeManagerError> {
-        let child = launch_sibling(endpoint.clone()).await?;
-        #[cfg(not(target_os = "linux"))]
-        let _ = session;
-        Ok(Self {
-            child,
-            #[cfg(target_os = "linux")]
-            session,
-            endpoint,
-            #[cfg(target_os = "linux")]
-            admitted_at: tokio::time::Instant::now(),
-        })
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct RestartBudget {
-    attempted: Vec<tokio::time::Instant>,
-    consecutive: usize,
-}
-
-#[cfg(target_os = "linux")]
-impl RestartBudget {
-    fn next_delay(
-        &mut self,
-        now: tokio::time::Instant,
-        admitted_at: tokio::time::Instant,
-    ) -> Option<std::time::Duration> {
-        use std::time::Duration;
-        self.attempted
-            .retain(|start| now.saturating_duration_since(*start) < Duration::from_secs(60));
-        if now.duration_since(admitted_at) >= Duration::from_mins(5) {
-            self.consecutive = 0;
-        }
-        if self.attempted.len() == 3 {
-            return None;
-        }
-        let delay = Duration::from_secs([1, 2, 4][self.consecutive.min(2)]);
-        self.consecutive = (self.consecutive + 1).min(2);
-        Some(delay)
-    }
-}
-
-/// The process owner watches for actual termination independently of lane
-/// detachment. On drain it hands any remaining owned child to the Host.
-#[cfg(target_os = "linux")]
-pub(crate) async fn maintain(
-    manager: SessionRuntimeManager,
-    mut client: LocalClient,
-    stop: CancellationToken,
-) -> Option<LocalClient> {
-    let mut budget = RestartBudget::default();
-    loop {
-        let result = tokio::select! {
-            biased;
-            () = stop.cancelled() => return Some(client),
-            result = client.child.wait() => result,
-        };
-        if let Err(error) =
-            SessionRuntimeManager::retire_dead_local_execution(client.endpoint.clone()).await
-        {
-            eprintln!(
-                "rustx app-server: local Client {} remains unavailable after exit ({result:?}): {error}",
-                client.session
-            );
-            return None;
-        }
-        // Successful exit includes intentional Session closure. It does not
-        // authorize the process owner to synthesize a new foreground request.
-        if result.is_ok_and(|status| status.success()) {
-            return None;
-        }
-        let Some(delay) = budget.next_delay(tokio::time::Instant::now(), client.admitted_at) else {
-            eprintln!(
-                "rustx app-server: local Client {} exhausted the restart budget",
-                client.session
-            );
-            return None;
-        };
-        tokio::select! {
-            biased;
-            () = stop.cancelled() => return None,
-            () = tokio::time::sleep(delay) => {}
-        }
-        budget.attempted.push(tokio::time::Instant::now());
-        let next = manager
-            .replace_dead_local_execution(&client.session, client.endpoint)
-            .await;
-        let replacement = match next {
-            Ok(endpoint) => LocalClient::launch(client.session, endpoint).await,
-            Err(error) => Err(error),
-        };
-        // Failed authentication, configuration or version never loops.
-        match replacement {
-            Ok(next) => client = next,
-            Err(error) => {
-                eprintln!("rustx app-server: local Client replacement failed: {error}");
-                return None;
-            }
-        }
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::RestartBudget;
-    use std::time::Duration;
-    use tokio::time::Instant;
-
-    #[test]
-    fn local_restart_budget_honors_at_most_three_attempts_and_stable_reset() {
-        let base = Instant::now();
-        let mut budget = RestartBudget::default();
-        let mut now = base;
-        for delay in [1, 2, 4] {
-            assert_eq!(
-                budget.next_delay(now, now),
-                Some(Duration::from_secs(delay))
-            );
-            now += Duration::from_secs(delay);
-            budget.attempted.push(now);
-        }
-        assert_eq!(budget.next_delay(base + Duration::from_secs(60), now), None);
-        assert_eq!(
-            budget.next_delay(base + Duration::from_secs(61), now),
-            Some(Duration::from_secs(4))
-        );
-        assert_eq!(
-            budget.next_delay(now + Duration::from_mins(5), now),
-            Some(Duration::from_secs(1))
-        );
-    }
 }

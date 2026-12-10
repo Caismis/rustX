@@ -75,14 +75,8 @@ pub(crate) async fn buffered_scenario() {
         rejected(&connection, 0, Method::CommandExec(params.clone())).await,
         ErrorData::ExecutionUnavailable
     );
-    // With the Client admitted but no environment grant, the workspace
-    // check refuses before anything is dispatched.
+    // The admitted Client supplies authority without configured environment roots.
     let mut execution = fixture.start_execution(0).await;
-    assert_eq!(
-        rejected(&connection, 1, Method::CommandExec(params.clone())).await,
-        ErrorData::EnvironmentUnauthorized
-    );
-    grant(&fixture);
     let MethodResult::CommandExec { result } =
         call(&connection, 2, Method::CommandExec(params)).await
     else {
@@ -830,8 +824,12 @@ pub(crate) async fn filesystem_scenario() {
     );
     assert!(!unbound.exists());
     let mut execution = fixture.start_execution(0).await;
-    let mut execution_b = fixture.start_execution(1).await;
     let session_b = fixture.sessions[1].id.clone();
+    fixture
+        .manager
+        .bind_existing_session_workspace(&session_b)
+        .await
+        .unwrap();
     let path = fixture.workspaces[0].join("document").display().to_string();
     let MethodResult::FileMetadata { metadata } = call(
         &connection,
@@ -1095,8 +1093,8 @@ pub(crate) async fn filesystem_scenario() {
     fixture
         .manager
         .bind_process_policy(crate::local_runtime::app_server_policy::AppServerPolicy::default());
-    assert_eq!(
-        rejected(
+    assert!(matches!(
+        call(
             &connection,
             14,
             Method::FsGetMetadata {
@@ -1105,10 +1103,9 @@ pub(crate) async fn filesystem_scenario() {
             }
         )
         .await,
-        ErrorData::EnvironmentUnauthorized
-    );
+        MethodResult::FileMetadata { .. }
+    ));
     execution.kill().await.unwrap();
-    execution_b.kill().await.unwrap();
     connection.close();
 }
 
@@ -1118,12 +1115,8 @@ async fn skills_management_keeps_provenance_metadata_and_content_revisions() {
     let directory = fixture.workspaces[0].join(".agents/skills/inspection");
     std::fs::create_dir_all(&directory).unwrap();
     let body = "---\nname: inspection\ndescription: Inspect native management\nlicense: MIT\n---\nVersion one.\n";
-    let external = fixture.workspaces[0]
-        .parent()
-        .unwrap()
-        .join("shared-instructions.md");
-    std::fs::write(&external, body).unwrap();
-    std::os::unix::fs::symlink(&external, directory.join("SKILL.md")).unwrap();
+    let instructions = directory.join("SKILL.md");
+    std::fs::write(&instructions, body).unwrap();
     let connection = AppServerConnection::new(fixture.host.clone());
     initialize(&connection).await;
     let target = crate::local_runtime::configuration::settings::SourceTarget::Workspace {
@@ -1177,7 +1170,7 @@ async fn skills_management_keeps_provenance_metadata_and_content_revisions() {
             .unwrap(),
         body.as_bytes()
     );
-    std::fs::write(&external, body.replace("Version one", "Version two")).unwrap();
+    std::fs::write(&instructions, body.replace("Version one", "Version two")).unwrap();
     assert!(matches!(
         rejected(
             &connection,
@@ -1984,6 +1977,15 @@ pub(crate) async fn skill_catalog_page_scenario() {
         )
         .unwrap();
     }
+    fixture
+        .manager
+        .register_workspace(
+            workspace.clone(),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     let target = SourceTarget::Workspace {
         directory: workspace,
     };
@@ -2026,15 +2028,8 @@ pub(crate) async fn skill_catalog_page_scenario() {
     connection.close();
 }
 
-/// Agent Read through the real composition chain: a Session loaded with
-/// an admitted Execution Client serves `read` through the
-/// `SessionExecutionScope` `SessionRuntimeManager::load` bound into its
-/// composed workspace, while another Session — loaded through the same
-/// path but never given an execution reservation — reports the honest
-/// unavailable diagnostic for the identical lexical path. The scope is a
-/// per-dispatch lookup, never a claim: no Client is spawned or prepared
-/// for the unbound Session, and there is no Server-local read to fall
-/// back to.
+/// Agent Read dispatches through the addressed Session context. Both Workspaces
+/// share a Client, and retiring one context leaves the other usable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agent_read_dispatches_only_through_the_bound_session_scope() {
     bounded(async {
@@ -2052,21 +2047,18 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
         )
         .unwrap();
 
-        // Session A: the real reservation, the real staged Client child,
-        // and a real `SessionRuntimeManager::load` — the production route
-        // that binds `execution_scope` into the composed Workspace.
-        let mut execution = fixture.start_execution(0).await;
         let managed = fixture.load(0).await.unwrap().unwrap();
-        // Session B: the same load path, deliberately without any
-        // execution reservation.
-        let unbound = fixture.load(1).await.unwrap().unwrap();
-        assert!(
-            fixture
-                .manager
-                .execution_endpoint(&fixture.sessions[1].id)
-                .is_err(),
-            "Session B keeps no endpoint claim: no Client was ever prepared"
-        );
+        let retiring = fixture.load(1).await.unwrap().unwrap();
+        let a = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[0].id)
+            .unwrap();
+        let b = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[1].id)
+            .unwrap();
+        assert!(a.control().unwrap().same_pair(&b.control().unwrap()));
+        b.clone().settle().await.unwrap();
 
         // The bound Session returns the exact model-facing bytes — only
         // the admitted Client for Session A's workspace can produce them.
@@ -2081,12 +2073,10 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
         };
         assert_eq!(text.text, "bound-session-bytes\n");
 
-        // The unbound Session — same lexical path, physically present —
-        // gets the honest unavailable diagnostic, never a local read.
-        let unbound_runtime = unbound.inspect_runtime().expect("resident runtime B");
-        let refused = read_page_in_session(&unbound_runtime, "read-unbound").await;
+        let retired_runtime = retiring.inspect_runtime().expect("resident runtime B");
+        let refused = read_page_in_session(&retired_runtime, "read-retired").await;
         let crate::tools::types::ToolExecutionStatus::Failed { error } = refused.status else {
-            panic!("the unbound Session must not serve a read: {refused:?}");
+            panic!("the retired context must refuse the read: {refused:?}");
         };
         assert!(
             error.contains("Session execution unavailable"),
@@ -2096,8 +2086,6 @@ async fn agent_read_dispatches_only_through_the_bound_session_scope() {
             !error.contains("unbound-session-bytes") && !error.contains("bound-session-bytes"),
             "no file body may leak through the refused route: {error}"
         );
-
-        let _ = execution.kill().await;
         fixture.close().await;
     })
     .await;

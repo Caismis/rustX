@@ -547,12 +547,23 @@ async fn workflow_only_agent_change(model_change: bool) {
         assert!(child.to_string().contains(if model_change { "reviewer A" } else { "reviewer B" }));
         let retained = fixture.manager.sessions.configuration_bindings.lock().unwrap()[id].clone();
         assert_eq!(retained.same_provider(&retained_before), !model_change);
-        // The same dependency closure protects the physical profile selected
-        // during immutable capture, even though Root does not expose it.
+        // The admitted generation keeps its captured definition. A fresh
+        // Client lookup refuses the replacement outside the registered workspace.
         let moved = workspace.parent().unwrap().join("outside-agents");
         std::fs::rename(agent.parent().unwrap(), &moved).unwrap();
         std::os::unix::fs::symlink(&moved, agent.parent().unwrap()).unwrap();
-        assert!(retained.validate_resource_authority().is_err());
+        let endpoint = fixture.manager.execution_endpoint(id).unwrap();
+        tokio::task::block_in_place(|| {
+            let deadline = std::time::Instant::now()
+                + rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
+            let resolved = endpoint
+                .read_workspace_source(&agent, deadline, |connection, relative| {
+                    connection.resolve_resource_entry_until(relative, deadline)
+                })
+                .unwrap();
+            assert!(resolved.entry.is_none());
+        });
+        assert!(retained.validate_resource_authority().is_ok());
         phases.enter("fixture shutdown");
         fixture.close().await;
         phases.finish();

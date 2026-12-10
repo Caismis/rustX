@@ -58,7 +58,7 @@ if (new URL(location.href).searchParams.has('editor-seed')) {
   });
 }
 
-server.workspaceHost.listWorkspaces = async () => ({ authorityId: 'fixture-host', endpoint, workspaces: [{ id: 'project', displayName: 'rustX', displayPath: '/workspace', location: 'project' }], picker: { kind: 'unavailable', reason: 'Fixture has one authorized project' } });
+server.workspaceHost.listWorkspaces = async () => ({ authorityId: 'fixture-host', endpoint, workspaces: [{ id: 'project', displayName: 'rustX', displayPath: '/workspace', location: 'project' }] });
 // Reference tests explicitly release the cold display baseline after its first paint.
 // Other shell consumers keep the ordinary immediate fixture response.
 let releaseAssociations!: () => void;

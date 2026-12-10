@@ -179,7 +179,7 @@ impl SyncFlight {
         }
         check_sync_budget(&self.signal, self.deadline)?;
         state.pair = Some(FlightPair {
-            endpoint: std::sync::Arc::downgrade(endpoint),
+            endpoint: std::sync::Arc::downgrade(endpoint.machine_pair_owner()),
             connection: connection.connection_id().clone(),
         });
         Ok(())
@@ -1444,7 +1444,7 @@ impl LocalExecutionEndpoint {
         let lease = std::sync::Arc::new(UserSkillLease::new(self.clone()));
         let unproved_websocket = root_proof.is_none()
             && matches!(
-                &self.authority,
+                &self.machine_pair_owner().authority,
                 super::EndpointAuthority::Reserved(reserved)
                     if matches!(&reserved.listener, super::ExecutionListener::WebSocket(_))
             );
@@ -1731,6 +1731,11 @@ fn sync_locked(
             None
         };
         marker.verify(&source, &source_name)?;
+        let instance = connection
+            .admission()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .instance
+            .clone();
         let mut hash = Sha256::new();
         hash.update(b"rustx user skill version v1\0");
         hash.update(relative.as_os_str().as_bytes());
@@ -1740,12 +1745,12 @@ fn sync_locked(
             // No marker digest can establish a reusable cache hit. Keep the
             // same staged path for repeated captures in this one binding,
             // while every new Client bind copies it again.
-            hash.update(connection.admission().instance.as_str().as_bytes());
+            hash.update(instance.as_str().as_bytes());
             hash.update(marker.revision.revision.as_bytes());
         }
         let version = String::from(Sha256Hex::from_digest(hash.finalize().into()));
         let fallback = String::from(Sha256Hex::of(
-            format!("{version}:{}", connection.admission().instance.as_str()).as_bytes(),
+            format!("{version}:{}", instance.as_str()).as_bytes(),
         ));
         if let Some(expected) = digest {
             let mut cached = None;

@@ -729,10 +729,16 @@ pub(crate) async fn start_returns_the_client_cancelled_snapshot() {
     };
     assert_eq!(result.exit_code, Some(0));
     assert_eq!(
-        endpoint
-            .read_range(std::path::Path::new("rustx.toml"), 0, 128, None)
-            .unwrap()
-            .bytes,
+        tokio::task::spawn_blocking(move || endpoint.read_range(
+            std::path::Path::new("rustx.toml"),
+            0,
+            128,
+            None
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .bytes,
         std::fs::read(fixture.workspaces[0].join("rustx.toml")).unwrap(),
     );
     connection.close();

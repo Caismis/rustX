@@ -21,12 +21,6 @@ use crate::local_runtime::{
     },
 };
 
-#[derive(Clone, Copy)]
-enum PrivateCatalogAccess {
-    ReadOnly,
-    Tools,
-}
-
 fn plugin_scope(target: &PluginListTarget) -> (SourceTarget, Option<SessionId>) {
     match target {
         PluginListTarget::User | PluginListTarget::Session { .. } => (SourceTarget::User, None),
@@ -54,12 +48,10 @@ fn workspace_catalog_endpoint(
             Ok(None)
         };
     };
-    let Some(scope) = execution
+    let scope = execution
         .scope(manager, Some(workspace))
         .map_err(|_| domain(ErrorData::ExecutionUnavailable))?
-    else {
-        return Ok(None);
-    };
+        .ok_or_else(|| domain(ErrorData::ExecutionUnavailable))?;
     let endpoint = scope
         .endpoint()
         .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
@@ -103,7 +95,6 @@ impl AppServerConnection {
             binding_target.0,
             binding_target.1,
             owner,
-            PrivateCatalogAccess::ReadOnly,
             move |manager, binding_target, execution, owner| async move {
                 let endpoint = workspace_catalog_endpoint(&manager, &binding_target, &execution)?;
                 let client_source = client_import(&operation).is_some();
@@ -169,7 +160,6 @@ impl AppServerConnection {
         target: SourceTarget,
         session: Option<SessionId>,
         owner: ServerOperation,
-        access: PrivateCatalogAccess,
         read: impl FnOnce(
             SessionRuntimeManager,
             SourceTarget,
@@ -186,72 +176,29 @@ impl AppServerConnection {
         self.validate_catalog_session(&target, session.as_ref())
             .await?;
         let manager = self.host.manager().clone();
-        let probe = target
-            .workspace()
-            .filter(|_| session.is_none())
-            .and_then(|workspace| {
-                manager
-                    .local_workspace_catalog_grant(workspace)
-                    .map(|grant| (workspace.to_path_buf(), grant))
-            });
-        let Some((workspace, grant)) = probe else {
+        if let Some(workspace) = target.workspace().filter(|_| session.is_none()) {
+            let registration = manager
+                .require_registered_workspace(workspace)
+                .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
+            let observation = manager
+                .workspace_observation(registration.id)
+                .await
+                .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
             return read(
                 manager,
                 target,
-                SourceCatalogExecution::Session(session),
+                SourceCatalogExecution::Workspace(observation),
                 Some(owner),
             )
             .await;
-        };
-        let unavailable = || domain(ErrorData::ExecutionUnavailable);
-        let stop = self.host.environment_stop();
-        let capacity = self.host.local_workspace_probes().clone();
-        // The Host request limit bounds the queue. A queued catalog does not
-        // spend its handshake or listing budget waiting for a prior probe.
-        let slot = tokio::select! {
-            biased;
-            () = grant.cancelled() => return Err(unavailable()),
-            () = self.service_events.closed.cancelled() => return Err(unavailable()),
-            slot = capacity.acquire_owned() => slot.map_err(|_| unavailable())?,
-        };
-        // Once admitted, the request and probe permits cover the Client
-        // through shutdown even if the observer disconnects.
-        tokio::spawn(async move {
-            let _owner = owner;
-            let _slot = slot;
-            if matches!(access, PrivateCatalogAccess::Tools) {
-                let (manager, workspace) = (manager.clone(), workspace.clone());
-                tokio::task::spawn_blocking(move || manager.require_workspace_settled(&workspace))
-                    .await
-                    .map_err(|_| unavailable())?
-                    .map_err(|_| unavailable())?;
-            }
-            if grant.is_cancelled() || stop.is_cancelled() {
-                return Err(unavailable());
-            }
-            let private = manager
-                .start_local_workspace_probe(workspace)
-                .await
-                .map_err(|_| unavailable())?;
-            let result = if grant.is_cancelled() || stop.is_cancelled() {
-                Err(unavailable())
-            } else {
-                read(
-                    manager,
-                    target,
-                    SourceCatalogExecution::Private(private.scope()),
-                    None,
-                )
-                .await
-            };
-            private.shutdown().await.map_err(|_| unavailable())?;
-            if grant.is_cancelled() || stop.is_cancelled() {
-                return Err(unavailable());
-            }
-            result
-        })
+        }
+        read(
+            manager,
+            target,
+            SourceCatalogExecution::Session(session),
+            Some(owner),
+        )
         .await
-        .map_err(|_| domain(ErrorData::OperationFailed))?
     }
 
     async fn read_skill_catalog<T, R>(
@@ -279,7 +226,6 @@ impl AppServerConnection {
             target,
             session,
             owner,
-            PrivateCatalogAccess::ReadOnly,
             move |manager, target, execution, owner| async move {
                 let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
                 let authority = if endpoint.is_some() {
@@ -310,7 +256,6 @@ impl AppServerConnection {
                 target,
                 session,
                 owner,
-                PrivateCatalogAccess::Tools,
                 move |manager, target, execution, owner| async move {
                     manager
                         .inspect_mcp_source(target, execution, id, revision, kind, owner)
@@ -542,20 +487,21 @@ impl AppServerConnection {
                 target,
                 execution_session,
             } => {
-                self.validate_catalog_session(&target, execution_session.as_ref())
-                    .await?;
-                let endpoint = workspace_catalog_endpoint(
-                    self.host.manager(),
-                    &target,
-                    &SourceCatalogExecution::Session(execution_session.clone()),
-                )?;
-                let rules = self
-                    .host
-                    .manager()
-                    .hook_catalog(target, endpoint, execution_session.as_ref())
-                    .await
-                    .map_err(source_settings_error)?;
-                Ok(MethodResult::HookCatalog { rules })
+                self.with_catalog_execution(
+                    target,
+                    execution_session.clone(),
+                    request_owner,
+                    move |manager, target, execution, owner| async move {
+                        let _owner = owner;
+                        let endpoint = workspace_catalog_endpoint(&manager, &target, &execution)?;
+                        let rules = manager
+                            .hook_catalog(target, endpoint, execution_session.as_ref())
+                            .await
+                            .map_err(source_settings_error)?;
+                        Ok(MethodResult::HookCatalog { rules })
+                    },
+                )
+                .await
             }
             Method::McpSourceRead {
                 target,
@@ -748,7 +694,6 @@ impl AppServerConnection {
                         target,
                         execution_session,
                         request_owner,
-                        PrivateCatalogAccess::Tools,
                         move |manager, target, execution, owner| async move {
                             let _owner = owner;
                             manager
@@ -832,7 +777,6 @@ impl AppServerConnection {
                     target,
                     session,
                     request_owner,
-                    PrivateCatalogAccess::ReadOnly,
                     move |manager, source, execution, owner| async move {
                         let endpoint = workspace_catalog_endpoint(&manager, &source, &execution)?;
                         tokio::task::spawn_blocking(move || {
@@ -856,7 +800,6 @@ impl AppServerConnection {
                     target,
                     session,
                     request_owner,
-                    PrivateCatalogAccess::ReadOnly,
                     move |manager, source, execution, owner| async move {
                         let endpoint = workspace_catalog_endpoint(&manager, &source, &execution)?;
                         tokio::task::spawn_blocking(move || {
@@ -908,7 +851,6 @@ impl AppServerConnection {
                                 target,
                                 execution_session,
                                 request_owner,
-                                PrivateCatalogAccess::ReadOnly,
                                 move |manager, target, execution, owner| async move {
                                     let endpoint =
                                         workspace_catalog_endpoint(&manager, &target, &execution)?;

@@ -571,17 +571,17 @@ async fn capacity_queueing_uses_the_same_submission_deadline_without_starting_a_
     select(&fixture, &scope, 1, 0);
     let mut waiting = scope.capacity_wait_for_test();
     waiting.wait_for(|waiting| *waiting).await.unwrap();
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(60)).await;
-    let received = tokio::time::Instant::now();
+    // The Client uses real I/O deadlines. Hold capacity and wait for the MCP
+    // deadline itself so advancing a test clock cannot expire Client requests.
+    let policy = McpStartupPolicyDocument { wait_timeout_ms: 1 };
+    let earliest = policy.deadline_from(tokio::time::Instant::now()).unwrap();
     let claim = scope.claim(&target(1), SubmissionIntent::now());
-    claim
-        .startup
-        .bind_policy(McpStartupPolicyDocument::default())
-        .unwrap();
+    let latest = policy.deadline_from(tokio::time::Instant::now()).unwrap();
     let startup = claim.startup.clone();
-    tokio::time::advance(std::time::Duration::from_secs(15)).await;
-    tokio::time::resume();
+    startup.bind_policy(policy).unwrap();
+    let deadline = startup.deadline().deadline().unwrap();
+    assert!((earliest..=latest).contains(&deadline));
+    startup.deadline().expired().await;
     let created = fixture
         .manager
         .create_session_submitted(
@@ -605,10 +605,7 @@ async fn capacity_queueing_uses_the_same_submission_deadline_without_starting_a_
     fixture.sessions.push(session.clone());
     drop(capacity);
     first_request(&fixture, &session, &[]).await;
-    assert_eq!(
-        startup.deadline().deadline(),
-        Some(received + std::time::Duration::from_secs(15))
-    );
+    assert_eq!(startup.deadline().deadline(), Some(deadline));
     assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
     assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 0);
     fixture.close().await;
@@ -632,6 +629,21 @@ async fn replacement_directory_at_the_same_path_cannot_reuse_the_old_physical_wo
         for path in ["rustx.toml", ".agents/mcp.toml"] {
             std::fs::copy(previous.join(path), workspace.join(path)).unwrap();
         }
+        let old = fixture
+            .manager
+            .require_registered_workspace(workspace)
+            .unwrap();
+        fixture.manager.remove_workspace(old.id).await.unwrap();
+        let registered = fixture
+            .manager
+            .register_workspace(
+                workspace.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(registered.id, old.id);
         let session = submit(&mut fixture, &scope, 1, 0).await;
         first_request(&fixture, &session, &[TOOL]).await;
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
@@ -1345,13 +1357,13 @@ async fn queued_preparation_rechecks_physical_workspace_after_capacity_and_befor
             std::fs::copy(previous.join(path), workspace.join(path)).unwrap();
         }
         drop(capacity);
-        first_request(&fixture, &session, &[TOOL]).await;
+        assert!(fixture.manager.load(&session.id, None).await.is_err());
         assert!(
             !*transferred.borrow(),
             "the queued stale physical owner never transfers"
         );
-        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 0);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 0);
         fixture.close().await;
         mcp.close().await;
     })
@@ -1567,9 +1579,10 @@ async fn a_bound_session_settles_the_authored_http_draft_before_ordinary_admissi
         .unwrap()
         .unwrap();
         let claim = scope.claim(&target(1), SubmissionIntent::now());
+        let execution = fixture.manager.execution_scope(&fixture.sessions[0].id);
         assert!(
             claim
-                .consume(&paths, &CancellationSignal::new())
+                .consume(&paths, Some(&execution), &CancellationSignal::new())
                 .await
                 .unwrap()
                 .is_none()

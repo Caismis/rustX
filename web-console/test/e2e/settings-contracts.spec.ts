@@ -5,7 +5,7 @@ import { connectRemote } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { choose, returnHome, openSettingsPage, openWorkspaceSettings, selectedSettingsPage } from './shell-actions';
+import { choose, chooseWorkspace, openSettingsPage, openWorkspaceSettings, selectedSettingsPage } from './shell-actions';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 
@@ -41,7 +41,7 @@ profiles = { deep = { request_params = '{}' }, quick = { request_params = '{"tem
     const settings = page.getByRole('region', { name: 'Settings', exact: true });
     let surface=settings;
     expect(await selectedSettingsPage(page)).toBe('General');
-    await returnHome(page);
+    await chooseWorkspace(page, 'Workspace A');
     await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
     for (const owner of ['Root', 'Agent'] as const) {
       if (owner === 'Root') { await openSettingsPage(page, 'Models'); await expandModelAuthoring(page);surface=settings; }

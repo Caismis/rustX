@@ -68,8 +68,9 @@ impl ServerFixture {
             runtime_root: root.path().join("runtime"),
             startup_session: StartupSession::Empty,
         };
-        let environment =
-            HostEnvironment::from_paths(workspace.clone(), root.path().join("home")).unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let environment = HostEnvironment::from_paths(workspace.clone(), home).unwrap();
         let (configuration, _) = paths.request().session_input(&environment).unwrap();
         let sessions = SessionController::open(&paths.runtime_root).unwrap();
         let manager = SessionRuntimeManager::new(
@@ -445,8 +446,8 @@ async fn verify_native_continuation(
 async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit_once() {
     tokio::time::timeout(std::time::Duration::from_secs(180),async {
         for winner in ["success","error","invalid","stream","stream_saved","stream_save_refused","stream_save_saturated","stream_save_receipt_lost","stream_disk_full","stream_save_cancelled",
-            "ordinary_unbound","ordinary_saved","ordinary_disk_full",
-            "small_stream_unbound","small_stream_saved","small_stream_disk_full"] {
+            "ordinary_storage_refused","ordinary_saved","ordinary_disk_full",
+            "small_stream_storage_refused","small_stream_saved","small_stream_disk_full"] {
             if winner.ends_with("_disk_full") && !cfg!(target_os = "linux") { continue; }
             let saved_cancelled = winner == "stream_save_cancelled";
             let ordinary = winner.starts_with("ordinary_");
@@ -459,39 +460,44 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             let ServerFixture { root,workspace,sessions,manager,host,endpoint,shutdown,server }=ServerFixture::start(&provider).await;
             let mut first=Peer::connect(&endpoint).await; let mut second=Peer::connect(&endpoint).await; let mut generic=Peer::connect(&endpoint).await;
             let definitions=vec![definition("business"),definition("inventory")];
-            let MethodResult::SessionTransition {thread,session,..}=first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone(),submission:None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await else {panic!("Thread start")};
-            sessions.rename_session(&session.id,"Host conformance").await.unwrap();
-            assert!(manager.execution_endpoint(&session.id).is_err());
             let scratch = root.path().join("client-scratch");
             std::fs::create_dir(&scratch).unwrap();
+            let mut machine = save_backpressure::PairedRelay::start(&manager, &scratch, winner.ends_with("_disk_full")).await;
+            let MethodResult::SessionTransition { thread, session, .. } = machine.admit(async {
+                manager.seed_workspaces(std::slice::from_ref(&workspace)).await.unwrap();
+                first.rpc(Method::SessionCreate {input_references: None,dynamic_tools:definitions.clone(),submission:None,settings:SessionPersistentState {session_config: None,session_resources: None,cwd:workspace.clone(),model:None}}).await
+            }).await else { panic!("Thread start") };
+            sessions.rename_session(&session.id,"Host conformance").await.unwrap();
+            let context = manager.execution_endpoint(&session.id).unwrap();
             let mut backpressure = None;
             let mut missing_receipt = None;
             let mut disk_failure = None;
             let mut cancel_at_seal = None;
             let mut save_receipts = None;
             let mut client = if winner == "stream_save_saturated" {
-                let (child, blocked) = save_backpressure::spawn(&manager, &session.id, &scratch).await;
+                let (child, blocked) = save_backpressure::spawn(machine, &context);
                 backpressure = Some(blocked);
-                Some(child)
+                child
             } else if winner == "stream_save_receipt_lost" {
-                let (child, receipt, receipts) = save_backpressure::lose_publication_receipt(&manager, &session.id, &scratch).await;
+                let (child, receipt, receipts) = save_backpressure::lose_publication_receipt(machine, &context, &scratch);
                 missing_receipt = Some(receipt);
                 save_receipts = Some(receipts);
-                Some(child)
+                child
             } else if winner.ends_with("_disk_full") {
-                let (child, receipt) = save_backpressure::spawn_disk_limited(&manager, &session.id, &scratch).await;
+                let (child, receipt) = save_backpressure::observe_disk_failure(machine);
                 disk_failure = Some(receipt);
-                Some(child)
+                child
             } else if winner == "stream_save_cancelled" {
-                let (child, seal, receipts) = save_backpressure::hold_seal_receipt(&manager, &session.id, &scratch).await;
+                let (child, seal, receipts) = save_backpressure::hold_seal_receipt(machine, &context);
                 cancel_at_seal = Some(seal);
                 save_receipts = Some(receipts);
-                Some(child)
-            } else if saved || winner == "stream_save_refused" {
-                let (child, receipts) = save_backpressure::observe_save_receipts(&manager, &session.id, &scratch).await;
-                save_receipts = Some(receipts);
-                Some(child)
-            } else { None };
+                child
+            } else {
+                let refuse = winner == "stream" || winner.ends_with("_storage_refused");
+                let (child, receipts) = save_backpressure::observe_save_receipts(machine, refuse);
+                save_receipts = (!refuse).then_some(receipts);
+                child
+            };
             assert_eq!(thread.dynamic_tools,definitions);
             let a=first.follow(thread.id.clone()).await; let b=second.follow(thread.id.clone()).await; let c=generic.follow(thread.id.clone()).await;
             assert_eq!(a.runtime_incarnation,b.runtime_incarnation); assert_eq!(b.runtime_incarnation,c.runtime_incarnation);
@@ -572,7 +578,6 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             assert_eq!(results.len(),1,"one canonical ToolResult");
             assert_eq!(matches!(results[0].status,ToolExecutionStatus::Success),winner == "success" || streamed || ordinary);
             if matches!(winner, "error" | "invalid") {assert!(matches!(results[0].status,ToolExecutionStatus::OutcomeUnknown {..}));}
-            assert_eq!(manager.execution_endpoint(&session.id).is_ok(), client.is_some());
             let requests = provider.requests().await;
             assert_eq!(requests.len(), if saved_cancelled { 1 } else { 2 }, "no business replay or post-cancel inference");
             if streamed || ordinary {
@@ -615,11 +620,9 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             }
             drop(store); drop(access); drop(first); drop(second); drop(generic); shutdown.cancel();server.await.unwrap().unwrap();
             manager.unload(&thread.id).await.unwrap();
-            if let Some(child) = client.as_mut() {
-                assert_eq!(host.drain().await, Vec::<String>::new());
-                assert!(child.wait().await.unwrap().success());
-                assert_eq!(saved_directories(&scratch), Vec::<std::path::PathBuf>::new());
-            }
+            assert_eq!(host.drain().await, Vec::<String>::new());
+            assert!(client.wait().await.unwrap().success());
+            assert_eq!(saved_directories(&scratch), Vec::<std::path::PathBuf>::new());
             drop(host); drop(manager); provider.finish().await;
         }
     }).await.expect("Host callback conformance completes");
@@ -632,6 +635,10 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
             return;
         };
         let f = ServerFixture::start(&provider).await;
+        f.manager
+            .seed_workspaces(std::slice::from_ref(&f.workspace))
+            .await
+            .unwrap();
         let mut first = Peer::connect(&f.endpoint).await;
         let mut second = Peer::connect(&f.endpoint).await;
         let mut third = Peer::connect(&f.endpoint).await;

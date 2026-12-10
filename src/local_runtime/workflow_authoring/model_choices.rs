@@ -69,53 +69,69 @@ impl UserConfigManager {
         query: WorkflowModelChoicesQuery,
         expected_revision: Option<&str>,
     ) -> Result<WorkflowModelChoices, SettingsError> {
-        let (source, revision) = self.capture_authored_settings(target, None)?;
-        if let Some(expected) = expected_revision
-            && expected != revision
-        {
-            return Err(SettingsError::Conflict {
-                scope: target.scope(),
-                expected: expected.into(),
-                actual: revision,
-            });
+        captured_model_choices(
+            self.capture_authored_settings(target, None)?,
+            target.scope(),
+            query,
+            expected_revision,
+        )
+    }
+}
+
+pub(in crate::local_runtime) fn captured_model_choices(
+    (source, revision): (
+        Option<crate::local_runtime::authoring::RuntimeLayer>,
+        String,
+    ),
+    scope: crate::runtime::resources::SourceScope,
+    query: WorkflowModelChoicesQuery,
+    expected_revision: Option<&str>,
+) -> Result<WorkflowModelChoices, SettingsError> {
+    if let Some(expected) = expected_revision
+        && expected != revision
+    {
+        return Err(SettingsError::Conflict {
+            scope,
+            expected: expected.into(),
+            actual: revision,
+        });
+    }
+    let models = source.and_then(|source| source.models).unwrap_or_default();
+    match query {
+        WorkflowModelChoicesQuery::Models { offset } => {
+            let (models, next_offset) = page(
+                models
+                    .keys()
+                    .filter(|name| name.len() <= SELECTOR_BYTES)
+                    .filter_map(|name| ModelRef::parse(name).ok()),
+                offset,
+            )?;
+            Ok(WorkflowModelChoices::Models {
+                revision,
+                models,
+                next_offset,
+            })
         }
-        let models = source.and_then(|source| source.models).unwrap_or_default();
-        match query {
-            WorkflowModelChoicesQuery::Models { offset } => {
-                let (models, next_offset) = page(
-                    models
-                        .keys()
-                        .filter(|name| name.len() <= SELECTOR_BYTES)
-                        .filter_map(|name| ModelRef::parse(name).ok()),
-                    offset,
-                )?;
-                Ok(WorkflowModelChoices::Models {
-                    revision,
-                    models,
-                    next_offset,
-                })
+        WorkflowModelChoicesQuery::Profiles { model, offset } => {
+            if model.as_str().len() > SELECTOR_BYTES {
+                return Err(SettingsError::Invalid);
             }
-            WorkflowModelChoicesQuery::Profiles { model, offset } => {
-                if model.as_str().len() > SELECTOR_BYTES {
-                    return Err(SettingsError::Invalid);
-                }
-                let definition = models.get(model.as_str()).ok_or(SettingsError::Invalid)?;
-                let (profiles, next_offset) = page(
-                    definition
-                        .profiles
-                        .iter()
-                        .flat_map(|profiles| profiles.keys())
-                        .filter(|id| id.as_str().len() <= SELECTOR_BYTES)
-                        .cloned(),
-                    offset,
-                )?;
-                Ok(WorkflowModelChoices::Profiles {
-                    revision,
-                    model,
-                    profiles,
-                    next_offset,
-                })
-            }
+            let definition = models.get(model.as_str()).ok_or(SettingsError::Invalid)?;
+            let (profiles, next_offset) = page(
+                definition
+                    .profiles
+                    .iter()
+                    .flat_map(|profiles| profiles.keys())
+                    .filter(|id| id.as_str().len() <= SELECTOR_BYTES)
+                    .cloned(),
+                offset,
+            )?;
+            Ok(WorkflowModelChoices::Profiles {
+                revision,
+                model,
+                profiles,
+                next_offset,
+            })
         }
     }
 }

@@ -1,40 +1,119 @@
-/** One directory query on the private, launcher-authenticated Product Host lane. */
-export function browseNativeWorkspace(endpoint: string, credential: string, root: string, directory: string,
-  expected: string | undefined, signal: AbortSignal): Promise<{ folders: string[]; identity: string; revision: string }> {
-  signal.throwIfAborted();
-  const url = new URL(endpoint);
-  if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('Invalid Product Host native endpoint');
-  url.pathname = '/product-host/workspace-picker';
-  const socket = new WebSocket(url, ['rustx.product-host.workspace-picker.v1', `rustx-product-host.${credential}`]);
-  return new Promise((resolve, reject) => {
-    const finish = () => { signal.removeEventListener('abort', abort); socket.close(); };
-    const abort = () => { finish(); reject(signal.reason); };
-    signal.addEventListener('abort', abort, { once: true });
-    socket.addEventListener('open', () => {
-      if (signal.aborted) return abort();
-      try { socket.send(JSON.stringify({ root, directory, expected })); }
-      catch (error) { finish(); reject(error); }
-    }, { once: true });
-    socket.addEventListener('message', event => {
-      try {
-        if (signal.aborted) return abort();
-        if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > 1_048_576) throw new Error('Invalid directory response');
-        const response = JSON.parse(event.data);
-        if (typeof response?.Err === 'string') throw new Error(response.Err);
-        const listing = response?.Ok;
-        if (!Array.isArray(listing?.folders) || listing.folders.length > 4096
-          || listing.folders.some((name: unknown) => typeof name !== 'string' || !name || name === '.' || name === '..' || /[\/\0]/.test(name))
-          || typeof listing.identity !== 'string' || !/^\d+:\d+$/.test(listing.identity)
-          || typeof listing.revision !== 'string' || !/^[a-f0-9]{64}$/.test(listing.revision)) throw new Error('Invalid directory response');
-        resolve(listing);
-      } catch (error) { reject(error); }
-      finally { finish(); }
-    }, { once: true });
-    const unavailable = () => {
-      finish();
-      reject(new Error('The local Execution Client could not browse this location.'));
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere } from '../src/workspaces/host.ts';
+
+export interface ClientWorkspace {
+  id: string;
+  path: string;
+  display_name: string;
+  identity: { device: string; inode: string };
+  removing?: true;
+}
+
+type Request = { operation: string } & Record<string, unknown>;
+type Pending = {
+  request: Request;
+  dispatched: boolean;
+  succeed: (value: unknown) => void;
+  fail: (error?: unknown) => void;
+};
+
+class WorkspaceConnection {
+  private readonly socket: WebSocket;
+  private readonly pending = new Map<number, Pending>();
+  private nextId = 0;
+  closed = false;
+
+  constructor(endpoint: string, credential: string, lifetime: AbortSignal) {
+    const url = new URL(endpoint);
+    if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) throw new Error('Invalid Product Host native endpoint');
+    url.pathname = '/product-host/workspace-picker';
+    this.socket = new WebSocket(url, ['rustx.product-host.workspace-picker.v2', `rustx-product-host.${credential}`]);
+    const close = () => {
+      if (this.closed) return;
+      this.closed = true;
+      lifetime.removeEventListener('abort', close);
+      for (const entry of this.pending.values()) entry.fail();
+      this.socket.close();
     };
-    socket.addEventListener('error', unavailable, { once: true });
-    socket.addEventListener('close', unavailable, { once: true });
-  });
+    lifetime.addEventListener('abort', close, { once: true });
+    this.socket.addEventListener('close', close, { once: true });
+    this.socket.addEventListener('error', close, { once: true });
+    this.socket.addEventListener('open', () => {
+      for (const [id, entry] of this.pending) this.send(id, entry);
+    }, { once: true });
+    this.socket.addEventListener('message', event => {
+      try {
+        if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > 1_048_576) throw new Error('Invalid workspace response');
+        const { id, result } = JSON.parse(event.data);
+        if (!Number.isSafeInteger(id)) throw new Error('Invalid workspace response ID');
+        const entry = this.pending.get(id);
+        if (!entry) return; // A cancelled request may already have a reply in flight.
+        if (typeof result?.Err?.code === 'string' && typeof result.Err.message === 'string') {
+          entry.fail(result.Err.code === 'registered-elsewhere' && typeof result.Err.registered_path === 'string'
+            ? new WorkspaceRegisteredElsewhere(result.Err.registered_path)
+            : new WorkspaceHostError(result.Err.message, result.Err.code));
+        } else if (result && Object.hasOwn(result, 'Ok')) {
+          entry.succeed(result.Ok);
+        } else {
+          throw new Error('Invalid workspace response');
+        }
+      } catch { close(); }
+    });
+  }
+
+  private send(id: number, entry: Pending) {
+    try {
+      this.socket.send(JSON.stringify({ id, request: entry.request }));
+      entry.dispatched = true;
+    } catch (error) { entry.fail(error); }
+  }
+
+  call<T>(request: Request, signal: AbortSignal): Promise<T> {
+    if (this.pending.size >= 32) return Promise.reject(new WorkspaceHostError('Workspace management is busy', 'busy'));
+    const id = ++this.nextId;
+    const mutation = ['create-directory', 'register', 'remove', 'write-settings'].includes(request.operation);
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        this.pending.delete(id);
+        signal.removeEventListener('abort', abort);
+      };
+      const entry: Pending = {
+        request, dispatched: false,
+        succeed: value => { finish(); resolve(value as T); },
+        fail: error => {
+          finish();
+          const kind = error instanceof WorkspaceHostError ? error.kind : 'unavailable';
+          const uncertain = mutation && entry.dispatched && (kind === 'unavailable' || kind === 'committed_durability_uncertain');
+          reject(uncertain || !error ? new WorkspaceHostError('The execution environment is unavailable.', kind, uncertain) : error);
+        },
+      };
+      const abort = () => {
+        if (entry.dispatched && !this.closed) {
+          try { this.socket.send(JSON.stringify({ cancel: id })); } catch { /* The socket has ended. */ }
+        }
+        entry.fail(signal.reason);
+      };
+      this.pending.set(id, entry);
+      signal.addEventListener('abort', abort, { once: true });
+      if (this.socket.readyState === WebSocket.OPEN) this.send(id, entry);
+    });
+  }
+}
+
+const connections = new WeakMap<AbortSignal, WorkspaceConnection>();
+
+/** Reuse the authenticated Host transport. Request cancellation keeps the socket alive. */
+export function workspaceRequest<T>(endpoint: string, credential: string, request: Request, signal: AbortSignal, lifetime?: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  lifetime?.throwIfAborted();
+  if (!lifetime) {
+    const owner = new AbortController();
+    const socket = new WorkspaceConnection(endpoint, credential, owner.signal);
+    return socket.call<T>(request, signal).finally(() => owner.abort());
+  }
+  let socket = connections.get(lifetime);
+  if (!socket || socket.closed) {
+    socket = new WorkspaceConnection(endpoint, credential, lifetime);
+    connections.set(lifetime, socket);
+  }
+  return socket.call<T>(request, signal);
 }

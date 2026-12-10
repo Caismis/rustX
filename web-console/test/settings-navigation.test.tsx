@@ -27,7 +27,7 @@ function catalog(): WorkspaceCatalog {
   return { authorityId: 'fixture-host', endpoint, workspaces: [
     { id: 'wA', displayName: 'Workspace A', location: 'a', displayPath: '/workspace/A' },
     { id: 'wB', displayName: 'Workspace B', location: 'b', displayPath: '/workspace/B' },
-  ], picker: { kind: 'unavailable', reason: 'test' } };
+  ] };
 }
 function failing(sources: SourceTarget[]): ConfigurationApplication {
   return { scope: 'ses', version: '1', desired: { input_revision: 'i', attempt: '1' },
@@ -38,7 +38,7 @@ function hostWith(list: ProductHostWorkspaces['listWorkspaces']): ProductHostWor
     listWorkspaces: list,
     classifyLocations: async cwds => cwds.map(cwd => ['/workspace/A', '/workspace/B'].includes(cwd) ? { authorized: true as const, workspaceId: cwd === '/workspace/A' ? 'wA' : 'wB' } : { authorized: false as const, reason: 'denied' as const }),
     resolveWorkspace: async () => ({ cwd: '/workspace/A' }),
-    adoptWorkspace: async () => {}, renameWorkspace: async () => {}, selectWorkspace: async () => {}, reorderWorkspace: async () => {}, removeWorkspace: async () => {},
+    renameWorkspace: async () => {}, selectWorkspace: async () => {}, reorderWorkspace: async () => {}, removeWorkspace: async () => {},
     configureWorkspace: async () => { throw new Error('not used'); },
   };
 }

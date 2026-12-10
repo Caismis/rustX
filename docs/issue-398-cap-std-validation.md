@@ -2,7 +2,7 @@
 
 ## Decision: No-Go
 
-Session uploads keep the native `std + nix` implementation. The cap-std pilot was
+The evaluation kept the native `std + nix` implementation. The cap-std pilot was
 a test-only experiment; #426 retired it, so no candidate code, comparison test or
 cap-std dependency remains in the repository.
 
@@ -33,13 +33,10 @@ admission and operation cost (the FS-01–FS-12 matrix of the historical record)
 
 ## Authoritative implementation
 
-`src/local_runtime/session/uploads.rs` owns upload policy and materialization:
-`validate_name`, `validate_workspace`, `stable_directory`, `directory_at`,
-`session_directory` and `UploadRegistry::{claim, materialize,
-verify_materialized, receipt_ref, receipts}`, published through
-`SessionCatalog::commit_uploads` by `SessionController::upload`. Its regressions,
-including the native sync-failure, ready-commit-failure and declared-path
-substitution cases that the pilot first exercised, live in
+`UploadRegistry` claims the Session allocation and verifies the Client's
+materialized files before the Server publishes ready receipts. The Client
+handles the physical writes in `write_upload_chunk`, using directory
+handles and no-follow opens. The Session-side regressions live in
 `src/local_runtime/session/uploads/tests.rs`. Directory lock semantics are
 tested in `src/runtime/local_storage.rs`.
 

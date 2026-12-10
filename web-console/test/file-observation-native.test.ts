@@ -10,13 +10,13 @@ vi.mock('node:fs', async original => {
 });
 import { observeFile } from '../host/file-observation';
 import { readWorkspacePreview } from '../host/workspace-preview';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 const directories: string[] = [];
 afterEach(() => { boundary.watchers.splice(0); for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function gate<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 it('a real native watcher error without close settles the observation, frees admission and permits Host shutdown', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rustx-watch-error-'))); directories.push(root); writeFileSync(join(root, 'file.txt'), 'one');
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', roots: [{ id: 'root', cwd: root, displayName: 'Root' }], picker: false, metadataFile: join(root, 'registry.json'), transportToken: 'fixture' }, undefined,
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'registry.json'), transportToken: 'fixture' }, undefined,
     async () => ({ cwd: root, ownershipGeneration: '1' }), async () => async () => {});
   const scope = await host.listWorkspaces(), call = { target: { session_id: 'A', active_node: 'node-A' }, request: { kind: 'preview' as const, path: 'file.txt', read: { kind: 'bytes' as const } } };
   try {
@@ -35,7 +35,7 @@ it('Workbench ownership hints ignore unrelated Sessions and physically close the
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rustx-workbench-observe-'))); directories.push(root);
   writeFileSync(join(root, 'file.txt'), 'one');
   let retired!: (session: string, through: string) => void;
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', roots: [{ id: 'root', cwd: root, displayName: 'Root' }], picker: false, metadataFile: join(root, 'registry.json'), transportToken: 'fixture', nativeFilesystem: 'shared' }, undefined,
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', registrations: [{ id: 'root', cwd: root, displayName: 'Root' }], metadataFile: join(root, 'registry.json'), transportToken: 'fixture', nativeFilesystem: 'shared' }, undefined,
     async () => ({ cwd: root, ownershipGeneration: '1' }), async (_endpoint, _token, changed) => { retired = changed; return async () => {}; });
   const changed = vi.fn(), abort = new AbortController();
   try {

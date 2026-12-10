@@ -57,10 +57,10 @@ and native Model/Profile choices in Advanced. Creating explicitly allocates one
 dedicated Session and writes its native Message schedule without attaching a
 runtime, sending a message or asking a model to author the rule. Later occurrences
 continue that same conversation. When no Model/Profile is explicitly selected,
-the UI omits `settings.model`; Native captures the initial model in
-`initial_binding` and persists it when creating the Session. Later changes to the
-Workspace default do not replace that Session's selected model. This does not
-freeze the rest of the model configuration.
+the UI omits `settings.model`. Session creation opens the registered Workspace
+on its Client, captures the default with `initial_registered_binding`, and
+persists the selected model. The Session keeps that selection across Workspace
+default changes. The rest of the model configuration continues to reload.
 Cancel performs no mutation. Failed scheduling retains the acknowledged Session;
 retry reuses the exact command identity and payload rather than creating another
 Session. An uncertain Session creation is not automatically replayed.

@@ -100,6 +100,21 @@ pub(in crate::local_runtime) fn candidate(
     path: &Path,
     scope: SourceScope,
 ) -> Result<Option<Vec<u8>>, SettingsError> {
+    candidate_from_source(id, edit, original, path, scope, |name| {
+        directory
+            .read(OsStr::new(name))
+            .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))
+    })
+}
+
+pub(in crate::local_runtime) fn candidate_from_source(
+    id: &WorkflowId,
+    edit: WorkflowEdit,
+    original: Option<&[u8]>,
+    path: &Path,
+    scope: SourceScope,
+    read: impl FnOnce(&str) -> Result<Option<Vec<u8>>, SettingsError>,
+) -> Result<Option<Vec<u8>>, SettingsError> {
     match edit {
         WorkflowEdit::Create {
             description,
@@ -129,9 +144,7 @@ pub(in crate::local_runtime) fn candidate(
                 return Err(SettingsError::Invalid);
             }
             let source_name = file_name(&source);
-            let bytes = directory
-                .read(OsStr::new(&source_name))
-                .map_err(|error| SettingsError::Io(std::io::Error::other(format!("{error:?}"))))?;
+            let bytes = read(&source_name)?;
             let actual = crate::local_runtime::settings::revision(bytes.as_deref());
             if actual != source_revision {
                 return Err(SettingsError::Conflict {

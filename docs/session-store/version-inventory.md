@@ -26,7 +26,7 @@ Also: the store is one SQLite file per conversation: `sessions/<session>/convers
 | D. Event/content envelopes | 2 (event envelope 1, ContentRef 1) | 0 dedicated |
 | E. App Server wire | 2 (JSON `initialize` 85, WS subprotocol 85) + 3 aux subprotocols | 3 (+1 shared) |
 | F. Runtime Client wire | 1 (91) | 3 (2 dedicated + 1 shared) |
-| G. Execution protocol/transport wire | 4 (`PROTOCOL_VERSION` 12 in bootstrap/Hello/Admission/delegation) + path `/execution/v10` | 5 |
+| G. Execution protocol/transport wire | 4 (`PROTOCOL_VERSION` 13 in bootstrap/Hello/Admission/delegation) + path `/execution/v11` | 5 |
 | H. Subagent child IPC wire | 1 (42) | 3 |
 | I. Plugin/manifest on-disk formats | 3 (plugin `$schema`, MCP `$schema`, managed-Python manifest) | 2 |
 | J. Semantic versions (not format gates) | 4 (plugin release, FastMCP pin, uv minimum, digest framing) | 1 (FastMCP tamper) |
@@ -49,11 +49,11 @@ Also: the store is one SQLite file per conversation: `sessions/<session>/convers
 | 9 | ContentRef 1 | `rustx-durable/src/sqlite/content.rs:474`; `runtime_client/projection/read.rs:892` | `reference.version != 1` | invalid reference / `ContentSourceUnavailable` | content publisher -> durable read, Runtime Client | wire/content |
 | 10 | App Server 85 | `app_server/protocol.rs:15`; `connection.rs:1095` | `initialize.protocol_version != 85` | `UnsupportedVersion` | Rust server -> TUI/web console | wire |
 | 11 | App Server WS v85 | `app_server/transport/websocket.rs:34,319` | offer must contain `rustx.app-server.v85` | HTTP handshake reject | Rust server -> TUI/web console | wire |
-| 12 | Aux WS v5/v1/v1 | `product_host.rs:22-24,122-127`; `workspace_picker.rs:16` | exact subprotocol literals | HTTP handshake reject | Rust server -> product host clients | wire |
+| 12 | Aux WS v5/v1/v2 | `product_host.rs:22-24,122-127`; `workspace_picker.rs:16` | exact subprotocol literals | HTTP handshake reject | Rust server -> product host clients | wire |
 | 13 | Upload v1 | `app_server/upload_transfer.rs:38,374` | exact `rustx.session-upload.v1` | 401 handshake reject | Rust server -> upload client | wire |
 | 14 | Runtime Client 91 | `runtime_client/types.rs:71`; `host/control.rs:239` | requested `!= 91` | `UnsupportedProtocolVersion` | runtime host -> RC endpoint/stdio | wire |
-| 15 | Execution 12 | `execution-protocol/src/lib.rs:33`; `execution-server/src/binding.rs:578`; `execution-client/src/main.rs:280,1077` | bootstrap/Hello/Admission `!= 12` | `Reject::UnsupportedVersion` / client exit | server -> client; parent -> delegated child | wire |
-| 16 | Execution path v10 | `execution-transport/src/endpoint.rs:81`; `channel.rs:583` | path must be exactly `/execution/v10` | URL error / HTTP 404 | client URL -> server WS | wire |
+| 15 | Execution 13 | `execution-protocol/src/lib.rs:34`; `execution-server/src/binding.rs:15`; `execution-client/src/main.rs:218,1007` | bootstrap, Hello or admission revision differs from 13 | `Reject::UnsupportedVersion` / client exit | server and client pairing, parent and delegated child | wire |
+| 16 | Execution path v11 | `execution-transport/src/endpoint.rs:81`; `channel.rs:583` | path must be exactly `/execution/v11` | URL error / HTTP 404 | client URL -> server WS | wire |
 | 17 | Subagent IPC 42 | `runtime/subagent/ipc.rs:62,130`; `local_runtime/subagent_child.rs:291` | `protocol_version != 42` | startup error / child exit | parent -> child | wire |
 | 18 | Plugin `$schema` | `plugins/manifest.rs:7-8,95-103` | exactly `.../1.0.0/plugin.schema.json` | `Invalid` diagnostic, no manifest | plugin package -> loader | on-disk |
 | 19 | Plugin MCP `$schema` | `plugins/mcp.rs:7,60-68` | exactly `.../1.0.0/mcp.schema.json` | diagnostic, empty servers | plugin package -> loader | on-disk |
@@ -165,7 +165,7 @@ Even at 118, a store is refused if its schema does not match:
 
 - Constant: `src/app_server/transport/websocket.rs:34`.
 - Gate: ordinary lane requires the offer to contain it (`:319`); product-host/observer/workspace-picker lanes require their own exact subprotocol literals (`:291-313`). Failed admission is an HTTP rejection (`:335-345`).
-- Auxiliary subprotocol versions: `rustx.product-host.file-read.v5` and `rustx.product-host.file-observe.v1` (`src/app_server/product_host.rs:22-24`; check `:122-127`), `rustx.product-host.workspace-picker.v1` (`src/app_server/product_host/workspace_picker.rs:16`).
+- Auxiliary subprotocol versions: `rustx.product-host.file-read.v5` and `rustx.product-host.file-observe.v1` (`src/app_server/product_host.rs:22-24`; check `:122-127`), `rustx.product-host.workspace-picker.v2` (`src/app_server/product_host/workspace_picker.rs:16`).
 - Session-upload lane uses exact `rustx.session-upload.v1` (`src/app_server/upload_transfer.rs:38`; gate `:370-386`, 401 on mismatch).
 - Class: wire-protocol gates.
 
@@ -183,15 +183,13 @@ Even at 118, a store is refused if its schema does not match:
 - Producers: runtime host; consumers: Runtime Client endpoint/stdio and tests.
 - Class: wire-protocol gate.
 
-## 8. G. Execution protocol/transport (v12, path v10)
+## 8. G. Execution protocol/transport (v13, path v11)
 
-- Constant: `PROTOCOL_VERSION = 12` (`crates/execution-protocol/src/lib.rs:33`); `Hello.version` must equal it (`:705`), `Admission.version` is always it (`:750`), reject code `UnsupportedVersion` (`:788`).
-- Bootstrap gate (client): a bundle naming another version is refused before workspace/socket work (`crates/execution-client/src/main.rs:277-282`).
-- Hello gate (server): `version != PROTOCOL_VERSION` → `Reject::UnsupportedVersion` (`crates/execution-server/src/binding.rs:578-580`); it applies to both data and control lanes (`crates/execution-server/src/tests.rs:706-758`).
-- Admission echo gate (client): admission must echo `hello.version` plus identities (`crates/execution-client/src/main.rs:1077-1085`).
-- Delegated child gate: `ChildExecutionGrant.admission.version` must equal 12 (`src/local_runtime/session_runtime_manager/execution/delegation.rs:51-56`).
-- Transport path gate: exact `/execution/v10` in URL validation (`crates/execution-transport/src/endpoint.rs:75-84`) and WS request-target (`channel.rs:577-586`). Note path revision (v10) is deliberately not equal to `PROTOCOL_VERSION` (12).
-- Producers: execution server bootstrap/admission (`bootstrap.rs:57`, `recovery.rs:398`, `delegation.rs:366`), client Hello (`main.rs:299`, `skill_worker.rs:187`).
+- The execution revision is `PROTOCOL_VERSION = 13` in `crates/execution-protocol/src/lib.rs`. The types are `Bootstrap`, `Hello`, `ControlHello`, `MachineAdmission` and the Session-scoped `Admission` used in delegation.
+- The Client checks the bootstrap revision before touching the socket in `execution-client/src/main.rs::run`. It verifies the Server's machine identity and revision in `verify_admission`.
+- The Server's `execution-server/src/binding.rs::receive_peer_hello` checks the revision on both lanes and sends `Reject::UnsupportedVersion` before decoding the remaining fields.
+- A `ChildExecutionGrant` requires a Session `Admission` at revision 13 in `src/local_runtime/session_runtime_manager/execution/delegation.rs`.
+- The independently versioned transport requires exactly `/execution/v11` in `execution-transport/src/endpoint.rs` and `channel.rs`.
 - Class: wire-protocol gates.
 
 ## 9. H. Subagent child IPC (v42)
@@ -314,7 +312,7 @@ Other store files:
 - `crates/execution-server/src/tests.rs:706` `previous_wire_revision_cannot_admit_either_lane` (data + control lane `Reject::UnsupportedVersion`)
 - `crates/execution-server/src/tests.rs:83` `wrong_hello_fields_never_consume_a_reservation` (includes unsupported version)
 - `crates/execution-client/tests/bootstrap.rs:1371` `a_foreign_protocol_version_never_connects`
-- `crates/execution-client/tests/websocket.rs:958` `websocket_session_version_and_generation_mismatches_stay_reserved` (tampered `bootstrap.version = 1` never reaches listener)
+- `crates/execution-client/tests/websocket.rs:992` `websocket_environment_version_and_generation_mismatches_stay_reserved` (tampered `bootstrap.version = 1` never reaches listener)
 - `crates/execution-transport/src/tests.rs:28` `endpoint_validation_rejects_everything_insecure_or_ambiguous` and `:286` `websocket_server_rejects_wrong_path_and_origin` (v9/v1/extra path rejected)
 
 ### G. Subagent IPC (3)

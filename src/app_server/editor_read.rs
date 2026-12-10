@@ -137,14 +137,12 @@ pub(super) async fn read(
     .map_err(|_| domain(ErrorData::OperationFailed))?
     .map_err(client_error)?;
     if let Some(block) = upload_block {
-        page.upload = Some(
-            sessions
-                .catalog
-                .lock()
-                .await
-                .editor_upload_receipt(&page.locator.session_id, &block)
-                .map_err(super::rpc_error::session_error)?,
-        );
+        page.upload = sessions
+            .catalog
+            .lock()
+            .await
+            .editor_upload_receipt(&page.locator.session_id, &block)
+            .map_err(super::rpc_error::session_error)?;
     }
     Ok(MethodResult::EditorPage { page })
 }

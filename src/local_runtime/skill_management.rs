@@ -50,8 +50,21 @@ fn descriptor(
     package: &crate::skills::SkillPackage,
     provenance: &SkillProvenance,
     authoring_collection: Option<&Path>,
+    endpoint: Option<&LocalExecutionEndpoint>,
 ) -> Result<Option<SkillDescriptor>, SettingsError> {
     let authoring_collection = authoring_collection.filter(|_| provenance.plugin.is_none());
+    let bound_workspace = endpoint.filter(|_| {
+        provenance.plugin.is_none() && package.source() == crate::skills::SkillSource::Workspace
+    });
+    let operation_revision = if let Some(endpoint) = bound_workspace {
+        operations::BoundOperation::capture(package, endpoint)
+            .ok()
+            .flatten()
+            .and_then(|operation| operation.revision(package).ok())
+    } else {
+        authoring_collection
+            .and_then(|collection| operations::operation_revision(package, collection))
+    };
     let mut skill = SkillDescriptor {
         catalog: SkillCatalogEntry {
             name: package.name().into(),
@@ -61,11 +74,19 @@ fn descriptor(
         provenance: provenance.clone(),
         disable_model_invocation: package.disable_model_invocation(),
         enabled_by_default: package.enabled_by_default(),
-        operation_revision: authoring_collection
-            .and_then(|collection| operations::operation_revision(package, collection)),
+        operation_revision,
         metadata_revision: digest(&package.definition())
             .map_err(|error| SettingsError::Io(std::io::Error::other(error)))?,
-        display: authoring_collection.and_then(|collection| read_display(package, collection)),
+        display: match (authoring_collection, endpoint) {
+            (Some(collection), _) => read_display(package, collection),
+            (None, Some(endpoint))
+                if provenance.plugin.is_none()
+                    && package.source() == crate::skills::SkillSource::Workspace =>
+            {
+                display::read_bound_display(package, endpoint)
+            }
+            _ => None,
+        },
     };
     // Leave room for the surrounding array so every projected descriptor can
     // be paged on its own. Only the WebUI preview is shortened.
@@ -117,6 +138,71 @@ fn bound_discovery(
         ),
     })
     .with_cancellation(configuration.resource_io.clone())
+}
+
+pub(super) fn write_bound_display(
+    configuration: &super::configuration::UserConfigManager,
+    endpoint: &LocalExecutionEndpoint,
+    name: &str,
+    expected: &str,
+    authored: SkillDisplayWrite,
+    upload: Option<&SkillIconUpload>,
+) -> Result<String, SettingsError> {
+    let discovery = bound_discovery(configuration, endpoint)
+        .verify_bound(endpoint)
+        .map_err(|_| SettingsError::ExecutionUnavailable)?;
+    let package = discovery
+        .packages
+        .iter()
+        .find(|package| {
+            package.name() == name && package.source() == crate::skills::SkillSource::Workspace
+        })
+        .ok_or(SettingsError::Invalid)?;
+    display::write_bound_display(package, endpoint, expected, authored, upload)
+}
+
+pub(super) fn delete_bound_skill(
+    configuration: &super::configuration::UserConfigManager,
+    endpoint: &LocalExecutionEndpoint,
+    name: &str,
+    expected: &str,
+) -> Result<String, SettingsError> {
+    let discovery = bound_discovery(configuration, endpoint)
+        .verify_bound(endpoint)
+        .map_err(|_| SettingsError::ExecutionUnavailable)?;
+    let package = discovery.packages.iter().find(|package| {
+        package.name() == name && package.source() == crate::skills::SkillSource::Workspace
+    });
+    let scope = crate::runtime::resources::SourceScope::Workspace;
+    let conflict = |actual: String| SettingsError::Conflict {
+        scope,
+        expected: expected.into(),
+        actual,
+    };
+    let package = package.ok_or_else(|| conflict("missing".into()))?;
+    let operation = operations::BoundOperation::capture(package, endpoint)
+        .map_err(super::plugin_management::directory::source_io)?
+        .ok_or(SettingsError::Invalid)?;
+    let actual = operation.revision(package)?;
+    if actual != expected {
+        return Err(conflict(actual));
+    }
+    operation.retire(endpoint).map_err(|error| {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
+        ) {
+            let actual = operations::BoundOperation::capture(package, endpoint)
+                .ok()
+                .flatten()
+                .and_then(|operation| operation.revision(package).ok())
+                .unwrap_or_else(|| "missing".into());
+            conflict(actual)
+        } else {
+            super::plugin_management::directory::source_io(error)
+        }
+    })?;
+    Ok("missing".into())
 }
 
 fn discover(
@@ -271,7 +357,12 @@ impl SessionRuntimeManager {
                     package.source(),
                     endpoint.is_some(),
                 );
-                match descriptor(package, provenance, collection.as_deref())? {
+                match descriptor(
+                    package,
+                    provenance,
+                    collection.as_deref(),
+                    endpoint.as_deref(),
+                )? {
                     Some(descriptor) => descriptors.push(descriptor),
                     None => all_diagnostics.push(SkillDiagnostic::PackageWarning {
                         source: provenance.source,
@@ -371,8 +462,13 @@ impl SessionRuntimeManager {
                 package.source(),
                 endpoint.is_some(),
             );
-            let skill = descriptor(package, provenance, collection.as_deref())?
-                .ok_or(SettingsError::Invalid)?;
+            let skill = descriptor(
+                package,
+                provenance,
+                collection.as_deref(),
+                endpoint.as_deref(),
+            )?
+            .ok_or(SettingsError::Invalid)?;
             let (data_base64, next_offset, revision) = match kind {
                 SkillContentKind::Instructions => {
                     // User instructions come from their authoritative Host package.

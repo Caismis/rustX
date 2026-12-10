@@ -3,7 +3,7 @@ import {editMcpConnection,openResourceModule,newSubagent} from './shell-actions'
 import { expandModelAuthoring } from './shell-actions';
 import { openEmptySession } from './shell-actions';
 import {
-  returnHome, connectRemote, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
+  chooseWorkspace, returnHome, connectRemote, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
 } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -47,7 +47,9 @@ test('CFG3 structured source authoring, inert definitions, CAS and automatic no-
     settings=page.getByRole('region',{name:'Settings',exact:true});
     await expect(settings.locator('[data-lifecycle=ready]')).toBeVisible();
     expect(existsSync(join(fixture.directory, 'mcp-started'))).toBe(false);
-    await returnHome(page);
+    // Author the registered Workspace source from its draft, outside the
+    // existing Session's live MCP catalog.
+    await chooseWorkspace(page, 'Workspace A');
     await openWorkspaceSettings(page, 'Workspace A'); await expandModelAuthoring(page);
     settings=await openResourceModule(page,'mcp','Workspace A');
     const globalMcp = settings.getByRole('group', { name: 'Available from Global', exact: true });

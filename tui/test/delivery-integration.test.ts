@@ -294,13 +294,13 @@ describe("committed deliveries through an owned stdio child", { skip: SKIP }, ()
   });
 
   it("lists, renders, saves byte-exactly and opens only a verified shared leaf", { timeout: 120_000 }, async () => {
+    const workspace = fixture.workspace("local");
     const host = await AppServerHost.spawnLocal({
       binary: BINARY,
       env: fixture.env,
-      launch: { runtimeRoot: fixture.runtimeRoot },
+      launch: { runtimeRoot: fixture.runtimeRoot, localSessionRoots: [workspace] },
     });
     try {
-      const workspace = fixture.workspace("local");
       const session = await deliver(host, workspace, fixture, provider);
       await inspectPresentDefinition(host,session,workspace,provider);
       assert.equal(session.deliveryAccess, true, "the owned stdio child delegates delivery access");
@@ -418,7 +418,7 @@ class ExternalAppServer {
   static async start(fixture: Fixture): Promise<ExternalAppServer> {
     const child = spawn(BINARY, [
       "app-server", "--runtime-root", fixture.runtimeRoot, "--listen", "ws://127.0.0.1:0",
-      "--token-file", fixture.temp.path("token"),
+      "--token-file", fixture.temp.path("token"), "--local-session-root", fixture.workspace("remote"),
     ], { env: fixture.env, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
     const lines = createInterface({ input: child.stderr });
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -456,7 +456,7 @@ describe("committed deliveries through a remote WebSocket App Server", { skip: S
     const ordinary = await AppServerHost.connectRemote({ endpoint: server.endpoint, token: TRANSPORT_TOKEN });
     let sessionId: string;
     try {
-      const workspace=fixture.workspace("remote");
+      const workspace = fixture.temp.path("remote");
       const session = await deliver(ordinary, workspace, fixture, provider);
       await inspectPresentDefinition(ordinary,session,workspace,provider);
       sessionId = session.sessionId;

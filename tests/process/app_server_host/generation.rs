@@ -10,8 +10,9 @@ use rustx::app_server::host_upload::{MAX_CHUNK_BYTES, canonical_digest};
 use rustx::runtime::identity::SessionId;
 use rustx::tools::{ManagedOutputContinuation, limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES};
 use rustx_execution_protocol::{
-    Admission, Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply,
-    DataHelloReply, PeerHello,
+    Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, ControlHelloReply, DataHelloReply,
+    PeerHello,
+    machine::{ContextId, MachineAdmission, MachineRequest},
     save::{SaveReply, SaveRequest},
     transport::{LOCAL_HANDSHAKE_TIMEOUT, MAX_RECORD_BYTES, read_record, write_record},
 };
@@ -30,7 +31,7 @@ use tokio::{
 };
 
 struct Launch {
-    admission: Admission,
+    admission: MachineAdmission,
     pid: Pid,
     scratch: PathBuf,
     proxy: UnixListener,
@@ -92,6 +93,7 @@ struct SaveTraffic {
 }
 
 struct ObservedSave {
+    context: ContextId,
     receipt: SaveReply,
     length: u64,
     traffic: SaveTraffic,
@@ -130,7 +132,7 @@ async fn pair(
 ) -> (
     (UnixStream, UnixStream),
     (UnixStream, UnixStream),
-    Admission,
+    MachineAdmission,
 ) {
     let (mut data, _) = proxy.accept().await.unwrap();
     let mut server_data = UnixStream::connect(path).await.unwrap();
@@ -185,7 +187,7 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
 async fn proxy_launch(
     witness: &UnixListener,
     scratch: &Path,
-    generation: u64,
+    launch_index: u64,
 ) -> (Launch, (UnixStream, UnixStream), (UnixStream, UnixStream)) {
     let (witness, _) = witness.accept().await.unwrap();
     let pid = Pid::from_raw(witness.peer_cred().unwrap().pid().unwrap());
@@ -194,8 +196,7 @@ async fn proxy_launch(
     witness.read_line(&mut line).await.unwrap();
     let (bundle, client_scratch): (PathBuf, PathBuf) = serde_json::from_str(&line).unwrap();
     let mut bootstrap: Bootstrap = read_record(&mut std::fs::File::open(bundle).unwrap()).unwrap();
-    assert_eq!(bootstrap.generation.get(), generation);
-    let proxy_path = scratch.join(format!("execution-{generation}.sock"));
+    let proxy_path = scratch.join(format!("execution-{launch_index}.sock"));
     let proxy = UnixListener::bind(&proxy_path).unwrap();
     let BootstrapEndpoint::Unix { socket_path } = std::mem::replace(
         &mut bootstrap.endpoint,
@@ -205,7 +206,7 @@ async fn proxy_launch(
     ) else {
         panic!("local Linux Client uses Unix lanes");
     };
-    let bundle = scratch.join(format!("bootstrap-{generation}"));
+    let bundle = scratch.join(format!("bootstrap-{launch_index}"));
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -221,7 +222,7 @@ async fn proxy_launch(
         .unwrap();
     witness.write_all(b"\n").await.unwrap();
     let (data, control, admission) = pair(&proxy, &socket_path).await;
-    assert_eq!(admission.generation.get(), generation);
+    assert_eq!(admission.generation, bootstrap.generation);
     assert_eq!(admission.instance, bootstrap.instance);
     (
         Launch {
@@ -236,10 +237,35 @@ async fn proxy_launch(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisconnectedRemoval {
+    Session,
+    Workspace,
+    WorkspaceBeforeCrash,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn deleted_session_recovers_only_for_cleanup_in_the_original_client() {
+async fn session_deletion_waits_for_machine_reconnection_and_closes_only_its_context() {
+    retry_after_machine_disconnect(DisconnectedRemoval::Session).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn installed_machine_workspace_removal_retries_after_disconnect() {
+    retry_after_machine_disconnect(DisconnectedRemoval::Workspace).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn installed_machine_workspace_removal_retries_after_server_crash() {
+    retry_after_machine_disconnect(DisconnectedRemoval::WorkspaceBeforeCrash).await;
+}
+
+async fn retry_after_machine_disconnect(removal_kind: DisconnectedRemoval) {
+    use super::super::app_server::picker_request;
     use rustx::app_server::session_deletion::SessionDeletionResult;
-    use rustx_execution_protocol::{ControlPoll, ControlReply, ControlRequest, ControlTurn};
+    use serde_json::json;
+
+    const PICKER_SECRET: &str = "remove-workspace-with-disconnected-client-0123456789";
+    let remove_workspace = removal_kind != DisconnectedRemoval::Session;
 
     tokio::time::timeout(Duration::from_secs(30), async {
         let Some(provider) = ProviderEmulator::start("app_server_host_broadcast").await else {
@@ -265,15 +291,25 @@ async fn deleted_session_recovers_only_for_cleanup_in_the_original_client() {
                 "--local-execution-workspace",
             ])
             .arg(&workspace);
-        let (
-            (server, endpoint, diagnostics),
-            (old, (client_data, server_data), (mut control, mut server_control)),
-        ) = tokio::join!(launch(command), proxy_launch(&witness, scratch.path(), 1));
-        let mut peer = Peer::connect(&endpoint).await;
-        let data = tokio::spawn(reject_save_replay(client_data, server_data));
+        if remove_workspace {
+            let token = root.path().join("picker-token");
+            std::fs::write(&token, PICKER_SECRET).unwrap();
+            std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+            command.arg("--product-host-token-file").arg(&token);
+        }
+        let server = tokio::spawn(launch(command));
+        let (old, (client_data, server_data), (mut control, mut server_control)) =
+            proxy_launch(&witness, scratch.path(), 1).await;
+        let data = tokio::spawn(forward_without_save_replay(
+            client_data,
+            server_data,
+            remove_workspace,
+        ));
         let control = tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut control, &mut server_control).await;
         });
+        let (server, endpoint, diagnostics) = server.await.unwrap();
+        let mut peer = Peer::connect(&endpoint).await;
         let read_probe = || Method::FsReadFile {
             session_id: session.clone(),
             path: probe.display().to_string(),
@@ -285,29 +321,65 @@ async fn deleted_session_recovers_only_for_cleanup_in_the_original_client() {
             peer.response(read_probe()).await,
             Response::Success(_)
         ));
-        control.abort();
-        assert!(control.await.unwrap_err().is_cancelled());
-        data.await.unwrap();
-
-        let MethodResult::Deletion {
-            result: SessionDeletionResult::Preview { preview },
-        } = peer
-            .rpc(Method::SessionDeletePreview {
-                session_id: session.clone(),
-            })
-            .await
-        else {
-            panic!("deletion preview")
-        };
-        let deleted = peer
-            .rpc(Method::SessionDelete {
+        let picker = |request| picker_request(&endpoint, PICKER_SECRET, request);
+        let list = || json!({"operation": "list-workspaces"});
+        let mut removal = None;
+        let mut delete = None;
+        if remove_workspace {
+            let rows = picker(list()).await;
+            let id = rows["Ok"][0]["id"].as_str().expect("registered Workspace");
+            let request = json!({"operation": "remove", "workspace_id": id});
+            let (failed, ()) = tokio::join!(picker(request.clone()), async {
+                let cut = data.await.unwrap().expect("removal reached CloseContext");
+                assert_eq!(cut.session.as_str(), session.as_str());
+                control.abort();
+                if let Err(error) = control.await {
+                    assert!(error.is_cancelled());
+                }
+            });
+            assert!(
+                failed.get("Err").is_some(),
+                "missing physical settlement: {failed}"
+            );
+            let pending = picker(list()).await;
+            assert_eq!(
+                pending["Ok"][0]["id"], id,
+                "removal remains retryable: {pending}"
+            );
+            assert_eq!(pending["Ok"][0]["removing"], true);
+            removal = Some((id.to_owned(), request));
+        } else {
+            control.abort();
+            assert!(control.await.unwrap_err().is_cancelled());
+            assert!(data.await.unwrap().is_none());
+            let MethodResult::Deletion {
+                result: SessionDeletionResult::Preview { preview },
+            } = peer
+                .rpc(Method::SessionDeletePreview {
+                    session_id: session.clone(),
+                })
+                .await
+            else {
+                panic!("deletion preview")
+            };
+            let request = Method::SessionDelete {
                 session_id: session.clone(),
                 expected_target_revision: preview.target_revision,
-            })
-            .await;
-        assert!(matches!(deleted, MethodResult::Deletion {
-            result: SessionDeletionResult::CommittedCleanupPending { session_id },
-        } if session_id == session));
+            };
+            let Response::Failure(failure) = peer.response(request.clone()).await else {
+                panic!(
+                    "a disconnected machine with an unproven settlement cannot delete its Session"
+                );
+            };
+            assert_eq!(failure.error.data, Some(ErrorData::OperationFailed));
+            assert!(
+                failure
+                    .error
+                    .message
+                    .contains("requires physical settlement")
+            );
+            delete = Some(request);
+        }
         let check_catalog = || Method::SessionList {
             query: None,
             offset: 0,
@@ -316,47 +388,68 @@ async fn deleted_session_recovers_only_for_cleanup_in_the_original_client() {
         let MethodResult::Sessions { sessions, .. } = peer.rpc(check_catalog()).await else {
             panic!("Session catalog")
         };
-        assert!(sessions.iter().all(|record| record.id != session));
+        assert!(sessions.iter().any(|record| record.id == session));
+        if removal_kind == DisconnectedRemoval::WorkspaceBeforeCrash {
+            let (id, request) = removal.expect("pending Workspace removal");
+            drop(peer);
+            crash_and_retry_workspace_removal(
+                server,
+                diagnostics,
+                root.path(),
+                &workspace,
+                PICKER_SECRET,
+                &id,
+                request,
+            )
+            .await;
+            assert_eq!(std::fs::read(&probe).unwrap(), b"original Workspace");
+            assert_eq!(provider.requests().await, [] as [serde_json::Value; 0]);
+            provider.abort().await;
+            return;
+        }
         let ((mut client_data, mut server_data), (mut control, mut server_control), recovered) =
             pair(&old.proxy, &old.server_socket).await;
         assert_eq!(recovered, old.admission);
+        let closing = session.clone();
+        let (closed, close_observed) = oneshot::channel();
         let data = tokio::spawn(async move {
-            assert_eq!(
-                server_data.read(&mut [0; 1]).await.unwrap(),
-                0,
-                "cleanup never dispatches to the data lane"
-            );
-            let _ = client_data.shutdown().await;
+            let wire = read::<MachineRequest>(&mut server_data).await.unwrap();
+            let MachineRequest::CloseContext { context } = &wire else {
+                panic!("only cleanup may address the lost Session context: {wire:?}");
+            };
+            assert_eq!(context.session.as_str(), closing.as_str());
+            write(&mut client_data, &wire).await.unwrap();
+            let reply = read::<ClientReply>(&mut client_data).await.unwrap();
+            assert_eq!(reply, ClientReply::ContextClosed);
+            write(&mut server_data, &reply).await.unwrap();
+            closed.send(()).unwrap();
+            reject_save_replay(client_data, server_data).await;
         });
-        let mut revoked = 0;
-        loop {
-            let poll = read::<ControlPoll>(&mut control).await.unwrap();
-            write(&mut server_control, &poll).await.unwrap();
-            let turn = read::<ControlTurn>(&mut server_control).await.unwrap();
-            if let Some(request) = &turn.request {
-                assert!(matches!(request, ControlRequest::Revoke));
-                revoked += 1;
-            }
-            write(&mut control, &turn).await.unwrap();
-            if poll.receipt == Some(ControlReply::Revoked) {
-                assert!(turn.request.is_none());
-                break;
-            }
+        let control = tokio::spawn(async move {
+            tokio::io::copy_bidirectional(&mut control, &mut server_control).await
+        });
+        if let Some((id, request)) = removal {
+            assert_eq!(picker(request).await, json!({"Ok": null}));
+            assert_eq!(picker(list()).await, json!({"Ok": []}));
+            let registered = picker(json!({"operation": "register", "path": workspace})).await;
+            assert!(registered["Ok"]["id"].is_string(), "{registered}");
+            assert_ne!(registered["Ok"]["id"], id);
+        } else {
+            assert!(
+                matches!(peer.rpc(delete.expect("delete request")).await, MethodResult::Deletion {
+                result: SessionDeletionResult::Deleted { session_id },
+            } if session_id == session)
+            );
         }
-        assert_eq!(revoked, 1);
-        data.await.unwrap();
-        let recovered = peer
-            .rpc(Method::SessionRecoverDeletion {
-                session_id: session.clone(),
-            })
-            .await;
-        assert!(matches!(recovered, MethodResult::Deletion {
-            result: SessionDeletionResult::Deleted { session_id },
-        } if session_id == session));
+        close_observed.await.unwrap();
+        assert!(!data.is_finished() && !control.is_finished());
         let MethodResult::Sessions { sessions, .. } = peer.rpc(check_catalog()).await else {
             panic!("Session catalog after cleanup")
         };
-        assert!(sessions.iter().all(|record| record.id != session));
+        assert_eq!(
+            sessions.iter().any(|record| record.id == session),
+            remove_workspace
+        );
         assert!(matches!(
             peer.response(read_probe()).await,
             Response::Failure(_)
@@ -369,9 +462,60 @@ async fn deleted_session_recovers_only_for_cleanup_in_the_original_client() {
         ));
         drop(peer);
         shutdown(server, diagnostics).await;
+        data.await.unwrap();
+        let _ = control.await.unwrap();
     })
     .await
-    .expect("installed Client cleanup recovery");
+    .expect("installed Client deletion after reconnection");
+}
+
+async fn crash_and_retry_workspace_removal(
+    mut server: Child,
+    diagnostics: tokio::task::JoinHandle<()>,
+    root: &Path,
+    workspace: &Path,
+    secret: &str,
+    id: &str,
+    request: Value,
+) {
+    use super::super::app_server::picker_request;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let machine =
+        rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+    assert!(
+        rustx_execution_server::RecoveryFence::session_pending(&root.join("runtime"), &machine)
+            .unwrap()
+    );
+    server.start_kill().unwrap();
+    assert_eq!(server.wait().await.unwrap().signal(), Some(9));
+    diagnostics.await.unwrap();
+
+    let mut command = server_command(root, server_program());
+    command
+        .arg("--product-host-token-file")
+        .arg(root.join("picker-token"));
+    let (server, endpoint, diagnostics) = launch(command).await;
+    let picker = |request| picker_request(&endpoint, secret, request);
+    let list = || json!({"operation": "list-workspaces"});
+    let pending = picker(list()).await;
+    assert_eq!(pending["Ok"][0]["id"], id);
+    assert_eq!(pending["Ok"][0]["removing"], true);
+    // After the killed Server loses its lease, its supervisor supplies the
+    // physical proof that lets the replacement Server finish the removal.
+    loop {
+        let reply = picker(request.clone()).await;
+        if reply == json!({"Ok": null}) {
+            break;
+        }
+        assert_eq!(reply["Err"]["code"], "busy", "{reply}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(picker(list()).await, json!({"Ok": []}));
+    let registered = picker(json!({"operation": "register", "path": workspace})).await;
+    assert!(registered["Ok"]["id"].is_string(), "{registered}");
+    assert_ne!(registered["Ok"]["id"], id);
+    shutdown(server, diagnostics).await;
 }
 
 async fn observe_save_cut(
@@ -383,12 +527,16 @@ async fn observe_save_cut(
 ) {
     let mut observed = Some(observed);
     let mut traffic = SaveTraffic::default();
-    while let Ok((request, request_bytes)) = read_frame::<ClientRequest>(&mut server).await {
-        if write(&mut client, &request).await.is_err() {
+    while let Ok((wire, request_bytes)) = read_frame::<MachineRequest>(&mut server).await {
+        if write(&mut client, &wire).await.is_err() {
             break;
         }
         let Ok((reply, reply_bytes)) = read_frame::<ClientReply>(&mut client).await else {
             break;
+        };
+        let MachineRequest::Session { context, request } = wire else {
+            write(&mut server, &reply).await.unwrap();
+            continue;
         };
         let ClientReply::Save(receipt) = &reply else {
             write(&mut server, &reply).await.unwrap();
@@ -413,6 +561,7 @@ async fn observe_save_cut(
                 write(&mut server, &reply).await.unwrap();
                 observed
                     .send(ObservedSave {
+                        context,
                         receipt: receipt.clone(),
                         length,
                         traffic,
@@ -426,6 +575,7 @@ async fn observe_save_cut(
             let (late, late_receipt) = oneshot::channel();
             observed
                 .send(ObservedSave {
+                    context,
                     receipt: receipt.clone(),
                     length,
                     traffic,
@@ -447,16 +597,63 @@ async fn observe_save_cut(
     assert!(observed.is_none(), "the original Client reached {cut:?}");
 }
 
-async fn reject_save_replay(mut client: UnixStream, mut server: UnixStream) {
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
+async fn reject_save_replay(client: UnixStream, server: UnixStream) {
+    assert!(
+        forward_without_save_replay(client, server, false)
+            .await
+            .is_none()
+    );
+}
+
+async fn forward_without_save_replay(
+    mut client: UnixStream,
+    mut server: UnixStream,
+    stop_before_close: bool,
+) -> Option<ContextId> {
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
+        if stop_before_close && let MachineRequest::CloseContext { context } = wire {
+            return Some(context);
+        }
         assert!(
-            !matches!(request, ClientRequest::Save(_)),
+            !matches!(
+                wire,
+                MachineRequest::Session {
+                    request: ClientRequest::Save(_),
+                    ..
+                }
+            ),
             "replacement must never replay Save"
         );
-        write(&mut client, &request).await.unwrap();
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         write(&mut server, &reply).await.unwrap();
     }
+    None
+}
+
+async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &Path) -> SessionId {
+    let machine =
+        rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+    while rustx_execution_server::RecoveryFence::session_pending(runtime, &machine).unwrap() {
+        tokio::task::yield_now().await;
+    }
+    let MethodResult::SessionTransition { session, .. } = peer
+        .rpc(Method::SessionCreate {
+            settings: SessionPersistentState {
+                cwd: workspace.to_path_buf(),
+                model: None,
+                session_config: None,
+                session_resources: None,
+            },
+            input_references: None,
+            submission: None,
+            dynamic_tools: Vec::new(),
+        })
+        .await
+    else {
+        panic!("new Session admitted on the replacement machine");
+    };
+    session.id
 }
 
 async fn assert_replacement_reads_workspace(peer: &mut Peer, session: &SessionId, probe: &Path) {
@@ -705,12 +902,26 @@ async fn crash_during_output(cut: CrashCut) {
             let old_control = tokio::spawn(async move {
                 let _ = tokio::io::copy_bidirectional(&mut control, &mut server_control).await;
             });
-            let (new, (mut data, server_data), (mut control, mut server_control)) =
+            let (new, (mut data, mut server_data), (mut control, mut server_control)) =
                 proxy_launch(&witness, scratch.path(), 2).await;
+            let control = tokio::spawn(async move {
+                tokio::io::copy_bidirectional(&mut control, &mut server_control).await
+            });
             if cut == CrashCut::Canonical {
-                // The replacement cannot be asked to save again. Observe the old
-                // locator against its untouched Client-owned output registry.
-                write(&mut data, &saved_probe.await.unwrap()).await.unwrap();
+                let open = read::<MachineRequest>(&mut server_data).await.unwrap();
+                let MachineRequest::OpenContext { context, .. } = &open else {
+                    panic!("replacement opens a Session context");
+                };
+                write(&mut data, &open).await.unwrap();
+                let opened = read::<ClientReply>(&mut data).await.unwrap();
+                assert_eq!(opened, ClientReply::ContextOpened);
+                write(&mut server_data, &opened).await.unwrap();
+                // Observe the old locator in the replacement's empty output registry.
+                let probe = MachineRequest::Session {
+                    context: context.clone(),
+                    request: saved_probe.await.unwrap(),
+                };
+                write(&mut data, &probe).await.unwrap();
                 let reply = read::<ClientReply>(&mut data).await.unwrap();
                 assert_eq!(
                     reply,
@@ -720,10 +931,8 @@ async fn crash_during_output(cut: CrashCut) {
                 );
             }
             start_new.send(new).ok().unwrap();
-            let _ = tokio::join!(
-                reject_save_replay(data, server_data),
-                tokio::io::copy_bidirectional(&mut control, &mut server_control),
-            );
+            reject_save_replay(data, server_data).await;
+            let _ = control.await.unwrap();
             old_data.await.unwrap();
             old_control.await.unwrap();
         });
@@ -779,7 +988,9 @@ async fn crash_during_output(cut: CrashCut) {
                 LENGTH
             }
         );
-        assert_eq!(key.owner.generation, old.admission.generation);
+        assert_eq!(key.owner.session, held.context.session);
+        assert_eq!(key.owner.session.as_str(), session.as_str());
+        assert_eq!(key.owner.generation, held.context.generation);
         assert_eq!(key.owner.instance, old.admission.instance);
         let captures = std::fs::read_dir(&old.scratch)
             .unwrap()
@@ -834,9 +1045,13 @@ async fn crash_during_output(cut: CrashCut) {
         if cut != CrashCut::Canonical {
             peer.settled(&turn_id).await;
         }
-        let new = new_started.await.unwrap();
+        let runtime = root.path().join("runtime");
+        let (replacement_session, new) = tokio::join!(
+            admit_replacement_session(&mut peer, &runtime, &workspace),
+            async { new_started.await.unwrap() },
+        );
         assert_ne!(old.pid, new.pid);
-        assert_eq!(new.admission.session, old.admission.session);
+        assert!(new.admission.generation.get() > old.admission.generation.get());
         assert_eq!(
             new.admission.server_incarnation,
             old.admission.server_incarnation
@@ -855,7 +1070,7 @@ async fn crash_during_output(cut: CrashCut) {
                 );
             }
         }
-        assert_replacement_reads_workspace(&mut peer, &session, &probe).await;
+        assert_replacement_reads_workspace(&mut peer, &replacement_session, &probe).await;
         assert_eq!(
             provider.requests().await.len(),
             2,

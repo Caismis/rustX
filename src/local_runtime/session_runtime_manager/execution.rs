@@ -15,6 +15,7 @@
 //! never queued.
 
 pub(super) mod local_sessions;
+mod machine_environment;
 mod mcp;
 mod output;
 mod sibling;
@@ -26,9 +27,7 @@ pub(crate) fn standing_plugin_authority(home: &Path) -> io::Result<[u8; 32]> {
 pub(crate) use mcp::{ReceiveExchange, StdioMcpBinding};
 pub(crate) use output::OutputBinding;
 use sibling::SiblingClient;
-#[cfg(target_os = "linux")]
-pub(crate) use sibling::maintain as maintain_local_client;
-pub(crate) use sibling::{LocalClient, launch_sibling};
+pub(crate) use sibling::launch_sibling;
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
@@ -37,13 +36,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 use rustx_execution_protocol::watch::{WatchChange, WatchId};
 use rustx_execution_protocol::{
     Capability, ClientInstanceId, EntryKind, EntryStamp, EnvironmentId, FileStamp, Generation,
-    MAX_DATA_RECORDS_PER_CONNECTION, Reject, TreeMutation, is_normalized_absolute_path,
+    MAX_DATA_RECORDS_PER_CONNECTION, Reject, TreeMutation,
     transport::{LOCAL_HANDSHAKE_TIMEOUT, PAGE_REQUEST_TIMEOUT},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -71,10 +70,11 @@ pub(crate) use package_sync::RetainedPlugin;
 /// and dispatches through [`read_range`](Self::read_range).
 pub struct LocalExecutionEndpoint {
     authority: EndpointAuthority,
+    lifetime: crate::runtime::CancellationSignal,
     /// The data lane of the one admitted Client. A recovered pair replaces
     /// only an already-detached lane of the same authorized instance.
     connection: Mutex<Option<LocalConnection>>,
-    connection_released: tokio::sync::Notify,
+    connection_released: Arc<tokio::sync::Notify>,
     accept_stop: tokio_util::sync::CancellationToken,
     settlement: Mutex<SettlementState>,
     settlement_changed: std::sync::Condvar,
@@ -280,6 +280,14 @@ pub(crate) struct CancelMutationFenceTest {
 
 enum EndpointAuthority {
     Reserved(Box<ReservedExecutionEndpoint>),
+    Context {
+        machine: Arc<LocalExecutionEndpoint>,
+        id: rustx_execution_protocol::machine::ContextId,
+        lane: rustx_execution_server::ControlHandle,
+        workspace_id: uuid::Uuid,
+        workspace_identity: rustx_execution_protocol::machine::DirectoryIdentity,
+        endpoint: std::sync::Weak<LocalExecutionEndpoint>,
+    },
     Delegated {
         control: rustx_execution_server::ControlHandle,
         shutdown: rustx_execution_transport::ChannelShutdown,
@@ -289,6 +297,8 @@ enum EndpointAuthority {
 
 struct ReservedExecutionEndpoint {
     binding: Binding,
+    context: rustx_execution_protocol::Admission,
+
     listener: ExecutionListener,
     bootstrap: PathBuf,
     /// The fd-and-dirfd proof of the bundle `create_new` wrote at
@@ -307,17 +317,6 @@ fn settlement_result(result: &Result<(), Arc<io::Error>>) -> io::Result<()> {
         .as_ref()
         .copied()
         .map_err(|error| io::Error::new(error.kind(), Arc::clone(error)))
-}
-
-/// The transport a Session's execution endpoint was reserved with. It is
-/// decided at claim time — before any socket or credential exists — and
-/// an occupied slot refuses a different transport rather than swapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecutionTransport {
-    /// The owner-only Unix socket of the local sibling composition.
-    Unix,
-    /// The TCP WebSocket listener of the remote composition.
-    WebSocket,
 }
 
 /// The outcome of one accepted connection on the endpoint.
@@ -347,38 +346,12 @@ pub enum ExecutionListener {
 }
 
 impl LocalExecutionEndpoint {
-    /// Reserves the binding inside a fresh owner-only private directory.
-    ///
-    /// `workspace` must be the exact normalized absolute path the Session
-    /// catalog recorded. It is validated lexically and never touched on
-    /// disk — the path authorizes the binding's workspace claim, it is not
-    /// opened, canonicalized, or created.
-    ///
-    /// # Errors
-    ///
-    /// Returns `io::ErrorKind::InvalidInput` when `workspace` is not a
-    /// normalized absolute path, or the OS error when the private
-    /// directory, socket, or bootstrap bundle cannot be created.
-    fn new(session: &SessionId, workspace: PathBuf) -> io::Result<Self> {
-        Self::new_local(session, workspace, Generation::new(NonZeroU64::MIN))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn reserved_for_test(session: &SessionId, workspace: PathBuf) -> io::Result<Self> {
-        Self::new(session, workspace)
-    }
-
-    fn new_local(
+    pub(crate) fn reserve_local_machine(
         session: &SessionId,
-        workspace: PathBuf,
+        environment: EnvironmentId,
         generation: Generation,
     ) -> io::Result<Self> {
-        if !is_normalized_absolute_path(&workspace) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "workspace must be a normalized absolute path",
-            ));
-        }
+        let workspace = PathBuf::from("/");
         let private = tempfile::Builder::new()
             .prefix("rx-")
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -387,19 +360,23 @@ impl LocalExecutionEndpoint {
         // bundle must be normalized absolute children for `reserve_local`.
         let root = private.path().canonicalize()?;
         let reservation = Reservation {
-            session: rustx_execution_protocol::SessionId::new(session.as_str()),
-            environment: EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
+            environment,
             instance: ClientInstanceId::new(uuid::Uuid::now_v7().to_string()),
             generation,
-            workspace: workspace.clone(),
             required_capabilities: BTreeSet::from([Capability::Connection]),
         };
         let (binding, listener, bundle) =
             Binding::reserve_local(reservation, &root.join("s"), &root.join("b"))?;
+        let context = binding.admission().session(
+            rustx_execution_protocol::SessionId::new(session.as_str()),
+            generation,
+            workspace.clone(),
+        );
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
                 binding,
+                context,
                 listener: ExecutionListener::Unix(listener),
                 bootstrap: root.join("b"),
                 bundle,
@@ -416,37 +393,36 @@ impl LocalExecutionEndpoint {
     /// owns — a collision with a user file is refused by `create_new` and
     /// left untouched.
     ///
-    /// `public_url`, when given, is the operator's `wss://…/execution/v10`
+    /// `public_url`, when given, is the operator's `wss://…/execution/v11`
     /// ingress endpoint published in the bundle instead of the binding's
     /// dedicated pinned TLS address.
     fn new_websocket(
-        session: &SessionId,
-        workspace: PathBuf,
         listen: std::net::SocketAddr,
         advertise: std::net::IpAddr,
         bootstrap: PathBuf,
         public_url: Option<&str>,
     ) -> io::Result<Self> {
-        if !is_normalized_absolute_path(&workspace) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "workspace must be a normalized absolute path",
-            ));
-        }
+        let workspace = PathBuf::from("/");
         let reservation = Reservation {
-            session: rustx_execution_protocol::SessionId::new(session.as_str()),
-            environment: EnvironmentId::new(uuid::Uuid::now_v7().to_string()),
+            environment: EnvironmentId::new("remote"),
             instance: ClientInstanceId::new(uuid::Uuid::now_v7().to_string()),
             generation: Generation::new(NonZeroU64::MIN),
-            workspace: workspace.clone(),
             required_capabilities: BTreeSet::from([Capability::Connection]),
         };
         let (binding, listener, bundle) =
             Binding::reserve_websocket(reservation, listen, advertise, &bootstrap, public_url)?;
+        let context = binding.admission().session(
+            rustx_execution_protocol::SessionId::new(
+                crate::local_runtime::environment::workspaces::REMOTE_RECOVERY_KEY,
+            ),
+            Generation::new(NonZeroU64::MIN),
+            workspace.clone(),
+        );
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
                 binding,
+                context,
                 listener: ExecutionListener::WebSocket(listener),
                 bootstrap,
                 bundle,
@@ -456,10 +432,18 @@ impl LocalExecutionEndpoint {
     }
 
     fn from_reservation(workspace: PathBuf, reservation: ReservedExecutionEndpoint) -> Self {
+        Self::from_authority(
+            workspace,
+            EndpointAuthority::Reserved(Box::new(reservation)),
+        )
+    }
+
+    fn from_authority(workspace: PathBuf, authority: EndpointAuthority) -> Self {
         Self {
-            authority: EndpointAuthority::Reserved(Box::new(reservation)),
+            authority,
+            lifetime: crate::runtime::CancellationSignal::new(),
             connection: Mutex::new(None),
-            connection_released: tokio::sync::Notify::new(),
+            connection_released: Arc::default(),
             accept_stop: tokio_util::sync::CancellationToken::new(),
             settlement: Mutex::default(),
             settlement_changed: std::sync::Condvar::new(),
@@ -485,11 +469,18 @@ impl LocalExecutionEndpoint {
         }
     }
 
+    pub(crate) fn machine_pair_owner(self: &Arc<Self>) -> &Arc<Self> {
+        match &self.authority {
+            EndpointAuthority::Context { machine, .. } => machine,
+            _ => self,
+        }
+    }
+
     fn reservation(&self) -> &ReservedExecutionEndpoint {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation,
-            EndpointAuthority::Delegated { .. } => {
-                unreachable!("delegated endpoints never reserve")
+            EndpointAuthority::Context { .. } | EndpointAuthority::Delegated { .. } => {
+                unreachable!("only pair owners reserve")
             }
         }
     }
@@ -498,7 +489,7 @@ impl LocalExecutionEndpoint {
         self.recovery_fence = Some(
             self.reservation()
                 .binding
-                .retain_recovery_fence(product_root)?,
+                .retain_recovery_fence(product_root, &self.reservation().context)?,
         );
         Ok(self)
     }
@@ -588,7 +579,7 @@ impl LocalExecutionEndpoint {
             .reservation()
             .binding
             .accept_local_deadline(stream, deadline)?;
-        Ok(self.store(admitted))
+        self.store(admitted)
     }
 
     /// Admits the Client on one accepted WebSocket TCP peer: the RFC 6455
@@ -617,20 +608,23 @@ impl LocalExecutionEndpoint {
             .reservation()
             .binding
             .accept_websocket_deadline(stream, deadline)?;
-        Ok(self.store(admitted))
+        self.store(admitted)
     }
 
     /// Stores only the current paired data lane. Separate accept workers can
     /// finish out of order after loss and recovery; the binding owns that cut.
-    fn store(&self, admitted: rustx_execution_server::ChannelAccept) -> EndpointAdmission {
-        match admitted {
+    fn store(
+        &self,
+        admitted: rustx_execution_server::ChannelAccept,
+    ) -> io::Result<EndpointAdmission> {
+        Ok(match admitted {
             rustx_execution_server::ChannelAccept::Pending => EndpointAdmission::Pending,
             rustx_execution_server::ChannelAccept::Live(connection) => {
                 let mut slot = self.connection.lock().expect("endpoint connection");
                 if !connection.is_current() {
-                    return EndpointAdmission::Rejected(
+                    return Ok(EndpointAdmission::Rejected(
                         rustx_execution_protocol::Reject::RecoveryRequired,
-                    );
+                    ));
                 }
                 // Operation identity and capability coverage remain frozen.
                 let _ = self
@@ -640,7 +634,6 @@ impl LocalExecutionEndpoint {
                     .stdio_mcp
                     .set(connection.supports(Capability::StdioMcp));
                 let _ = self.user_root.set(connection.user_root().to_owned());
-                let _ = self.admission.set(connection.admission().clone());
                 *self
                     .plugin_pair_revision
                     .lock()
@@ -667,9 +660,9 @@ impl LocalExecutionEndpoint {
                         .is_some_and(|host| Instant::now() >= host)
                     {
                         self.close_transport();
-                        return EndpointAdmission::Rejected(
+                        return Ok(EndpointAdmission::Rejected(
                             rustx_execution_protocol::Reject::Revoked,
-                        );
+                        ));
                     }
                     let command_deadline = Instant::now()
                         + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT;
@@ -693,14 +686,16 @@ impl LocalExecutionEndpoint {
                     if let Err(failure) = result {
                         tracing::warn!(%failure, "recovered Client cleanup is unconfirmed");
                     }
-                    return EndpointAdmission::Rejected(rustx_execution_protocol::Reject::Revoked);
+                    return Ok(EndpointAdmission::Rejected(
+                        rustx_execution_protocol::Reject::Revoked,
+                    ));
                 }
                 EndpointAdmission::Live
             }
             rustx_execution_server::ChannelAccept::Rejected(reject) => {
                 EndpointAdmission::Rejected(reject)
             }
-        }
+        })
     }
 
     /// The live pair's cloneable control handle — health, mutation
@@ -710,8 +705,25 @@ impl LocalExecutionEndpoint {
     pub fn control(&self) -> Option<rustx_execution_server::ControlHandle> {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.control(),
+            EndpointAuthority::Context {
+                machine, id, lane, ..
+            } => machine
+                .control()
+                .filter(|live| !self.lifetime.is_cancelled() && live.same_pair(lane))
+                .map(|live| live.for_context(id.clone())),
             EndpointAuthority::Delegated { control, .. } => Some(control.clone()),
         }
+    }
+
+    pub(crate) fn workspace_registration_id(&self) -> Option<uuid::Uuid> {
+        match self.authority {
+            EndpointAuthority::Context { workspace_id, .. } => Some(workspace_id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn workspace_lifetime(&self) -> crate::runtime::CancellationSignal {
+        self.lifetime.clone()
     }
 
     /// The committed pair's admission — the complete identity source
@@ -777,7 +789,7 @@ impl LocalExecutionEndpoint {
                 EndpointAuthority::Reserved(reserved) => {
                     reserved.binding.may_recover() || reserved.binding.control().is_some()
                 }
-                EndpointAuthority::Delegated { .. } => false,
+                EndpointAuthority::Context { .. } | EndpointAuthority::Delegated { .. } => false,
             }
     }
 
@@ -854,8 +866,22 @@ impl LocalExecutionEndpoint {
         max_bytes: u32,
         expected_revision: Option<&str>,
     ) -> io::Result<RangeRead> {
+        let relative = workspace_relative(self.workspace(), path)?;
+        if matches!(self.authority, EndpointAuthority::Context { .. }) {
+            let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+            return self.with_bounded_data_connection(deadline, |connection| {
+                connection.read_range_admitted(
+                    &relative,
+                    offset,
+                    max_bytes,
+                    expected_revision,
+                    deadline,
+                    || Ok(()),
+                    || (),
+                )
+            });
+        }
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
             connection.read_range(&relative, offset, max_bytes, expected_revision)
         })
     }
@@ -867,6 +893,14 @@ impl LocalExecutionEndpoint {
         &self,
         relative: &Path,
     ) -> io::Result<WorkspaceDocumentSnapshot> {
+        self.workspace_document_with_limit(relative, rustx_bounded_file::MAX_RESOURCE_BYTES)
+    }
+
+    pub(crate) fn workspace_document_with_limit(
+        &self,
+        relative: &Path,
+        byte_limit: u64,
+    ) -> io::Result<WorkspaceDocumentSnapshot> {
         const CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
         let deadline = Instant::now() + CAPTURE_BUDGET;
         self.with_bounded_data_connection(deadline, |connection| {
@@ -874,12 +908,7 @@ impl LocalExecutionEndpoint {
             if root.kind != EntryKind::Directory {
                 return Err(io::Error::other("Client Workspace root is not a directory"));
             }
-            let document = connection.read_bounded_file(
-                relative,
-                rustx_bounded_file::MAX_RESOURCE_BYTES,
-                deadline,
-                || Ok(()),
-            );
+            let document = connection.read_bounded_file(relative, byte_limit, deadline, || Ok(()));
             let document = match document {
                 Ok(document) => Some(document),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -950,6 +979,9 @@ impl LocalExecutionEndpoint {
     }
 
     pub(crate) fn plugin_pair_revision(&self) -> uuid::Uuid {
+        if let EndpointAuthority::Context { machine, .. } = &self.authority {
+            return machine.plugin_pair_revision();
+        }
         *self
             .plugin_pair_revision
             .lock()
@@ -962,10 +994,59 @@ impl LocalExecutionEndpoint {
         deadline: Instant,
         mut read: impl FnMut(&mut LocalConnection, &Path) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.with_bounded_data_connection(deadline, |connection| {
-            let relative = workspace_entry(self.workspace(), path)?;
-            read(connection, &relative)
-        })
+        let relative = workspace_entry(self.workspace(), path)?;
+        // Retry lane admission only. The dispatched callback can commit a write.
+        self.with_bounded_data_connection(deadline, |connection| Ok(read(connection, &relative)))?
+    }
+
+    pub(crate) fn write_workspace_document(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        expected: Option<&str>,
+    ) -> io::Result<FileStamp> {
+        let lifetime = self.workspace_lifetime();
+        self.read_workspace_source(
+            path,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
+            |connection, relative| {
+                let authorize = || {
+                    if lifetime.is_cancelled() {
+                        Err(io::ErrorKind::NotConnected.into())
+                    } else {
+                        Ok(())
+                    }
+                };
+                connection.write_file(relative, bytes, expected, |_| authorize())
+            },
+        )
+    }
+
+    pub(crate) fn remove_workspace_document(
+        &self,
+        path: &Path,
+        expected_revision: &str,
+    ) -> io::Result<()> {
+        let lifetime = self.workspace_lifetime();
+        self.read_workspace_source(
+            path,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
+            |connection, relative| {
+                connection.mutate_tree(
+                    TreeMutation::RemoveFile {
+                        path: relative.to_path_buf(),
+                        expected_revision: expected_revision.into(),
+                    },
+                    || {
+                        if lifetime.is_cancelled() {
+                            Err(io::ErrorKind::NotConnected.into())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+            },
+        )
     }
 
     pub(crate) fn client_user_root(&self) -> io::Result<&Path> {
@@ -1103,18 +1184,21 @@ impl LocalExecutionEndpoint {
             Err(error) if error.kind() == io::ErrorKind::TimedOut => return RetainedRelease::Busy,
             Err(_) => return RetainedRelease::Failed,
         };
+        let owner = match &self.authority {
+            EndpointAuthority::Context { machine, .. } => machine,
+            _ => self,
+        };
         let dispatch = Arc::new(dispatch);
         let mut pending = RetainedRelease::Busy;
         while Instant::now() < deadline {
-            let released = self.connection_released.notified();
+            let released = owner.connection_released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
             let endpoint = self.clone();
             let dispatch = dispatch.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let exchange_cut = deadline.min(Instant::now() + PAGE_REQUEST_TIMEOUT);
-                endpoint
-                    .with_connection_slot(false, |connection| dispatch(connection, exchange_cut))
+                endpoint.with_retained_connection(|connection| dispatch(connection, exchange_cut))
             })
             .await;
             match result {
@@ -1139,6 +1223,25 @@ impl LocalExecutionEndpoint {
             }
         }
         pending
+    }
+
+    fn with_retained_connection<T>(
+        &self,
+        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let EndpointAuthority::Context { machine, id, .. } = &self.authority else {
+            return self.with_connection_slot(false, dispatch);
+        };
+        machine.with_pair_slot(false, |connection| {
+            if self.lifetime.is_cancelled() || !self.dispatch_open() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if connection.select_context(id).is_err() {
+                // Refresh selection from the Client after same-instance lane recovery.
+                connection.resume_context(id.clone(), self.workspace.clone())?;
+            }
+            dispatch(connection)
+        })
     }
 
     pub(crate) fn prepare_managed_python_source(
@@ -1218,7 +1321,7 @@ impl LocalExecutionEndpoint {
     /// and the typed exchange's own errors.
     pub fn entry_metadata(&self, path: &Path) -> io::Result<rustx_confined_fs::FileMetadata> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(&connection.admission().workspace, path)?;
+            let relative = workspace_entry(self.workspace(), path)?;
             connection.entry_metadata(&relative).map(project_metadata)
         })
     }
@@ -1238,8 +1341,8 @@ impl LocalExecutionEndpoint {
         limit: u32,
         expected_revision: Option<&str>,
     ) -> io::Result<rustx_confined_fs::DirectoryPage> {
+        let relative = workspace_entry(self.workspace(), path)?;
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(&connection.admission().workspace, path)?;
             connection
                 .directory_page(&relative, offset, limit, expected_revision)
                 .map(project_page)
@@ -1272,7 +1375,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .read_lines(&relative, offset, limit, expected_revision)
                 .map(project_lines)
@@ -1307,7 +1410,7 @@ impl LocalExecutionEndpoint {
         authorize: impl FnOnce(Option<&FileStamp>) -> io::Result<()>,
     ) -> io::Result<rustx_confined_fs::FileMetadata> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .write_file(&relative, bytes, expected_revision, authorize)
                 .map(project_stamp)
@@ -1320,12 +1423,21 @@ impl LocalExecutionEndpoint {
         authorize: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         self.with_connection(None, false, |connection| {
-            let workspace = &connection.admission().workspace;
+            let workspace = self.workspace();
             match &mut mutation {
-                TreeMutation::CreateDirectory { path, .. } | TreeMutation::Remove { path, .. } => {
+                TreeMutation::CreateDirectory { path, .. }
+                | TreeMutation::WriteUploadChunk { path, .. }
+                | TreeMutation::Remove { path, .. }
+                | TreeMutation::RemoveFile { path, .. }
+                | TreeMutation::RetireSkill { path, .. } => {
                     *path = confined_relative(workspace, path, |byte| *byte == 0)?;
                 }
-                TreeMutation::Copy {
+                TreeMutation::PublishDirectory {
+                    source,
+                    destination,
+                    ..
+                }
+                | TreeMutation::Copy {
                     source,
                     destination,
                     ..
@@ -1338,6 +1450,30 @@ impl LocalExecutionEndpoint {
         })
     }
 
+    pub(crate) fn mutate_upload_tree(&self, mutation: &TreeMutation) -> io::Result<()> {
+        let deadline = Instant::now() + PAGE_REQUEST_TIMEOUT;
+        let lifetime = self.workspace_lifetime();
+        self.with_bounded_data_connection(deadline, |connection| {
+            Ok(connection.mutate_tree(mutation.clone(), || {
+                if lifetime.is_cancelled() {
+                    return Err(io::ErrorKind::NotConnected.into());
+                }
+                Ok(())
+            }))
+        })?
+    }
+
+    pub(crate) fn upload_metadata(
+        &self,
+        path: &Path,
+    ) -> io::Result<rustx_confined_fs::FileMetadata> {
+        self.read_workspace_source(
+            path,
+            Instant::now() + PAGE_REQUEST_TIMEOUT,
+            |connection, path| connection.entry_metadata(path).map(project_metadata),
+        )
+    }
+
     pub(crate) fn register_watch(
         &self,
         id: WatchId,
@@ -1345,7 +1481,7 @@ impl LocalExecutionEndpoint {
         authorize: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<(PathBuf, rustx_execution_server::ControlHandle)> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_entry(&connection.admission().workspace, path)?;
+            let relative = workspace_entry(self.workspace(), path)?;
             let lane = connection.control().ok_or(io::ErrorKind::NotConnected)?;
             connection.register_watch(id, &relative, authorize)?;
             Ok((relative, lane))
@@ -1379,6 +1515,12 @@ impl LocalExecutionEndpoint {
     fn revocation_confirmed(&self) -> bool {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.revocation_confirmed(),
+            EndpointAuthority::Context { machine, .. } => {
+                matches!(
+                    self.settlement.lock().expect("execution settlement").phase,
+                    Settlement::Finished(Ok(()))
+                ) || machine.revocation_confirmed()
+            }
             EndpointAuthority::Delegated { .. } => false,
         }
     }
@@ -1428,6 +1570,14 @@ impl LocalExecutionEndpoint {
             EndpointAuthority::Reserved(reserved) => {
                 reserved.binding.with_control_lane(lane, publish)
             }
+            EndpointAuthority::Context {
+                machine,
+                lane: admitted,
+                ..
+            } => admitted
+                .same_pair(lane)
+                .then(|| machine.with_control_lane(lane, publish))
+                .flatten(),
             EndpointAuthority::Delegated { control, .. } => control.same_pair(lane).then(publish),
         }
     }
@@ -1440,6 +1590,17 @@ impl LocalExecutionEndpoint {
         match &self.authority {
             EndpointAuthority::Reserved(reserved) => {
                 reserved.binding.with_live_control_lane(lane, publish)
+            }
+            EndpointAuthority::Context {
+                machine,
+                lane: admitted,
+                ..
+            } => {
+                if !admitted.same_pair(lane) {
+                    return None;
+                }
+                self.with_open_dispatch(|| machine.with_live_control_lane(lane, publish))
+                    .flatten()
             }
             EndpointAuthority::Delegated { control, .. } => {
                 (control.same_pair(lane) && control.is_live()).then(publish)
@@ -1474,7 +1635,7 @@ impl LocalExecutionEndpoint {
         expected_revision: Option<&str>,
     ) -> io::Result<(rustx_confined_fs::FileMetadata, rustx_confined_fs::TextPage)> {
         self.with_connection(None, false, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .read_document(&relative, offset, limit, expected_revision)
                 .map(project_document)
@@ -1516,7 +1677,7 @@ impl LocalExecutionEndpoint {
         sent: impl FnOnce(),
     ) -> io::Result<rustx_confined_fs::TextPage> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, false)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             if document {
                 connection
                     .read_document_admitted(&relative, offset, limit, None, deadline, admit, sent)
@@ -1555,7 +1716,7 @@ impl LocalExecutionEndpoint {
         sent: impl FnOnce(),
     ) -> io::Result<SearchResult> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, true)?;
+            let relative = client_file_path(self.workspace(), path, true)?;
             connection.search_admitted(&relative, spec, deadline, admit, sent)
         })
     }
@@ -1574,7 +1735,7 @@ impl LocalExecutionEndpoint {
         cancellation: &ExecutionCancellation,
     ) -> io::Result<Vec<u8>> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = workspace_relative(&connection.admission().workspace, path)?;
+            let relative = workspace_relative(self.workspace(), path)?;
             connection
                 .read_bounded_file(
                     &relative,
@@ -1612,7 +1773,7 @@ impl LocalExecutionEndpoint {
         sent: impl Fn(),
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, false)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             connection.prepare_write(&relative, expectation, bytes, Some(deadline), &admit, &sent)
         })
     }
@@ -1634,7 +1795,7 @@ impl LocalExecutionEndpoint {
         sent: impl Fn(),
     ) -> io::Result<rustx_execution_server::PreparedMutation> {
         self.with_connection(Some(data), true, |connection| {
-            let relative = client_file_path(&connection.admission().workspace, path, false)?;
+            let relative = client_file_path(self.workspace(), path, false)?;
             connection.prepare_edit(
                 &relative,
                 expectation,
@@ -1719,6 +1880,43 @@ impl LocalExecutionEndpoint {
         wait: bool,
         dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
     ) -> io::Result<T> {
+        if let EndpointAuthority::Context {
+            machine, id, lane, ..
+        } = &self.authority
+        {
+            // Terminal context cleanup can hold the shared lane while awaiting
+            // CloseContext. Callers with closed admission can join it directly.
+            if self.lifetime.is_cancelled() || !self.dispatch_open() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "Session execution unavailable: execution context is closed",
+                ));
+            }
+            return machine.with_pair_slot(wait, |connection| {
+                if self.lifetime.is_cancelled()
+                    || !self.dispatch_open()
+                    || !connection
+                        .control()
+                        .is_some_and(|current| current.same_pair(lane))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "Session execution unavailable: execution context is closed",
+                    ));
+                }
+                // The pair's data lock covers both selection and dispatch.
+                connection.select_context(id)?;
+                dispatch(connection)
+            });
+        }
+        self.with_pair_slot(wait, dispatch)
+    }
+
+    fn with_pair_slot<T>(
+        &self,
+        wait: bool,
+        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut guard = if wait {
             self.connection
                 .lock()
@@ -1735,28 +1933,39 @@ impl LocalExecutionEndpoint {
                 Err(TryLockError::Poisoned(error)) => error.into_inner(),
             }
         };
-        if !self.dispatch_open() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "execution dispatch admission is closed",
-            ));
-        }
+        let unavailable = match &self.authority {
+            EndpointAuthority::Reserved(_) => io::ErrorKind::NotConnected,
+            _ => io::ErrorKind::PermissionDenied,
+        };
         let slot_was_populated = guard.is_some();
-        let Some(connection) = guard.as_mut().filter(|connection| connection.is_current()) else {
-            let recovering = self.admission.get().is_some()
+        let result = if !self.dispatch_open() {
+            Err(io::Error::new(
+                unavailable,
+                "execution dispatch admission is closed",
+            ))
+        } else if let Some(connection) = guard.as_mut().filter(|connection| connection.is_current())
+        {
+            dispatch(connection)
+        } else {
+            let recovering = self.user_root.get().is_some()
                 && matches!(&self.authority, EndpointAuthority::Reserved(reserved)
                     if reserved.binding.may_recover() || reserved.binding.control().is_some());
-            return Err(if recovering {
+            if recovering {
                 // The replacement installation wakes waiters. Do not wake
                 // a waiting dispatch for its own observation of this gap.
-                io::Error::new(io::ErrorKind::WouldBlock, "execution pair is recovering")
-            } else if slot_was_populated {
-                io::Error::new(io::ErrorKind::PermissionDenied, "execution pair is retired")
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "execution pair is recovering",
+                ));
+            }
+            Err(if slot_was_populated {
+                io::Error::new(unavailable, "execution pair is retired")
             } else {
                 io::Error::new(io::ErrorKind::NotConnected, "no client is admitted")
-            });
+            })
         };
-        let result = dispatch(connection);
+        // Even a terminal check may have held the slot when a contending
+        // caller tried to acquire it. Wake that caller to observe the outcome.
         drop(guard);
         self.connection_released.notify_waiters();
         result
@@ -1781,7 +1990,10 @@ impl LocalExecutionEndpoint {
     /// fencing asserts the phase it drove.
     #[cfg(test)]
     fn binding(&self) -> &Binding {
-        &self.reservation().binding
+        match &self.authority {
+            EndpointAuthority::Context { machine, .. } => machine.binding(),
+            _ => &self.reservation().binding,
+        }
     }
 
     fn begin_client_startup(&self) -> Result<ClientStartupOwner<'_>, RuntimeManagerError> {
@@ -1805,32 +2017,45 @@ impl LocalExecutionEndpoint {
     }
 
     #[cfg(test)]
-    fn reach_startup_hook(&self, point: &'static str) {
+    async fn reach_startup_hook(&self, point: &'static str) {
         let hooks = self.test_hooks.lock().unwrap().local_startup.clone();
         if let Some(hooks) = hooks {
-            tokio::task::block_in_place(move || hooks.reach(point));
+            tokio::task::spawn_blocking(move || hooks.reach(point))
+                .await
+                .unwrap();
         }
     }
 
     fn dispatch_open(&self) -> bool {
-        matches!(
-            self.settlement.lock().expect("execution settlement").phase,
-            Settlement::Open
-        )
+        self.with_open_dispatch(|| ()).is_some()
+    }
+
+    pub(super) fn with_open_dispatch<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let settlement = self.settlement.lock().expect("execution settlement");
+        matches!(settlement.phase, Settlement::Open).then(publish)
     }
 
     fn close_dispatch(&self) {
-        let mut settlement = self.settlement.lock().expect("execution settlement");
+        self.close_dispatch_locked(self.settlement.lock().expect("execution settlement"));
+    }
+
+    fn close_dispatch_locked(&self, mut settlement: MutexGuard<'_, SettlementState>) {
+        self.lifetime.cancel();
         if matches!(settlement.phase, Settlement::Open) {
-            self.reservation().binding.begin_revocation();
+            if let EndpointAuthority::Reserved(reservation) = &self.authority {
+                reservation.binding.begin_revocation();
+            }
             settlement.phase = Settlement::Closing;
         }
         self.connection_released.notify_waiters();
     }
 
     fn close_dispatch_by(&self, cutoff: Instant) {
+        self.lifetime.cancel();
         let mut settlement = self.settlement.lock().expect("execution settlement");
-        self.reservation().binding.begin_revocation_by(cutoff);
+        if let EndpointAuthority::Reserved(reservation) = &self.authority {
+            reservation.binding.begin_revocation_by(cutoff);
+        }
         if matches!(settlement.phase, Settlement::Open) {
             settlement.phase = Settlement::Closing;
         }
@@ -1892,6 +2117,9 @@ impl LocalExecutionEndpoint {
         let attempt = tokio::task::spawn_blocking(move || endpoint.fence_connection_by(deadline))
             .await
             .map_err(io::Error::other)?;
+        if matches!(self.authority, EndpointAuthority::Context { .. }) {
+            return attempt;
+        }
         let Err(attempt) = attempt else { return Ok(()) };
         loop {
             let changed = self.connection_released.notified();
@@ -1918,10 +2146,68 @@ impl LocalExecutionEndpoint {
             .map_err(io::Error::other)?
     }
 
+    fn settle_machine_context(
+        &self,
+        machine: &Self,
+        id: &rustx_execution_protocol::machine::ContextId,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        self.lifetime.cancel();
+        let mut state = self
+            .settlement
+            .lock()
+            .expect("execution context settlement");
+        match &state.phase {
+            Settlement::Finished(result) => return settlement_result(result),
+            Settlement::Revoking => return self.wait_for_settlement(state, deadline),
+            Settlement::Open | Settlement::Closing => state.phase = Settlement::Revoking,
+        }
+        drop(state);
+        // The machine binding authenticates a recovered lane as the same Client.
+        // Only cleanup may address an old context through that lane.
+        let result = machine
+            .with_bounded_data_connection(deadline, |connection| Ok(connection.close_context(id)))
+            .and_then(std::convert::identity)
+            .or_else(|error| {
+                let absent = error.get_ref().is_some_and(|reason| {
+                    reason
+                        .downcast_ref::<rustx_execution_server::PhysicalError>()
+                        .is_some_and(|reason| {
+                            reason.0 == rustx_execution_protocol::ReadError::UnknownContext
+                        })
+                });
+                let machine_settled = matches!(
+                    machine
+                        .settlement
+                        .lock()
+                        .expect("execution machine settlement")
+                        .phase,
+                    Settlement::Finished(Ok(()))
+                );
+                if absent || machine_settled {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            });
+        self.settlement
+            .lock()
+            .expect("execution context settlement")
+            .phase = if result.is_ok() {
+            Settlement::Finished(Ok(()))
+        } else {
+            Settlement::Closing
+        };
+        self.settlement_changed.notify_all();
+        result
+    }
+
     /// Own or join this incarnation's terminal settlement. The result
     /// survives deletion cancellation and remains available to Host drain.
-    /// No caller holds a registry lock while waiting for this receipt.
     pub(super) fn fence_connection_by(&self, deadline: Instant) -> io::Result<()> {
+        if let EndpointAuthority::Context { machine, id, .. } = &self.authority {
+            return self.settle_machine_context(machine, id, deadline);
+        }
         {
             let binding = &self.reservation().binding;
             let cutoff = || {
@@ -2079,23 +2365,16 @@ impl LocalExecutionEndpoint {
         let binding = &self.reservation().binding;
         let fenced = binding.fence();
         self.accept_stop.cancel();
-        match self.connection.try_lock() {
-            Ok(mut guard) => match guard.as_mut() {
-                // An idle stored connection earns the orderly Close.
-                // The disconnect inside `close` is a no-op against the
-                // already-fenced binding.
-                Some(connection) => connection.close(),
-                // Committed but not yet stored — or never stored: the
-                // seized handles interrupt the physical lanes.
-                None => fenced.shutdown(),
-            },
-            // A live exchange holds the data lock: interrupt the
-            // physical lanes so the dispatch's next I/O fails and the
-            // connection retires on its own. Never wait on the mutex;
-            // a poisoned guard gets the same treatment — the peer is
-            // interrupted either way.
-            Err(TryLockError::WouldBlock | TryLockError::Poisoned(_)) => fenced.shutdown(),
+        // Close an idle stored pair in order. A newly paired Client may
+        // still be opening its context while an older pair occupies the slot.
+        if let Ok(mut guard) = self.connection.try_lock()
+            && let Some(connection) = guard.as_mut()
+        {
+            connection.close();
         }
+        // Interrupt every fenced lane, including an opening context or an
+        // in-flight request that owns the slot.
+        fenced.shutdown();
         self.connection_released.notify_waiters();
     }
 
@@ -2244,7 +2523,7 @@ impl LocalExecutionEndpoint {
     pub(crate) fn cut_pair_if_open(&self) {
         let state = self.settlement.lock().expect("execution settlement");
         if matches!(state.phase, Settlement::Open) {
-            self.cut_pair();
+            self.cut_pair_locked(state);
         }
     }
 
@@ -2254,7 +2533,7 @@ impl LocalExecutionEndpoint {
     fn finish_child_cleanup(&self, deadline: Instant) -> io::Result<()> {
         let state = self.settlement.lock().expect("execution settlement");
         if matches!(state.phase, Settlement::Open) {
-            self.cut_pair();
+            self.cut_pair_locked(state);
             return Err(io::Error::other(
                 "child execution cleanup remains unconfirmed",
             ));
@@ -2339,11 +2618,27 @@ impl LocalExecutionEndpoint {
         Some(done)
     }
 
-    /// Fences the binding and shuts its sockets without taking the data lock:
-    /// a wedged exchange fails on its own read, and the pair cannot be reused.
+    #[cfg(test)]
     pub(crate) fn cut_pair(&self) {
+        self.cut_pair_locked(self.settlement.lock().expect("execution settlement"));
+    }
+
+    /// Fence the current execution owner without taking the data lock.
+    fn cut_pair_locked(&self, state: MutexGuard<'_, SettlementState>) {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.fence().shutdown(),
+            EndpointAuthority::Context { endpoint, .. } => {
+                self.close_dispatch_locked(state);
+                if let Some(endpoint) = endpoint.upgrade()
+                    && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                {
+                    runtime.spawn(async move {
+                        if let Err(error) = endpoint.settle().await {
+                            tracing::warn!(%error, "execution context settlement is unconfirmed");
+                        }
+                    });
+                }
+            }
             EndpointAuthority::Delegated { shutdown, .. } => shutdown.shutdown(),
         }
     }
@@ -2352,7 +2647,15 @@ impl LocalExecutionEndpoint {
     /// live preparation on drop: the fail-closed answer when a cleanup
     /// abort cannot be delivered — capacity is never advertised as free
     /// while a ticket may still be stranded on the Client.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a Session context's settlement mutex is poisoned.
     pub fn retire_connection(&self) {
+        if matches!(self.authority, EndpointAuthority::Context { .. }) {
+            self.cut_pair_locked(self.settlement.lock().expect("execution settlement"));
+            return;
+        }
         let mut guard = self
             .connection
             .lock()
@@ -2365,8 +2668,9 @@ impl LocalExecutionEndpoint {
     }
 
     #[cfg(test)]
-    pub(crate) fn detach_live_pair_for_test(&self) {
-        let id = self
+    pub(crate) fn detach_live_pair_for_test(self: &Arc<Self>) {
+        let machine = self.machine_pair_owner();
+        let id = machine
             .connection
             .lock()
             .expect("execution connection")
@@ -2374,7 +2678,7 @@ impl LocalExecutionEndpoint {
             .expect("live data lane")
             .connection_id()
             .clone();
-        self.reservation().binding.disconnect(&id);
+        machine.reservation().binding.disconnect(&id);
     }
 }
 
@@ -2599,6 +2903,7 @@ fn project_stamp(stamp: FileStamp) -> rustx_confined_fs::FileMetadata {
         is_directory: false,
         is_file: true,
         is_symlink: false,
+        mode: 0,
         size: stamp.size.get(),
         revision: stamp.revision,
         identity: stamp.identity,
@@ -2613,6 +2918,7 @@ fn project_metadata(entry: EntryStamp) -> rustx_confined_fs::FileMetadata {
         is_directory: entry.kind == EntryKind::Directory,
         is_file: entry.kind == EntryKind::RegularFile,
         is_symlink: entry.kind == EntryKind::Symlink,
+        mode: entry.mode,
         size: entry.stamp.size.get(),
         revision: entry.stamp.revision,
         identity: entry.stamp.identity,
@@ -3512,7 +3818,6 @@ struct Slot {
     workspace: PathBuf,
     /// The transport fixed by the first claim — a claim for the other
     /// mode is refused, never swapped.
-    transport: ExecutionTransport,
     phase: Mutex<Phase>,
 }
 
@@ -3571,35 +3876,6 @@ enum Claim {
     Create(Arc<Slot>),
 }
 
-/// Runs preparation and publication inside the blocking task: a caller that
-/// drops the returned handle can never strand the slot in `Preparing` —
-/// the worker either publishes the endpoint or closes the claim.
-fn spawn_preparation(
-    slot: Arc<Slot>,
-    prepare: impl FnOnce(PathBuf) -> io::Result<LocalExecutionEndpoint> + Send + 'static,
-) -> tokio::task::JoinHandle<Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError>> {
-    tokio::task::spawn_blocking(move || {
-        struct CloseOnFailure<'a>(Option<&'a Slot>);
-        impl Drop for CloseOnFailure<'_> {
-            fn drop(&mut self) {
-                if let Some(slot) = self.0 {
-                    slot.close_admission(None);
-                }
-            }
-        }
-        let mut guard = CloseOnFailure(Some(slot.as_ref()));
-        let endpoint = Arc::new(prepare(slot.workspace.clone()).map_err(error)?);
-        if !slot.publish(&endpoint) {
-            endpoint
-                .fence_connection_by(Instant::now())
-                .map_err(error)?;
-            return Err(RuntimeManagerError::LoadingCancelled);
-        }
-        guard.0 = None;
-        Ok(endpoint)
-    })
-}
-
 /// Per-process claim registry for local execution endpoints.
 ///
 /// Session admission is fenced by residency state — a draining manager or a
@@ -3609,12 +3885,13 @@ fn spawn_preparation(
 pub(super) struct SessionExecutionRegistry {
     slots: Mutex<HashMap<SessionId, Arc<Slot>>>,
     local: local_sessions::LocalSessions,
+    machine: machine_environment::MachineEnvironment,
 }
 
-/// The explicitly local Agent entry owns a single Session and its sibling Client.
+/// The standalone Agent owns its machine and one context on that machine.
 pub(crate) struct StandaloneExecution {
-    session: SessionId,
-    registry: Arc<SessionExecutionRegistry>,
+    scope: SessionExecutionScope,
+    machine: Arc<LocalExecutionEndpoint>,
     child: tokio::sync::Mutex<SiblingClient>,
 }
 
@@ -3624,49 +3901,88 @@ impl StandaloneExecution {
         workspace: PathBuf,
         product_root: PathBuf,
     ) -> Result<Self, String> {
-        let registry = Arc::new(SessionExecutionRegistry::default());
         {
             let product_root = product_root.clone();
             let session = rustx_execution_protocol::SessionId::new(session.as_str());
+            let workspace = workspace.clone();
             tokio::task::spawn_blocking(move || {
-                rustx_execution_server::RecoveryFence::require_session_settled(
-                    &product_root,
-                    &session,
-                )
+                use crate::local_runtime::environment::workspaces::Workspaces;
+                use rustx_execution_server::RecoveryFence;
+                RecoveryFence::require_session_settled(&product_root, &session)?;
+                let registrations = Workspaces::open(&product_root)?;
+                for owner in registrations.machine_owners(&workspace, None) {
+                    RecoveryFence::require_session_settled(&product_root, &owner)?;
+                }
+                Ok::<_, io::Error>(())
             })
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         }
-        let Claim::Create(slot) = registry
-            .claim(&session, workspace, ExecutionTransport::Unix)
-            .map_err(|error| error.to_string())?
-        else {
-            unreachable!("a new registry has no published binding")
-        };
-        let session_for_endpoint = session.clone();
-        let endpoint = spawn_preparation(slot, move |workspace| {
-            LocalExecutionEndpoint::new(&session_for_endpoint, workspace)?
+        let environment = EnvironmentId::new(uuid::Uuid::now_v7().to_string());
+        let marker = session.clone();
+        let machine_environment = environment.clone();
+        let generation = Generation::new(NonZeroU64::MIN);
+        let machine = tokio::task::spawn_blocking(move || {
+            LocalExecutionEndpoint::reserve_local_machine(&marker, machine_environment, generation)?
                 .with_recovery_fence(&product_root)
+                .map(Arc::new)
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-        let child = launch_sibling(endpoint)
+        let mut child = launch_sibling(machine.clone(), None)
             .await
             .map_err(|error| error.to_string())?;
+        let context = {
+            let machine = machine.clone();
+            let id = rustx_execution_protocol::machine::ContextId {
+                session: rustx_execution_protocol::SessionId::new(session.as_str()),
+                generation,
+            };
+            let join = tokio::task::spawn_blocking(move || {
+                let resolved = machine.with_bounded_data_connection(
+                    Instant::now() + PAGE_REQUEST_TIMEOUT,
+                    |connection| connection.resolve_directory(&workspace),
+                )?;
+                if resolved.path != workspace {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the Workspace no longer resolves to its launch directory",
+                    ));
+                }
+                let registration =
+                    crate::local_runtime::environment::workspaces::WorkspaceRegistration {
+                        id: uuid::Uuid::now_v7(),
+                        environment_id: environment,
+                        path: resolved.path,
+                        display_name: String::new(),
+                        identity: resolved.identity,
+                        removing: false,
+                    };
+                machine.open_machine_context(&id, &registration)
+            });
+            join.await
+                .map_err(io::Error::other)
+                .and_then(|result| result)
+        };
+        let endpoint = match context {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                let _ = machine.settle().await;
+                let _ = child.terminate().await;
+                return Err(error.to_string());
+            }
+        };
         Ok(Self {
-            session,
-            registry,
+            scope: SessionExecutionScope::for_client(session, endpoint),
+            machine,
             child: tokio::sync::Mutex::new(child),
         })
     }
 
     pub(crate) fn scope(&self) -> SessionExecutionScope {
-        SessionExecutionScope {
-            session: self.session.clone(),
-            route: ExecutionRoute::Registry(Arc::downgrade(&self.registry)),
-        }
+        self.scope.clone()
     }
 
     pub(crate) async fn capture_configuration(
@@ -3675,10 +3991,7 @@ impl StandaloneExecution {
         input: super::super::configuration::SessionConfigInput,
         credentials: crate::credentials::CredentialSnapshot,
     ) -> Result<super::super::configuration::AdmittedSessionConfig, String> {
-        let endpoint = self
-            .registry
-            .endpoint(&self.session)
-            .map_err(|error| error.to_string())?;
+        let endpoint = self.scope.endpoint().map_err(|error| error.to_string())?;
         tokio::task::spawn_blocking(move || {
             super::super::configuration::application::ApplicationState::initial_bound_session(
                 &manager,
@@ -3693,12 +4006,10 @@ impl StandaloneExecution {
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), String> {
-        let endpoint = self.registry.close_session_admission(&self.session);
-        let settlement = if let Some(endpoint) = endpoint {
-            endpoint.settle().await
-        } else {
-            Ok(())
-        };
+        let endpoint = self.scope.endpoint().map_err(|error| error.to_string())?;
+        let context = endpoint.settle().await;
+        let machine = self.machine.clone().settle().await;
+        let settlement = context.and(machine);
         let mut child = self.child.lock().await;
         let status = tokio::time::timeout(
             rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT,
@@ -3716,74 +4027,23 @@ impl StandaloneExecution {
 }
 
 impl SessionExecutionRegistry {
-    pub(super) fn reserves_workspace(&self, workspace: &Path) -> bool {
-        self.slots
-            .lock()
-            .expect("execution registry mutex")
-            .values()
-            .any(|slot| slot.workspace.as_os_str() == workspace.as_os_str())
-    }
-
-    pub(super) fn reserved_workspaces(&self) -> BTreeSet<PathBuf> {
-        self.slots
-            .lock()
-            .expect("execution registry mutex")
-            .values()
-            .map(|slot| slot.workspace.clone())
-            .collect()
-    }
-
-    /// Claims the Session's execution slot under the registry mutex alone.
-    /// An occupied slot must name the identical workspace *and* transport;
-    /// an occupied claim is never swapped to a different path or mode — a
-    /// cross-transport request for a published endpoint is refused, never
-    /// a second allocation.
-    fn claim(
-        &self,
-        session: &SessionId,
-        workspace: PathBuf,
-        transport: ExecutionTransport,
-    ) -> Result<Claim, RuntimeManagerError> {
-        self.claim_with_replacement(session, workspace, transport, None)
-    }
-
-    fn claim_with_replacement(
-        &self,
-        session: &SessionId,
-        workspace: PathBuf,
-        transport: ExecutionTransport,
-        replaces: Option<&Arc<LocalExecutionEndpoint>>,
-    ) -> Result<Claim, RuntimeManagerError> {
+    fn claim(&self, session: &SessionId, workspace: PathBuf) -> Result<Claim, RuntimeManagerError> {
         let mut slots = self.slots.lock().expect("execution registry mutex");
         if let Some(slot) = slots.get(session) {
             if slot.workspace.as_os_str() != workspace.as_os_str() {
                 return Err(error("Session workspace changed since the execution claim"));
             }
-            if slot.transport != transport {
-                return Err(error(
-                    "Session execution transport differs from the existing claim",
-                ));
-            }
             let phase = slot.phase.lock().expect("execution slot phase");
-            match (&*phase, replaces) {
-                (Phase::Published(endpoint), Some(original)) if Arc::ptr_eq(endpoint, original) => {
-                    // The process owner already retired the exact physical
-                    // domain. The old endpoint remains fenced for its callers.
-                }
-                (Phase::Published(endpoint), None) => return Ok(Claim::Existing(endpoint.clone())),
-                (Phase::Preparing, _) => {
-                    return Err(error("execution binding preparation in progress"));
-                }
-                _ => return Err(error("execution binding is closed or has changed")),
-            }
-        } else if replaces.is_some() {
-            return Err(error("the original execution binding no longer exists"));
+            return match &*phase {
+                Phase::Published(endpoint) => Ok(Claim::Existing(endpoint.clone())),
+                Phase::Preparing => Err(error("execution binding preparation in progress")),
+                Phase::Closed(_) => Err(error("execution binding is closed or has changed")),
+            };
         }
         // The slot is installed before any credential or socket exists, so
         // exactly one claimant ever prepares.
         let slot = Arc::new(Slot {
             workspace,
-            transport,
             phase: Mutex::new(Phase::Preparing),
         });
         slots.insert(session.clone(), slot.clone());
@@ -3833,6 +4093,16 @@ impl SessionExecutionRegistry {
             .close_admission(None)
     }
 
+    fn close_workspace_admission(&self, path: &Path) -> Vec<Arc<LocalExecutionEndpoint>> {
+        self.slots
+            .lock()
+            .expect("execution slots")
+            .values()
+            .filter(|slot| slot.workspace == path)
+            .filter_map(|slot| slot.close_admission(None))
+            .collect()
+    }
+
     pub(super) fn close_admission(&self, cutoff: Instant) -> Vec<Arc<LocalExecutionEndpoint>> {
         self.slots
             .lock()
@@ -3842,12 +4112,33 @@ impl SessionExecutionRegistry {
             .collect()
     }
 
+    fn retire_machine_contexts(&self, machine: &Arc<LocalExecutionEndpoint>) {
+        let mut slots = self.slots.lock().expect("execution registry mutex");
+        slots.retain(|_, slot| {
+            let phase = slot.phase.lock().expect("execution slot phase");
+            if let Phase::Published(endpoint) = &*phase
+                && matches!(&endpoint.authority, EndpointAuthority::Context { machine: owner, .. } if Arc::ptr_eq(owner, machine))
+            {
+                endpoint.close_dispatch();
+                return false;
+            }
+            true
+        });
+    }
+
     /// Remove only a closed, settled claim after durable absence. A
     /// failed revocation stays in the inventory for Host drain.
     pub(super) fn retire(&self, session: &SessionId) {
+        self.retire_claim(session, None);
+    }
+
+    fn retire_claim(&self, session: &SessionId, expected: Option<&Arc<Slot>>) {
         let retired = {
             let mut slots = self.slots.lock().expect("execution registry mutex");
             if slots.get(session).is_some_and(|slot| {
+                if expected.is_some_and(|claim| !Arc::ptr_eq(slot, claim)) {
+                    return false;
+                }
                 let phase = slot.phase.lock().expect("execution slot phase");
                 match &*phase {
                     Phase::Closed(None) => true,
@@ -3872,98 +4163,6 @@ impl SessionExecutionRegistry {
 }
 
 impl SessionRuntimeManager {
-    /// A private binding for a trusted local Workspace observation. The caller
-    /// owns it through shutdown. It has no durable Session or Agent identity.
-    pub(crate) async fn start_local_workspace_probe(
-        &self,
-        root: PathBuf,
-    ) -> Result<StandaloneExecution, String> {
-        StandaloneExecution::start(
-            SessionId::generate(),
-            root,
-            self.configuration.runtime_root().to_path_buf(),
-        )
-        .await
-    }
-
-    /// Reserves the Session's process-owned local execution endpoint for the
-    /// trusted native composer.
-    ///
-    /// Admission is decided under the catalog visibility cut and the
-    /// residency mutex together: a draining manager or a Session under
-    /// retirement never prepares a binding. At most one preparation runs —
-    /// the slot is claimed synchronously before any credential, socket, or
-    /// bootstrap exists — and every later claim of a published endpoint
-    /// returns the identical endpoint. Local replacement is owned by the
-    /// composer and requires independent settlement of that endpoint.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RuntimeManagerError::Draining`] while the manager drains and
-    /// [`RuntimeManagerError::TransitionFailed`] for missing catalog
-    /// metadata, retirement fencing, a concurrent preparation, a closed
-    /// claim, or a failed endpoint preparation.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the residency mutex is poisoned.
-    pub async fn reserve_local_execution(
-        &self,
-        session: &SessionId,
-    ) -> Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError> {
-        self.reserve_local_execution_for(session, None).await
-    }
-
-    pub(crate) async fn reserve_local_execution_for(
-        &self,
-        session: &SessionId,
-        workspace: Option<&Path>,
-    ) -> Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError> {
-        self.reserve_execution(
-            session,
-            ExecutionTransport::Unix,
-            None,
-            workspace,
-            LocalExecutionEndpoint::new,
-        )
-        .await
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) async fn replace_dead_local_execution(
-        &self,
-        session: &SessionId,
-        original: Arc<LocalExecutionEndpoint>,
-    ) -> Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError> {
-        let next = original
-            .admission()
-            .ok_or_else(|| error("the original local Client was never admitted"))?
-            .generation
-            .get()
-            .checked_add(1)
-            .and_then(NonZeroU64::new)
-            .map(Generation::new)
-            .ok_or_else(|| error("binding generation exhausted"))?;
-        if !matches!(
-            original
-                .settlement
-                .lock()
-                .expect("execution settlement")
-                .phase,
-            Settlement::Finished(Ok(()))
-        ) {
-            return Err(error("the original local domain has not settled"));
-        }
-        self.reserve_execution(
-            session,
-            ExecutionTransport::Unix,
-            Some(&original),
-            Some(original.workspace()),
-            move |session, workspace| LocalExecutionEndpoint::new_local(session, workspace, next),
-        )
-        .await
-    }
-
     #[cfg(target_os = "linux")]
     pub(crate) async fn retire_dead_local_execution(
         original: Arc<LocalExecutionEndpoint>,
@@ -3974,86 +4173,9 @@ impl SessionRuntimeManager {
             .map_err(error)
     }
 
-    /// Reserves the Session's execution endpoint for the remote
-    /// composition: one WebSocket listener plus the `0600` bootstrap
-    /// bundle the operator hands to the Client out of band. `advertise`
-    /// is the address the Client dials and the certificate IP SAN.
-    /// `bootstrap` must be a new path inside an existing owner-only
-    /// `0700` directory; `public_url` is the optional `wss` ingress
-    /// endpoint the bundle publishes instead of the pinned address.
-    ///
-    /// Workspace authority stays exactly the same as the local path: it
-    /// is resolved from the trusted Session catalog under the same
-    /// residency gates — never from remote-supplied data.
-    ///
-    /// # Errors
-    ///
-    /// Shares [`reserve_local_execution`](Self::reserve_local_execution)'s
-    /// contract, plus `InvalidInput`-shaped failures for an unspecified
-    /// advertised IP without `public_url` or an invalid `public_url`.
-    pub async fn reserve_websocket_execution(
-        &self,
-        session: &SessionId,
-        listen: std::net::SocketAddr,
-        advertise: std::net::IpAddr,
-        bootstrap: PathBuf,
-        public_url: Option<String>,
-    ) -> Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError> {
-        self.reserve_execution(
-            session,
-            ExecutionTransport::WebSocket,
-            None,
-            None,
-            move |session, workspace| {
-                LocalExecutionEndpoint::new_websocket(
-                    session,
-                    workspace,
-                    listen,
-                    advertise,
-                    bootstrap,
-                    public_url.as_deref(),
-                )
-            },
-        )
-        .await
-    }
-
-    /// The shared claim-and-prepare entry every transport reservation
-    /// routes through: identical residency gates, identical registry
-    /// claim, identical workspace authority — only the endpoint
-    /// preparation differs by transport.
-    async fn reserve_execution(
-        &self,
-        session: &SessionId,
-        transport: ExecutionTransport,
-        replaces: Option<&Arc<LocalExecutionEndpoint>>,
-        expected_workspace: Option<&Path>,
-        prepare: impl FnOnce(&SessionId, PathBuf) -> io::Result<LocalExecutionEndpoint> + Send + 'static,
-    ) -> Result<Arc<LocalExecutionEndpoint>, RuntimeManagerError> {
-        let claim = self
-            .claim_persisted_execution(session, transport, replaces, expected_workspace)
-            .await?;
-        match claim {
-            Claim::Existing(endpoint) => Ok(endpoint),
-            Claim::Create(slot) => {
-                // The spawned preparation owns publication: a dropped
-                // caller never reissues and never strands the slot.
-                let session = session.clone();
-                let product_root = self.configuration.runtime_root().to_path_buf();
-                spawn_preparation(slot, move |workspace| {
-                    prepare(&session, workspace)?.with_recovery_fence(&product_root)
-                })
-                .await
-                .map_err(error)?
-            }
-        }
-    }
-
     async fn claim_persisted_execution(
         &self,
         session: &SessionId,
-        transport: ExecutionTransport,
-        replaces: Option<&Arc<LocalExecutionEndpoint>>,
         expected_workspace: Option<&Path>,
     ) -> Result<Claim, RuntimeManagerError> {
         let catalog = self.sessions.catalog.lock().await;
@@ -4070,8 +4192,7 @@ impl SessionRuntimeManager {
         if registry.retiring_sessions.contains(session) {
             return Err(RuntimeManagerError::LoadingCancelled);
         }
-        self.execution
-            .claim_with_replacement(session, settings.cwd.clone(), transport, replaces)
+        self.execution.claim(session, settings.cwd.clone())
         // Both guards release here, before any I/O or await.
     }
 
@@ -4209,9 +4330,7 @@ impl SessionRuntimeManager {
             return Err(error("the reserved Workspace requires its exact Session"));
         }
         drop(slots);
-        if workspace
-            .is_some_and(|workspace| self.local_workspace_catalog_requires_client(workspace))
-        {
+        if workspace.is_some() {
             return Err(error(
                 "the selected Workspace execution binding is unavailable",
             ));
@@ -4219,27 +4338,7 @@ impl SessionRuntimeManager {
         if let Some(session) = session {
             self.require_unclaimed_workspace(session)?;
         }
-        if let Some(workspace) = workspace {
-            self.require_workspace_settled(workspace)?;
-        }
         Ok(None)
-    }
-
-    pub(crate) fn require_workspace_settled(
-        &self,
-        workspace: &Path,
-    ) -> Result<(), RuntimeManagerError> {
-        if rustx_execution_server::RecoveryFence::workspace_pending(
-            self.configuration.runtime_root(),
-            workspace,
-        )
-        .map_err(error)?
-        {
-            return Err(error(
-                "the selected Workspace has an unsettled execution binding",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -4276,6 +4375,43 @@ mod tests {
         (directory, path)
     }
 
+    #[tokio::test]
+    async fn terminal_data_slot_checks_wake_waiting_dispatches() {
+        let endpoint = reserve_test_machine(&SessionId::generate());
+        for _ in 0..2 {
+            let expected = io::ErrorKind::NotConnected;
+            let released = endpoint.connection_released.notified();
+            tokio::pin!(released);
+            assert!(futures_util::poll!(&mut released).is_pending());
+
+            let error = endpoint
+                .with_pair_slot(false, |_| -> io::Result<()> {
+                    panic!("a closed or missing pair cannot dispatch")
+                })
+                .unwrap_err();
+            assert_eq!(error.kind(), expected);
+            assert!(futures_util::poll!(&mut released).is_ready());
+
+            endpoint.close_dispatch();
+        }
+    }
+
+    fn reserve_test_machine(marker: &SessionId) -> LocalExecutionEndpoint {
+        LocalExecutionEndpoint::reserve_local_machine(
+            marker,
+            EnvironmentId::new("local"),
+            Generation::new(NonZeroU64::MIN),
+        )
+        .unwrap()
+    }
+
+    fn machine_owner(endpoint: &LocalExecutionEndpoint) -> &LocalExecutionEndpoint {
+        match &endpoint.authority {
+            EndpointAuthority::Context { machine, .. } => machine,
+            _ => endpoint,
+        }
+    }
+
     fn bundle(endpoint: &LocalExecutionEndpoint) -> Bootstrap {
         let mut file = std::fs::File::open(endpoint.bootstrap_path()).unwrap();
         read_record(&mut file).unwrap()
@@ -4293,20 +4429,25 @@ mod tests {
         session: &SessionId,
         workspace: &Path,
     ) -> Arc<Slot> {
-        match registry
-            .claim(session, workspace.to_path_buf(), ExecutionTransport::Unix)
-            .unwrap()
-        {
+        match registry.claim(session, workspace.to_path_buf()).unwrap() {
             Claim::Create(slot) => slot,
             Claim::Existing(_) => panic!("no endpoint has been published yet"),
         }
     }
 
-    fn prepare(slot: &Slot, session: &SessionId, workspace: &Path) -> Arc<LocalExecutionEndpoint> {
-        let endpoint =
-            Arc::new(LocalExecutionEndpoint::new(session, workspace.to_path_buf()).unwrap());
+    fn prepare(
+        slot: &Slot,
+        session: &SessionId,
+        workspace: &Path,
+    ) -> (Arc<LocalExecutionEndpoint>, UnixStream) {
+        let (endpoint, peer) = scripted_context(
+            session,
+            workspace,
+            BTreeSet::from([Capability::Connection]),
+            control_peer_loop,
+        );
         assert!(slot.publish(&endpoint));
-        endpoint
+        (endpoint, peer)
     }
 
     #[test]
@@ -4324,7 +4465,7 @@ mod tests {
                 let workspace = &workspace;
                 handles.push(scope.spawn(move || {
                     barrier.wait();
-                    registry.claim(session, workspace.clone(), ExecutionTransport::Unix)
+                    registry.claim(session, workspace.clone())
                 }));
             }
             handles
@@ -4344,55 +4485,140 @@ mod tests {
             }
         }
         let slot = slot.expect("exactly one claimant prepares");
-        let endpoint = prepare(&slot, &session, &workspace);
-        let published = match registry
-            .claim(&session, workspace.clone(), ExecutionTransport::Unix)
-            .unwrap()
-        {
+        let (endpoint, _peer) = prepare(&slot, &session, &workspace);
+        let published = match registry.claim(&session, workspace.clone()).unwrap() {
             Claim::Existing(endpoint) => endpoint,
             Claim::Create(_) => panic!("the published endpoint is claimed as-is"),
         };
         assert!(Arc::ptr_eq(&published, &endpoint));
-        // The one bundle — including its credential — is byte-identical for
-        // every claim because a Session ever publishes a single bootstrap.
-        assert_eq!(
-            std::fs::read(published.bootstrap_path()).unwrap(),
-            std::fs::read(endpoint.bootstrap_path()).unwrap()
-        );
+        assert!(published.control().is_some());
     }
 
-    #[test]
-    fn two_sessions_sharing_one_workspace_hold_distinct_binding_material() {
-        let registry = SessionExecutionRegistry::default();
-        let (_dir, workspace) = workspace();
-        let sessions = [SessionId::generate(), SessionId::generate()];
-        let endpoints: Vec<_> = sessions
-            .iter()
-            .map(|session| {
-                let slot = create(&registry, session, &workspace);
-                prepare(&slot, session, &workspace)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_launcher_workspace_does_not_block_management() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let moved = workspace.with_extension("moved");
+        manager
+            .seed_workspaces(std::slice::from_ref(&workspace))
+            .await
+            .unwrap();
+        let row = manager.list_workspaces().unwrap().pop().unwrap();
+        std::fs::rename(&workspace, &moved).unwrap();
+        manager
+            .seed_workspaces(std::slice::from_ref(&workspace))
+            .await
+            .unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        manager.seed_workspaces(&[workspace]).await.unwrap();
+        assert_eq!(manager.list_workspaces().unwrap()[0].id, row.id);
+        assert!(manager.session_file_endpoint(&sessions[0]).await.is_err());
+        manager.remove_workspace(row.id).await.unwrap();
+        assert!(manager.list_workspaces().unwrap().is_empty());
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn renamed_workspace_requires_removal_before_registration() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let moved = workspace.with_extension("moved");
+        let register = |path| {
+            manager.register_workspace(path, None, tokio_util::sync::CancellationToken::new())
+        };
+        let row = register(workspace.clone()).await.unwrap();
+        assert_eq!(register(workspace.clone()).await.unwrap().id, row.id);
+        std::fs::rename(&workspace, &moved).unwrap();
+        let error = register(moved.clone()).await.unwrap_err();
+        assert!(error.to_string().contains(workspace.to_str().unwrap()));
+        assert_eq!(manager.list_workspaces().unwrap().len(), 1);
+        manager.remove_workspace(row.id).await.unwrap();
+        assert_ne!(register(moved).await.unwrap().id, row.id);
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_client_exit_reopens_the_session_on_a_new_generation() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let session = &sessions[0];
+        let workspace = manager.execution_session_workspace(session).await.unwrap();
+        manager.seed_workspaces(&[workspace]).await.unwrap();
+        let first = manager.session_file_endpoint(session).await.unwrap();
+        manager.settle_fixture_local_machine().await.unwrap();
+        assert!(first.control().is_none());
+        let replacement = manager.session_file_endpoint(session).await.unwrap();
+        let connected = replacement.control().is_some();
+        let generation = |endpoint: &LocalExecutionEndpoint| match &endpoint.authority {
+            EndpointAuthority::Context { id, .. } => id.generation,
+            _ => panic!("expected Session context"),
+        };
+        manager.shutdown_workspace_machine().await.unwrap();
+        assert!(connected, "Session reused a disconnected endpoint");
+        assert_ne!(generation(&first), generation(&replacement));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_sessions_share_the_machine_pair_and_isolate_write_tickets() {
+        let (_root, manager, sessions) = fixture(2).await;
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        manager.seed_workspaces(&[workspace]).await.unwrap();
+        let a = manager.session_file_endpoint(&sessions[0]).await.unwrap();
+        let b = manager.session_file_endpoint(&sessions[1]).await.unwrap();
+        let (
+            EndpointAuthority::Context { id: a_id, .. },
+            EndpointAuthority::Context { id: b_id, .. },
+        ) = (&a.authority, &b.authority)
+        else {
+            panic!("both Sessions use machine contexts");
+        };
+        assert_ne!(a_id, b_id);
+        assert!(a.control().unwrap().same_pair(&b.control().unwrap()));
+        tokio::task::block_in_place(|| {
+            let prepare = |endpoint: &LocalExecutionEndpoint, path: &str| {
+                endpoint
+                    .with_connection(None, false, |connection| {
+                        connection.prepare_write(
+                            Path::new(path),
+                            &rustx_execution_protocol::WriteExpectation::Absent,
+                            b"prepared",
+                            None,
+                            &|| Ok(()),
+                            &|| (),
+                        )
+                    })
+                    .unwrap()
+            };
+            let ta = prepare(&a, "from-a");
+            let tb = prepare(&b, "from-b");
+            assert_eq!(ta.connection, tb.connection);
+            assert_eq!(ta.ticket, tb.ticket);
+            b.with_connection(None, false, |connection| {
+                assert!(
+                    connection
+                        .abort_prepared(&ta, None, &|| Ok(()), &|| ())
+                        .is_err()
+                );
+                connection.abort_prepared(&tb, None, &|| Ok(()), &|| ())
             })
-            .collect();
-        let [a, b]: [_; 2] = endpoints.try_into().expect("two endpoints");
-        let a_bundle = bundle(&a);
-        let b_bundle = bundle(&b);
-        assert_eq!(a_bundle.workspace, b_bundle.workspace);
-        assert_ne!(a_bundle.session, b_bundle.session);
-        assert_ne!(
-            socket_path(&a_bundle).to_path_buf(),
-            socket_path(&b_bundle).to_path_buf()
-        );
-        assert_ne!(a_bundle.environment, b_bundle.environment);
-        assert_ne!(a_bundle.instance, b_bundle.instance);
-        assert_ne!(
-            std::fs::read(a.bootstrap_path()).unwrap(),
-            std::fs::read(b.bootstrap_path()).unwrap(),
-            "distinct credentials: bundles never repeat"
-        );
-        assert!(
-            a_bundle.credential.as_bytes() != b_bundle.credential.as_bytes(),
-            "two Sessions never share a binding credential"
-        );
+            .unwrap();
+            a.with_connection(None, false, |connection| {
+                connection.abort_prepared(&ta, None, &|| Ok(()), &|| ())
+            })
+            .unwrap();
+        });
+        a.settle().await.unwrap();
+        assert!(b.control().is_some());
+        b.settle().await.unwrap();
+        manager.shutdown_workspace_machine().await.unwrap();
     }
 
     #[test]
@@ -4402,13 +4628,13 @@ mod tests {
         let (_dir, workspace) = workspace();
         let slot = create(&registry, &session, &workspace);
         assert!(registry.close_session_admission(&session).is_none());
-        let endpoint = Arc::new(LocalExecutionEndpoint::new(&session, workspace.clone()).unwrap());
+        let endpoint = Arc::new(reserve_test_machine(&session));
         // The prepared endpoint is real but its binding is still Reserved;
         // publication is refused, and the stale endpoint never goes live.
         assert_eq!(endpoint.binding().status().phase, BindingPhase::Reserved);
         assert!(!slot.publish(&endpoint));
         drop(endpoint);
-        match registry.claim(&session, workspace.clone(), ExecutionTransport::Unix) {
+        match registry.claim(&session, workspace.clone()) {
             Err(error) => assert_eq!(
                 error.to_string(),
                 "execution binding is closed or has changed",
@@ -4423,8 +4649,7 @@ mod tests {
             let (_root, workspace) = workspace();
             let session = SessionId::generate();
             let endpoint = Arc::new(
-                LocalExecutionEndpoint::new(&session, workspace.clone())
-                    .unwrap()
+                reserve_test_machine(&session)
                     .with_recovery_fence(&workspace)
                     .unwrap(),
             );
@@ -4464,48 +4689,45 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_caller_never_strands_the_claim() {
-        let registry = SessionExecutionRegistry::default();
-        let session = SessionId::generate();
-        let (_dir, workspace) = workspace();
-        let slot = create(&registry, &session, &workspace);
-        // The worker parks inside preparation so the caller's disappearance
-        // is provably ordered before publication.
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let parked = session.clone();
-        let handle = spawn_preparation(slot, move |path| {
-            let _ = entered_tx.send(());
-            let _ = release_rx.recv();
-            LocalExecutionEndpoint::new(&parked, path)
+        let (_root, manager, sessions) = fixture(1).await;
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let registration = manager
+            .register_workspace(workspace, None, tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        let slot = create(&manager.execution, &sessions[0], &registration.path);
+        let machine = manager.workspace_machine().await.unwrap();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, parked) = std::sync::mpsc::channel();
+        let preparing = tokio::task::spawn_blocking({
+            let manager = manager.clone();
+            let session = rustx_execution_protocol::SessionId::new(sessions[0].as_str());
+            move || {
+                entered.send(()).unwrap();
+                parked.recv().unwrap();
+                manager
+                    .open_registered_session(&machine, session, &registration, &slot)
+                    .unwrap()
+            }
         });
-        // A secondary task awaits the real worker handle and forwards its
-        // result to a oneshot waiter the test then drops; joining that task
-        // proves the worker finished without any sleep.
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        waiting.await.unwrap();
+        let (done, completion) = tokio::sync::oneshot::channel();
         let forward = tokio::spawn(async move {
-            let _ = done_tx.send(handle.await);
+            let _ = done.send(preparing.await.unwrap());
         });
-        entered_rx.recv().unwrap();
-        drop(done_rx);
-        let _ = release_tx.send(());
+        drop(completion);
+        release.send(()).unwrap();
         forward.await.unwrap();
-        // The worker published despite the dropped waiter: the registry
-        // hands every later claim the identical endpoint.
-        let first = match registry
-            .claim(&session, workspace.clone(), ExecutionTransport::Unix)
-            .unwrap()
-        {
-            Claim::Existing(endpoint) => endpoint,
-            Claim::Create(_) => panic!("preparation published without a waiter"),
-        };
-        let second = match registry
-            .claim(&session, workspace.clone(), ExecutionTransport::Unix)
-            .unwrap()
-        {
-            Claim::Existing(endpoint) => endpoint,
-            Claim::Create(_) => panic!("preparation published without a waiter"),
-        };
-        assert!(Arc::ptr_eq(&first, &second));
+        let published = manager.execution_endpoint(&sessions[0]).unwrap();
+        assert!(published.control().is_some());
+        assert!(Arc::ptr_eq(
+            &published,
+            &manager.session_file_endpoint(&sessions[0]).await.unwrap()
+        ));
+        manager.shutdown_workspace_machine().await.unwrap();
     }
 
     /// A real controller, catalog and manager: two cold Sessions recorded
@@ -4555,7 +4777,7 @@ mod tests {
     /// A scripted peer: returns its socket after answering exactly one
     /// range request with a checked reply.
     fn answer_range(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadRange {
             relative_path,
             offset,
@@ -4585,7 +4807,7 @@ mod tests {
 
     /// A scripted metadata answer for exactly one `GetMetadata` request.
     fn answer_metadata(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::GetMetadata { relative_path } = request else {
             panic!("expected a metadata request");
         };
@@ -4594,6 +4816,7 @@ mod tests {
             &mut client,
             &ClientReply::Metadata {
                 metadata: EntryStamp {
+                    mode: 0o700,
                     kind: EntryKind::Symlink,
                     stamp: FileStamp {
                         size: DecimalU64::new(0),
@@ -4610,7 +4833,7 @@ mod tests {
 
     /// A scripted page answer for exactly one `ReadDirectory` request.
     fn answer_directory(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadDirectory {
             relative_path,
             offset,
@@ -4622,6 +4845,7 @@ mod tests {
         };
         assert_eq!((relative_path.as_path(), offset, limit), (expected, 0, 16));
         let stamp = |revision: char, identity: &str| EntryStamp {
+            mode: 0o700,
             kind: EntryKind::RegularFile,
             stamp: FileStamp {
                 size: DecimalU64::new(1),
@@ -4654,17 +4878,36 @@ mod tests {
 
     /// The client-side `ControlHello` a paired test lane carries: the
     /// data Hello's exact identity plus the challenge the Server issued.
+    fn scripted_machine_paths() -> rustx_execution_protocol::machine::MachinePaths {
+        rustx_execution_protocol::machine::MachinePaths {
+            cwd: "/client".into(),
+            home: "/client".into(),
+            roots: vec!["/".into()],
+            user_root: "/client/rustx".into(),
+        }
+    }
+
+    fn read_session_request(peer: &mut UnixStream) -> io::Result<ClientRequest> {
+        match read_record(peer)? {
+            rustx_execution_protocol::machine::MachineRequest::Ping => Ok(ClientRequest::Ping),
+            rustx_execution_protocol::machine::MachineRequest::Session { request, .. } => {
+                Ok(request)
+            }
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
     fn control_peer_hello(
         hello: &Hello,
         challenge: rustx_execution_protocol::PairingNonce,
     ) -> PeerHello {
         PeerHello::Control(rustx_execution_protocol::ControlHello {
             version: hello.version,
-            session: hello.session.clone(),
+
             environment: hello.environment.clone(),
             instance: hello.instance.clone(),
             generation: hello.generation,
-            workspace: hello.workspace.clone(),
+
             credential: hello.credential.clone(),
             connection_nonce: challenge,
         })
@@ -4712,12 +4955,12 @@ mod tests {
             let done = matches!(request, ControlRequest::Revoke);
             receipt = Some(match request {
                 ControlRequest::Health { nonce } => ControlReply::Healthy { nonce },
-                ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
+                ControlRequest::CancelMutation { ticket, .. } => ControlReply::MutationCancelled {
                     ticket,
                     disposition: rustx_execution_protocol::CancelDisposition::Unknown,
                 },
                 ControlRequest::Revoke => ControlReply::Revoked,
-                ControlRequest::StopWatch { id } => {
+                ControlRequest::StopWatch { id, .. } => {
                     ControlReply::WatchStopped { id, settled: true }
                 }
                 ControlRequest::CancelProcess { key } => ControlReply::ProcessCancelled {
@@ -4737,58 +4980,6 @@ mod tests {
                 return;
             }
         }
-    }
-
-    /// Admits a scripted peer through the endpoint's paired typed path:
-    /// the data Hello earns `Pending` and the challenge, a second
-    /// socket carries `ControlHello`, and the committed pair replies
-    /// `Live`; the control peer then polls on its own thread.
-    fn admit(endpoint: &LocalExecutionEndpoint, client: &mut UnixStream) {
-        let published = bundle(endpoint);
-        let hello = Hello {
-            version: PROTOCOL_VERSION,
-            session: published.session.clone(),
-            environment: published.environment.clone(),
-            instance: published.instance.clone(),
-            generation: published.generation,
-            workspace: published.workspace.clone(),
-            user_root: "/client/rustx".into(),
-            capabilities: BTreeSet::from([
-                Capability::Connection,
-                Capability::ReadRange,
-                Capability::DirectoryMetadata,
-            ]),
-            credential: published.credential.clone(),
-        };
-        let (accepted, _) = match endpoint.listener() {
-            ExecutionListener::Unix(listener) => listener.accept().unwrap(),
-            ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
-        };
-        write_record(client, &PeerHello::Data(hello.clone())).unwrap();
-        assert!(matches!(
-            endpoint.admit_local_stream(accepted).unwrap(),
-            EndpointAdmission::Pending
-        ));
-        let reply: DataHelloReply = read_record(client).unwrap();
-        let Ok(data) = reply else {
-            panic!("the scripted Hello is admitted");
-        };
-
-        // The pairing control lane: a second real connection carrying
-        // the challenge — mandatory, never optional.
-        let mut control = UnixStream::connect(socket_path(&bundle(endpoint))).unwrap();
-        let (accepted, _) = match endpoint.listener() {
-            ExecutionListener::Unix(listener) => listener.accept().unwrap(),
-            ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
-        };
-        write_record(&mut control, &control_peer_hello(&hello, data.challenge)).unwrap();
-        assert!(matches!(
-            endpoint.admit_local_stream(accepted).unwrap(),
-            EndpointAdmission::Live
-        ));
-        let reply: ControlHelloReply = read_record(&mut control).unwrap();
-        assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
-        std::thread::spawn(move || control_peer_loop(control));
     }
 
     /// Asserts the peer socket holds no further bytes.
@@ -4831,60 +5022,48 @@ mod tests {
             "a lookup allocates nothing"
         );
 
-        let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
-        assert!(Arc::ptr_eq(
-            &manager.execution_endpoint(&sessions[0]).unwrap(),
-            &endpoint
-        ));
-        let published = bundle(&endpoint);
-        let mut client = std::os::unix::net::UnixStream::connect(socket_path(&published)).unwrap();
-        admit(&endpoint, &mut client);
-        assert_eq!(endpoint.binding().status().phase, BindingPhase::Live);
-
-        // Session B shares the exact lexical workspace but has no admitted
-        // Client: dispatch is NotConnected, never a substitute.
-        let endpoint_b = manager.reserve_local_execution(&sessions[1]).await.unwrap();
-        assert_eq!(
-            endpoint_b
-                .read_range(Path::new("blob"), 0, 64, None)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotConnected
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let (endpoint, client) = scripted_context(
+            &sessions[0],
+            &workspace,
+            read_capabilities(),
+            control_peer_loop,
         );
+        assert!(manager.execution_endpoint(&sessions[1]).is_err());
 
         // Session A dispatches: the scripted peer answers a checked reply.
         let answer = std::thread::spawn(move || answer_range(client, Path::new("blob")));
-        let range = endpoint.read_range(Path::new("blob"), 0, 64, None).unwrap();
+        let first_endpoint = endpoint.clone();
+        let range = tokio::task::spawn_blocking(move || {
+            first_endpoint.read_range(Path::new("blob"), 0, 64, None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(range.bytes, b"ab");
         assert_eq!(range.metadata.size.get(), 2);
         assert_eq!(range.metadata.revision, "a".repeat(64));
         let client = answer.join().unwrap();
 
-        // One exchange at a time: a held connection refuses a concurrent
-        // dispatch instead of queueing behind it.
-        {
-            let _held = endpoint.connection.lock().expect("endpoint connection");
-            assert_eq!(
-                endpoint
-                    .read_range(Path::new("blob"), 0, 64, None)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::WouldBlock
-            );
-        }
-
         // A caller's absolute path inside the workspace strips the exact
         // reserved prefix before dispatch.
         let answer = std::thread::spawn(move || answer_range(client, Path::new("blob")));
-        let range = endpoint
-            .read_range(&published.workspace.join("blob"), 0, 64, None)
-            .unwrap();
+        let second_endpoint = endpoint.clone();
+        let range = tokio::task::spawn_blocking(move || {
+            second_endpoint.read_range(&second_endpoint.workspace().join("blob"), 0, 64, None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(range.bytes, b"ab");
         let mut client = answer.join().unwrap();
 
         // The root itself is a legal query target but never a file:
         // `read_range` denies it along with the empty path.
-        for path in [published.workspace.clone(), PathBuf::new()] {
+        for path in [endpoint.workspace().to_owned(), PathBuf::new()] {
             assert_eq!(
                 endpoint.read_range(&path, 0, 64, None).unwrap_err().kind(),
                 io::ErrorKind::PermissionDenied,
@@ -4897,11 +5076,11 @@ mod tests {
         for path in [
             PathBuf::from("/etc/hostname"),
             PathBuf::from("../escape"),
-            published.workspace.join("../escape"),
-            published.workspace.join("a/../../x"),
+            endpoint.workspace().join("../escape"),
+            endpoint.workspace().join("a/../../x"),
             // `components()`/`strip_prefix()` would silently normalize
             // the interior `.` away — the raw segment must be refused.
-            published.workspace.join("./blob"),
+            endpoint.workspace().join("./blob"),
             PathBuf::from("a/./blob"),
             PathBuf::from("a\0b"),
         ] {
@@ -4919,10 +5098,16 @@ mod tests {
     #[tokio::test]
     async fn the_endpoint_dispatches_workspace_queries_for_its_own_session() {
         let (_root, manager, sessions) = fixture(1).await;
-        let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
-        let published = bundle(&endpoint);
-        let mut client = std::os::unix::net::UnixStream::connect(socket_path(&published)).unwrap();
-        admit(&endpoint, &mut client);
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let (endpoint, client) = scripted_context(
+            &sessions[0],
+            &workspace,
+            read_capabilities(),
+            control_peer_loop,
+        );
 
         // Leaf and root metadata, then a bounded page of the root.
         let answer = std::thread::spawn(move || answer_metadata(client, Path::new("link")));
@@ -4930,12 +5115,12 @@ mod tests {
         assert!(metadata.is_symlink && !metadata.is_file);
         let client = answer.join().unwrap();
         let answer = std::thread::spawn(move || answer_metadata(client, Path::new("")));
-        let root_meta = endpoint.entry_metadata(&published.workspace).unwrap();
+        let root_meta = endpoint.entry_metadata(endpoint.workspace()).unwrap();
         assert!(root_meta.is_symlink && !root_meta.is_file);
         let client = answer.join().unwrap();
         let answer = std::thread::spawn(move || answer_directory(client, Path::new("")));
         let page = endpoint
-            .directory_page(&published.workspace, 0, 16, None)
+            .directory_page(endpoint.workspace(), 0, 16, None)
             .unwrap();
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[0].file_name, "a");
@@ -4952,9 +5137,9 @@ mod tests {
         for path in [
             PathBuf::from("/etc/hostname"),
             PathBuf::from("../escape"),
-            published.workspace.join("../escape"),
-            published.workspace.join("a/../../x"),
-            published.workspace.join("./blob"),
+            endpoint.workspace().join("../escape"),
+            endpoint.workspace().join("a/../../x"),
+            endpoint.workspace().join("./blob"),
             PathBuf::from("a/./blob"),
             PathBuf::from("a\0b"),
         ] {
@@ -4976,13 +5161,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revocation_denies_the_live_connection_and_draining_rejects_new_claims() {
+    async fn revocation_denies_a_context_and_draining_rejects_new_claims() {
         let (_root, manager, sessions) = fixture(2).await;
-        let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
-        let published = bundle(&endpoint);
-        let mut client = std::os::unix::net::UnixStream::connect(socket_path(&published)).unwrap();
-        admit(&endpoint, &mut client);
-        assert_eq!(endpoint.binding().status().phase, BindingPhase::Live);
+        let endpoint = manager
+            .bind_existing_session_workspace(&sessions[0])
+            .await
+            .unwrap();
         manager
             .execution
             .close_session_admission(&sessions[0])
@@ -4990,37 +5174,37 @@ mod tests {
             .settle()
             .await
             .unwrap();
-        assert_eq!(endpoint.binding().status().phase, BindingPhase::Revoked);
-        // The typed gate denies before the wire: the client socket carries
-        // only the earlier admission reply — and then EOF, because the
-        // revoke already shut the physical stream to wake an idle peer.
-        let error = endpoint
-            .read_range(Path::new("file"), 0, 64, None)
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        wire_is_closed(&mut client);
-        // Draining permanently closes claims for Sessions that were never
-        // bound — the permanent gate, not endpoint status, refuses them.
+        assert!(endpoint.control().is_none());
+        assert!(machine_owner(&endpoint).control().is_some());
+        assert_eq!(
+            tokio::task::spawn_blocking(move || endpoint.read_range(Path::new("file"), 0, 8, None))
+                .await
+                .unwrap()
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotConnected
+        );
         manager.begin_draining(
             Instant::now() + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT,
         );
-        match manager.reserve_local_execution(&sessions[1]).await {
-            Err(RuntimeManagerError::Draining) => {}
-            other => panic!("draining rejects a fresh claim: {other:?}"),
-        }
+        assert!(matches!(
+            manager.session_file_endpoint(&sessions[1]).await,
+            Err(RuntimeManagerError::Draining)
+        ));
+        manager.shutdown_workspace_machine().await.unwrap();
     }
 
     #[tokio::test]
     async fn the_manager_claims_cold_catalog_metadata_and_delete_revokes() {
         let (_root, manager, sessions) = fixture(2).await;
-        let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
-        let published = bundle(&endpoint);
-        assert_eq!(published.session.as_str(), sessions[0].as_str());
-        assert_eq!(published.generation.get(), 1);
-        let again = manager.reserve_local_execution(&sessions[0]).await.unwrap();
-        assert!(Arc::ptr_eq(&again, &endpoint));
-        // A stale user-supplied revision is rejected eagerly: no admission
-        // fence and no endpoint state is created before it.
+        let endpoint = manager
+            .bind_existing_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        assert_eq!(
+            endpoint.admission().unwrap().session.as_str(),
+            sessions[0].as_str()
+        );
         let SessionDeleteResult::Stale {
             actual_revision, ..
         } = manager
@@ -5028,36 +5212,23 @@ mod tests {
             .await
             .unwrap()
         else {
-            panic!("a wrong revision is stale before any fencing")
+            panic!("a wrong revision is stale before any fencing");
         };
         assert!(Arc::ptr_eq(
-            &manager.reserve_local_execution(&sessions[0]).await.unwrap(),
+            &manager.session_file_endpoint(&sessions[0]).await.unwrap(),
             &endpoint
         ));
-        let SessionDeleteResult::Preview { preview } =
-            manager.sessions.delete_preview(&sessions[0]).await
-        else {
-            panic!("the cold Session is deletable")
-        };
-        let result = manager
-            .delete_session(&sessions[0], &preview.target_revision)
+        let SessionDeleteResult::Deleted { .. } = manager
+            .delete_session(&sessions[0], &actual_revision)
             .await
-            .unwrap();
-        assert!(matches!(result, SessionDeleteResult::Deleted { .. }));
-        assert_eq!(preview.target_revision, actual_revision);
-        assert_eq!(endpoint.binding().status().phase, BindingPhase::Revoked);
-        assert!(
-            manager.reserve_local_execution(&sessions[0]).await.is_err(),
-            "a deleted Session can never reclaim an execution binding"
-        );
-        // The retired slot dropped its own endpoint reference; once the
-        // test's handles are gone the private directory is gone too.
-        drop(again);
-        drop(endpoint);
-        assert!(
-            !socket_path(&published).exists(),
-            "the retired endpoint's private directory was removed"
-        );
+            .unwrap()
+        else {
+            panic!("the cold Session is deletable");
+        };
+        assert!(endpoint.control().is_none());
+        assert!(machine_owner(&endpoint).control().is_some());
+        assert!(manager.session_file_endpoint(&sessions[0]).await.is_err());
+        manager.shutdown_workspace_machine().await.unwrap();
     }
 
     #[cfg(feature = "mcp-fixture")]
@@ -5076,8 +5247,9 @@ mod tests {
         let registry = Arc::new(SessionExecutionRegistry::default());
         let session = SessionId::generate();
         let slot = create(&registry, &session, workspace);
-        let endpoint = prepare(&slot, &session, workspace);
-        let client = admit_scripted_peer(&endpoint, capabilities, control_peer_loop);
+        let (endpoint, client) =
+            scripted_context(&session, workspace, capabilities, control_peer_loop);
+        assert!(slot.publish(&endpoint));
         let scope = scope_for(&registry, &session);
         (
             AdmittedTestExecution {
@@ -5122,9 +5294,80 @@ mod tests {
         let session = SessionId::generate();
         let (dir, workspace) = workspace();
         let slot = create(&registry, &session, &workspace);
-        let endpoint = prepare(&slot, &session, &workspace);
-        let client = admit_scripted_peer(&endpoint, capabilities, control_loop);
+        let (endpoint, client) = scripted_context(&session, &workspace, capabilities, control_loop);
+        assert!(slot.publish(&endpoint));
         (registry, session, endpoint, client, workspace, dir)
+    }
+
+    fn read_capabilities() -> BTreeSet<Capability> {
+        BTreeSet::from([
+            Capability::Connection,
+            Capability::ReadRange,
+            Capability::DirectoryMetadata,
+        ])
+    }
+
+    fn scripted_context(
+        session: &SessionId,
+        workspace: &Path,
+        capabilities: BTreeSet<Capability>,
+        control_loop: impl FnOnce(UnixStream) + Send + 'static,
+    ) -> (Arc<LocalExecutionEndpoint>, UnixStream) {
+        use rustx_execution_protocol::machine::{ContextId, DirectoryIdentity, MachineRequest};
+        use std::os::unix::fs::MetadataExt as _;
+        let machine = Arc::new(reserve_test_machine(&SessionId::generate()));
+        let mut peer = admit_scripted_peer(&machine, capabilities, control_loop);
+        let metadata = std::fs::metadata(workspace).unwrap();
+        let registration = crate::local_runtime::environment::workspaces::WorkspaceRegistration {
+            id: uuid::Uuid::new_v4(),
+            environment_id: EnvironmentId::new("local"),
+            path: workspace.to_owned(),
+            display_name: "Scripted workspace".into(),
+            identity: DirectoryIdentity {
+                device: metadata.dev().into(),
+                inode: metadata.ino().into(),
+            },
+            removing: false,
+        };
+        let context = ContextId {
+            session: rustx_execution_protocol::SessionId::new(session.as_str()),
+            generation: Generation::new(NonZeroU64::MIN),
+        };
+        let endpoint = std::thread::scope(|scope| {
+            let reply = scope.spawn(|| {
+                assert_eq!(
+                    read_record::<MachineRequest>(&mut peer).unwrap(),
+                    MachineRequest::OpenContext {
+                        context: context.clone(),
+                        workspace: workspace.to_owned(),
+                        expected: Some(registration.identity),
+                    }
+                );
+                write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+            });
+            let endpoint = scope.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    tokio::task::spawn_blocking({
+                        let (machine, context, registration) =
+                            (machine.clone(), context.clone(), registration.clone());
+                        move || {
+                            machine
+                                .open_machine_context(&context, &registration)
+                                .unwrap()
+                        }
+                    })
+                    .await
+                    .unwrap()
+                })
+            });
+            reply.join().unwrap();
+            endpoint.join().unwrap()
+        });
+        (endpoint, peer)
     }
 
     fn admit_scripted_peer(
@@ -5136,12 +5379,12 @@ mod tests {
         let mut client = UnixStream::connect(socket_path(&published)).unwrap();
         let hello = Hello {
             version: PROTOCOL_VERSION,
-            session: published.session.clone(),
+
             environment: published.environment.clone(),
             instance: published.instance.clone(),
             generation: published.generation,
-            workspace: published.workspace.clone(),
-            user_root: "/client/rustx".into(),
+
+            paths: scripted_machine_paths(),
             capabilities,
             credential: published.credential.clone(),
         };
@@ -5164,10 +5407,10 @@ mod tests {
             ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
         };
         write_record(&mut control, &control_peer_hello(&hello, data.challenge)).unwrap();
-        assert!(matches!(
+        assert_eq!(
             endpoint.admit_local_stream(accepted).unwrap(),
             EndpointAdmission::Live
-        ));
+        );
         let reply: ControlHelloReply = read_record(&mut control).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
         std::thread::spawn(move || control_loop(control));
@@ -5215,7 +5458,7 @@ mod tests {
             client
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
-            let request = read_record::<ClientRequest>(&mut client).unwrap();
+            let request = read_session_request(&mut client).unwrap();
             assert_eq!(
                 request,
                 ClientRequest::UserSkills(Request::ReleaseLease { lease })
@@ -5236,8 +5479,11 @@ mod tests {
             RequestLane,
             host::{AppServerHost, HostAdmissionError},
         };
-        let (_root, manager, sessions) = fixture(1).await;
-        let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
+        let (_root, manager, _) = fixture(0).await;
+        let endpoint = manager.reserve_unix_workspace_machine().await.unwrap();
+        manager
+            .use_remote_workspace_machine(endpoint.clone())
+            .unwrap();
         let (seen_tx, seen) = tokio::sync::oneshot::channel();
         let seen_tx = std::sync::Mutex::new(Some(seen_tx));
         let (release, hold) = std::sync::mpsc::channel::<()>();
@@ -5259,10 +5505,7 @@ mod tests {
         );
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
         host.begin_drain_by(deadline);
-        let settlement = tokio::spawn({
-            let host = host.clone();
-            async move { host.settle_execution().await }
-        });
+        let settlement = tokio::spawn(endpoint.clone().settle_for_drain(deadline));
         tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), seen)
             .await
             .unwrap()
@@ -5271,24 +5514,22 @@ mod tests {
         assert!(host.server_draining());
         assert_eq!(
             endpoint
-                .read_range(Path::new("file"), 0, 8, None)
+                .with_pair_slot(false, |_| Ok(()))
                 .unwrap_err()
                 .kind(),
-            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotConnected,
         );
         assert!(matches!(
             host.admit_request(RequestLane::Control, |_| panic!("draining request entered")),
             Err(HostAdmissionError::ServerDraining)
         ));
-        let failures = tokio::time::timeout(std::time::Duration::from_secs(5), settlement)
+        let failure = tokio::time::timeout(std::time::Duration::from_secs(5), settlement)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .unwrap_err();
         assert!(Instant::now() >= deadline);
-        assert_eq!(
-            failures,
-            ["Client revocation is unconfirmed: control command outlived its budget"]
-        );
+        assert_eq!(failure.to_string(), "control command outlived its budget");
         assert_eq!(endpoint.binding().status().phase, BindingPhase::Revoked);
         assert!(!endpoint.binding().awaiting_revocation_recovery());
         assert!(!endpoint.binding().revocation_confirmed());
@@ -5300,8 +5541,7 @@ mod tests {
         let (_root, workspace) = workspace();
         let session = SessionId::generate();
         let endpoint = Arc::new(
-            LocalExecutionEndpoint::new(&session, workspace.clone())
-                .unwrap()
+            reserve_test_machine(&session)
                 .with_recovery_fence(&workspace)
                 .unwrap(),
         );
@@ -5347,8 +5587,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn drain_accepts_revoke_receipt_after_the_normal_control_frame_timeout() {
         use rustx_execution_protocol::transport::{CONTROL_COMMAND_TIMEOUT, CONTROL_FRAME_TIMEOUT};
-        let (_root, manager, sessions) = fixture(1).await;
-        let endpoint = manager.reserve_local_execution(&sessions[0]).await.unwrap();
+        let (_root, manager, _) = fixture(0).await;
+        let endpoint = manager.reserve_unix_workspace_machine().await.unwrap();
+        manager
+            .use_remote_workspace_machine(endpoint.clone())
+            .unwrap();
         let (seen, pending) = tokio::sync::oneshot::channel();
         let seen = std::sync::Mutex::new(Some(seen));
         let (release, held) = std::sync::mpsc::channel();
@@ -5381,7 +5624,7 @@ mod tests {
         .join()
         .unwrap();
         assert!(host.server_draining());
-        let settling = tokio::spawn(async move { host.settle_execution().await });
+        let settling = tokio::spawn(endpoint.clone().settle_for_drain(deadline));
         let received_at =
             tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), pending)
                 .await
@@ -5394,7 +5637,7 @@ mod tests {
         tokio::time::sleep_until(tokio::time::Instant::from_std(release_at)).await;
         assert!(!settling.is_finished());
         release.send(()).unwrap();
-        assert_eq!(settling.await.unwrap(), [] as [String; 0]);
+        settling.await.unwrap().unwrap();
         assert!(endpoint.binding().revocation_confirmed());
     }
 
@@ -5442,12 +5685,12 @@ mod tests {
                     }
                     ControlReply::ProcessCancelled { key, disposition }
                 }
-                ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
+                ControlRequest::CancelMutation { ticket, .. } => ControlReply::MutationCancelled {
                     ticket,
                     disposition: rustx_execution_protocol::CancelDisposition::Unknown,
                 },
                 ControlRequest::Revoke => ControlReply::Revoked,
-                ControlRequest::StopWatch { id } => {
+                ControlRequest::StopWatch { id, .. } => {
                     ControlReply::WatchStopped { id, settled: true }
                 }
             });
@@ -5492,7 +5735,7 @@ mod tests {
         // the stream open until the test releases it.
         let data_peer = std::thread::spawn(move || {
             let mut client = client;
-            let _request: ClientRequest = read_record(&mut client).unwrap();
+            let _request: ClientRequest = read_session_request(&mut client).unwrap();
             on_wire_tx.send(()).unwrap();
             let _ = release_rx.recv();
             drop(client);
@@ -5508,12 +5751,8 @@ mod tests {
         )
     }
 
-    /// An `Unknown` cancellation answer while a data exchange is parked on the
-    /// wire fails closed without waiting on the data lock: the pair is cut,
-    /// the parked exchange fails on its own, and only then does the data peer
-    /// release.
     #[test]
-    fn an_unknown_cancel_cuts_the_pair_while_a_data_exchange_is_parked() {
+    fn an_unknown_cancel_closes_context_admission_while_data_is_parked() {
         let (endpoint, key, seen, ack, release, exchange, data_peer) =
             parked_cancel_rig(rustx_execution_protocol::ProcessCancelDisposition::Unknown);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -5529,17 +5768,12 @@ mod tests {
         assert!(!exchange.is_finished(), "the data exchange is still parked");
         ack.send(()).unwrap();
         cancel.join().unwrap();
-        // Liveness watchdog only: the parked exchange must fail before the
-        // data peer is released.
-        let until = Instant::now() + Duration::from_secs(10);
-        while !exchange.is_finished() {
-            assert!(Instant::now() < until, "the parked exchange never failed");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(exchange.join().unwrap().is_err());
-        assert_ne!(endpoint.binding().status().phase, BindingPhase::Live);
+        assert!(endpoint.control().is_none());
+        assert_eq!(endpoint.binding().status().phase, BindingPhase::Live);
+        assert!(!exchange.is_finished());
         release.send(()).unwrap();
         data_peer.join().unwrap();
+        assert!(exchange.join().unwrap().is_err());
     }
 
     /// A delivered, known cancellation keeps the admitted pair live: no fence,
@@ -5623,7 +5857,7 @@ mod tests {
             let reply = reply.clone();
             move || {
                 assert_eq!(
-                    read_record::<ClientRequest>(&mut peer).unwrap(),
+                    read_session_request(&mut peer).unwrap(),
                     ClientRequest::Process(query)
                 );
                 write_record(&mut peer, &ClientReply::Process(reply)).unwrap();
@@ -5641,7 +5875,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_capture_discard_that_cannot_be_sent_retires_the_owning_binding() {
+    async fn a_capture_discard_that_cannot_be_sent_closes_its_context() {
         use rustx_execution_protocol::process::OperationId;
 
         let (_registry, _session, endpoint, mut data, _workspace, _directory) =
@@ -5668,17 +5902,22 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(endpoint.binding().status().phase, BindingPhase::Revoked);
-        data.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        assert_eq!(
-            tokio::task::spawn_blocking(move || data.read(&mut [0]))
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
+        assert!(endpoint.control().is_none());
+        assert_eq!(endpoint.binding().status().phase, BindingPhase::Live);
         release.send(()).unwrap();
         contending_data.await.unwrap().unwrap();
+        let peer = tokio::task::spawn_blocking(move || {
+            data.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            assert!(matches!(
+                read_record(&mut data).unwrap(),
+                rustx_execution_protocol::machine::MachineRequest::CloseContext { .. }
+            ));
+            write_record(&mut data, &ClientReply::ContextClosed).unwrap();
+            data
+        });
+        endpoint.clone().settle().await.unwrap();
+        let _peer = peer.await.unwrap();
+        assert!(machine_owner(&endpoint).control().is_some());
     }
 
     /// A busy exchange parks on the reply read holding the connection's
@@ -5694,9 +5933,9 @@ mod tests {
         let session = SessionId::generate();
         let (dir, workspace) = workspace();
         let slot = create(&registry, &session, &workspace);
-        let endpoint = prepare(&slot, &session, &workspace);
-        let mut client = UnixStream::connect(socket_path(&bundle(&endpoint))).unwrap();
-        admit(&endpoint, &mut client);
+        let (endpoint, mut client) =
+            scripted_context(&session, &workspace, read_capabilities(), control_peer_loop);
+        assert!(slot.publish(&endpoint));
 
         // Park a real dispatch on the reply read: the peer takes the
         // request off the wire — proving the exchange is in flight and
@@ -5708,7 +5947,7 @@ mod tests {
             dispatched.entry_metadata(&workspace)
         });
         parked_rx.recv().unwrap();
-        match read_record::<ClientRequest>(&mut client).unwrap() {
+        match read_session_request(&mut client).unwrap() {
             ClientRequest::GetMetadata { .. } => {}
             request => panic!("unexpected in-flight request: {request:?}"),
         }
@@ -5717,9 +5956,12 @@ mod tests {
         // completion: a fence that waited on the held data lock would
         // park for the whole 60-second exchange deadline.
         let (fenced_tx, fenced_rx) = std::sync::mpsc::channel::<()>();
+        let owner = match &endpoint.authority {
+            EndpointAuthority::Context { machine, .. } => machine.clone(),
+            _ => unreachable!(),
+        };
         let fencer = std::thread::spawn(move || {
-            slot.close_admission(None)
-                .unwrap()
+            owner
                 .fence_connection_by(
                     Instant::now() + rustx_execution_protocol::transport::CONTROL_COMMAND_TIMEOUT,
                 )
@@ -5737,29 +5979,32 @@ mod tests {
 
         // The binding is terminally revoked: a second well-formed Hello is
         // refused, and no admission ever lands on this endpoint again.
-        let mut second = UnixStream::connect(socket_path(&bundle(&endpoint))).unwrap();
-        let (accepted, _) = match endpoint.listener() {
+        let mut second =
+            UnixStream::connect(socket_path(&bundle(machine_owner(&endpoint)))).unwrap();
+        let (accepted, _) = match machine_owner(&endpoint).listener() {
             ExecutionListener::Unix(listener) => listener.accept().unwrap(),
             ExecutionListener::WebSocket(_) => panic!("unix endpoint expected"),
         };
-        let published = bundle(&endpoint);
+        let published = bundle(machine_owner(&endpoint));
         write_record(
             &mut second,
             &PeerHello::Data(Hello {
                 version: PROTOCOL_VERSION,
-                session: published.session.clone(),
+
                 environment: published.environment.clone(),
                 instance: published.instance.clone(),
                 generation: published.generation,
-                workspace: published.workspace.clone(),
-                user_root: "/client/rustx".into(),
+
+                paths: scripted_machine_paths(),
                 capabilities: BTreeSet::from([Capability::Connection]),
                 credential: published.credential.clone(),
             }),
         )
         .unwrap();
         assert!(matches!(
-            endpoint.admit_local_stream(accepted).unwrap(),
+            machine_owner(&endpoint)
+                .admit_local_stream(accepted)
+                .unwrap(),
             EndpointAdmission::Rejected(rustx_execution_protocol::Reject::Revoked)
         ));
         fencer.join().unwrap();
@@ -5842,7 +6087,7 @@ mod tests {
 
     /// A scripted peer for exactly one `ReadLines` request.
     fn answer_lines(mut client: UnixStream, expected: &Path) -> UnixStream {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadLines { relative_path, .. } = request else {
             panic!("expected a lines request");
         };
@@ -5903,10 +6148,11 @@ mod tests {
     ) -> std::thread::JoinHandle<()> {
         use rustx_execution_protocol::{EntryKind, EntryStamp, PageEntry};
         std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let files = peer_files.lock().unwrap().clone();
                 let revision = crate::runtime::hooks::lifecycle::fingerprint(&files);
                 let stamp = |kind, bytes: &[u8], identity: &str| EntryStamp {
+                    mode: 0o700,
                     kind,
                     stamp: FileStamp {
                         size: DecimalU64::new(bytes.len() as u64),
@@ -6042,10 +6288,8 @@ mod tests {
             let registry = Arc::new(SessionExecutionRegistry::default());
             let session = SessionId::generate();
             let slot = create(&registry, &session, &workspace);
-            let endpoint = prepare(&slot, &session, &workspace);
-            let client = admit_scripted_peer(&endpoint, BTreeSet::from([
-                Capability::Connection, Capability::ReadRange, Capability::DirectoryMetadata,
-            ]), control_peer_loop);
+            let (endpoint, client) = scripted_context(&session, &workspace, read_capabilities(), control_peer_loop);
+            assert!(slot.publish(&endpoint));
             let rule = "phase='pre_tool_use'\ndeadline_ms=1000\n[handler]\ntype='command'\nargv=['true']\n";
             std::fs::create_dir_all(user.join("hooks")).unwrap();
             std::fs::write(user.join("hooks/gate.toml"), rule).unwrap();
@@ -6146,7 +6390,7 @@ mod tests {
         let requested_services = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let requested_for_peer = Arc::clone(&requested_services);
         let peer = std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let reply = match request {
                     ClientRequest::Ping => ClientReply::Pong,
                     ClientRequest::ResolveResourceEntry { relative_path, .. } => {
@@ -6154,6 +6398,7 @@ mod tests {
                             ClientReply::ResourceEntry {
                                 relative_path,
                                 metadata: rustx_execution_protocol::EntryStamp {
+                                    mode: 0o700,
                                     kind: rustx_execution_protocol::EntryKind::RegularFile,
                                     stamp: FileStamp {
                                         size: DecimalU64::new(mcp_toml.len() as u64),
@@ -6196,6 +6441,7 @@ mod tests {
                     {
                         ClientReply::Metadata {
                             metadata: rustx_execution_protocol::EntryStamp {
+                                mode: 0o700,
                                 kind: rustx_execution_protocol::EntryKind::Directory,
                                 stamp: FileStamp {
                                     size: DecimalU64::new(0),
@@ -6473,7 +6719,8 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (sent, dispatched) = tokio::sync::oneshot::channel();
         let (release, delayed_reply) = std::sync::mpsc::channel();
         let peer = std::thread::spawn(move || {
-            let ClientRequest::McpEnvironment(request) = read_record(&mut client).unwrap() else {
+            let ClientRequest::McpEnvironment(request) = read_session_request(&mut client).unwrap()
+            else {
                 panic!("expected grant request");
             };
             sent.send(()).unwrap();
@@ -6545,7 +6792,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 relative_path,
                 offset,
                 ..
-            } = read_record(&mut client).unwrap()
+            } = read_session_request(&mut client).unwrap()
             else {
                 panic!("expected busy ReadRange request");
             };
@@ -6573,7 +6820,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let busy_endpoint = endpoint.clone();
         let busy_path = workspace.join("busy");
         let busy_read =
-            std::thread::spawn(move || busy_endpoint.read_range(&busy_path, 0, 16, None));
+            tokio::task::spawn_blocking(move || busy_endpoint.read_range(&busy_path, 0, 16, None));
         busy_rx.await.unwrap();
 
         let initial_slots = endpoint.data_slots.available_permits();
@@ -6604,7 +6851,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         wait_data_slots(&endpoint, initial_slots).await;
 
         release_tx.send(()).unwrap();
-        busy_read.join().unwrap().unwrap();
+        busy_read.await.unwrap().unwrap();
         let after_endpoint = endpoint.clone();
         let after_path = workspace.join("after");
         tokio::task::spawn_blocking(move || after_endpoint.read_range(&after_path, 0, 16, None))
@@ -6633,7 +6880,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let ClientRequest::ReadLines { relative_path, .. } = request else {
                     panic!("expected a lines request");
                 };
@@ -6752,7 +6999,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (arrived_tx, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
-            while let Ok(request) = read_record::<ClientRequest>(&mut client) {
+            while let Ok(request) = read_session_request(&mut client) {
                 let ClientRequest::ReadLines { relative_path, .. } = request else {
                     panic!("expected a lines request");
                 };
@@ -6850,7 +7097,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let ticket = DecimalU64::new(1);
         let next_ticket = DecimalU64::new(2);
         let peer = std::thread::spawn(move || {
-            assert!(matches!(read_record::<ClientRequest>(&mut client).unwrap(),
+            assert!(matches!(read_session_request(&mut client).unwrap(),
                 ClientRequest::PrepareWrite { relative_path, .. } if relative_path == Path::new("cancelled")));
             arrived.send(()).unwrap();
             prepared_reply.recv().unwrap();
@@ -6863,13 +7110,13 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
             .unwrap();
             assert_eq!(
-                read_record::<ClientRequest>(&mut client).unwrap(),
+                read_session_request(&mut client).unwrap(),
                 ClientRequest::AbortWrite { ticket }
             );
             write_record(&mut client, &ClientReply::WriteAborted { ticket }).unwrap();
             aborted.send(()).unwrap();
             let mut client = answer_lines(client, Path::new("note"));
-            assert!(matches!(read_record::<ClientRequest>(&mut client).unwrap(),
+            assert!(matches!(read_session_request(&mut client).unwrap(),
                 ClientRequest::PrepareWrite { relative_path, .. } if relative_path == Path::new("success")));
             write_record(
                 &mut client,
@@ -6880,7 +7127,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
             .unwrap();
             assert_eq!(
-                read_record::<ClientRequest>(&mut client).unwrap(),
+                read_session_request(&mut client).unwrap(),
                 ClientRequest::CommitWrite {
                     ticket: next_ticket
                 }
@@ -7058,7 +7305,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         mut client: UnixStream,
         reply: &ClientReply,
     ) -> (UnixStream, ClientRequest) {
-        let request: ClientRequest = read_record(&mut client).unwrap();
+        let request: ClientRequest = read_session_request(&mut client).unwrap();
         let ClientRequest::ReadRange { .. } = request else {
             panic!("expected a range request");
         };
@@ -7075,7 +7322,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
         let (registry, session, endpoint, mut client, workspace, _dir) = admitted_ranges_endpoint();
         let oversized = crate::tools::artifacts::ARTIFACT_TRANSFER_MAX as u64 + 1;
         let peer = std::thread::spawn(move || {
-            let request: ClientRequest = read_record(&mut client).unwrap();
+            let request: ClientRequest = read_session_request(&mut client).unwrap();
             let ClientRequest::ReadRange {
                 relative_path,
                 offset,
@@ -7118,9 +7365,12 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 &range_reply(0, b"x", None, 1, "a".repeat(64).as_str(), "1:1"),
             )
         });
-        let range = endpoint
-            .read_range(&workspace.join("image.png"), 0, 64, None)
-            .unwrap();
+        let range = tokio::task::spawn_blocking(move || {
+            endpoint.read_range(&workspace.join("image.png"), 0, 64, None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(range.bytes, b"x");
         let (mut client, _) = answer.join().unwrap();
         wire_is_quiet(&mut client);
@@ -7146,7 +7396,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 ),
             );
             let mut client = client;
-            let request: ClientRequest = read_record(&mut client).unwrap();
+            let request: ClientRequest = read_session_request(&mut client).unwrap();
             let ClientRequest::ReadRange {
                 offset,
                 expected_revision,
@@ -7182,10 +7432,16 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
         });
         assert_eq!(
-            endpoint
-                .read_range(&workspace.join("image.png"), 0, 64, None)
-                .unwrap()
-                .bytes,
+            tokio::task::spawn_blocking(move || endpoint.read_range(
+                &workspace.join("image.png"),
+                0,
+                64,
+                None
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes,
             b"y"
         );
         let (mut client, _) = answer.join().unwrap();
@@ -7251,7 +7507,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 Capability::BoundedSearch,
             ]));
         let peer = std::thread::spawn(move || {
-            let Ok(ClientRequest::Search { spec, .. }) = read_record(&mut client) else {
+            let Ok(ClientRequest::Search { spec, .. }) = read_session_request(&mut client) else {
                 panic!("expected a search request");
             };
             assert!(matches!(
@@ -7270,7 +7526,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
             )
             .unwrap();
             // Dishonest: the count exceeds the requested limit.
-            let Ok(ClientRequest::Search { .. }) = read_record(&mut client) else {
+            let Ok(ClientRequest::Search { .. }) = read_session_request(&mut client) else {
                 panic!("expected a second search request");
             };
             write_record(
@@ -7324,7 +7580,7 @@ sensitive_headers = { Authorization = "$DENIED_TOKEN" }
                 Capability::BoundedSearch,
             ]));
         let peer = std::thread::spawn(move || {
-            let Ok(ClientRequest::Search { .. }) = read_record(&mut client) else {
+            let Ok(ClientRequest::Search { .. }) = read_session_request(&mut client) else {
                 panic!("expected a search request");
             };
             write_record(&mut client, &reply).unwrap();

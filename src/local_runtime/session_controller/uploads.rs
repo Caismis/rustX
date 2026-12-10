@@ -1,8 +1,43 @@
 //! Correlated durable Session upload lifecycle and receipt content validation.
 
 use super::{SessionController, SessionError, SessionId, SessionNodeId};
+use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
+use std::sync::Arc;
 
 impl SessionController {
+    pub(super) async fn upload_endpoint(
+        &self,
+        id: &SessionId,
+    ) -> Result<Arc<LocalExecutionEndpoint>, SessionError> {
+        let manager = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| SessionError::Catalog {
+                detail: "Session execution context is unavailable".into(),
+            })?;
+        manager
+            .session_file_endpoint(id)
+            .await
+            .map_err(|error| SessionError::Catalog {
+                detail: error.to_string(),
+            })
+    }
+
+    pub(super) async fn cleanup_upload_roots(
+        &self,
+        id: &SessionId,
+        roots: &[super::super::session::uploads::UploadWorkspace],
+    ) -> std::io::Result<()> {
+        for workspace in roots {
+            let manager = self
+                .execution
+                .as_ref()
+                .ok_or(std::io::ErrorKind::NotConnected)?;
+            manager.cleanup_session_uploads(id, workspace).await?;
+        }
+        Ok(())
+    }
+
     /// Commit a transport-independent batch to the addressed Session workspace.
     /// # Errors
     /// Invalid names, stale Session authority and durability failures are explicit.
@@ -41,6 +76,7 @@ impl SessionController {
     /// Repeated operations, invalid metadata and storage failures are rejected.
     /// # Panics
     /// Only if an internal claimed allocation or test gate invariant is broken.
+    #[allow(clippy::too_many_lines)] // One correlated upload claim, dispatch, and ready commit.
     pub async fn upload_correlated(
         &self,
         id: &SessionId,
@@ -66,10 +102,11 @@ impl SessionController {
         let fail = |e: std::io::Error| SessionError::Catalog {
             detail: e.to_string(),
         };
-        let workspace = access.settings.cwd.canonicalize().map_err(fail)?;
-        if workspace.to_str().is_none() {
+        let endpoint = self.upload_endpoint(id).await?;
+        let workspace = endpoint.upload_workspace().map_err(fail)?;
+        if workspace.path != access.settings.cwd || workspace.path.to_str().is_none() {
             return Err(SessionError::Catalog {
-                detail: "upload workspace must be UTF-8".into(),
+                detail: "upload context must match the Session's UTF-8 Workspace".into(),
             });
         }
         let mut registry = self.catalog.lock().await.upload_registry(id)?;
@@ -89,27 +126,39 @@ impl SessionController {
             .lock()
             .await
             .commit_uploads(id, registry.clone())?;
-        let materialization = {
-            let registry = registry.clone();
-            let id = id.clone();
-            let batch = batch.clone();
-            #[cfg(test)]
-            let checkpoint = super::super::session::uploads::tests::capture_checkpoint();
-            tokio::task::spawn_blocking(move || {
-                #[cfg(test)]
-                {
-                    super::super::session::uploads::tests::with_checkpoint(checkpoint, || {
-                        registry.materialize(&id, &batch, &files)
-                    })
-                }
-                #[cfg(not(test))]
-                {
-                    registry.materialize(&id, &batch, &files)
-                }
-            })
-            .await
-            .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+        let materialization = Self::materialize_upload(
+            endpoint.clone(),
+            registry.clone(),
+            id.clone(),
+            batch.clone(),
+            files,
+        )
+        .await;
+        #[cfg(test)]
+        {
+            let gate = self.upload_verify_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                tokio::task::spawn_blocking(move || gate.enter())
+                    .await
+                    .unwrap();
+            }
+        }
+        let materialization = match materialization {
+            Ok(stamps) => {
+                let endpoint = endpoint.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::super::session::uploads::verify_stamps(&endpoint, stamps)
+                })
+                .await
+                .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+            }
+            Err(error) => Err(error),
         };
+        if let Err(error) = materialization {
+            self.settle_upload_failed(id, registry, &batch).await?;
+            return Err(fail(error));
+        }
+
         #[cfg(test)]
         {
             let gate = self.upload_commit_gate.lock().unwrap().clone();
@@ -119,12 +168,6 @@ impl SessionController {
                     .unwrap();
             }
         }
-        if let Err(error) = materialization.and_then(|()| registry.verify_materialized(id, &batch))
-        {
-            self.settle_upload_failed(id, registry, &batch).await?;
-            return Err(fail(error));
-        }
-
         registry
             .allocations
             .get_mut(&batch)
@@ -144,6 +187,26 @@ impl SessionController {
         }
         registry.receipts(id, &batch).map_err(fail)
     }
+    async fn materialize_upload(
+        endpoint: Arc<LocalExecutionEndpoint>,
+        registry: super::super::session::uploads::UploadRegistry,
+        id: SessionId,
+        batch: String,
+        files: Vec<super::super::session::uploads::UploadFile>,
+    ) -> std::io::Result<super::super::session::uploads::UploadStamps> {
+        #[cfg(test)]
+        let checkpoint = super::super::session::uploads::tests::capture_checkpoint();
+        tokio::task::spawn_blocking(move || {
+            let materialize = || registry.materialize_on_client(&endpoint, &id, &batch, files);
+            #[cfg(test)]
+            return super::super::session::uploads::tests::with_checkpoint(checkpoint, materialize);
+            #[cfg(not(test))]
+            materialize()
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
     async fn settle_upload_failed(
         &self,
         id: &SessionId,

@@ -134,11 +134,11 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
-    use rustx_confined_fs::PackageDirectory;
+    use rustx_execution_protocol::machine::{ContextId, MachineAdmission, MachineRequest};
     use rustx_execution_protocol::transport::{read_record, write_record};
     use rustx_execution_protocol::{
-        Admission, ClientInstanceId, ClientRequest, ControlPoll, ControlTurn, DecimalU64,
-        EnvironmentId, Generation, PROTOCOL_VERSION, PairingNonce, SessionId,
+        ClientInstanceId, ClientRequest, ControlPoll, ControlTurn, DecimalU64, EnvironmentId,
+        Generation, PROTOCOL_VERSION, PairingNonce, SessionId,
     };
     use rustx_execution_transport::RecordChannel;
 
@@ -183,27 +183,28 @@ mod tests {
             data: RecordChannel::unix(UnixStream::connect(home.join("data.sock")).unwrap()),
             control: RecordChannel::unix(UnixStream::connect(home.join("control.sock")).unwrap()),
             challenge: PairingNonce::from_bytes([0; PairingNonce::LENGTH]),
-            admission: Admission {
+            admission: MachineAdmission {
                 version: PROTOCOL_VERSION,
                 server_incarnation: rustx_execution_protocol::process::ServerIncarnation::generate(
                 ),
-                session: SessionId::new("blocked-skill"),
                 environment: EnvironmentId::new("env"),
                 instance: ClientInstanceId::new("client"),
                 generation: Generation::try_from(1u64).unwrap(),
-                workspace: home.to_path_buf(),
             },
         };
-        let root = PackageDirectory::open(home).unwrap();
         let plugin_access = skills.plugin_access();
+        let machine = crate::machine::Machine::new(
+            pair.admission.clone(),
+            crate::machine::paths_for_test(home),
+            crate::mcp_environment::Grants::default(),
+            Arc::new(Mutex::new(skills)),
+            plugin_access,
+        );
         assert_eq!(
-            crate::serve_session_with_cleanup(
+            crate::serve_machine_with_cleanup(
                 pair,
-                &root,
+                machine,
                 |_| panic!("a replacement cannot precede the admitted request's settlement"),
-                crate::mcp_environment::Grants::default(),
-                Arc::new(Mutex::new(skills)),
-                plugin_access,
                 &Arc::new(crate::ClientRevocation::default()),
                 Duration::from_millis(150),
                 || Ok(()),
@@ -271,6 +272,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // Verify the disconnect and recovery against one journal.
     fn dispatched_skill_io_does_not_extend_disconnect_retention_or_escape_to_a_new_bind() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path().canonicalize().unwrap();
@@ -306,13 +308,33 @@ mod tests {
             },
         )
         .unwrap();
+        let context = ContextId {
+            session: SessionId::new("blocked-skill"),
+            generation: Generation::try_from(1u64).unwrap(),
+        };
         write_record(
             &mut data,
-            &ClientRequest::UserSkills(Request::BeginFile {
-                path: "SKILL.md".into(),
-                length: DecimalU64::new(1),
-                executable: false,
-            }),
+            &MachineRequest::OpenContext {
+                context: context.clone(),
+                workspace: home.clone(),
+                expected: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_record::<ClientReply>(&mut data).unwrap(),
+            ClientReply::ContextOpened
+        );
+        write_record(
+            &mut data,
+            &MachineRequest::Session {
+                context,
+                request: ClientRequest::UserSkills(Request::BeginFile {
+                    path: "SKILL.md".into(),
+                    length: DecimalU64::new(1),
+                    executable: false,
+                }),
+            },
         )
         .unwrap();
         let cutoff = Instant::now() + Duration::from_secs(5);

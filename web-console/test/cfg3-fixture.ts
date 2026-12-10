@@ -44,7 +44,7 @@ export function cfg3Host(subject: ReturnType<typeof cfg3Client>): import('../src
     const { projection } = await subject.client.request({method:'configuration/sourcesRead',params:{target}},'source_settings');
     return materializeSource(projection, async (reference, offset) => (await subject.client.request({method:'configuration/sourceValueRead',params:{target,reference,offset,max_bytes:65536}},'source_value_chunk')).chunk, () => true);
   };
-  return { listWorkspaces: async () => ({authorityId:'fixture-host',endpoint:'ws://fixture.invalid/',workspaces:['A','B'].map(id=>({id,displayName:id,location:id,displayPath:'/workspace/'+id})),picker:{kind:'unavailable',reason:'fixture'}}),
+  return { listWorkspaces: async () => ({authorityId:'fixture-host',endpoint:'ws://fixture.invalid/',workspaces:['A','B'].map(id=>({id,displayName:id,location:id,displayPath:'/workspace/'+id}))}),
     configureWorkspace: async (id,_endpoint,operation) => {
       const target={kind:'workspace' as const,directory:'/workspace/'+id};
       if (operation.kind === 'model_probe') {
@@ -61,5 +61,5 @@ export function cfg3Host(subject: ReturnType<typeof cfg3Client>): import('../src
       }
       if(operation.kind==='reconcile') await subject.client.request({method:'configuration/reconcile',params:{target}},'configuration_receipt');
       return {kind:operation.kind,projection:await read(target)};
-    }, adoptWorkspace:async()=>{},renameWorkspace:async()=>{},selectWorkspace: async () => {}, reorderWorkspace:async()=>{},removeWorkspace:async()=>{},resolveWorkspace:async(id)=>({cwd:'/workspace/'+id}),classifyLocations:async(cwds)=>cwds.map(()=>({authorized:true})) };
+    }, renameWorkspace:async()=>{},selectWorkspace: async () => {}, reorderWorkspace:async()=>{},removeWorkspace:async()=>{},resolveWorkspace:async(id)=>({cwd:'/workspace/'+id}),classifyLocations:async(cwds)=>cwds.map(()=>({authorized:true})) };
 }

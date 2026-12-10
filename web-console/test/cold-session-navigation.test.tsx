@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import { ComposerDraft, type ComposerSubmission } from '../src/app/composer/draft';
+import { RpcFailure } from '../src/client/errors';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 import { Server, snapshot } from './fixture';
 
@@ -152,17 +153,17 @@ it.each(['failure', 'cancel'] as const)('cold navigation %s retains B local file
   }
 });
 
-it('cold B still requires fresh Host authorization for its explicit submission intent', async () => {
+it('a Server refusal of the cold Session submission intent preserves the unsent draft', async () => {
   const f = await fixture();
   server.held.add('thread/resume');
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
   await server.waitFor('thread/resume', 2);
-  const classify = vi.spyOn(server.workspaceHost, 'classifyLocations').mockResolvedValue([{ authorized: false, reason: 'denied' }]);
+  server.handlers.set('session/submissionIntent', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
   fireEvent.change(f.editor(), { target: { value: 'Must remain an unsent B draft' } });
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
   await waitFor(() => expect(firstSubmissions(server.client).draft('1')?.phase).toBe('failed'));
-  expect(classify).toHaveBeenCalled();
-  expect(server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'session/uploadPrepare'].includes(row.request.method))).toEqual([]);
+  expect(server.requests.filter(row => row.request.method === 'session/submissionIntent')).toHaveLength(1);
+  expect(server.requests.filter(row => ['inbound/queue', 'turn/steer', 'session/uploadPrepare'].includes(row.request.method))).toEqual([]);
   expect(server.client.target('A')).toBe(f.target);
   expect(f.editor().value).toBe('Must remain an unsent B draft');
 });

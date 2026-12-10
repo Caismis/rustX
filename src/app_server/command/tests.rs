@@ -6,9 +6,10 @@ fn admitted_command_does_not_wait_for_revision_writer() {
     let session =
         crate::local_runtime::session::SessionId::new("ses_00000000-0000-7000-8000-000000000420");
     let endpoint = Arc::new(
-        crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint::reserved_for_test(
+        crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint::reserve_local_machine(
             &session,
-            "/workspace".into(),
+            rustx_execution_protocol::EnvironmentId::new("local"),
+            rustx_execution_protocol::Generation::new(std::num::NonZeroU64::MIN),
         )
         .unwrap(),
     );

@@ -31,22 +31,19 @@ intact when adding its `bin` to `PATH` or creating a symlink into it.
 
 The Server-only layout can serve committed history, Server-side tools and
 model work before an Execution Client is present. Its `app-server --help`
-lists transport and bootstrap options. Starting an independent Client
-requires an enrollment issued by the Server for the corresponding Session.
-The Client owns Workspace filesystem access, supervisors, stdio MCP and
-Managed Python. Python/uv requirements belong to the Client workflows
-that use them. The Client has neither Provider configuration nor a
-canonical Session store.
+lists transport and bootstrap options. Starting an independent Client requires a
+private machine bootstrap issued by the Server. The Client owns Workspace
+filesystem access, supervisors, stdio MCP and Managed Python. Python/uv
+requirements belong to the Client workflows that use them. Provider configuration
+and the canonical Session store live on the Server.
 
 ## Standalone Server and Client
 
-Configure `app_server.environment_roots` for the authorized absolute
-Workspace paths before enrolling. For a loopback remote example, run the
-Server as follows, using a private directory for the bootstrap file.
+For a loopback remote example, run the Server as follows, using a private
+directory for the bootstrap file.
 
 ```sh
 /path/to/rustx-server/bin/rustx-server app-server --listen stdio \
-  --execution-workspace /absolute/workspace \
   --execution-ws-listen 127.0.0.1:0 \
   --execution-bootstrap-out /private/directory/execution.json
 ```
@@ -58,20 +55,20 @@ wildcard address such as `0.0.0.0:0`, also pass `--execution-advertise-ip
 Use the private bootstrap with the separately installed Client.
 
 ```sh
-/path/to/rustx-client/bin/rustx-client --binding-file /private/directory/execution.json \
-  --workspace /absolute/workspace
+/path/to/rustx-client/bin/rustx-client --binding-file /private/directory/execution.json
 ```
 
 See `rustx-client --help` and the [Execution Protocol](execution-protocol.md)
 for the transport, enrollment, and recovery contracts. Keep the bootstrap
 private when transferring it to the Client machine. A stale or incompatible
-bootstrap requires operator attention. Use the existing Session identity
-when recovering an enrolled Session.
+bootstrap requires operator attention. Registrations persist on the Server.
+To expose the remote Client in the installed Web picker, use the same listener
+and bootstrap options on `rustx web --no-open`.
 
 ## Single-machine bundle
 
 ```sh
-/path/to/rustx/bin/rustx web --workspace /absolute/workspace
+/path/to/rustx/bin/rustx web
 /path/to/rustx/bin/rustx tui --workspace /absolute/workspace
 ```
 
@@ -93,50 +90,26 @@ untrusted networks. When reaching the machine over SSH, forward one port:
 `ssh -L 7217:127.0.0.1:7217 <host>`. Port 7218 stays loopback for the Product
 Host and direct clients such as `rustx tui --connect`.
 
-Each new Session in the installed Web or self-hosted TUI starts a sibling
-Client over the same paired Unix Execution Protocol. The Server reserves a
-Session identity, authenticates the Client, and reads the bound configuration
-before admitting the Session. A clean restart or a fork uses the same
-admission when requested as a live Session. When restoring a Session, the
-load owns the new Client until the runtime is admitted. A failed load
-reaps that Client and releases its slot before reporting the result. When
-settlement is unconfirmed, the recovery fence stays in place.
-Concurrent requests for different conversations in that Session share the
-first admission outcome and the Session still allows one resident
-conversation at a time. A failed conversation load leaves a previously
-admitted Client available to the Session.
+The installed Web Server or self-hosted TUI starts one sibling Client for the
+local machine on demand. Sessions open independent execution contexts on its
+paired Unix connection. The Client validates the registered directory identity
+and serves each Session's configuration and resources from its filesystem.
+Deleting a Session settles its context. Other contexts continue to use the pair.
+The Server reaps the sibling on shutdown. Recovery fences keep execution with
+unconfirmed physical settlement from being readmitted.
 
-Cold history and Session management reads do not start a Client. A durable
-physical fence must settle before the same Session identity can be admitted
-again. The launcher grants each exact Workspace passed at startup. Deleting
-the Session or draining its Server revokes execution and settles the owned
-Client. If all eight local Session Client slots are active, new Sessions
-receive an explicit capacity error. The standalone Server can create
-ordinary Sessions without launching Clients.
+**Add Workspace** opens at the connected Client's HOME. Browse upward, enter an
+absolute directory, filter the directory names, or create a child directory.
+Adding a directory registers it on the Server. An empty directory is ready for
+use immediately. A local `rustx web --workspace /absolute/workspace` registers
+and selects an initial workspace through that same flow. Workspace settings
+write `rustx.toml` in the chosen directory and resource settings write to its
+`.agents` tree. These settings and the picker work before there is a Session.
 
-Web can re-register a configured exact root after it is removed from the
-navigation. Browsing and registering descendants additionally require an
-`app_server.environment_roots` grant. The picker uses a private minimal
-binding, verifies the selected directory revision, and settles its temporary
-Client before returning. The picker starts no Agent or Conversation. Home
-Skills uses the same private Client capacity for read-only catalog and
-instruction requests and reports Client authority.
-
-Before a Session is selected, an authorized local Workspace can also use a
-private Client for MCP Test Connection, the MCP tool catalog, and Workflow
-Tools discovery. Tool discovery can start configured stdio MCP processes
-and prepare and run Managed Python packages. These requests require the
-Workspace to have no pending execution recovery record. An explicitly
-selected Session uses only that Session's binding.
-
-Each Server allows one private Workspace Client at a time across these
-requests and the picker. Catalog requests already admitted by the Server wait
-in order for that slot. Their handshake and listing deadlines start after
-admission to the slot. Disconnect, grant revocation, or Server shutdown
-cancels the wait. Each Workflow or Subagent editor lists Workspace sources
-one at a time and cancels its catalog requests when it closes. The Server
-settles any probe that already acquired the slot. The picker reports busy
-immediately if the slot is occupied.
+Directory browsing is a file request on the machine pair. MCP, Skill and
+Workflow discovery use the same machine through the registration's management
+context. With an explicitly selected Session, discovery stays on that Session's
+context. Stdio MCP and Managed Python start only for operations that need them.
 
 Web and TUI need Node.js 24 on `PATH`. Run `rustx app-server --help` for
 headless startup with the installed binaries. On Linux, local recovery
@@ -165,9 +138,9 @@ from a temporary directory outside the checkout. It runs the packaged
 third-party example and exercises both the connected TUI and the self-hosted
 TUI's new Session and tools in a PTY. For the installed browser regression,
 install Chromium with `pnpm --dir web-console exec playwright install chromium`
-and pass `--browser-proof`. The Chromium run creates and deletes real Sessions,
-verifies the two Client processes settle, and checks root registration with
-and without native browse authorization.
+and pass `--browser-proof`. The Chromium run creates and deletes real Sessions
+on one shared Client and checks directory registration with an empty
+`environment_roots` list.
 The local Fake Provider fixtures require no paid credentials.
 
 ```sh
@@ -194,14 +167,9 @@ python3 release/conformance.py /absolute/path/to/packages/*.tar.gz \
 ```
 
 See the [installed-product evidence](exec-04-evidence.md) for tested boundaries
-and outstanding acceptance gates. The paired Linux I/O probe takes the unpacked Client and reports selected
-bytes, bounded framed traffic, RPC counts, memory high-water marks, and
-startup, scan, and settlement times.
-
-```sh
-python3 test-support/measure_execution_reads.py /path/to/rustx-client/bin/rustx-client
-```
-
+and outstanding acceptance gates. Its Linux execution I/O measurements record
+an older wire revision. The [machine-level Client ADR](execution-client-machine-model.md)
+includes the current directory RPC benchmark.
 
 The macOS packager builds the optimized Server with 16 Cargo codegen units
 for the `rustx` package. The partitioning bounds the native runner's single

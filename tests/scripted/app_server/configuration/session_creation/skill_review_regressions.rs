@@ -544,10 +544,14 @@ async fn linked_attachments_are_native_when_shared_and_explicitly_rejected_on_co
 }
 
 async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process::Child {
+    fixture
+        .manager
+        .settle_fixture_local_machine()
+        .await
+        .unwrap();
     let endpoint = fixture
         .manager
-        .reserve_websocket_execution(
-            &fixture.sessions[0].id,
+        .reserve_remote_workspace_machine(
             "127.0.0.1:0".parse().unwrap(),
             "127.0.0.1".parse().unwrap(),
             bootstrap.to_owned(),
@@ -561,8 +565,6 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
     let child = tokio::process::Command::new(binary)
         .arg("--binding-file")
         .arg(endpoint.bootstrap_path())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .current_dir("/")
         .env_clear()
         .env("HOME", home(fixture))
@@ -572,7 +574,16 @@ async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    fixture
+        .manager
+        .use_remote_workspace_machine(endpoint.clone())
+        .unwrap();
     admit_wss_pair(endpoint).await;
+    fixture
+        .manager
+        .bind_existing_session_workspace(&fixture.sessions[0].id)
+        .await
+        .unwrap();
     child
 }
 

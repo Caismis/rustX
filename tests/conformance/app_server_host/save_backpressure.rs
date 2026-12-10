@@ -1,12 +1,10 @@
 //! Interleave Host uploads with receipts from a genuine Client.
 
 use notify::Watcher as _;
-use rustx::{
-    local_runtime::session_runtime_manager::{
-        EndpointAdmission, ExecutionListener, LocalExecutionEndpoint, SessionRuntimeManager,
-    },
-    runtime::identity::SessionId,
+use rustx::local_runtime::session_runtime_manager::{
+    EndpointAdmission, ExecutionListener, LocalExecutionEndpoint, SessionRuntimeManager,
 };
+use rustx_execution_protocol::machine::MachineRequest;
 use rustx_execution_protocol::{
     Bootstrap, BootstrapEndpoint, ClientReply, ClientRequest, PeerHello,
     changes::{ChangeReply, ChangeRequest},
@@ -56,25 +54,37 @@ impl SaveReceipts {
     }
 }
 
-pub(super) async fn observe_save_receipts(
-    manager: &SessionRuntimeManager,
-    session: &SessionId,
-    scratch: &Path,
+pub(super) fn observe_save_receipts(
+    machine: PairedRelay,
+    refuse_saves: bool,
 ) -> (tokio::process::Child, SaveReceipts) {
-    let (child, relay) = prepare(manager, session, scratch, None).await;
-    let ((mut client, mut server), (mut control_peer, mut control_server)) = relay.pair().await;
-    tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
-    });
+    let PairedRelay {
+        child,
+        data: (mut client, mut server),
+        ..
+    } = machine;
     let (observed, receipts) = watch::channel(0);
     tokio::spawn(async move {
-        while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-            send(&mut client, &request).await;
-            let reply = receive::<ClientReply>(&mut client).await.unwrap();
+        while let Ok(wire) = receive::<MachineRequest>(&mut server).await {
+            let reply = if refuse_saves
+                && matches!(
+                    &wire,
+                    MachineRequest::Session {
+                        request: ClientRequest::Save(SaveRequest::Begin { .. }),
+                        ..
+                    }
+                ) {
+                ClientReply::Save(SaveReply::Refused {
+                    code: rustx_execution_protocol::save::SaveCode::StorageUnavailable,
+                })
+            } else {
+                send(&mut client, &wire).await.unwrap();
+                receive::<ClientReply>(&mut client).await.unwrap()
+            };
             if matches!(reply, ClientReply::Save(_)) {
                 observed.send_modify(|count| *count += 1);
             }
-            send(&mut server, &reply).await;
+            send(&mut server, &reply).await.unwrap();
         }
     });
     (child, SaveReceipts(receipts))
@@ -110,10 +120,26 @@ async fn receive<T: serde::de::DeserializeOwned>(socket: &mut UnixStream) -> io:
     serde_json::from_slice(&record).map_err(io::Error::other)
 }
 
-async fn send(socket: &mut UnixStream, value: &impl Serialize) {
+async fn receive_request(
+    client: &mut UnixStream,
+    server: &mut UnixStream,
+) -> io::Result<(MachineRequest, ClientRequest)> {
+    loop {
+        let wire = receive::<MachineRequest>(server).await?;
+        if let MachineRequest::Session { request, .. } = &wire {
+            let request = request.clone();
+            return Ok((wire, request));
+        }
+        send(client, &wire).await?;
+        let reply = receive::<ClientReply>(client).await?;
+        send(server, &reply).await?;
+    }
+}
+
+async fn send(socket: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
     let mut bytes = Vec::new();
-    write_record(&mut bytes, value).unwrap();
-    socket.write_all(&bytes).await.unwrap();
+    write_record(&mut bytes, value)?;
+    socket.write_all(&bytes).await
 }
 
 async fn pair_lane(
@@ -130,9 +156,9 @@ async fn pair_lane(
         endpoint.admit_local_stream(accepted.into_std().unwrap())
     });
     let hello = receive::<PeerHello>(&mut client).await.unwrap();
-    send(&mut server, &hello).await;
+    send(&mut server, &hello).await.unwrap();
     let reply = receive::<serde_json::Value>(&mut server).await.unwrap();
-    send(&mut client, &reply).await;
+    send(&mut client, &reply).await.unwrap();
     assert_eq!(admit.await.unwrap().unwrap(), expected);
     (client, server)
 }
@@ -142,6 +168,46 @@ struct Relay {
     proxy: UnixListener,
     server: PathBuf,
     endpoint: Arc<LocalExecutionEndpoint>,
+}
+
+pub(super) struct PairedRelay {
+    child: tokio::process::Child,
+    relay: Relay,
+    data: (UnixStream, UnixStream),
+    control: tokio::task::JoinHandle<()>,
+}
+
+impl PairedRelay {
+    pub(super) async fn start(
+        manager: &SessionRuntimeManager,
+        scratch: &Path,
+        disk_limited: bool,
+    ) -> Self {
+        let volume = disk_limited.then(|| scratch.join("disk"));
+        if let Some(volume) = &volume {
+            std::fs::create_dir(volume).unwrap();
+        }
+        let (child, relay) = prepare(manager, scratch, volume.as_deref()).await;
+        let (data, (mut client, mut server)) = relay.pair().await;
+        let control = tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+        });
+        Self {
+            child,
+            relay,
+            data,
+            control,
+        }
+    }
+
+    pub(super) async fn admit<T>(&mut self, create: impl std::future::Future<Output = T>) -> T {
+        tokio::select! {
+            result = create => result,
+            closed = tokio::io::copy_bidirectional(&mut self.data.0, &mut self.data.1) => {
+                panic!("Client disconnected during Session admission: {closed:?}");
+            }
+        }
+    }
 }
 
 impl Relay {
@@ -168,11 +234,13 @@ impl Relay {
 
 async fn prepare(
     manager: &SessionRuntimeManager,
-    session: &SessionId,
     scratch: &Path,
     disk_limit: Option<&Path>,
 ) -> (tokio::process::Child, Relay) {
-    let endpoint = manager.reserve_local_execution(session).await.unwrap();
+    let endpoint = manager.reserve_unix_workspace_machine().await.unwrap();
+    manager
+        .use_remote_workspace_machine(endpoint.clone())
+        .unwrap();
     std::fs::set_permissions(scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
     let proxy_path = scratch.canonicalize().unwrap().join("proxy.sock");
     let proxy = UnixListener::bind(&proxy_path).unwrap();
@@ -219,8 +287,6 @@ async fn prepare(
     let child = command
         .arg("--binding-file")
         .arg(bundle.canonicalize().unwrap())
-        .arg("--workspace")
-        .arg(endpoint.workspace())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -242,16 +308,15 @@ async fn prepare(
     )
 }
 
-pub(super) async fn spawn(
-    manager: &SessionRuntimeManager,
-    session: &SessionId,
-    scratch: &Path,
+pub(super) fn spawn(
+    machine: PairedRelay,
+    context: &LocalExecutionEndpoint,
 ) -> (tokio::process::Child, SaveBackpressure) {
-    let (child, relay) = prepare(manager, session, scratch, None).await;
-    let ((data_peer, data_server), (mut control_peer, mut control_server)) = relay.pair().await;
-    tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
-    });
+    let PairedRelay {
+        child,
+        data: (data_peer, data_server),
+        ..
+    } = machine;
     let (parked, begun) = oneshot::channel();
     let (resume, released) = oneshot::channel();
     let (settled, cleaned) = oneshot::channel();
@@ -268,7 +333,7 @@ pub(super) async fn spawn(
             begun,
             resume,
             cleaned,
-            control: relay.endpoint.control().unwrap(),
+            control: context.control().unwrap(),
         },
     )
 }
@@ -290,25 +355,27 @@ impl LostPublish {
     }
 }
 
-pub(super) async fn lose_publication_receipt(
-    manager: &SessionRuntimeManager,
-    session: &SessionId,
+pub(super) fn lose_publication_receipt(
+    machine: PairedRelay,
+    context: &LocalExecutionEndpoint,
     scratch: &Path,
 ) -> (tokio::process::Child, LostPublish, SaveReceipts) {
-    let (child, relay) = prepare(manager, session, scratch, None).await;
-    let ((mut data_peer, mut data_server), (mut control_peer, mut control_server)) =
-        relay.pair().await;
+    let PairedRelay {
+        child,
+        relay,
+        data: (mut data_peer, mut data_server),
+        control,
+    } = machine;
     #[cfg(feature = "test-support")]
-    let (losing_abort, hold_losing_abort) = relay.endpoint.hold_next_save_abort_for_test();
+    let (losing_abort, hold_losing_abort) = context.hold_next_save_abort_for_test();
+    #[cfg(not(feature = "test-support"))]
+    let _ = context;
     let scratch = scratch.to_path_buf();
     let (observed, publication) = oneshot::channel();
     let (reconnect, reconnecting) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let (physical, receipts) = watch::channel(0);
     tokio::spawn(async move {
-        let control = tokio::spawn(async move {
-            let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
-        });
         let (changed, mut filesystem) = watch::channel(());
         let mut watcher = notify::recommended_watcher(move |_| {
             changed.send_replace(());
@@ -317,13 +384,15 @@ pub(super) async fn lose_publication_receipt(
         let mut watching_saves = false;
         let mut observations = Vec::new();
         let (owner, locator, length) = loop {
-            let request = receive::<ClientRequest>(&mut data_server).await.unwrap();
+            let (wire, request) = receive_request(&mut data_peer, &mut data_server)
+                .await
+                .unwrap();
             #[cfg(feature = "test-support")]
             assert!(
                 !matches!(request, ClientRequest::Save(SaveRequest::Abort { .. })),
                 "Publish must reach the Client before the losing Abort"
             );
-            send(&mut data_peer, &request).await;
+            send(&mut data_peer, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut data_peer).await.unwrap();
             if let (
                 ClientRequest::WorkspaceChanges(ChangeRequest::Begin { key }),
@@ -356,7 +425,7 @@ pub(super) async fn lose_publication_receipt(
                 ));
                 break (key, locator, length.get());
             }
-            send(&mut data_server, &reply).await;
+            send(&mut data_server, &reply).await.unwrap();
         };
         assert_ne!(observations, [] as [ProcessOperationKey; 0]);
         assert!(watching_saves);
@@ -443,11 +512,11 @@ async fn confirm_recovered_release(
     released: oneshot::Sender<()>,
 ) {
     let mut released = Some(released);
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
+    while let Ok((wire, request)) = receive_request(&mut client, &mut server).await {
         assert!(!matches!(request, ClientRequest::Save(_)), "no Save replay");
-        send(&mut client, &request).await;
+        send(&mut client, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client).await.unwrap();
-        send(&mut server, &reply).await;
+        send(&mut server, &reply).await.unwrap();
         if let ClientRequest::WorkspaceChanges(ChangeRequest::Release { key }) = request
             && observations.contains(&key)
         {
@@ -481,18 +550,14 @@ os.unlink(probe)
 os.execv(sys.argv[1], sys.argv[1:])
 ";
 
-pub(super) async fn spawn_disk_limited(
-    manager: &SessionRuntimeManager,
-    session: &SessionId,
-    scratch: &Path,
+pub(super) fn observe_disk_failure(
+    machine: PairedRelay,
 ) -> (tokio::process::Child, oneshot::Receiver<()>) {
-    let volume = scratch.join("disk");
-    std::fs::create_dir(&volume).unwrap();
-    let (child, relay) = prepare(manager, session, scratch, Some(&volume)).await;
-    let ((data, server_data), (mut control, mut server_control)) = relay.pair().await;
-    tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut control, &mut server_control).await;
-    });
+    let PairedRelay {
+        child,
+        data: (data, server_data),
+        ..
+    } = machine;
     let (settled, receipt) = oneshot::channel();
     tokio::spawn(confirm_storage_failure(data, server_data, settled));
     (child, receipt)
@@ -508,8 +573,8 @@ async fn confirm_storage_failure(
     let mut settled = Some(settled);
     let mut owner = None;
     let mut append_failed = false;
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-        send(&mut client, &request).await;
+    while let Ok((wire, request)) = receive_request(&mut client, &mut server).await {
+        send(&mut client, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client).await.unwrap();
         match (&request, &reply) {
             (
@@ -541,7 +606,7 @@ async fn confirm_storage_failure(
             }
             _ => {}
         }
-        send(&mut server, &reply).await;
+        send(&mut server, &reply).await.unwrap();
     }
     assert!(settled.is_none());
 }
@@ -556,8 +621,8 @@ async fn proxy_data(
     let mut gate = Some((parked, released));
     let mut cleanup = Some(settled);
     let mut owner = None;
-    while let Ok(request) = receive::<ClientRequest>(&mut server).await {
-        send(&mut client, &request).await;
+    while let Ok((wire, request)) = receive_request(&mut client, &mut server).await {
+        send(&mut client, &wire).await.unwrap();
         let reply = receive::<ClientReply>(&mut client).await.unwrap();
         match (&request, &reply) {
             (
@@ -586,7 +651,7 @@ async fn proxy_data(
             (ClientRequest::Save(request), _) => panic!("unexpected save beat: {request:?}"),
             _ => {}
         }
-        send(&mut server, &reply).await;
+        send(&mut server, &reply).await.unwrap();
     }
     assert!(gate.is_none() && cleanup.is_none());
 }
@@ -620,18 +685,19 @@ impl PendingSeal {
     }
 }
 
-pub(super) async fn hold_seal_receipt(
-    manager: &SessionRuntimeManager,
-    session: &SessionId,
-    scratch: &Path,
+pub(super) fn hold_seal_receipt(
+    machine: PairedRelay,
+    context: &LocalExecutionEndpoint,
 ) -> (tokio::process::Child, PendingSeal, SaveReceipts) {
-    let (child, relay) = prepare(manager, session, scratch, None).await;
-    let ((mut client, mut server), (mut control_peer, mut control_server)) = relay.pair().await;
-    tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut control_peer, &mut control_server).await;
-    });
+    let PairedRelay {
+        child,
+        data: (mut client, mut server),
+        ..
+    } = machine;
     #[cfg(feature = "test-support")]
-    let (losing_abort, release_loser) = relay.endpoint.hold_next_save_abort_for_test();
+    let (losing_abort, release_loser) = context.hold_next_save_abort_for_test();
+    #[cfg(not(feature = "test-support"))]
+    let _ = context;
     let (announce, sealed) = oneshot::channel();
     let (resume, released) = oneshot::channel();
     let (confirm, cleaned) = oneshot::channel();
@@ -642,12 +708,12 @@ pub(super) async fn hold_seal_receipt(
         let mut winner = None;
         let mut allocations = Vec::new();
         let mut removals = Vec::new();
-        while let Ok(request) = receive::<ClientRequest>(&mut server).await {
+        while let Ok((wire, request)) = receive_request(&mut client, &mut server).await {
             assert!(
                 !matches!(request, ClientRequest::Save(SaveRequest::Publish { .. })),
                 "cancellation at the seal gate forbids publication"
             );
-            send(&mut client, &request).await;
+            send(&mut client, &wire).await.unwrap();
             let reply = receive::<ClientReply>(&mut client).await.unwrap();
             if matches!(reply, ClientReply::Save(_)) {
                 physical.send_modify(|count| *count += 1);
@@ -695,7 +761,7 @@ pub(super) async fn hold_seal_receipt(
                 }
                 _ => {}
             }
-            send(&mut server, &reply).await;
+            send(&mut server, &reply).await.unwrap();
         }
         assert!(gate.is_none() && confirm.is_none());
     });

@@ -4,11 +4,13 @@
 use super::composition::{
     McpInitialSubmission, SubmissionIntent, admitted_source_demand, session_mcp_bindings,
 };
-use super::configuration::{AdmittedSessionConfig, UserConfigManager};
+use super::configuration::{
+    AdmittedSessionConfig, SessionConfigInput, application::ApplicationState,
+};
+use super::session_runtime_manager::{SessionExecutionScope, SessionRuntimeManager};
 use crate::capabilities::{McpPreparation, McpPreparationState, ToolSourceId};
 use crate::runtime::cancellation::CancellationSignal;
 use crate::tools::mcp::McpServerBindings;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -36,14 +38,47 @@ impl McpDraftTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceIdentity {
+    registration: Option<uuid::Uuid>,
+    instance: rustx_execution_protocol::ClientInstanceId,
+    directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Inputs {
     workspace: PathBuf,
-    workspace_identity: (u64, u64),
+    workspace_identity: WorkspaceIdentity,
     bindings: McpServerBindings,
 }
 impl Inputs {
-    fn capture(paths: &AdmittedSessionConfig) -> Result<Self, String> {
-        paths.validate_resource_authority()?;
+    async fn capture(
+        paths: &AdmittedSessionConfig,
+        scope: Option<&SessionExecutionScope>,
+    ) -> Result<Self, String> {
+        let endpoint = scope
+            .ok_or("Workspace draft has no Client binding")?
+            .endpoint()
+            .map_err(|error| error.to_string())?;
+        let workspace_identity = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now()
+                + rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
+            let directory = endpoint
+                .read_workspace_source(endpoint.workspace(), deadline, |connection, relative| {
+                    connection.entry_metadata_until(relative, deadline)
+                })
+                .map_err(|error| error.to_string())?;
+            let admission = endpoint
+                .admission()
+                .filter(|_| endpoint.control().is_some())
+                .ok_or("Workspace draft Client is unavailable")?;
+            Ok::<_, String>(WorkspaceIdentity {
+                registration: endpoint.workspace_registration_id(),
+                instance: admission.instance.clone(),
+                directory: directory.stamp.identity,
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         let demand = admitted_source_demand(
             &paths.config,
             &paths.subagents,
@@ -53,10 +88,9 @@ impl Inputs {
         let mut bindings =
             session_mcp_bindings(paths, &paths.credentials).map_err(|error| error.to_string())?;
         bindings.retain(|id, _| demand.sources.contains(&ToolSourceId::Mcp(id.clone())));
-        let physical = std::fs::metadata(&paths.workspace).map_err(|error| error.to_string())?;
         Ok(Self {
             workspace: paths.workspace.clone(),
-            workspace_identity: (physical.dev(), physical.ino()),
+            workspace_identity,
             bindings,
         })
     }
@@ -150,16 +184,11 @@ impl McpDraftRegistry {
         }
         result
     }
-    pub(crate) fn open(
-        self: &Arc<Self>,
-        configuration: UserConfigManager,
-        credentials: crate::credentials::CredentialSnapshot,
-    ) -> McpDraftScope {
+    pub(crate) fn open(self: &Arc<Self>, owner: SessionRuntimeManager) -> McpDraftScope {
         let scope = Arc::new(Scope {
             control: Mutex::new(Control::default()),
             changed: Notify::new(),
-            configuration,
-            credentials,
+            owner,
             registry: self.clone(),
         });
         let mut scopes = self.scopes.lock().expect("draft scopes");
@@ -238,8 +267,7 @@ impl std::fmt::Debug for McpDraftScope {
 struct Scope {
     control: Mutex<Control>,
     changed: Notify,
-    configuration: UserConfigManager,
-    credentials: crate::credentials::CredentialSnapshot,
+    owner: SessionRuntimeManager,
     registry: Arc<McpDraftRegistry>,
 }
 #[derive(Default)]
@@ -607,18 +635,31 @@ impl Scope {
         if slot.cancellation.is_cancelled() {
             return Err("draft cancelled".into());
         }
-        let configuration = self.configuration.clone();
-        let credentials = self.credentials.clone();
-        let cwd = slot.cwd.clone();
+        let registration = self
+            .owner
+            .require_registered_workspace(&slot.cwd)
+            .map_err(|error| error.to_string())?;
+        let scope = self
+            .owner
+            .workspace_observation(registration.id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let endpoint = scope.endpoint().map_err(|error| error.to_string())?;
+        let configuration = self.owner.configuration.clone();
+        let credentials = self.owner.credentials.clone();
+        let input = SessionConfigInput::new(slot.cwd.clone());
         let paths = tokio::task::spawn_blocking(move || {
-            configuration
-                .resolve_session(&super::configuration::SessionConfigInput::new(cwd))
-                .map_err(|error| error.to_string())?
-                .admit(|| credentials)
+            ApplicationState::initial_bound_session(
+                &configuration,
+                &input,
+                &credentials,
+                &endpoint,
+                false,
+            )
         })
         .await
         .map_err(|error| error.to_string())??;
-        let inputs = Inputs::capture(&paths)?;
+        let inputs = Inputs::capture(&paths, Some(&scope)).await?;
         if inputs.bindings.is_empty()
             || inputs.bindings.values().any(|binding| {
                 !matches!(
@@ -627,8 +668,8 @@ impl Scope {
                 )
             })
         {
-            // The draft has no Session or Client. Keep the entire source
-            // batch for normal admission if any source requires one.
+            // Stdio belongs to the future Session context. Keep the entire
+            // batch for ordinary admission if any source requires one.
             return Ok((inputs, None));
         }
         let count = u32::try_from(inputs.bindings.len())
@@ -645,10 +686,10 @@ impl Scope {
             () = deadline.expired() => return Err("MCP preparation capacity wait timed out".into()),
             capacity = self.registry.capacity.clone().acquire_many_owned(count) => capacity.map_err(|error| error.to_string())?,
         };
-        if Inputs::capture(&paths)? != inputs {
+        if Inputs::capture(&paths, Some(&scope)).await? != inputs {
             return Err("Workspace changed while MCP preparation awaited capacity".into());
         }
-        let workspace = crate::tools::workspace::Workspace::new(&inputs.workspace)
+        let workspace = crate::tools::workspace::Workspace::for_session(&inputs.workspace, scope)
             .map_err(|error| error.to_string())?;
         self.registry.cleanup.send_modify(|count| *count += 1);
         let registry = self.registry.clone();
@@ -690,6 +731,7 @@ impl DraftClaim {
     pub(crate) async fn consume(
         mut self,
         paths: &AdmittedSessionConfig,
+        scope: Option<&SessionExecutionScope>,
         cancellation: &CancellationSignal,
     ) -> Result<Option<McpPreparation>, String> {
         let Some(slot) = self.slot.take() else {
@@ -697,23 +739,11 @@ impl DraftClaim {
         };
         #[cfg(test)]
         slot.consume_waiting.send_replace(true);
-        if matches!(
-            paths.workspace_resources,
-            super::configuration::WorkspaceResourceAuthority::Bound
-        ) {
-            let failures = slot.settle().await;
-            slot.release_reservation();
-            return if failures.is_empty() {
-                Ok(None)
-            } else {
-                Err(failures.join("; "))
-            };
-        }
         let prepared = tokio::select! {
             outcome = slot.take() => outcome,
             () = cancellation.cancelled() => { slot.cancel(); slot.take().await },
         };
-        match (Inputs::capture(paths), prepared) {
+        match (Inputs::capture(paths, scope).await, prepared) {
             (Ok(current), Ok((captured, preparation)))
                 if current == captured && slot.transfer() =>
             {

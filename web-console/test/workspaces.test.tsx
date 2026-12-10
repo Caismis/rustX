@@ -35,22 +35,22 @@ function deferred<T>() {
 function hostFixture(picker = true) {
   let rows = ['A', 'B'].map(id => ({ id: `w${id}`, displayName: `Workspace ${id}`, location: `root-${id}`, displayPath: `/workspace/${id}` }));
   const host: ProductHostWorkspaces = {
-    listWorkspaces: vi.fn(async (): Promise<WorkspaceCatalog> => ({ authorityId: 'fixture-host', endpoint, workspaces: rows, picker: picker ? { kind: 'configured', locations: [{ id: 'root-C', displayName: 'Workspace C' }] } : { kind: 'unavailable', reason: 'Directory picker unavailable' } })),
+    listWorkspaces: vi.fn(async (): Promise<WorkspaceCatalog> => ({ authorityId: 'fixture-host', endpoint, workspaces: rows, ...(picker ? { workspaceManagement: true as const } : {}) })),
     classifyLocations: vi.fn(async (cwds: readonly string[]) => cwds.map(cwd => ['/workspace/A', '/workspace/B'].includes(cwd) ? { authorized: true as const, workspaceId: rows.find(row => row.displayPath === cwd)?.id } : { authorized: false as const, reason: 'denied' as const })),
     resolveWorkspace: vi.fn(async id => { const row = rows.find(row => row.id === id); if (!row) throw new Error('Unauthorized'); return { cwd: row.displayPath }; }),
     renameWorkspace: vi.fn(async (_scope, id, displayName) => { rows = rows.map(row => row.id === id ? { ...row, displayName } : row); }),
     selectWorkspace: async () => {}, reorderWorkspace: vi.fn(async () => {}), removeWorkspace: vi.fn(async (_scope, id) => { rows = rows.filter(row => row.id !== id); }),
-    adoptWorkspace: vi.fn(async () => {}),
+    workspaceBrowseInfo: vi.fn(async () => ({ environment_id: 'client', home: '/workspace/C', cwd: '/workspace', roots: ['/'], capabilities: ['browse-directories'] })),
+    listClientDirectory: vi.fn(async (_scope, path) => ({ path, home: '/workspace/C', breadcrumbs: ['/', '/workspace', path], entries: [], hidden_count: 0, truncated: false })),
+    registerClientWorkspace: vi.fn(async () => {
+      rows = [...rows, { id: 'wC', displayName: 'Workspace C', location: 'wC', displayPath: '/workspace/C' }];
+      return 'wC';
+    }),
   };
   return host;
 }
-function holdAdmission(host: ProductHostWorkspaces, promise: ReturnType<ProductHostWorkspaces['classifyLocations']>) {
-  const classify = host.classifyLocations;
-  let pending = true;
-  host.classifyLocations = vi.fn((cwds, route, authority, signal) => {
-    if (signal === undefined && pending) { pending = false; return promise; }
-    return classify(cwds, route, authority, signal);
-  });
+function holdAdmission(host: ProductHostWorkspaces, promise: Promise<WorkspaceCatalog>) {
+  vi.mocked(host.listWorkspaces).mockReturnValueOnce(promise);
 }
 async function mount(host = hostFixture()) {
   await server.connect();
@@ -113,6 +113,28 @@ it('Workspace settings have no trust gate; names and unregister stay Host-owned'
   await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Unregister$/ })));
   expect(host.removeWorkspace).toHaveBeenCalledWith({ authorityId: 'fixture-host', endpoint }, 'wA'); expect(server.snapshots.has('A')).toBe(true);
   expect(server.loaded.has('A')).toBe(true); expect(methods()).not.toContain('settings/replace'); expect(methods()).not.toContain('session/delete');
+});
+it('shows pending removal, prevents selection and creation, and offers a retry', async () => {
+  const host = hostFixture();
+  const catalog = await host.listWorkspaces();
+  vi.mocked(host.listWorkspaces).mockResolvedValue({ ...catalog, workspaces: catalog.workspaces.map(row => row.id === 'wA' ? { ...row, removing: true } : row) });
+  vi.mocked(host.removeWorkspace).mockImplementation(async () => {
+    vi.mocked(host.listWorkspaces).mockResolvedValue({ ...catalog, workspaces: catalog.workspaces.filter(row => row.id !== 'wA') });
+  });
+  await mount(host);
+  const label = 'Workspace A · Removal pending';
+  expect(screen.getByText(label)).toBeTruthy();
+  vi.mocked(host.resolveWorkspace).mockClear();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Select Workspace ' + label })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'New conversation in ' + label })));
+  expect(host.resolveWorkspace).not.toHaveBeenCalled();
+  expect(methods()).not.toContain('thread/start');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Workspace actions for ' + label })));
+  expect(screen.queryByRole('menuitem', { name: 'Workspace settings' })).toBeNull();
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Unregister Workspace' })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry removal' })));
+  expect(host.removeWorkspace).toHaveBeenCalledExactlyOnceWith({ authorityId: 'fixture-host', endpoint }, 'wA');
+  await waitFor(() => expect(screen.queryByText(label)).toBeNull());
 });
 it.each(['same scope', 'replacement Host'] as const)('UX-04 unregister completion commits only to its initiating scope: %s', async kind => {
   await server.connect();
@@ -229,7 +251,7 @@ it.each(['add', 'rename', 'remove'] as const)('Sidebar %s preserves the opened i
     if (expected.authorityId !== catalog.authorityId) throw new WorkspaceHostError('Workspace Host authority replaced', 'authority_replaced');
     written();
   };
-  vi.mocked(host.adoptWorkspace).mockImplementation(write);
+  vi.mocked(host.registerClientWorkspace!).mockImplementation(async expected => { await write(expected); return 'wC'; });
   vi.mocked(host.renameWorkspace).mockImplementation(write);
   vi.mocked(host.removeWorkspace).mockImplementation(write);
   const authority = new WorkspaceAuthority(host), owner = new WorkspaceAssociations(server.client, authority), metadataChanged = vi.fn();
@@ -255,13 +277,13 @@ it.each(['add', 'rename', 'remove'] as const)('Sidebar %s preserves the opened i
     await act(async () => { await authority.observe(); });
     const before = owner.getSnapshot(), reads = vi.mocked(host.listWorkspaces).mock.calls.length;
     expect(before.catalog?.authorityId).toBe('host-B');
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: kind === 'add' ? 'Workspace C' : kind === 'rename' ? 'Save name' : /^Unregister$/ })));
-    if (kind === 'add') expect(host.adoptWorkspace).toHaveBeenCalledExactlyOnceWith(scope, 'root-C');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: kind === 'add' ? 'Add folder' : kind === 'rename' ? 'Save name' : /^Unregister$/ })));
+    if (kind === 'add') expect(host.registerClientWorkspace).toHaveBeenCalledExactlyOnceWith(scope, '/workspace/C', undefined, expect.any(AbortSignal));
     else if (kind === 'rename') expect(host.renameWorkspace).toHaveBeenCalledExactlyOnceWith(scope, 'wA', 'renamed');
     else expect(host.removeWorkspace).toHaveBeenCalledExactlyOnceWith(scope, 'wA');
     expect(written).not.toHaveBeenCalled(); expect(metadataChanged).not.toHaveBeenCalled();
     expect(owner.getSnapshot()).toBe(before); expect(host.listWorkspaces).toHaveBeenCalledTimes(reads);
-    expect(screen.getByRole('alert').textContent).toContain('authority replaced');
+    expect(screen.getByRole('alert').textContent).toContain(kind === 'add' ? 'Workspace Host changed' : 'authority replaced');
   } finally { stop(); }
 });
 it('picker capability exposes only authorized choices and Session rename uses the native typed operation', async () => {
@@ -272,9 +294,9 @@ it('picker capability exposes only authorized choices and Session rename uses th
   });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add Workspace' })));
   const dialog = screen.getByRole('dialog', { name: 'Add Workspace' });
-  expect(within(dialog).queryByRole('textbox')).toBeNull();
-  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Workspace C' })));
-  expect(host.adoptWorkspace).toHaveBeenCalledWith({ authorityId: 'fixture-host', endpoint }, 'root-C');
+  expect(within(dialog).getByRole('textbox', { name: 'Absolute path' })).toHaveProperty('value', '/workspace/C');
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Add folder' })));
+  expect(host.registerClientWorkspace).toHaveBeenCalledWith({ authorityId: 'fixture-host', endpoint }, '/workspace/C', undefined, expect.any(AbortSignal));
   const classifications = vi.mocked(host.classifyLocations).mock.calls.length;
   const catalogs = vi.mocked(host.listWorkspaces).mock.calls.length;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Session actions for Session A' })));
@@ -375,14 +397,13 @@ it('late native rename completion cannot replace a newer metadata query', async 
   expect((screen.getByLabelText('Search Session metadata') as HTMLInputElement).value).toBe('new query');
 });
 
-it('registered authorization is checked from current native settings before exactly one cold attach', async () => {
+it('a cold open attaches exactly once without asking the Host to authorize the Session path', async () => {
   const host = await mount();
   server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/workspace/A' },'0')));
   vi.mocked(host.classifyLocations).mockClear();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
-  expect(host.classifyLocations).toHaveBeenCalledWith(['/workspace/A'], endpoint, 'fixture-host', undefined);
+  expect(host.classifyLocations).not.toHaveBeenCalled();
   const sequence = methods();
-  expect(sequence.indexOf('session/settings')).toBeLessThan(sequence.indexOf('thread/resume'));
   expect(sequence.filter(method => method === 'thread/resume')).toHaveLength(1);
   expect(server.coldLoads.get('A')).toBe(1);
   expect(screen.getByRole('button', { name: 'Select Workspace Workspace A' }).getAttribute('aria-current')).toBe('page');
@@ -396,48 +417,35 @@ it('unregister retains authorization and permits ungrouped cold open without rec
   expect(server.loaded.has('A')).toBe(true);
   expect(document.querySelector('[aria-label^="Select Workspace"][aria-current="page"]')).toBeNull();
   expect((await host.listWorkspaces()).workspaces.map(row => row.id)).toEqual(['wB']);
-  expect(host.adoptWorkspace).not.toHaveBeenCalled();
+  expect(host.registerClientWorkspace).not.toHaveBeenCalled();
 });
-it('stale authorized summary cannot authorize current outside cwd', async () => {
-  const host = await mount();
-  server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/outside/roots' },'0')));
+it('a Server admission failure preserves the existing Session after a cold open', async () => {
+  await mount();
+  server.handlers.set('thread/resume', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
-  expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('not authorized'))).toBe(true);
-  expect(screen.getByRole('button', { name: 'Open Session A' })).toBeTruthy();
-  expect(host.classifyLocations).toHaveBeenCalledWith(['/outside/roots'], endpoint, 'fixture-host', undefined);
-  expect(methods()).not.toContain('thread/resume'); expect(server.loaded.size).toBe(0);
-  expect(methods()).not.toContain('settings/replace'); expect(methods()).not.toContain('session/delete');
+  expect(server.client.getSnapshot().views.A.attachment).toBe('error');
+  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1);
+  expect(server.loaded.size).toBe(0);
+  expect(methods()).not.toContain('session/delete');
 });
-it('unauthorized saved views cannot cold attach on initial restoration or reconnect', async () => {
+it('restores a saved historical Session after its Workspace registration was removed', async () => {
   const host = hostFixture();
+  await host.removeWorkspace(await host.listWorkspaces(), 'wA');
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ authorityId: 'fixture-host', endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
-  server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/outside/roots' },'0')));
   await act(async () => { render(<App client={server.client} workspaceHost={host} />); await server.connect(); });
   await act(async () => { server.client.disconnect(); await server.connect(); });
-  expect(host.classifyLocations).toHaveBeenCalledWith(['/outside/roots'], endpoint, 'fixture-host', undefined);
-  expect(methods()).not.toContain('thread/resume'); expect(server.loaded.size).toBe(0);
+  expect(server.loaded.has('A')).toBe(true);
   expect(server.client.getSnapshot().sessions.map(row => row.id)).toContain('A');
+  expect((await host.listWorkspaces()).workspaces.map(workspace => workspace.id)).toEqual(['wB']);
 });
-it('toolbar cold resume and sidebar Fork share admission and refuse an unauthorized current cwd', async () => {
-  await mount();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
-  await act(async () => server.client.release('A'));
-  server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/outside/roots' },'0')));
-  const baseline = methods().filter(method => method === 'thread/resume').length;
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session' })));
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Session actions for Session A' })));
-  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' })));
-  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(baseline);
-  expect(methods()).not.toContain('thread/fork'); expect(server.loaded.has('A')).toBe(true);
-});
-it.each(['navigation', 'connection'] as const)('late Host authorization cannot attach after superseding %s', async supersession => {
-  const host = await mount(), gate = deferred<Awaited<ReturnType<ProductHostWorkspaces['classifyLocations']>>>();
+it.each(['navigation', 'connection'] as const)('a late Host catalog cannot attach after superseding %s', async supersession => {
+  const host = await mount(), catalog = await host.listWorkspaces(), gate = deferred<WorkspaceCatalog>();
   holdAdmission(host, gate.promise);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   expect(methods()).not.toContain('thread/resume');
   if (supersession === 'navigation') fireEvent.click(screen.getByRole('button', { name: 'Select Workspace Workspace B' }));
   else await act(async () => { await server.client.disconnect(); });
-  await act(async () => gate.resolve([{ authorized: true, workspaceId: 'wA' }]));
+  await act(async () => gate.resolve(catalog));
   expect(methods()).not.toContain('thread/resume'); expect(server.loaded.size).toBe(0);
   if (supersession === 'navigation') expect(screen.getByRole('button', { name: 'Select Workspace Workspace B' }).getAttribute('aria-current')).toBe('page');
 });
@@ -486,22 +494,6 @@ it('browser binding accepts the same URL normalization as Host routing', async (
   expect(host.classifyLocations).toHaveBeenCalled();
 });
 
-it('an already attached source cannot Fork a child after current cwd authorization is refused', async () => {
-  const boundary = { surface_revision: '1', locator:{type:'by_message_id' as const,message_id:'cut'},block_count:'1',content:[],collections:[], message: { id: 'cut', kind: 'message' as const, source: 'human' as const, content: [{ type: 'text' as const, text: 'Native Fork boundary' }] } };
-  server.handlers.set('session/boundaries', () => ({ type: 'boundaries', surface_revision: '1', boundaries: [boundary] }));
-  server.handlers.set('session/tree', () => ({ type: 'tree', nodes: [{ id: 'node-A', conversation_id: 'conversation-A', ordinal: '1', origin: { type: 'new' } }] }));
-  await mount();
-  await act(async () => fireEvent.click(document.querySelector<HTMLButtonElement>('button[data-session-id="A"]')!));
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Session actions for Session A' })));
-  server.handlers.set('session/settings', () => (settingsReceipt({ cwd: '/outside/roots' },'1')));
-  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' })));
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(methods()).not.toContain('thread/fork');
-  expect(server.loaded.has('A')).toBe(true); // No hot revocation/unload.
-  expect(methods()).not.toContain('session/unload');
-  expect(screen.getAllByRole('alert').some(alert => alert.textContent?.includes('not authorized'))).toBe(true);
-});
-
 it('the shared transport attachment entry fails closed without an admission owner', async () => {
   await server.connect();
   const dispose = server.client.setSessionAdmission(async () => ({ current: () => true, validate: async () => true })); dispose();
@@ -509,13 +501,13 @@ it('the shared transport attachment entry fails closed without an admission owne
   expect(methods()).not.toContain('thread/resume'); expect(server.loaded.size).toBe(0);
 });
 
-it('a newer Open is not swallowed by an obsolete authorization for the same Session', async () => {
-  const host = await mount(), gate = deferred<Awaited<ReturnType<ProductHostWorkspaces['classifyLocations']>>>();
+it('a newer Open supersedes an obsolete catalog read for the same Session', async () => {
+  const host = await mount(), catalog = await host.listWorkspaces(), gate = deferred<WorkspaceCatalog>();
   holdAdmission(host, gate.promise);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   fireEvent.click(screen.getByRole('button', { name: 'Select Workspace Workspace B' }));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
-  await act(async () => gate.resolve([{ authorized: true, workspaceId: 'wA' }]));
+  await act(async () => gate.resolve(catalog));
   expect(methods().filter(method => method === 'thread/resume')).toHaveLength(1);
   expect(screen.getByRole('button', { name: 'Select Workspace Workspace A' }).getAttribute('aria-current')).toBe('page');
   expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
@@ -622,7 +614,7 @@ it('S1-10 an unregistered owning Workspace reports an explicit error and never f
   expect(screen.queryByRole('heading', { name: 'General' })).toBeNull();
   expect(screen.queryByRole('button', { name: /^Workspace [AB]/ })).toBeNull();
   // No hidden Workspace, Session or runtime is allocated to resolve it.
-  expect(host.adoptWorkspace).not.toHaveBeenCalled();
+  expect(host.registerClientWorkspace).not.toHaveBeenCalled();
   expect(methods().slice(before)).toEqual([]);
 });
 
@@ -732,7 +724,7 @@ it.each(['success', 'failure'] as const)('UX-04 normal next-page demand settles 
   expect(host.listWorkspaces).toHaveBeenCalledTimes(readyLists);
 });
 
-it('UX-04 shares selected membership across a gated reconnect without authorizing attachment', async () => {
+it('UX-04 preserves selected membership while reconnect independently attaches the Session', async () => {
   const host = await mount();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   const selected = () => screen.getByRole('button', { name: 'Select Workspace Workspace A' }).getAttribute('aria-current');
@@ -745,8 +737,8 @@ it('UX-04 shares selected membership across a gated reconnect without authorizin
   const before = methods().filter(method => method === 'thread/resume').length;
   await act(async () => { await server.connect(); });
   expect(selected()).toBe('page');
-  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before);
-  expect(server.client.getSnapshot().views.A.attachment).not.toBe('attached');
+  expect(methods().filter(method => method === 'thread/resume')).toHaveLength(before + 1);
+  expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
   await act(async () => gate.resolve([{ authorized: true, workspaceId: 'wA' }, { authorized: true, workspaceId: 'wB' }]));
   expect(selected()).toBe('page');
 });
@@ -916,15 +908,15 @@ it.each(['admission', 'reply'] as const)('delayed initialization recovery %s can
   server.handlers.set('thread/resume', () => { throw new RpcFailure({ code: -32000, message: 'Initialization failed' }); });
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
   server.handlers.delete('thread/resume');
-  const authorization = deferred<Awaited<ReturnType<ProductHostWorkspaces['classifyLocations']>>>();
-  if (boundary === 'admission') holdAdmission(host, authorization.promise);
+  const catalog = await host.listWorkspaces(), admission = deferred<WorkspaceCatalog>();
+  if (boundary === 'admission') holdAdmission(host, admission.promise);
   else server.held.add('session/retryInitialization');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session' })));
   const request = boundary === 'reply' ? await server.waitFor('session/retryInitialization', 1) : undefined;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Select Workspace Workspace B' })));
   await act(async () => {
     if (request) server.reply(request);
-    else authorization.resolve([{ authorized: true, workspaceId: 'wA' }]);
+    else admission.resolve(catalog);
   });
   expect(screen.getByRole('button', { name: 'Select Workspace Workspace B' }).getAttribute('aria-current')).toBe('page');
   expect(methods().filter(method => method === 'session/retryInitialization')).toHaveLength(boundary === 'reply' ? 1 : 0);
