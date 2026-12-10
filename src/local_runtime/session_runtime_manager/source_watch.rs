@@ -845,14 +845,28 @@ impl SessionRuntimeManager {
     fn known_sources(&self) -> KnownSources {
         #[cfg(test)]
         if self.uses_injected_source_events() {
-            let mut workspaces = self
-                .bound_source_bindings()
-                .into_iter()
+            let bindings = self.bound_source_bindings();
+            let mut workspaces = bindings
+                .iter()
                 .map(|(_, endpoint)| endpoint.workspace().to_owned())
                 .collect::<Vec<_>>();
             workspaces.sort_unstable();
             workspaces.dedup();
-            let inputs = self.applications.lock().source_inputs();
+            let application = self.applications.lock();
+            let mut inputs = application.source_inputs();
+            for (session, endpoint) in bindings {
+                if let Some(lane) = endpoint.control()
+                    && let Some(reads) = application.bound_source_reads(session.as_str(), &lane)
+                {
+                    inputs.extend(
+                        reads
+                            .instructions
+                            .iter()
+                            .map(|file| (endpoint.workspace().to_owned(), file.clone())),
+                    );
+                }
+            }
+            drop(application);
             return KnownSources {
                 user: self.user_source_roots(),
                 inputs: resolved(

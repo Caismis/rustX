@@ -4089,16 +4089,11 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                 registered.send(()).unwrap();
             },
         );
-        if fail_configuration_read {
-            // This fixture drives the Client's Workspace observation clock.
-            // Unrelated Server authoring notices can start separate captures.
-            fixture.manager.registry.0.lock().unwrap().source_watch_platform = false;
-        }
         let stop = tokio_util::sync::CancellationToken::new();
         let watch = tokio::spawn({
             let manager = fixture.manager.clone();
             let stop = stop.clone();
-            async move { manager.run_source_watch(stop).await }
+            async move { manager.run_bound_source_watch(stop).await }
         });
         observed.await.unwrap();
         // Initial watch registration changes the watch plan and performs one full resync.
@@ -4158,7 +4153,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             // watch pass can consume a fault meant for a specific recheck.
             stop.cancel();
             resume.send(()).unwrap();
-            watch.await.unwrap().unwrap();
+            watch.await.unwrap();
             let recheck = || {
                 let manager = fixture.manager.clone();
                 let id = id.clone();
@@ -4210,7 +4205,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let staged = settled(&fixture, 0).await;
         assert_eq!(staged.units[&ApplyUnit::Capabilities], UnitApplication::Ready);
         stop.cancel();
-        watch.await.unwrap().unwrap();
+        watch.await.unwrap();
         let desired = |source: &ToolSourceId| {
             let application = fixture.manager.applications.lock();
             let (capture, _) = application.latest_bound_source(id.as_str()).unwrap();

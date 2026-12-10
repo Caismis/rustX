@@ -53,7 +53,10 @@ impl SessionRuntimeManager {
             .collect()
     }
 
-    pub(super) async fn run_bound_source_watch(&self, stop: CancellationToken) {
+    pub(in crate::local_runtime::session_runtime_manager) async fn run_bound_source_watch(
+        &self,
+        stop: CancellationToken,
+    ) {
         let mut owners = BTreeMap::<SessionId, Observer>::new();
         let mut workers = JoinSet::new();
         let mut ticks = tokio::time::interval(POLL);
