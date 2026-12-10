@@ -371,8 +371,8 @@ gates still run inside the namespace.
 The independent helper retains the original private scratch directory
 descriptor. After namespace exit it removes that exact directory and
 publishes a durable receipt. The receipt authenticates the persisted
-reservation including Server incarnation, Session, Client instance,
-generation and Workspace. The helper's exit, a kill request and signals
+reservation, including the Server incarnation, machine recovery key, Client
+instance, and generation. The helper's exit, a kill request and signals
 to a numeric PID cannot authorize replacement. The binding fence consumes
 the proof once. Revoke accepted through the authenticated pair remains a
 separate physical settlement path.
@@ -435,9 +435,8 @@ owner. A remote provider cannot use a local domain receipt to clear its fence.
 
 ### Local bootstrap (implemented)
 
-`Binding::reserve_local(reservation, socket_path, bootstrap_path)
--> io::Result<(Binding, UnixListener)>` reserves the binding and
-publishes the trusted-channel bundle:
+`Binding::reserve_local(reservation, socket_path, bootstrap_path)` returns
+the binding, Unix listener and proof of the published bootstrap bundle:
 
 - Both paths must be normalized absolute direct children of an existing
   owner-only private directory (`0700`, owned by the process euid,
@@ -461,12 +460,9 @@ publishes the trusted-channel bundle:
   replaced, symlinked, FIFO, or identical-bytes foreign file at the
   path is preserved untouched, and no pathname is ever reopened, so a
   FIFO replacement cannot block drain.
-- The published `Bootstrap` carries only the reservation's own facts —
-  socket path, protocol version, session, environment, instance,
-  generation, workspace, and the credential. It never carries
-  capabilities: the Client claims exactly what it implements from its
-  own build, so a tampered bundle can never make it advertise a feature
-  it lacks.
+- The published `Bootstrap` carries the socket path, protocol version,
+  environment, Client instance, machine generation, and credential. The
+  Client advertises the capabilities its build implements during admission.
 
 `Binding::accept_local(stream)` performs the handshake on one accepted
 `UnixStream` under the shared `transport::DeadlineStream` wrapper:
@@ -583,10 +579,9 @@ recovery share the Server's handshake slots, which are allocated
 before Hello authentication. Unrestricted ingress can exhaust those
 slots and delay recovery past its deadline. Both modes publish the
 bundle through the same `create_new`, `0600` discipline as Unix.
-One Session holds exactly one endpoint mode — a `Unix` listener or a
-`WebSocket` listener, chosen at reservation — and a colliding Session
-claim reuses the existing reservation or is refused, never allocates a
-second Client.
+An environment owns either a Unix or a WebSocket listener. A colliding
+Session claim reuses its admitted context or is refused. The environment's
+machine pair serves every Session it admits.
 
 `admit_websocket_stream_deadline` runs the identical Hello/admission
 arbitration on an accepted TCP stream: credential first, then protocol
@@ -1520,28 +1515,25 @@ envelope.
 - Independent replacement after Client death or Server restart requires
   physical-domain evidence beyond same-instance proof. An unresolved old
   binding continues to exclude replacement admission.
-- The App Server reserves one endpoint from the Session catalog under the
-  residency owner. The explicitly local Agent entry and the App Server's
-  local execution option launch the trusted sibling over that same paired
-  Unix protocol. They pass an allowlist for runtime discovery and seal
-  standard I/O.
-  Normal shutdown confirms Client-side revocation, closes the data transport
-  and reaps an owned sibling. A busy data exchange is interrupted by the
-  binding fence.
-- The trusted App Server owner can enroll a minimal Session and reserve its
-  execution binding independently of Workspace configuration and runtime
-  initialization. Use `--local-execution-workspace` without an existing
-  Session ID to enroll and launch locally. Use `--execution-workspace`
-  with `--execution-ws-listen`, `--execution-bootstrap-out`, and
-  `--execution-advertise-ip` for a wildcard listener without a public URL,
-  to enroll a remote Session. The enrolled Workspace must be a normalized absolute path
-  under a configured environment root. The new Session is durable and
-  listable if a later Client startup fails. When resuming that setup, use
-  the existing Session ID. The credential stays in the private bootstrap.
-- App Server file operations look up the exact `sessionId` without
-  allocating a binding. Authorized browsing works after Client admission
-  even when Workspace configuration is invalid and Agent runtime attach
-  fails. A missing current binding reports `ExecutionUnavailable`.
+- The App Server uses one machine pair for its execution environment. With
+  local execution it launches the trusted sibling over Unix and opens Session
+  contexts on demand. Session deletion closes that Session's context. App
+  Server shutdown revokes the pair and reaps its owned local Client. The
+  binding fence can interrupt a busy data exchange.
+- `--local-session-root` seeds registrations when initializing a new registry.
+  `--local-execution-workspace` explicitly registers a Workspace and enrolls
+  a Session. Add `--local-execution-session` to open an existing Session at
+  its recorded Workspace. `--execution-ws-listen` and
+  `--execution-bootstrap-out` publish a remote machine reservation. A
+  wildcard listener also needs `--execution-advertise-ip` unless it has a
+  public URL. `--execution-workspace` registers a Workspace and enrolls a
+  Session when the remote Client connects. `--execution-session` opens an
+  existing Session at its recorded Workspace after connection. The Client
+  resolves and verifies Workspace paths during registration.
+- App Server file operations use the admitted context for the exact `sessionId`.
+  Authorized browsing works when Workspace configuration fails and Agent
+  runtime attach is unavailable. A missing context reports
+  `ExecutionUnavailable`.
 - Session-authored inputs are optional `session_config` and
   `session_resources` fields on `thread/start`. `session/inputsWrite`
   uses the current Session settings revision to validate and persist either
@@ -2002,8 +1994,7 @@ the supervisor-helper staging are a further T24 fragment, with Agent
 Server retains canonical Bash settlement and projection.
 These cases establish initial T03/T24/T28 connection-singularity,
 dependency-boundary and cross-instance rejection proofs, and T42
-bounded-read evidence. The process-owned Session claim adds registry proof
-that one claimant wins preparation, that a dropped waiter never strands
-the claim, that two Sessions never share binding material, and that
-delete and drain revoke. The three evidence ledgers above record the
-product execution and recovery proofs and the verification results.
+bounded-read evidence. The process-owned Session claim tests cover concurrent
+preparation and cancellation. The v13 machine contract tests cover shared
+pair admission and independent Session context settlement. The evidence ledgers
+record the product execution and recovery proofs and their verification.
