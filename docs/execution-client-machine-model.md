@@ -135,17 +135,21 @@ P50/P99 for each case's 120 RPCs, in milliseconds.
 | Hidden and links, batched | 6 / 3 / 3 | 0.111 / 0.275 | 0.124 / 0.296 | 418 | 22944 |
 | Long escaped names, batched | 1000 / 1000 / 500 | 20.177 / 22.619 | 21.262 / 23.912 | 774287 | 24068 |
 
-Use a **single full iterator pass with batched selection of the first
-1,000 names**. Evaluate the filter while scanning. Partition at 2,000
-candidates, retain the smallest 1,000, and sort the final selected prefix.
-Both 1,000-entry candidates found the filter match beyond the display cap.
+The E2 prototype partitioned at 2,000 candidates across all matches, kept the
+first 1,000 names, and sorted that prefix. Both 1,000-entry candidates found
+the filter match beyond the display cap.
 Batched selection lowered total RPC P50 and P99 at 1,001, 4,096, and 4,097
 entries while fitting the same response size as the 1,000-entry heap.
 A 4,096-entry reply was about 4.1 times as large on the widest fixture.
 Whole-process RSS includes the Client runtime and varied between runs, so
-use the retained-entry bound for capacity decisions. Carry truncation through
-both the entry and encoded-byte limits. The probe halves the sorted prefix
-when encoding first exceeds the existing 1 MiB frame bound.
+use the retained-entry bound for capacity decisions. The prototype halved
+its sorted prefix when encoding first exceeded the 1 MiB frame bound.
+
+The Client now scans all matches and selects visible and hidden prefixes
+independently. Sorted visible names fill the shared 1,000-entry allowance
+first, and sorted hidden names fill the remaining slots. The listing retains
+the full hidden count and reports truncation at the entry or encoded-byte
+limit.
 
 ### E3. Additional path checks
 

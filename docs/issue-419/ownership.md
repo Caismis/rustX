@@ -13,12 +13,13 @@ transport authority. Opening at create ACK alone would invalidate that fence.
 `App.focusSession` invalidates navigation, restores the view, and classifies its
 Workspace. It does not need a catalog row. `ConversationSeat` gates execution.
 
-Native `Connection::handle` dispatches `SessionCreate` to
-`SessionRuntimeManager::create_session`. `ApplicationState::initial_binding`
-validates explicit `SessionPersistentState.model` or captures the published native
-default. At the audited base, the manager passes the selected settings to `SessionController::create_session`,
-which prepares private storage and publishes the catalog. Committed durability
-errors return identity plus a diagnostic. At that base, configuration binding
+Native `Connection::handle` dispatched `SessionCreate` to
+`SessionRuntimeManager::create_session` at the audited base.
+`ApplicationState::initial_binding` validated an explicit
+`SessionPersistentState.model` or captured the published native default.
+The manager passed the selected settings to `SessionController::create_session`,
+which prepared private storage and published the catalog. Committed durability
+errors returned identity plus a diagnostic. At that base, configuration binding
 registration followed catalog visibility and preceded ACK; the PR #422 repair
 closes that visibility gap, as described below. Runtime composition is separate.
 The existing v23 contract already carries optional `settings.model`.
