@@ -1030,7 +1030,11 @@ impl SessionRuntimeManager {
             .then(|| capture.clone());
             let scope = session.to_string();
             let observed = if let Some(lane) = lane {
-                endpoint.with_control_lane(&lane, || {
+                #[cfg(test)]
+                self.configuration
+                    .test_hooks
+                    .reach("before_bound_source_publication");
+                endpoint.with_live_control_lane(&lane, || {
                     let published = application.publish_bound_observation(
                         scope.clone(),
                         &input.cwd,

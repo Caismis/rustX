@@ -2394,14 +2394,60 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
     .await;
 }
 
-/// A platform rescan names no path, so it recaptures every known source: a
-/// Skill added to Workspace A while notifications were lost is committed
-/// although only Workspace B's document was notified, and a repeated rescan
-/// records nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_source_capture_cannot_publish_after_session_admission_closes() {
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    use crate::runtime::conversation_runtime::Gate;
+
+    bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let id = &fixture.sessions[0].id;
+        fixture.manager.load(id, None).await.unwrap();
+        let user = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .join("rustx/.agents");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("AGENTS.md"), "new User guidance").unwrap();
+        let before = fixture.manager.applications.lock().bound_source_cut(id);
+        let gate = Arc::new(Gate::default());
+        let release = gate.arm_scoped();
+        fixture
+            .manager
+            .configuration
+            .test_hooks
+            .insert("before_bound_source_publication", {
+                let gate = gate.clone();
+                move || gate.enter()
+            });
+        let capture = tokio::spawn({
+            let manager = fixture.manager.clone();
+            async move { manager.observe_source_change(&SourceTarget::User).await }
+        });
+        gate.wait_entered_async().await;
+        let closed = fixture
+            .manager
+            .execution
+            .close_session_admission(id)
+            .unwrap();
+        drop(release);
+        capture.await.unwrap();
+        let after = fixture.manager.applications.lock().bound_source_cut(id);
+        assert_eq!((after.0, after.1), (before.0, before.1));
+        closed.settle().await.unwrap();
+        fixture.close().await;
+    })
+    .await;
+}
+
+/// A pathless platform rescan finds a User Skill whose notifications were lost.
+/// A repeated rescan records no additional configuration fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
     bounded(async {
-        let fixture = Fixture::with_session_count(None, 2).await;
+        let fixture = Fixture::with_session_count(None, 1).await;
         let id = fixture.sessions[0].id.clone();
         let skills_root = fixture
             .manager
@@ -2446,18 +2492,15 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
         let rescan =
             || notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
         let observe = async {
-            watch_settled(&fixture).await;
+            settled_passes(&fixture)
+                .wait_for(|passes| *passes > 0)
+                .await
+                .unwrap();
             // Platform events are suppressed so only the injected rescan can find the Skill.
             skill("second");
-            while !fixture.manager.notify_source_watch(rescan()) {
-                tokio::task::yield_now().await;
-            }
-            fixture.manager.notify_source_watch(
-                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
-                    .add_path(fixture.workspaces[1].join("rustx.toml")),
-            );
+            assert!(fixture.manager.notify_source_watch(rescan()));
             captured.entered().await;
-            applied(&fixture, 0).await;
+            let first = applied(&fixture, 0).await;
             assert_eq!(skills(&runtime), ["first", "second"], "the rescan was lost");
             let facts = configuration_changes(&runtime).len();
             captured.release();
@@ -2465,15 +2508,24 @@ async fn a_rescan_recaptures_sources_whose_notifications_were_lost() {
             captured.arm();
             assert!(fixture.manager.notify_source_watch(rescan()));
             captured.entered().await;
-            applied(&fixture, 0).await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
+            assert_eq!(
+                fixture
+                    .manager
+                    .configuration_application(&id)
+                    .unwrap()
+                    .desired,
+                first.desired
+            );
             assert_eq!(configuration_changes(&runtime).len(), facts);
             captured.release();
             stop.cancel();
         };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
+        // The Client watcher also uses the capture gate. Drive the User watcher
+        // alone so only its rescan can release the observation above.
+        let (watched, ()) = tokio::join!(
+            fixture.manager.run_native_source_watch(stop.clone()),
+            observe
+        );
         watched.unwrap();
         fixture.close().await;
     })

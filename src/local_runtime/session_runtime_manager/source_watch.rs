@@ -966,7 +966,7 @@ impl SessionRuntimeManager {
         }
     }
 
-    async fn run_native_source_watch(
+    pub(super) async fn run_native_source_watch(
         &self,
         stop: tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
