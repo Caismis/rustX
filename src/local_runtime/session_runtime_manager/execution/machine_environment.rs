@@ -623,31 +623,56 @@ impl SessionRuntimeManager {
     pub async fn seed_workspaces(&self, paths: &[PathBuf]) -> io::Result<()> {
         let environment = &self.execution.machine;
         let runtime = self.configuration.runtime_root();
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let paths = paths.to_vec();
-        let directories = self
-            .machine_file(move |connection| {
-                paths
-                    .iter()
-                    .map(|path| connection.resolve_directory(path))
-                    .collect::<io::Result<Vec<_>>>()
-            })
-            .await?;
-        environment.with_workspaces(runtime, |records| {
-            for directory in directories {
-                // Keep an interrupted removal visible to management on restart.
-                if records
-                    .by_path(&environment.id(), &directory.path)
-                    .is_some_and(|row| row.removing)
+        for path in paths {
+            let requested = path.clone();
+            let directory = match self
+                .machine_file(move |connection| connection.resolve_directory(&requested))
+                .await
+            {
+                Ok(directory) => directory,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
                 {
+                    eprintln!(
+                        "rustx app-server: launcher Workspace {} unavailable ({error})",
+                        path.display()
+                    );
                     continue;
                 }
-                records.register(environment.id(), directory, None)?;
-            }
-            Ok(())
-        })
+                Err(error) => return Err(error),
+            };
+            environment.with_workspaces(runtime, |records| {
+                if let Some(row) = records.by_path(&environment.id(), path)
+                    && row.path != directory.path
+                {
+                    eprintln!(
+                        "rustx app-server: launcher Workspace {} has been replaced",
+                        path.display()
+                    );
+                    return Ok(());
+                }
+                match records.register(environment.id(), directory, None) {
+                    Ok(_) => Ok(()),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::AlreadyExists | io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        eprintln!(
+                            "rustx app-server: launcher Workspace {} unavailable ({error})",
+                            path.display()
+                        );
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            })?;
+        }
+        Ok(())
     }
 
     /// Registers a directory through the execution machine and opens a context

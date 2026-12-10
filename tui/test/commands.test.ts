@@ -1606,7 +1606,7 @@ describe("CLI arguments", () => {
     "--runtime-root",
     "/private/state",
     "--workspace",
-    "/work/project",
+    process.cwd(),
     "--config",
     "/private/user/rustx.toml",
     "--model",
@@ -1625,10 +1625,11 @@ describe("CLI arguments", () => {
     assert.deepEqual(parsed.mode.launch, {
       config: "/private/user/rustx.toml",
       runtimeRoot: "/private/state",
+      localSessionRoots: [process.cwd()],
     });
     // Session settings are `thread/start` inputs, and stay separate.
     assert.deepEqual(parsed.sessionSettings, {
-      cwd: "/work/project",
+      cwd: process.cwd(),
       model: { model: "local/dev" },
     });
     assert.equal(parsed.sessionName, "auth refactor");
@@ -1643,11 +1644,10 @@ describe("CLI arguments", () => {
     const parsed = parseArguments(["--binary", "/usr/bin/rustx"]);
     assert.equal(parsed.mode.kind, "local");
     if (parsed.mode.kind !== "local") throw new Error("local mode");
-    // Every omitted binding keeps the App Server's canonical default; the
-    // client never fabricates a path, and never reads one.
     assert.deepEqual(parsed.mode.launch, {
       config: undefined,
       runtimeRoot: undefined,
+      localSessionRoots: [process.cwd()],
     });
     assert.equal(parsed.sessionSettings.model, null);
     assert.equal(parsed.sessionName, undefined);
@@ -1659,15 +1659,18 @@ describe("CLI arguments", () => {
     assert.equal(parsed.mode.kind, "local");
     if (parsed.mode.kind !== "local") throw new Error("local mode");
     assert.deepEqual(parsed.mode.launch.localExecution, { workspace: "/work/project", sessionId: "session-1" });
+    assert.equal(parsed.sessionSettings.cwd, "/work/project");
+    assert.equal(parsed.mode.launch.localSessionRoots, undefined);
+    const withWorkspace = parseArguments(["--binary", "rustx", ...options, "--session", "session-1", "--workspace", process.cwd()]);
+    assert.deepEqual(withWorkspace.mode.kind === "local" && withWorkspace.mode.launch.localSessionRoots, [process.cwd()]);
     assert.equal(parsed.routing.session, "session-1");
     assert.throws(() => parseArguments(["--binary", "rustx", ...options]), /requires --session/);
     assert.throws(() => parseArguments(["--connect", "wss://server.test", ...options]), /cannot be combined/);
   });
 
-  it("defaults only local Session cwd from the controlled client cwd", (t) => {
-    t.mock.method(process, "cwd", () => "/client/workspace");
-    assert.equal(parseArguments(["--binary", "rustx"]).sessionSettings.cwd, "/client/workspace");
-    assert.equal(parseArguments(["--binary", "rustx", "--workspace", "/explicit/local"]).sessionSettings.cwd, "/explicit/local");
+  it("defaults only local Session cwd from the controlled client cwd", () => {
+    assert.equal(parseArguments(["--binary", "rustx"]).sessionSettings.cwd, process.cwd());
+    assert.equal(parseArguments(["--binary", "rustx", "--workspace", "."]).sessionSettings.cwd, process.cwd());
   });
 
   it("requires an explicit absolute remote cwd without consulting client cwd", (t) => {

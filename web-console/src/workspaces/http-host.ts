@@ -4,7 +4,7 @@ import { randomUuid } from '../../../protocol/app-server/random';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { FileObservationFeed } from './file-observation';
-import { WorkspaceHostError, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
 
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
@@ -199,8 +199,9 @@ async function responseFailure(response: Response) {
   return hostFailure(await response.json());
 }
 
-interface HostFailure { message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v88.ts').ErrorData } }
+interface HostFailure { registeredPath?: string; message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v88.ts').ErrorData } }
 function hostFailure(failure: HostFailure) {
+  if (failure.kind === 'registered-elsewhere' && typeof failure.registeredPath === 'string') return new WorkspaceRegisteredElsewhere(failure.registeredPath);
   const nativeError = failure.nativeError ?? (() => {
     if (typeof failure.message !== 'string') return undefined;
     try { return JSON.parse(failure.message).nativeError; } catch { return undefined; }

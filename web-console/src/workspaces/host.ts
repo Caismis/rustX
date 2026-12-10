@@ -133,6 +133,13 @@ export class WorkspaceHostError extends Error {
     this.native = native;
   }
 }
+export class WorkspaceRegisteredElsewhere extends WorkspaceHostError {
+  readonly registeredPath: string;
+  constructor(registeredPath: string) {
+    super(`Folder already registered at ${registeredPath}`, 'registered-elsewhere');
+    this.registeredPath = registeredPath;
+  }
+}
 /** Source/authority facts shared by content retention and presentation. */
 export function fileSourceFailure(cause: unknown): 'authorization_revoked' | 'obsolete' | 'source_missing' | 'source_unavailable' | 'source_changed' | 'too_large' | 'capacity' | undefined {
   if (!(cause instanceof WorkspaceHostError)) return;

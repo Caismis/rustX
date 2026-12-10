@@ -94,8 +94,7 @@ export class Launcher {
       // Match Rust's current_exe(): helpers belong beside the resolved
       // executable. Only the combined Web/TUI compositions need them.
       const binaryDirectory = dirname(realpathSync(args.binary));
-      const helpers = ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer'];
-      if (args.mode === 'web' || this.#installed) helpers.push('rustx-execution-client');
+      const helpers = ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client'];
       for (const name of externalTui || nativeTui || tuiHelp ? [] : helpers) {
         const helper = join(binaryDirectory, name);
         try {
@@ -107,7 +106,6 @@ export class Launcher {
       }
       if (args.mode === 'tui') {
         const binding = externalTui || tuiHelp ? [] : ['--binary', args.binary];
-        if (this.#installed && !externalTui && !nativeTui && !tuiHelp) binding.push('--local-session-execution');
         this.#child({ component: 'tui', command: process.execPath, args: [join(this.#root, 'tui/src/main.ts'), ...binding, ...args.forwarded], cwd: process.cwd(), terminal: true }, true);
         return;
       }

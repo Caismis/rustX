@@ -495,21 +495,22 @@ impl UploadRegistry {
         &self,
         session: &SessionId,
         reference: &UploadedFileRef,
-    ) -> io::Result<PathBuf> {
-        let allocation = self
-            .allocations
-            .get(&reference.batch_id)
-            .filter(|a| a.ready)
-            .ok_or_else(|| invalid("unknown upload allocation"))?;
+    ) -> io::Result<Option<PathBuf>> {
+        let Some(allocation) = self.allocations.get(&reference.batch_id) else {
+            return Ok(None);
+        };
+        if !allocation.ready {
+            return Err(invalid("upload allocation is not ready"));
+        }
         if !allocation.files.iter().any(|e| e.name == reference.name) {
             return Err(invalid("unknown uploaded file"));
         }
-        Ok(file_path(
+        Ok(Some(file_path(
             &allocation.workspace.path,
             session,
             &reference.batch_id,
             &reference.name,
-        ))
+        )))
     }
     pub(crate) fn editor_input(
         &self,
@@ -522,7 +523,11 @@ impl UploadRegistry {
             .map(|block| match block {
                 UserContentBlock::Text(text) => Ok(UserInputBlock::Text(text.clone())),
                 UserContentBlock::UploadedFile(reference) => {
-                    self.resolve(session, reference)?;
+                    if self.resolve(session, reference)?.is_none() {
+                        return Ok(UserInputBlock::Text(crate::message::content::TextBlock {
+                            text: "[attachment unavailable]".into(),
+                        }));
+                    }
                     let entry = self.allocations[&reference.batch_id]
                         .files
                         .iter()
@@ -556,6 +561,7 @@ impl UploadRegistry {
                 let file = self.receipt_ref(session, &receipt)?;
                 let path = self
                     .resolve(session, &file)?
+                    .ok_or_else(|| invalid("unknown upload allocation"))?
                     .into_os_string()
                     .into_string()
                     .map_err(|_| invalid("workspace is not UTF-8"))?;
@@ -574,7 +580,7 @@ impl SessionCatalog {
         &self,
         session_id: &SessionId,
         block: &crate::message::types::UserContentBlock,
-    ) -> Result<UploadReceipt, SessionError> {
+    ) -> Result<Option<UploadReceipt>, SessionError> {
         let session =
             self.document
                 .sessions
@@ -589,7 +595,8 @@ impl SessionCatalog {
                 detail: error.to_string(),
             })?;
         match content.into_iter().next() {
-            Some(UserInputBlock::Upload(receipt)) => Ok(receipt),
+            Some(UserInputBlock::Upload(receipt)) => Ok(Some(receipt)),
+            Some(UserInputBlock::Text(_)) => Ok(None),
             _ => Err(SessionError::Catalog {
                 detail: "editor block is not an upload".into(),
             }),
@@ -637,7 +644,9 @@ impl UploadRegistry {
         validate_workspace(&workspace.path)?;
         let mut result = Self::default();
         for reference in references {
-            self.resolve(source, reference)?;
+            if self.resolve(source, reference)?.is_none() {
+                continue;
+            }
             let original = &self.allocations[&reference.batch_id];
             let entry = original
                 .files
@@ -796,9 +805,12 @@ impl crate::model::uploads::UploadProjectionResolver for SessionUploadResolver {
                 Ok(crate::model::uploads::ResolvedUpload {
                     file: reference.clone(),
                     path: path
-                        .into_os_string()
-                        .into_string()
-                        .map_err(|_| "upload path is not UTF-8")?,
+                        .map(|path| {
+                            path.into_os_string()
+                                .into_string()
+                                .map_err(|_| "upload path is not UTF-8")
+                        })
+                        .transpose()?,
                 })
             })
             .collect::<Result<_, String>>()?;

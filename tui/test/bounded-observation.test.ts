@@ -87,10 +87,11 @@ it('T19 editor assembles exact split bytes and preserves upload ordering; late r
  const result=await readEditor(locator,async(block,offset):Promise<EditorPage>=>{
   reads.push(block);
   if(block===1)return {locator,block_index:block,upload:{session_id:'destination',batch_id:'batch',token:'receipt'},next_block:2};
-  if(block===2)return {locator,block_index:block,chunk:chunk(reference(1),0,new Uint8Array([65])),next_block:null};
+  if(block===2)return {locator,block_index:block,chunk:null,upload:null,next_block:3};
+  if(block===3)return {locator,block_index:block,chunk:chunk(reference(1),0,new Uint8Array([65])),next_block:null};
   return {locator,block_index:block,chunk:chunk(ref,offset,bytes.subarray(offset,Math.min(offset+2,bytes.length))),next_block:1};
  },()=>true);
- assert.deepEqual(result,[{type:'text',text:'🙂水'},{type:'upload',session_id:'destination',batch_id:'batch',token:'receipt'},{type:'text',text:'A'}]);assert.ok(reads.includes(1));
+ assert.deepEqual(result,[{type:'text',text:'🙂水'},{type:'upload',session_id:'destination',batch_id:'batch',token:'receipt'},{type:'text',text:'[attachment unavailable]'},{type:'text',text:'A'}]);assert.ok(reads.includes(1));
  let release!:(value:EditorPage)=>void,current=true;
  const pending=readEditor(locator,()=>new Promise(resolve=>{release=resolve;}),()=>current).catch(error=>error);
  current=false;release({locator,block_index:0,chunk:chunk(reference(1),0,new Uint8Array([65]))});assert.match(String(await pending),/view was replaced/);

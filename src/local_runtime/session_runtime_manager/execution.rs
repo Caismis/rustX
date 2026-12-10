@@ -4495,6 +4495,55 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_launcher_workspace_does_not_block_management() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let moved = workspace.with_extension("moved");
+        manager
+            .seed_workspaces(std::slice::from_ref(&workspace))
+            .await
+            .unwrap();
+        let row = manager.list_workspaces().unwrap().pop().unwrap();
+        std::fs::rename(&workspace, &moved).unwrap();
+        manager
+            .seed_workspaces(std::slice::from_ref(&workspace))
+            .await
+            .unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        manager.seed_workspaces(&[workspace]).await.unwrap();
+        assert_eq!(manager.list_workspaces().unwrap()[0].id, row.id);
+        assert!(manager.session_file_endpoint(&sessions[0]).await.is_err());
+        manager.remove_workspace(row.id).await.unwrap();
+        assert!(manager.list_workspaces().unwrap().is_empty());
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn renamed_workspace_requires_removal_before_registration() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let workspace = manager
+            .execution_session_workspace(&sessions[0])
+            .await
+            .unwrap();
+        let moved = workspace.with_extension("moved");
+        let register = |path| {
+            manager.register_workspace(path, None, tokio_util::sync::CancellationToken::new())
+        };
+        let row = register(workspace.clone()).await.unwrap();
+        assert_eq!(register(workspace.clone()).await.unwrap().id, row.id);
+        std::fs::rename(&workspace, &moved).unwrap();
+        let error = register(moved.clone()).await.unwrap_err();
+        assert!(error.to_string().contains(workspace.to_str().unwrap()));
+        assert_eq!(manager.list_workspaces().unwrap().len(), 1);
+        manager.remove_workspace(row.id).await.unwrap();
+        assert_ne!(register(moved).await.unwrap().id, row.id);
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_client_exit_reopens_the_session_on_a_new_generation() {
         let (_root, manager, sessions) = fixture(1).await;
         let session = &sessions[0];

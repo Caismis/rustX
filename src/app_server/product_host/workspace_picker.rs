@@ -82,12 +82,25 @@ impl From<WorkspaceRegistration> for Workspace {
 
 #[derive(Serialize)]
 struct Failure {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registered_path: Option<PathBuf>,
     code: &'static str,
     message: String,
 }
 
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
+        use crate::local_runtime::environment::workspaces::WorkspaceRegisteredElsewhere;
+        if let Some(conflict) = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<WorkspaceRegisteredElsewhere>())
+        {
+            return Self {
+                code: "registered-elsewhere",
+                message: error.to_string(),
+                registered_path: Some(conflict.0.clone()),
+            };
+        }
         let code = match error.kind() {
             io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => "invalid",
             io::ErrorKind::NotFound => "not-found",
@@ -99,6 +112,7 @@ impl From<io::Error> for Failure {
             _ => "unavailable",
         };
         Self {
+            registered_path: None,
             code,
             message: error.to_string(),
         }
@@ -187,18 +201,22 @@ fn settings_error(
     match error {
         SourceSettingsError::Source(SettingsError::Io(error)) => error.into(),
         SourceSettingsError::Source(SettingsError::Conflict { .. }) => Failure {
+            registered_path: None,
             code: "source_conflict",
             message: "workspace settings revision changed".into(),
         },
         SourceSettingsError::Source(SettingsError::Invalid) => Failure {
+            registered_path: None,
             code: "invalid",
             message: "invalid workspace edit".into(),
         },
         SourceSettingsError::Source(SettingsError::Committed) => Failure {
+            registered_path: None,
             code: "committed_durability_uncertain",
             message: "workspace edit commitment is unconfirmed".into(),
         },
         SourceSettingsError::Source(_) => Failure {
+            registered_path: None,
             code: "unavailable",
             message: "workspace settings are unavailable".into(),
         },
@@ -229,7 +247,7 @@ where
                     }
                     Ok(Frame::Call { id, .. }) if pending.len() == MAX_PENDING => Response {
                         id,
-                        result: Err(Failure { code: "busy", message: "Workspace management is busy".into() }),
+                        result: Err(Failure { registered_path: None, code: "busy", message: "Workspace management is busy".into() }),
                     },
                     Ok(Frame::Call { id, request }) => {
                         let cancelled = CancellationToken::new();
@@ -264,6 +282,7 @@ where
             text = serde_json::to_string(&Response {
                 id: response.id,
                 result: Err(Failure {
+                    registered_path: None,
                     code: "unavailable",
                     message: "Workspace response exceeds the response limit".into(),
                 }),

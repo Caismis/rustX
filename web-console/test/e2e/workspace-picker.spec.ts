@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
@@ -117,7 +117,12 @@ test('Client HOME picker adds and configures independent workspaces before start
     };
     await verify('Picker A', a, 'Check Workspace A', 'Workspace A is ready.', 'picker-a', 'picker-b');
     const targetB = await verify('Picker B', b, 'Check Workspace B', 'Workspace B is ready.', 'picker-b', 'picker-a');
+    const moved = join(fixture.fixtureHome, 'Renamed A');
+    renameSync(a, moved);
     await open();
+    await go(moved);
+    await dialog.getByRole('button', { name: 'Add folder', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(`This folder is already registered at ${a}. Remove that workspace and add the folder again.`);
     await dialog.getByRole('button', { name: 'Close dialog' }).click();
     await sidebar.getByRole('button', { name: 'Select Workspace Picker A' }).hover();
     await sidebar.getByRole('button', { name: 'Workspace actions for Picker A' }).click();
@@ -126,7 +131,10 @@ test('Client HOME picker adds and configures independent workspaces before start
     await expect(sidebar.getByRole('button', { name: 'Select Workspace Picker A' })).toHaveCount(0);
     await expect(sidebar.getByRole('button', { name: 'Select Workspace Picker B' })).toBeVisible();
     expect(JSON.stringify(await readEffective(native, targetB))).toContain('picker-b');
-    expect(existsSync(join(a, 'rustx.toml'))).toBe(true);
+    expect(existsSync(join(moved, 'rustx.toml'))).toBe(true);
+    await open();
+    await go(moved);
+    await add('Renamed A');
     passed = true;
   } catch (error) {
     const provider = await fixture.control('state').catch(() => undefined);

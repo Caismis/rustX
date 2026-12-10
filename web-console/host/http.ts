@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { PreviewCancelled, type FilePreviewOperation } from '../shared/file-preview.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { settlementFailureKind, WorkspaceHostError, type ProductHostWorkspaces } from '../src/workspaces/host.ts';
+import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type ProductHostWorkspaces } from '../src/workspaces/host.ts';
 import { AppServerRequestError, UncertainOutcomeError } from '../../tui/src/app-server/client.ts';
 import { NativeFileReadError } from './file-read.ts';
 import { acknowledgeFile, finishFile } from './file-response.ts';
@@ -252,6 +252,7 @@ export function workspaceHandler(host?: ProductHostWorkspaces) {
       response.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({
         message: String(error),
         kind: error instanceof WorkspaceHostError ? error.kind : undefined,
+        registeredPath: error instanceof WorkspaceRegisteredElsewhere ? error.registeredPath : undefined,
         nativeError: error instanceof AppServerRequestError || error instanceof NativeFileReadError ? error.error : undefined,
         uncertain: error instanceof UncertainOutcomeError || (error instanceof WorkspaceHostError && error.uncertain),
       }));

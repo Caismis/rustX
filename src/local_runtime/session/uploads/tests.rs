@@ -402,7 +402,10 @@ async fn fork_copies_current_cut_before_publication_and_survive_source_delete() 
         SessionUploadResolver::new(root.path(), destination.active_conversation_id.clone())
             .resolve(&messages)
             .unwrap();
-    assert_eq!(projection.files[0].path, destination_path.to_str().unwrap());
+    assert_eq!(
+        projection.files[0].path.as_deref(),
+        destination_path.to_str()
+    );
     store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);

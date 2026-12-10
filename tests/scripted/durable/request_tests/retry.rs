@@ -85,7 +85,7 @@ pub(super) fn uploaded_retry_fixture(
     rustx_types::model::uploads::UploadProjection {
         files: vec![rustx_types::model::uploads::ResolvedUpload {
             file,
-            path: "/original-session/uploads/note.txt".into(),
+            path: Some("/original-session/uploads/note.txt".into()),
         }],
     }
     .apply(&mut messages)

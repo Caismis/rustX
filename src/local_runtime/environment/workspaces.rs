@@ -25,6 +25,12 @@ pub(crate) struct WorkspaceRegistration {
     pub(crate) removing: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "This folder is already registered at {0}. Remove that workspace and add the folder again."
+)]
+pub(crate) struct WorkspaceRegisteredElsewhere(pub(crate) PathBuf);
+
 pub(crate) struct Workspaces {
     path: PathBuf,
     records: Vec<WorkspaceRegistration>,
@@ -131,6 +137,11 @@ impl Workspaces {
                 Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "workspace removal is still settling",
+                ))
+            } else if existing.path != directory.path {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    WorkspaceRegisteredElsewhere(existing.path.clone()),
                 ))
             } else {
                 Ok(existing.clone())

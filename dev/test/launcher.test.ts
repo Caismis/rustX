@@ -231,16 +231,17 @@ test('App Server invokes the selected native executable with exact configuration
   assert.equal(child.stops, 1);
 });
 
-test('TUI delegates unchanged arguments to the existing composition root and native host contract', async () => {
+test('TUI delegates unchanged arguments to the existing composition root and native host contract', async t => {
+  const f = fixture(); t.after(f.remove);
   const h = harness(), launcher = new Launcher(root, h.spawn);
-  const forwarded = ['--config', '/user/rustx.toml', '--model', 'default', '--runtime-root', '/runtime', '--workspace', '/workspace with spaces', '--resume'];
+  const forwarded = ['--config', '/user/rustx.toml', '--model', 'default', '--runtime-root', '/runtime', '--workspace', f.a, '--resume'];
   await launcher.start(parseArguments(['tui', '--binary', nativeBinary, ...forwarded], root));
   const child = h.calls[0];
   assert.equal(child.spec.command, process.execPath);
   assert.deepEqual(child.spec.args, [join(root, 'tui/src/main.ts'), '--binary', nativeBinary, ...forwarded]);
   const parsed = parseTui(child.spec.args.slice(1));
-  assert.deepEqual(parsed.mode, { kind: 'local', binary: nativeBinary, launch: { config: '/user/rustx.toml', runtimeRoot: '/runtime' } });
-  assert.equal(parsed.sessionSettings.cwd, '/workspace with spaces');
+  assert.deepEqual(parsed.mode, { kind: 'local', binary: nativeBinary, launch: { config: '/user/rustx.toml', runtimeRoot: '/runtime', localSessionRoots: [f.a] } });
+  assert.equal(parsed.sessionSettings.cwd, f.a);
   assert.deepEqual(parsed.sessionSettings.model, { model: 'default' });
   assert.throws(() => parseTui(['--binary', nativeBinary, '--unknown']), /unknown/);
   assert.throws(() => parseTui(['--binary', nativeBinary, '--cwd', '/obsolete']), /unknown/);
@@ -264,9 +265,8 @@ test('installed interactive TUI starts the local Session composition', async t =
   const h = harness(), launcher = new Launcher(root, h.spawn, undefined, true);
   await launcher.start(parseArguments(['tui', '--binary', nativeBinary, '--workspace', f.a], root));
   const child = h.calls[0];
-  assert.ok(child.spec.args.includes('--local-session-execution'));
   const parsed = parseTui(child.spec.args.slice(1));
-  assert.equal(parsed.mode.kind === 'local' && parsed.mode.launch.localSessionRoot, realpathSync(f.a));
+  assert.deepEqual(parsed.mode.kind === 'local' && parsed.mode.launch.localSessionRoots, [realpathSync(f.a)]);
   child.exit(0);
   child.reap.resolve();
   assert.equal(await launcher.done, 0);

@@ -4666,7 +4666,7 @@ impl rustx::model::uploads::UploadProjectionResolver for FailedMediaResolver {
                     UserContentBlock::UploadedFile(f) if seen.insert(f.clone()) => {
                         Some(rustx::model::uploads::ResolvedUpload {
                             file: f.clone(),
-                            path: path.clone(),
+                            path: Some(path.clone()),
                         })
                     }
                     _ => None,

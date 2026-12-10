@@ -4,7 +4,7 @@ import { Button } from '../presentation/primitives/Button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { IconFolderClose16 } from '../presentation/primitives/icons';
-import { WorkspaceHostError, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from './host';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from './host';
 
 const errors = {
   invalid: 'workspace:folder-browser.invalid',
@@ -202,7 +202,9 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
       </>}
       {pending === 'list' && <p role="status">{tx('workspace:folder-browser.loading')}</p>}
       {uncertain && <p role="status">{tx('workspace:folder-browser.uncertain')}</p>}
-      {failure != null && <p role="alert">{created && `${tx('workspace:folder-browser.created-navigation-failed', { p0: created })} `}{tx(errorKey(failure))}</p>}
+      {failure != null && <p role="alert">{created && `${tx('workspace:folder-browser.created-navigation-failed', { p0: created })} `}{failure instanceof WorkspaceRegisteredElsewhere
+        ? tx('workspace:folder-browser.registered-elsewhere', { p0: failure.registeredPath })
+        : tx(errorKey(failure))}</p>}
       {!listing && failure != null && <Button variant="outline" onClick={loadHome}>{tx('workspace:folder-browser.retry')}</Button>}
     </div>
   </Modal>;

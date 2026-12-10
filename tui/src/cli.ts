@@ -120,7 +120,6 @@ const VALUE_FLAGS = [
 
 const BOOLEAN_FLAGS = [
   "--resume",
-  "--local-session-execution",
 ] as const;
 
 /** Local-only because they bind sources of the App Server *process*. */
@@ -198,17 +197,16 @@ export function parseArguments(argv: readonly string[]): TuiArguments {
 
   // Only a self-hosted child shares the TUI's filesystem namespace. Never
   // resolve, normalize, or default a remote path against the client machine.
-  const localExecution = booleans.has("--local-session-execution");
   let cwd: string;
   if (mode.kind === "local") {
-    cwd = values.get("--workspace") ?? process.cwd();
-    if (localExecution) {
+    const workspace = values.get("--workspace");
+    cwd = workspace ?? mode.launch.localExecution?.workspace ?? process.cwd();
+    if (workspace !== undefined || mode.launch.localExecution === undefined) {
       try { cwd = realpathSync(cwd); }
       catch { throw new ArgumentError("Cannot resolve the local Session Workspace"); }
-      mode.launch.localSessionRoot = cwd;
+      mode.launch.localSessionRoots = [cwd];
     }
   } else {
-    if (localExecution) throw new ArgumentError("local Session execution requires a self-hosted App Server");
     const explicit = values.get("--workspace");
     if (explicit === undefined || !(
       posix.isAbsolute(explicit) ||

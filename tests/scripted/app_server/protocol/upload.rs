@@ -51,6 +51,64 @@ async fn workspace_upload_receipt_admission_and_model_projection_use_one_owner()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discarded_attachment_allows_turn_and_fork_after_catalog_reopen() {
+    use crate::durable::SqliteConversationStore;
+    use crate::local_runtime::session::{SessionCatalog, uploads::UploadFile};
+    use crate::message::types::{
+        InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    };
+    use crate::runtime::identity::MessageId;
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let controller = f.manager.session_controller();
+        let source = &f.sessions[0];
+        let upload = |name: &str| UploadFile { name: name.to_owned(), data: b"body".to_vec().into() };
+        let old = controller.upload(&source.id, None, vec![upload("old.txt")]).await.unwrap().remove(0);
+        let current = controller.upload(&source.id, None, vec![upload("current.txt")]).await.unwrap().remove(0);
+        let boundary = MessageId::new("boundary");
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path).unwrap();
+        for id in [MessageId::new("older"), boundary.clone()] {
+            store.append_canonical(&MessageBlock::User(UserMessageBlock {
+                id, source: UserSource::Human, kind: InboundKind::Message, timestamp: None,
+                content: vec![UserContentBlock::UploadedFile(old.file.clone()), UserContentBlock::UploadedFile(current.file.clone())],
+            })).unwrap();
+        }
+        let revision = store.load_head().unwrap().revision;
+        drop(store);
+        drop(access);
+        {
+            let mut catalog = controller.catalog.lock().await;
+            let path = f.archive_root.join("sessions/catalog.json");
+            let mut document: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            document["sessions"][source.id.as_str()]["uploads"]["allocations"][&old.file.batch_id]["workspace"] = serde_json::json!(f.workspaces[0]);
+            std::fs::write(path, document.to_string()).unwrap();
+            let mut reopened = SessionCatalog::open_existing(&f.archive_root).unwrap().unwrap();
+            reopened.retain_lifecycle(catalog.controller().unwrap());
+            *catalog = reopened;
+        }
+        let fork = controller.fork_session(&source.id, None, revision, &boundary).await.unwrap();
+        let registry = controller.catalog.lock().await.upload_registry(&fork.session.id).unwrap();
+        assert_eq!(registry.allocations.keys().collect::<Vec<_>>(), [&current.file.batch_id]);
+        let editor = fork.editor_content.unwrap();
+        assert!(matches!(&editor[0], UserInputBlock::Text(text) if text.text == "[attachment unavailable]"));
+        assert!(matches!(&editor[1], UserInputBlock::Upload(receipt) if receipt.session_id == fork.session.id));
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let target = attach_session(&connection, source).await;
+        call(&connection, 1002, Method::TurnStart { input_id: uuid::Uuid::new_v4().to_string(), target, content: vec![UserInputBlock::Text(crate::message::content::TextBlock { text: "next turn".into() })] }).await;
+        f.gates[0].wait_entered().await;
+        let request: serde_json::Value = serde_json::from_str(&f.provider.request_bodies()[0]).unwrap();
+        let rendered = request["messages"].as_array().unwrap().iter().find_map(|message| message["content"][0]["text"].as_str().filter(|text| text.contains("<user_uploaded_files>"))).unwrap();
+        assert!(rendered.contains("<file name=\"old.txt\" status=\"attachment unavailable\" />"));
+        assert!(rendered.contains(&current.path));
+        f.gates[0].release();
+        connection.close();
+        f.close().await;
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_upload_waiter_does_not_cancel_or_replay_the_owned_commit() {
     use crate::local_runtime::session::deletion::{DeletionBlocker, SessionDeleteResult};
     bounded(async {

@@ -1,4 +1,4 @@
-import { WorkspaceHostError } from '../src/workspaces/host.ts';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere } from '../src/workspaces/host.ts';
 
 export interface ClientWorkspace {
   id: string;
@@ -48,7 +48,9 @@ class WorkspaceConnection {
         const entry = this.pending.get(id);
         if (!entry) return; // A cancelled request may already have a reply in flight.
         if (typeof result?.Err?.code === 'string' && typeof result.Err.message === 'string') {
-          entry.fail(new WorkspaceHostError(result.Err.message, result.Err.code));
+          entry.fail(result.Err.code === 'registered-elsewhere' && typeof result.Err.registered_path === 'string'
+            ? new WorkspaceRegisteredElsewhere(result.Err.registered_path)
+            : new WorkspaceHostError(result.Err.message, result.Err.code));
         } else if (result && Object.hasOwn(result, 'Ok')) {
           entry.succeed(result.Ok);
         } else {
