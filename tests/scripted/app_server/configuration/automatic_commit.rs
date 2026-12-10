@@ -3283,47 +3283,46 @@ async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        injected_only(&fixture);
-        let captured = fixture
+        let (registered, registered_rx) = tokio::sync::oneshot::channel();
+        fixture
             .manager
-            .registry
-            .0
-            .lock()
-            .unwrap()
-            .source_watch_captured
-            .clone();
-        captured.arm();
+            .configuration
+            .test_hooks
+            .insert("bound_configuration_watch_resynced", move || {
+                registered.send(()).unwrap()
+            });
         let stop = tokio_util::sync::CancellationToken::new();
         let observe = async {
-            watch_settled(&fixture).await;
+            registered_rx.await.unwrap();
             let policy = fixture.workspaces[0].join("docs/policy.md");
             std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
             std::fs::write(&policy, "Policy version A").unwrap();
+            let (captured, captured_rx) = tokio::sync::oneshot::channel();
+            let (resume, resume_rx) = std::sync::mpsc::channel();
+            fixture.manager.configuration.test_hooks.insert(
+                "bound_configuration_watch_resynced",
+                move || {
+                    captured.send(()).unwrap();
+                    let _ = resume_rx.recv();
+                },
+            );
             link_workspace_guidance(&fixture, "docs/policy.md");
-            let config = modified(&fixture.workspaces[0].join("rustx.toml"));
-            while !fixture.manager.notify_source_watch(config.clone()) {
-                tokio::task::yield_now().await;
-            }
-            captured.entered().await;
+            captured_rx.await.unwrap();
             applied(&fixture, 0).await;
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
-            }
             assert!(project_text(&runtime).contains("Policy version A"));
-            // Edited while the watcher is held after the capture that found
-            // the file and before it watches the file's directory.
+            // The Client has captured A but has yet to watch its directory.
             std::fs::write(&policy, "Policy version B").unwrap();
-            captured.release();
+            resume.send(()).unwrap();
+            let mut changes = fixture.manager.configuration_changes();
             while !project_text(&runtime).contains("Policy version B") {
-                tokio::task::yield_now().await;
-            }
-            while !fixture.manager.applications.lock().worker_idle() {
-                tokio::task::yield_now().await;
+                changes.changed().await.unwrap();
             }
             stop.cancel();
         };
-        let (watched, ()) = tokio::join!(fixture.manager.run_source_watch(stop.clone()), observe);
-        watched.unwrap();
+        tokio::join!(
+            fixture.manager.run_bound_source_watch(stop.clone()),
+            observe
+        );
         fixture.close().await;
     })
     .await;
