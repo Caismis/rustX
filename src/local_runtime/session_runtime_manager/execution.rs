@@ -4112,12 +4112,33 @@ impl SessionExecutionRegistry {
             .collect()
     }
 
+    fn retire_machine_contexts(&self, machine: &Arc<LocalExecutionEndpoint>) {
+        let mut slots = self.slots.lock().expect("execution registry mutex");
+        slots.retain(|_, slot| {
+            let phase = slot.phase.lock().expect("execution slot phase");
+            if let Phase::Published(endpoint) = &*phase
+                && matches!(&endpoint.authority, EndpointAuthority::Context { machine: owner, .. } if Arc::ptr_eq(owner, machine))
+            {
+                endpoint.close_dispatch();
+                return false;
+            }
+            true
+        });
+    }
+
     /// Remove only a closed, settled claim after durable absence. A
     /// failed revocation stays in the inventory for Host drain.
     pub(super) fn retire(&self, session: &SessionId) {
+        self.retire_claim(session, None);
+    }
+
+    fn retire_claim(&self, session: &SessionId, expected: Option<&Arc<Slot>>) {
         let retired = {
             let mut slots = self.slots.lock().expect("execution registry mutex");
             if slots.get(session).is_some_and(|slot| {
+                if expected.is_some_and(|claim| !Arc::ptr_eq(slot, claim)) {
+                    return false;
+                }
                 let phase = slot.phase.lock().expect("execution slot phase");
                 match &*phase {
                     Phase::Closed(None) => true,
@@ -4471,6 +4492,26 @@ mod tests {
         };
         assert!(Arc::ptr_eq(&published, &endpoint));
         assert!(published.control().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_client_exit_reopens_the_session_on_a_new_generation() {
+        let (_root, manager, sessions) = fixture(1).await;
+        let session = &sessions[0];
+        let workspace = manager.execution_session_workspace(session).await.unwrap();
+        manager.seed_workspaces(&[workspace]).await.unwrap();
+        let first = manager.session_file_endpoint(session).await.unwrap();
+        manager.settle_fixture_local_machine().await.unwrap();
+        assert!(first.control().is_none());
+        let replacement = manager.session_file_endpoint(session).await.unwrap();
+        let connected = replacement.control().is_some();
+        let generation = |endpoint: &LocalExecutionEndpoint| match &endpoint.authority {
+            EndpointAuthority::Context { id, .. } => id.generation,
+            _ => panic!("expected Session context"),
+        };
+        manager.shutdown_workspace_machine().await.unwrap();
+        assert!(connected, "Session reused a disconnected endpoint");
+        assert_ne!(generation(&first), generation(&replacement));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

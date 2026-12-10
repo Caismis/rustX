@@ -3689,12 +3689,14 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let token_file = fixture.root.path().join("picker-token");
         std::fs::write(&token_file, SECRET).unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let c = fixture.root.path().join("c");
+        std::fs::create_dir(&c).unwrap();
         let spawn = |seed: bool| {
             let mut command = fixture.command_with_program(executable.clone(), "ws://127.0.0.1:0");
             command.arg("--token-file").arg(fixture.root.path().join("token"))
                 .arg("--product-host-token-file").arg(&token_file);
             if seed {
-                command.arg("--local-session-root").arg(&a).arg("--local-session-root").arg(&b);
+                command.arg("--local-session-root").arg(&c);
             }
             command.spawn().unwrap()
         };
@@ -3802,9 +3804,12 @@ async fn installed_machine_workspaces_keep_configuration_and_contexts_separate()
         let mut server = spawn(true);
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
         let rows = picker_request(&endpoint, SECRET, json!({"operation": "list-workspaces"})).await;
-        assert_eq!(rows["Ok"], json!([b_row["Ok"]]));
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
+        let rows = rows["Ok"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "restart in C should retain B and register C");
+        assert_eq!(rows[0], b_row["Ok"]);
+        assert_eq!(rows[1]["path"], json!(c));
     })).await;
 }
 
@@ -3874,15 +3879,17 @@ async fn installed_machine_workspace_seeds_legacy_registry_and_retries_interrupt
 
         let mut server = spawn();
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
-        assert_eq!(
-            picker_request(&endpoint, SECRET, list).await,
-            json!({"Ok": []})
-        );
+        let rows = picker_request(&endpoint, SECRET, list).await;
         let added = picker_request(&endpoint, SECRET, register).await;
         assert!(added["Ok"]["id"].is_string(), "{added}");
         assert_ne!(added["Ok"]["id"], id);
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
+        assert_eq!(
+            rows["Ok"],
+            json!([added["Ok"]]),
+            "explicit relaunch in the removed workspace"
+        );
     })
     .await;
 }
@@ -5770,7 +5777,13 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         assert!(completed["messages"].to_string().contains("result-a"), "completed A checkpoint: {completed:#}");
         assert!(!completed["messages"].to_string().contains("result-b"));
         assert_eq!(pa.requests().await.len(), 2);
-        let (mut replacement, url, _stderr) = users[1].1.ws().await;
+        // Cold catalog, settings and history reads must not request a machine
+        // or consume the crashed Client's settlement receipt before re-admission.
+        let user_b = &users[1].1;
+        let mut replacement = user_b.command_with_program(server_program(), "ws://127.0.0.1:0")
+            .arg("--token-file").arg(user_b.root.path().join("token"))
+            .spawn().unwrap();
+        let (url, _stderr) = websocket_startup(&mut replacement).await;
         let recovered = driver::websocket(&url).await;
         initialize_client(&recovered).await;
         assert_eq!(diagnostics(&recovered).await.loaded, 0);

@@ -57,9 +57,7 @@ impl Workspaces {
                 "Discarding obsolete Workspace registrations"
             );
             if registry.records.is_empty() {
-                // An obsolete registry provides no registration history. An
-                // absent file allows launcher seeds, while an explicitly
-                // emptied modern registry continues to suppress them.
+                // No registrations survived the obsolete registry.
                 fs::remove_file(&registry.path)?;
                 fs::File::open(runtime)?.sync_all()?;
             } else {
@@ -68,10 +66,6 @@ impl Workspaces {
             }
         }
         Ok(registry)
-    }
-
-    pub(crate) fn published(&self) -> bool {
-        self.path.exists()
     }
 
     pub(crate) fn list(&self, environment: &EnvironmentId) -> Vec<WorkspaceRegistration> {

@@ -1539,7 +1539,7 @@ envelope.
   contexts on demand. Session deletion closes that Session's context. App
   Server shutdown revokes the pair and reaps its owned local Client. The
   binding fence can interrupt a busy data exchange.
-- `--local-session-root` seeds registrations when initializing a new registry.
+- `--local-session-root` registers or reuses the explicitly selected directory on each launch.
   `--local-execution-workspace` explicitly registers a Workspace and enrolls
   a Session. Add `--local-execution-session` to open an existing Session at
   its recorded Workspace. `--execution-ws-listen` and

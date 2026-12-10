@@ -73,7 +73,7 @@ target/debug/rustx app-server \
   --local-session-root /absolute/workspace
 ```
 
-`--local-session-root` seeds the Server's workspace registry on first startup.
+`--local-session-root` registers or reuses the selected workspace on each launch.
 Explicit `--local-execution-session` and `--local-execution-workspace` options
 can open or enroll an initial Session on that machine. Bare `app-server`
 without an execution or Product Host composition can serve history and

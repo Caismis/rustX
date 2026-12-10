@@ -57,7 +57,7 @@ pub(crate) struct AppServerArgs {
     /// enrolls a minimal Session at this path.
     #[arg(long)]
     local_execution_workspace: Option<PathBuf>,
-    /// Register this initial local Workspace through the Client when creating a workspace registry.
+    /// Register or reuse this initial local Workspace through the Client on launch.
     /// Repeat for each launcher Workspace.
     #[arg(long, value_name = "WORKSPACE")]
     local_session_root: Vec<PathBuf>,

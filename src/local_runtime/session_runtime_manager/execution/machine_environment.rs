@@ -227,13 +227,21 @@ impl SessionRuntimeManager {
             };
             if let Some(exiting) = exiting {
                 #[cfg(target_os = "linux")]
-                let settlement = Self::retire_dead_local_execution(machine)
+                let settlement = Self::retire_dead_local_execution(machine.clone())
                     .await
                     .map_err(io::Error::other);
                 #[cfg(not(target_os = "linux"))]
-                let settlement = machine.settle().await;
-                if let Err(error) = settlement {
-                    tracing::warn!(?exiting, %error, "Client exit settlement is unconfirmed");
+                let settlement = machine.clone().settle().await;
+                match settlement {
+                    Ok(()) => {
+                        // Serialize with OpenContext and publication of the last Session on this machine.
+                        let _workspaces =
+                            environment.workspaces.lock().expect("workspace registry");
+                        manager.execution.retire_machine_contexts(&machine);
+                    }
+                    Err(error) => {
+                        tracing::warn!(?exiting, %error, "Client exit settlement is unconfirmed");
+                    }
                 }
             } else {
                 let result = machine.settle().await;
@@ -262,6 +270,10 @@ impl SessionRuntimeManager {
         if let Some(machine) = self.execution.machine.local.lock().await.take() {
             machine.settle().await?;
         }
+        let tasks = &self.execution.machine.tasks;
+        tasks.close();
+        tasks.wait().await;
+        tasks.reopen();
         Ok(())
     }
 
@@ -604,16 +616,14 @@ impl SessionRuntimeManager {
         Ok(settings.input().cwd)
     }
 
-    /// Registers launcher seed directories when the machine registry is new.
+    /// Registers or reuses each workspace explicitly selected by the launcher.
     ///
     /// # Errors
     /// Returns a registry, Client transport or directory resolution error.
     pub async fn seed_workspaces(&self, paths: &[PathBuf]) -> io::Result<()> {
         let environment = &self.execution.machine;
         let runtime = self.configuration.runtime_root();
-        if paths.is_empty()
-            || environment.with_workspaces(runtime, |records| Ok(records.published()))?
-        {
+        if paths.is_empty() {
             return Ok(());
         }
         let paths = paths.to_vec();
@@ -627,6 +637,13 @@ impl SessionRuntimeManager {
             .await?;
         environment.with_workspaces(runtime, |records| {
             for directory in directories {
+                // Keep an interrupted removal visible to management on restart.
+                if records
+                    .by_path(&environment.id(), &directory.path)
+                    .is_some_and(|row| row.removing)
+                {
+                    continue;
+                }
                 records.register(environment.id(), directory, None)?;
             }
             Ok(())

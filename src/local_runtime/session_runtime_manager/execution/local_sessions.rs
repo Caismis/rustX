@@ -16,6 +16,7 @@ pub(in crate::local_runtime::session_runtime_manager) struct LocalSessions {
 
 pub(in crate::local_runtime::session_runtime_manager) struct PendingClient {
     pub session: SessionId,
+    claim: Arc<Slot>,
     lane: rustx_execution_server::ControlHandle,
     endpoint: Arc<LocalExecutionEndpoint>,
 }
@@ -235,8 +236,9 @@ impl SessionRuntimeManager {
             }
             let machine = self.workspace_machine().await.map_err(error)?;
             let context_session = rustx_execution_protocol::SessionId::new(session.as_str());
+            let slot = claim.clone();
             let endpoint = tokio::task::spawn_blocking(move || {
-                owner.open_registered_session(&machine, context_session, &row, &claim)
+                owner.open_registered_session(&machine, context_session, &row, &slot)
             })
             .await
             .map_err(error)?
@@ -250,16 +252,17 @@ impl SessionRuntimeManager {
                 flight.map_or_else(control, |flight| flight.with_admission(self, control))?;
             Ok(PendingClient {
                 session: session.clone(),
+                claim: claim.clone(),
                 lane,
                 endpoint,
             })
         }
         .await;
         if result.is_err() {
-            if let Some(endpoint) = self.execution.close_session_admission(&session) {
+            if let Some(endpoint) = claim.close_admission(None) {
                 let _ = endpoint.settle().await;
             }
-            self.execution.retire(&session);
+            self.execution.retire_claim(&session, Some(&claim));
             if let Some(flight) = flight {
                 flight.with_admission(self, || Ok(()))?;
             }
@@ -271,11 +274,12 @@ impl SessionRuntimeManager {
         &self,
         pending: PendingClient,
     ) {
-        self.execution.close_session_admission(&pending.session);
+        pending.claim.close_admission(None);
         if let Err(error) = pending.endpoint.settle().await {
             tracing::warn!(%error, session = %pending.session, "Client context settlement is unconfirmed");
         }
-        self.execution.retire(&pending.session);
+        self.execution
+            .retire_claim(&pending.session, Some(&pending.claim));
     }
 
     /// A terminal residency failure is published only after the new Client
@@ -286,7 +290,7 @@ impl SessionRuntimeManager {
         publish: impl FnOnce() + Send + 'static,
     ) {
         // Close admission before handing the physical wait off to another task.
-        self.execution.close_session_admission(&pending.session);
+        pending.claim.close_admission(None);
         let owner = self.clone();
         self.execution.local.tasks.spawn(async move {
             owner.discard_local_session(pending).await;
