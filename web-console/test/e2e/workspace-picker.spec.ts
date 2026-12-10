@@ -47,7 +47,10 @@ test('Client HOME picker adds and configures independent workspaces before start
     await expect(dialog.getByText('More folders match.', { exact: false })).toBeVisible();
     await expect(dialog.getByRole('button', { name: '.hidden' })).toHaveCount(0);
     await dialog.getByRole('checkbox', { name: 'Show hidden (1)' }).check();
-    await expect(dialog.getByRole('button', { name: '.hidden' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '.hidden' })).toHaveCount(0);
+    await dialog.getByRole('searchbox').fill('.hidden');
+    await dialog.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: '.hidden', exact: true })).toBeVisible();
     await dialog.getByRole('searchbox').fill('ZZ-LINK');
     await dialog.getByRole('button', { name: 'Filter', exact: true }).click();
     await expect(dialog.getByRole('button', { name: 'zz-linked Symbolic link' })).toBeVisible();
