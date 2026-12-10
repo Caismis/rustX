@@ -3496,7 +3496,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "75ca099530609f670419fc2d576093a2fc12b54625e48e0e38ac4fc4e257f3a4",
+      "local_sha256": "928a1846cbb221ec08675059fee9dcbd6044c2153649ecb5e382503d7c16bc31",
       "classification": "B",
       "additional_sources": [
         {
@@ -6274,7 +6274,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "d1307b6b5e275ed9e641912def6b67333e09cd4abbfbd231a14ef83e05ac4457"
+      "local_sha256": "ba1fedb8ba6975021d6e190946c254f1f76a5f8b9821023a4357293425706b51"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",

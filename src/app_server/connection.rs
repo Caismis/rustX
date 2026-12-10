@@ -153,6 +153,8 @@ pub(super) struct Route {
 /// A single notification consumer drives fan-in directly, without pump tasks.
 #[derive(Clone)]
 pub struct AppServerConnection {
+    /// Exact launch path the stdio owner may register through `thread/start`.
+    pub(super) session_workspace: Option<std::path::PathBuf>,
     callbacks: Arc<super::callbacks::Client>,
     thread_status_events: Arc<
         tokio::sync::Mutex<
@@ -353,6 +355,7 @@ impl AppServerConnection {
         let delivered = summary_invalidations.frontier();
         let schedule_changes = Arc::new(Mutex::new(host.manager().schedule_catalog_changes()));
         Self {
+            session_workspace: None,
             callbacks: host.callbacks().connect(),
             thread_status_events: Arc::new(tokio::sync::Mutex::new(
                 host.manager().status_notifications(),

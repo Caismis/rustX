@@ -565,6 +565,48 @@ it('manages a Global plugin before opening a Session and reads its adopted Skill
   } finally { await host.shutdown(); isolated.cleanup(); }
 });
 
+it('local resume preserves the catalog until a new Session uses the launch workspace', { skip: SKIP }, async () => {
+  const isolated = ServerFixture.create('rustx-resume-catalog-', 'http://127.0.0.1:1/v1');
+  const a = isolated.workspace('a'), b = isolated.workspace('b');
+  const registry = () => JSON.parse(readFileSync(join(isolated.runtimeRoot, 'workspaces.json'), 'utf8'));
+  const launch = async (cwd: string, ...args: string[]) => {
+    const parsed = parseArguments(['--binary', BINARY, '--runtime-root', isolated.runtimeRoot, '--workspace', cwd, ...args]);
+    assert.equal(parsed.mode.kind, 'local');
+    const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: parsed.mode.launch, env: isolated.env });
+    return { host, parsed };
+  };
+  try {
+    const first = await launch(a, '--resume');
+    let id: string;
+    try {
+      const focus = await prepareStartup(first.host, first.parsed);
+      assert.ok('connecting' in focus && focus.connecting);
+      id = focus.connecting.sessionId;
+    } finally { await first.host.shutdown(); }
+    const initial = registry();
+    assert.deepEqual(initial.map((row: { path: string }) => row.path), [a]);
+    for (const cwd of [b, isolated.fixture.path('missing')]) {
+      const browser = await launch(cwd, '--resume');
+      try {
+        const focus = await prepareStartup(browser.host, browser.parsed);
+        assert.deepEqual(focus.resumePage?.sessions.map(row => row.id), [id]);
+      } finally { await browser.host.shutdown(); }
+      assert.deepEqual(registry(), initial);
+    }
+    const next = await launch(b, '--session', id);
+    try {
+      const focus = await prepareStartup(next.host, next.parsed);
+      assert.ok('connecting' in focus && focus.connecting);
+      assert.equal(focus.connecting.sessionId, id);
+      assert.deepEqual(registry(), initial);
+      const created = await next.host.createSession(next.parsed.sessionSettings);
+      assert.notEqual(created.session.id, id);
+      assert.deepEqual((await next.host.listSessions()).sessions.map(row => row.cwd).sort(), [a, b]);
+      assert.deepEqual(registry().map((row: { path: string }) => row.path).sort(), [a, b]);
+    } finally { await next.host.shutdown(); }
+  } finally { isolated.cleanup(); }
+});
+
 describe("local self-hosted mode: one owned App Server child over stdio", { skip: SKIP }, () => {
   let provider: ProviderEmulator;
   let server: ServerFixture;

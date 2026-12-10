@@ -6,7 +6,34 @@ import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { connectRemote, enableWorkspaceCustomization, openSettingsPage, openWorkspaceSettings, returnHome, selectedSessionId } from './shell-actions';
 import { readEffective } from './source-reading';
 import { wireProbe } from './wire-probe';
-import { routeWorkspaceHost } from './workspace-host';
+import { routeWorkspaceHost, startWorkspaceHost } from './workspace-host';
+
+test('a launcher restart with a renamed workspace keeps management available', async ({ page }) => {
+  const fixture = await startDogfood('web_config_repair');
+  let restarted: Awaited<ReturnType<typeof startWorkspaceHost>> | undefined;
+  try {
+    await fixture.workspaceHost.stop();
+    const moved = join(fixture.directory, 'renamed');
+    renameSync(fixture.workspaceA, moved);
+    await fixture.restartApp();
+    restarted = await startWorkspaceHost({ ...JSON.parse(readFileSync(fixture.hostConfigFile, 'utf8')), initialWorkspaces: [moved, fixture.workspaceB] });
+    await routeWorkspaceHost(page, { workspaceHostUrl: restarted.url });
+    await page.goto('/');
+    await connectRemote(page, fixture.endpoint, fixture.token);
+    const sidebar = page.getByRole('region', { name: 'Workspaces and Sessions' });
+    await expect(sidebar.getByRole('status').filter({ hasText: moved })).toContainText(fixture.workspaceA);
+    await sidebar.getByRole('button', { name: 'Select Workspace Workspace A' }).hover();
+    await sidebar.getByRole('button', { name: 'Workspace actions for Workspace A' }).click();
+    await page.getByRole('menuitem', { name: 'Unregister Workspace' }).click();
+    await page.getByRole('button', { name: 'Unregister', exact: true }).click();
+    await expect(sidebar.getByRole('button', { name: 'Select Workspace Workspace A' })).toHaveCount(0);
+    await expect(sidebar.getByRole('button', { name: 'Select Workspace Workspace B' })).toBeVisible();
+    await expect(sidebar.getByRole('status').filter({ hasText: moved })).toHaveCount(0);
+  } finally {
+    try { await stopDogfoodPage(page, fixture); }
+    finally { await restarted?.stop(); }
+  }
+});
 
 test('Client HOME picker adds and configures independent workspaces before starting sessions', async ({ page }) => {
   const fixture = await startDogfood('web_workspace_picker', undefined, { emptyWorkspaceCatalog: true });

@@ -1625,7 +1625,7 @@ describe("CLI arguments", () => {
     assert.deepEqual(parsed.mode.launch, {
       config: "/private/user/rustx.toml",
       runtimeRoot: "/private/state",
-      localSessionRoots: [process.cwd()],
+      sessionWorkspace: process.cwd(),
     });
     // Session settings are `thread/start` inputs, and stay separate.
     assert.deepEqual(parsed.sessionSettings, {
@@ -1647,7 +1647,7 @@ describe("CLI arguments", () => {
     assert.deepEqual(parsed.mode.launch, {
       config: undefined,
       runtimeRoot: undefined,
-      localSessionRoots: [process.cwd()],
+      sessionWorkspace: process.cwd(),
     });
     assert.equal(parsed.sessionSettings.model, null);
     assert.equal(parsed.sessionName, undefined);
@@ -1660,9 +1660,9 @@ describe("CLI arguments", () => {
     if (parsed.mode.kind !== "local") throw new Error("local mode");
     assert.deepEqual(parsed.mode.launch.localExecution, { workspace: "/work/project", sessionId: "session-1" });
     assert.equal(parsed.sessionSettings.cwd, "/work/project");
-    assert.equal(parsed.mode.launch.localSessionRoots, undefined);
+    assert.equal(parsed.mode.launch.sessionWorkspace, undefined);
     const withWorkspace = parseArguments(["--binary", "rustx", ...options, "--session", "session-1", "--workspace", process.cwd()]);
-    assert.deepEqual(withWorkspace.mode.kind === "local" && withWorkspace.mode.launch.localSessionRoots, [process.cwd()]);
+    assert.equal(withWorkspace.mode.kind === "local" && withWorkspace.mode.launch.sessionWorkspace, process.cwd());
     assert.equal(parsed.routing.session, "session-1");
     assert.throws(() => parseArguments(["--binary", "rustx", ...options]), /requires --session/);
     assert.throws(() => parseArguments(["--connect", "wss://server.test", ...options]), /cannot be combined/);

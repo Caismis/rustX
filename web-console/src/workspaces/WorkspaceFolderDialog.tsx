@@ -17,8 +17,7 @@ const errors = {
   authority_replaced: 'workspace:folder-browser.authority-replaced',
 } as const;
 
-function errorKey(error: unknown) {
-  const kind = error instanceof WorkspaceHostError ? error.kind : undefined;
+export function workspaceFolderErrorKey(kind?: string) {
   return kind && Object.hasOwn(errors, kind) ? errors[kind as keyof typeof errors] : 'workspace:folder-browser.unavailable';
 }
 
@@ -204,7 +203,7 @@ export function WorkspaceFolderDialog({ host, scope, close, added }: {
       {uncertain && <p role="status">{tx('workspace:folder-browser.uncertain')}</p>}
       {failure != null && <p role="alert">{created && `${tx('workspace:folder-browser.created-navigation-failed', { p0: created })} `}{failure instanceof WorkspaceRegisteredElsewhere
         ? tx('workspace:folder-browser.registered-elsewhere', { p0: failure.registeredPath })
-        : tx(errorKey(failure))}</p>}
+        : tx(workspaceFolderErrorKey(failure instanceof WorkspaceHostError ? failure.kind : undefined))}</p>}
       {!listing && failure != null && <Button variant="outline" onClick={loadHome}>{tx('workspace:folder-browser.retry')}</Button>}
     </div>
   </Modal>;

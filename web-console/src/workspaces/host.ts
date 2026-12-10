@@ -98,7 +98,9 @@ export interface ClientDirectory {
   hidden_count: number;
   truncated: boolean;
 }
+export interface WorkspaceLaunchFailure { path: string; kind?: string; registeredPath?: string }
 export interface WorkspaceCatalog extends WorkspaceAuthorityScope {
+  launchFailures?: WorkspaceLaunchFailure[];
   workspaces: ProductHostWorkspace[];
   preferredWorkspace?: string;
   nativeStepPreview?: true;

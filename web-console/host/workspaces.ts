@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSyn
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sameEndpoint } from '../src/workspaces/endpoint.ts';
-import { settlementFailureKind, WorkspaceHostError } from '../src/workspaces/host.ts';
+import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceLaunchFailure } from '../src/workspaces/host.ts';
 import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
 import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
@@ -46,20 +46,10 @@ export interface LocalHostConfig {
   initialWorkspaces?: readonly string[];
 }
 
-export async function startLocalWorkspaceHost(config: LocalHostConfig): Promise<LocalWorkspaceHost> {
-  const host = new LocalWorkspaceHost(config);
-  const [first, ...rest] = config.initialWorkspaces ?? [];
-  if (first === undefined) return host;
-  try {
-    const scope = await host.listWorkspaces();
-    const id = await host.registerClientWorkspace(scope, first);
-    for (const path of rest) await host.registerClientWorkspace(scope, path);
-    await host.selectWorkspace(scope, id, { client: randomUUID(), sequence: 1 });
-    return host;
-  } catch (error) {
-    await host.close();
-    throw error;
-  }
+export async function startLocalWorkspaceHost(config: LocalHostConfig, desktop?: DesktopAdapter): Promise<LocalWorkspaceHost> {
+  const host = new LocalWorkspaceHost(config, desktop);
+  await host.registerInitialWorkspaces();
+  return host;
 }
 type WorkspacePreference = { id: string; displayName?: string; selected?: true };
 type Registration = WorkspacePreference & Pick<ClientWorkspace, 'path' | 'identity' | 'removing'> & { displayName: string; location: string };
@@ -131,6 +121,9 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       const preference = this.preferences[order.get(row.id) ?? -1];
       return { ...preference, id: row.id, location: row.id, path: row.path, identity: row.identity, displayName: preference?.displayName ?? row.display_name, ...(row.removing ? { removing: true as const } : {}) };
     });
+    for (const [path, failure] of this.launchFailures) {
+      if (failure.registeredPath && !rows.some(row => row.path === failure.registeredPath)) this.launchFailures.delete(path);
+    }
   }
   private registered(id: string) {
     const row = this.registrations.find(row => row.id === id);
@@ -146,11 +139,31 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private route(endpoint: string) {
     if (!sameEndpoint(endpoint, this.config.endpoint)) throw new Error('Workspace Host belongs to a different rustX process');
   }
+  private readonly launchFailures = new Map<string, WorkspaceLaunchFailure>();
+  async registerInitialWorkspaces() {
+    let scope: WorkspaceCatalog | undefined;
+    let selected = false;
+    for (const path of this.config.initialWorkspaces ?? []) {
+      try {
+        scope ??= await this.listWorkspaces();
+        const id = await this.registerClientWorkspace(scope, path);
+        if (!selected) {
+          await this.selectWorkspace(scope, id, { client: randomUUID(), sequence: 1 });
+          selected = true;
+        }
+      } catch (error) {
+        console.error(`rustx web: launcher Workspace ${path} unavailable (${String(error)})`);
+        this.launchFailures.set(path, { path, kind: error instanceof WorkspaceHostError ? error.kind : undefined,
+          registeredPath: error instanceof WorkspaceRegisteredElsewhere ? error.registeredPath : undefined });
+      }
+    }
+  }
   async listWorkspaces(signal?: AbortSignal): Promise<WorkspaceCatalog> {
     await this.refreshRegistrations(signal);
     const preferredWorkspace = this.registrations.find(row => row.selected && !row.removing)?.id;
     return { authorityId: this.authorityId, endpoint: this.config.endpoint,
       workspaces: this.registrations.map(({ id, location, displayName, path, removing }) => ({ id, location, displayName, displayPath: path, ...(removing ? { removing } : {}) })),
+      ...(this.launchFailures.size ? { launchFailures: [...this.launchFailures.values()] } : {}),
       ...(preferredWorkspace ? { preferredWorkspace } : {}),
       ...(this.stepPreview ? { nativeStepPreview: true as const } : {}),
       ...(this.config.productHostToken ? { workspaceManagement: true as const } : {}) };
@@ -609,6 +622,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
   async registerClientWorkspace(scope: WorkspaceAuthorityScope, path: string, displayName?: string, signal?: AbortSignal) {
     this.mutationScope(scope);
     const registration = await this.requestWorkspace<ClientWorkspace>({ operation: 'register', path, display_name: displayName }, signal);
+    this.launchFailures.delete(path);
     if (!this.registrations.some(row => row.id === registration.id)) {
       const { id, path, identity, display_name: displayName } = registration;
       this.registrations.push({ id, path, identity, displayName, location: id });

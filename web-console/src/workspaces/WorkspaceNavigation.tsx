@@ -18,7 +18,7 @@ import { sameEndpoint } from './endpoint';
 import { WorkspaceHostError, type ProductHostWorkspaces } from './host';
 import { SessionPins } from './session-pins';
 import { RenameSession } from './RenameSession';
-import { WorkspaceFolderDialog } from './WorkspaceFolderDialog';
+import { WorkspaceFolderDialog, workspaceFolderErrorKey } from './WorkspaceFolderDialog';
 import { writeClipboard } from '../presentation/primitives/clipboard';
 import { Toast } from '../presentation/primitives/Toast';
 import { IconCheckOutline16, IconWarningOutline16 } from '../presentation/primitives/icons';
@@ -137,7 +137,10 @@ export function WorkspaceNavigation({ pins, associations, host, client, state, t
       addWorkspace={bound && catalog?.workspaceManagement ? () => edit('add', '', '') : undefined}
       refresh={() => { associations.refresh(); search(query, offset); }} previous={connected && offset > 0 ? () => search(query, Math.max(0, offset - 32)) : undefined}
       next={connected && state.nextOffset != null ? () => search(query, state.nextOffset!) : undefined}
-      notices={<>{status === 'unavailable' && <p role="status">{tx('workspace:association.unavailable')}</p>}{catalog && !bound && <p role="status">{tx('workspace:workspace-navigation.this-workspace-host-belongs-to')}{' '}{catalog.endpoint}.</p>}</>} />
+      notices={<>{bound && catalog?.launchFailures?.map(failure => <p key={failure.path} role="status">
+        {tx('workspace:workspace-navigation.launch-failure', { p0: failure.path })}{' '}
+        {failure.registeredPath ? tx('workspace:folder-browser.registered-elsewhere', { p0: failure.registeredPath }) : tx(workspaceFolderErrorKey(failure.kind))}
+      </p>)}{status === 'unavailable' && <p role="status">{tx('workspace:association.unavailable')}</p>}{catalog && !bound && <p role="status">{tx('workspace:workspace-navigation.this-workspace-host-belongs-to')}{' '}{catalog.endpoint}.</p>}</>} />
     {!dialog && error && <Toast key={notice?.sequence} text={error} holdMs={6000} icon={<IconWarningOutline16/>} onDone={() => setError('')}/>}
     {renaming && <RenameSession key={renaming.id} client={client} id={renaming.id} title={renaming.title} finalFocus={() => renaming.returnFocus ?? false} close={() => setRenaming(undefined)}/>}
     {toast && <Toast key={toast.sequence} anchor={null} tone={toast.copied ? 'success' : undefined} text={tx(toast.copied ? 'workspace:toast.sessionIdCopied' : 'workspace:toast.sessionIdCopyFailed')} icon={toast.copied ? <IconCheckOutline16/> : <IconWarningOutline16/>} onDone={() => setToast(undefined)}/>}

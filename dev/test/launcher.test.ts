@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, existsSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, existsSync, rmSync, symlinkSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -240,7 +240,7 @@ test('TUI delegates unchanged arguments to the existing composition root and nat
   assert.equal(child.spec.command, process.execPath);
   assert.deepEqual(child.spec.args, [join(root, 'tui/src/main.ts'), '--binary', nativeBinary, ...forwarded]);
   const parsed = parseTui(child.spec.args.slice(1));
-  assert.deepEqual(parsed.mode, { kind: 'local', binary: nativeBinary, launch: { config: '/user/rustx.toml', runtimeRoot: '/runtime', localSessionRoots: [f.a] } });
+  assert.deepEqual(parsed.mode, { kind: 'local', binary: nativeBinary, launch: { config: '/user/rustx.toml', runtimeRoot: '/runtime', sessionWorkspace: f.a } });
   assert.equal(parsed.sessionSettings.cwd, f.a);
   assert.deepEqual(parsed.sessionSettings.model, { model: 'default' });
   assert.throws(() => parseTui(['--binary', nativeBinary, '--unknown']), /unknown/);
@@ -266,7 +266,7 @@ test('installed interactive TUI starts the local Session composition', async t =
   await launcher.start(parseArguments(['tui', '--binary', nativeBinary, '--workspace', f.a], root));
   const child = h.calls[0];
   const parsed = parseTui(child.spec.args.slice(1));
-  assert.deepEqual(parsed.mode.kind === 'local' && parsed.mode.launch.localSessionRoots, [realpathSync(f.a)]);
+  assert.equal(parsed.mode.kind === 'local' && parsed.mode.launch.sessionWorkspace, f.a);
   child.exit(0);
   child.reap.resolve();
   assert.equal(await launcher.done, 0);

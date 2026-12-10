@@ -1,10 +1,10 @@
 import { createServer } from 'node:http';
 import type { Page, Request, Route } from '@playwright/test';
-import { LocalWorkspaceHost, type LocalHostConfig } from '../../host/workspaces.ts';
+import { startLocalWorkspaceHost, type LocalHostConfig } from '../../host/workspaces.ts';
 import { workspaceHandler } from '../../host/http.ts';
 import type { DesktopAdapter } from '../../host/desktop.ts';
 export async function startWorkspaceHost(config: LocalHostConfig, desktop?: DesktopAdapter) {
-  const host = new LocalWorkspaceHost(config, desktop);
+  const host = await startLocalWorkspaceHost(config, desktop);
   const handler = workspaceHandler(host);
   const server = createServer((request, response) => {
     // This fixture is the reverse-proxy hop for the streaming route below.

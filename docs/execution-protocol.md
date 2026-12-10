@@ -1540,6 +1540,9 @@ envelope.
   Server shutdown revokes the pair and reaps its owned local Client. The
   binding fence can interrupt a busy data exchange.
 - `--local-session-root` registers or reuses the explicitly selected directory on each launch.
+  A stdio owner can pass `--session-workspace` to defer registration until a
+  `thread/start` request selects that directory. The local TUI uses this for
+  its launch cwd so opening the Session catalog leaves Workspaces untouched.
   `--local-execution-workspace` explicitly registers a Workspace and enrolls
   a Session. Add `--local-execution-session` to open an existing Session at
   its recorded Workspace. `--execution-ws-listen` and

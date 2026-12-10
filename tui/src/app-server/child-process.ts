@@ -50,6 +50,8 @@ export interface AppServerLaunchOptions {
   runtimeRoot?: string | undefined;
   /** Explicit authorization to launch the sibling Execution Client. */
   localExecution?: { workspace: string; sessionId?: string };
+  /** Register this launch selection when a new Session first uses it. */
+  sessionWorkspace?: string;
   localSessionRoots?: readonly string[];
 }
 
@@ -93,6 +95,7 @@ export function appServerArguments(launch: AppServerLaunchOptions): string[] {
       argv.push("--local-execution-session", launch.localExecution.sessionId);
     }
   }
+  if (launch.sessionWorkspace !== undefined) argv.push("--session-workspace", launch.sessionWorkspace);
   for (const root of launch.localSessionRoots ?? []) {
     argv.push("--local-session-root", root);
   }

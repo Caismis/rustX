@@ -57,6 +57,9 @@ pub(crate) struct AppServerArgs {
     /// enrolls a minimal Session at this path.
     #[arg(long)]
     local_execution_workspace: Option<PathBuf>,
+    /// Permit the stdio owner to register this Workspace when creating a Session there.
+    #[arg(long, conflicts_with = "execution_ws_listen")]
+    session_workspace: Option<PathBuf>,
     /// Register or reuse this initial local Workspace through the Client on launch.
     /// Repeat for each launcher Workspace.
     #[arg(long, value_name = "WORKSPACE")]
@@ -116,6 +119,7 @@ impl AppServerArgs {
             product_host_token: self.product_host_token_file,
             local_execution_session: self.local_execution_session,
             local_execution_workspace: self.local_execution_workspace,
+            session_workspace: self.session_workspace,
             local_session_roots: self.local_session_root,
             execution_session: self.execution_session,
             execution_workspace: self.execution_workspace,
@@ -143,6 +147,7 @@ pub struct Request {
     product_host_token: Option<PathBuf>,
     local_execution_session: Option<String>,
     local_execution_workspace: Option<PathBuf>,
+    session_workspace: Option<PathBuf>,
     local_session_roots: Vec<PathBuf>,
     execution_session: Option<String>,
     execution_workspace: Option<PathBuf>,
@@ -313,7 +318,8 @@ async fn serve_transport(
         let output = std::io::stdout().as_fd().try_clone_to_owned()?;
         let reader = inherited_reader(input)?;
         let writer = inherited_writer(output)?;
-        let connection = AppServerConnection::new(host);
+        let mut connection = AppServerConnection::new(host);
+        connection.session_workspace = options.session_workspace;
         stdio::serve(Arc::new(connection), reader, writer, shutdown.clone()).await
     } else {
         let address: std::net::SocketAddr = options
@@ -440,6 +446,9 @@ async fn run(options: Request) -> Result<(), String> {
             return Err("stdio does not accept network authentication flags".into());
         }
     } else {
+        if options.session_workspace.is_some() {
+            return Err("--session-workspace requires stdio".into());
+        }
         let address = options
             .listen
             .strip_prefix("ws://")

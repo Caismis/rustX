@@ -97,6 +97,18 @@ it('T19 editor assembles exact split bytes and preserves upload ordering; late r
  current=false;release({locator,block_index:0,chunk:chunk(reference(1),0,new Uint8Array([65]))});assert.match(String(await pending),/view was replaced/);
 });
 
+it('restores 33 available upload receipts from a committed fork', async () => {
+  const locator: EditorLocator = {session_id:'destination',node_id:'node',source_session:'source',source_node:'source-node',source_surface_revision:'1'};
+  const receipts = Array.from({ length: 33 }, (_, i) => ({ session_id: locator.session_id, batch_id: 'batch', token: `receipt-${i}` }));
+  const content = await readEditor(locator, async block => ({
+    locator, block_index: block, upload: receipts[block], next_block: block + 1 < receipts.length ? block + 1 : null,
+  }), () => true);
+  assert.deepEqual(content, receipts.map(receipt => ({ type: 'upload', ...receipt })));
+  await assert.rejects(readEditor(locator, async block => ({
+    locator, block_index: block, upload: null, chunk: null, next_block: block + 1 < receipts.length ? block + 1 : null,
+  }), () => true), /exceeds the input budget/);
+});
+
 it('T15 deferred null fields load through exact versioned byte reads rather than losing authoritative values',async()=>{
  const {materializeFields}=await import('../../protocol/app-server/field-observation.ts');
  const bytes=Buffer.from(JSON.stringify({objective:'水🙂',revision:'18446744073709551615'}));

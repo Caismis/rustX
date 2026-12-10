@@ -36,8 +36,7 @@
  * global active Session, and opening one never stops another.
  */
 
-import { realpathSync } from "node:fs";
-import { posix, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 
 import type { AppServerLaunchOptions } from "./app-server/child-process.ts";
 import type { SessionSettings } from "./protocol/app-server.ts";
@@ -200,11 +199,9 @@ export function parseArguments(argv: readonly string[]): TuiArguments {
   let cwd: string;
   if (mode.kind === "local") {
     const workspace = values.get("--workspace");
-    cwd = workspace ?? mode.launch.localExecution?.workspace ?? process.cwd();
+    cwd = resolve(workspace ?? mode.launch.localExecution?.workspace ?? process.cwd());
     if (workspace !== undefined || mode.launch.localExecution === undefined) {
-      try { cwd = realpathSync(cwd); }
-      catch { throw new ArgumentError("Cannot resolve the local Session Workspace"); }
-      mode.launch.localSessionRoots = [cwd];
+      mode.launch.sessionWorkspace = cwd;
     }
   } else {
     const explicit = values.get("--workspace");
