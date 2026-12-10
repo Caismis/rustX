@@ -8,6 +8,8 @@ import { sameTarget } from '../../../../protocol/app-server/attachment-identity'
 import { selectSessionModel } from '../model-preference';
 import { lineageSwitchSafe } from '../../bindings/projection';
 import { finishForkSession } from './fork-session';
+import { localeController } from '../../locale/controller';
+import { displayText, message, translator } from '../../locale/translation';
 
 export interface HistoricalSelection {
   target: AttachmentTarget;
@@ -134,27 +136,29 @@ export class CommandSession {
       attach(),
       result.editor ? readEditor(result.editor,
         async (block_index, offset) => (await this.client.request({ method: 'session/editorRead', params: { locator: result.editor!, block_index, offset, max_bytes: 65_536 } }, 'editor_page', undefined, continuing)).page,
-        continuing) : Promise.resolve([]),
+        continuing) : undefined,
     ]);
     if (attachment.status === 'rejected') throw attachment.reason;
     if (editor.status === 'rejected') throw editor.reason;
-    const editorContent = editor.value;
+    const editorContent = editor.value?.content ?? [];
+    const count = editor.value?.unavailableAttachments;
+    const notice = count ? message('commands:editor.unavailable-attachments', { count }) : undefined;
     if (!continuing()) return;
     const target = this.client.target(session.id);
     if (target.conversation_id !== session.active_conversation_id) throw new Error('Transition attached a different Conversation; execution refused.');
     let replay: { target: AttachmentTarget; messageId: string } | undefined;
     if (action === 'retry') {
-      if (!editorContent.length) throw new Error('Branch has no native editor input; execution refused.');
+      if (!editor.value) throw new Error('Branch has no native editor input; execution refused.');
       // Native cut excludes the selected User message. Submit the native returned
       // input exactly once, including #319 receipts, to the new Conversation.
       const input = replacementText === undefined ? editorContent : replaceEditorText(editorContent, replacementText);
-      if (!input.length) throw new Error('The edited message is empty.');
+      if (!input.length) throw new Error(notice ? `${displayText(translator(localeController.getSnapshot().active), notice)} The edited message is empty.` : 'The edited message is empty.');
       const accepted = await this.client.sendContent(session.id, input, 'send', undefined, continuing);
       replay = { target, messageId: accepted.message_id };
       if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
     }
     if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
-    return { session, content: action === 'retry' ? [] : editorContent, replay };
+    return { session, content: action === 'retry' ? [] : editorContent, replay, notice };
   }
   async tools() {
     this.requireCurrent();

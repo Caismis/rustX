@@ -18,6 +18,7 @@ export const en = {
   "menu.description.goal": "View and manage the current goal",
   "menu.description.tools": "Inspect available tools and capabilities",
 
+  "editor.unavailable-attachments": "Omitted unavailable attachments ({count}).",
   "tree.origin.new": "new",
   "tree.origin.projection_fork": "projection fork",
   "tree.origin.fork": "fork",
@@ -78,6 +79,7 @@ export const zh = {
   "menu.description.goal": "查看和管理当前目标",
   "menu.description.tools": "查看可用工具与能力",
 
+  "editor.unavailable-attachments": "已略过 {count} 个不可用的附件。",
   "tree.origin.new": "新建",
   "tree.origin.projection_fork": "投影分支",
   "tree.origin.fork": "分叉",

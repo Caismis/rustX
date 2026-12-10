@@ -820,10 +820,10 @@ describe("CommandDispatcher", () => {
     assert.equal(h.transport.log.count("session/name"), 0);
   });
 
-  it("restores a committed fork with unavailable attachments and a retained receipt in order", async () => {
+  it("can fork submitted editor content again after restoring unavailable attachments", async () => {
     const h = await harness();
     const child = sessionView({ id: "ses_5d906140-8048-712d-8539-25aed45333a1" });
-    const text = { type: "text" as const, text: "Try this" };
+    const text = { type: "text" as const, text: "[attachment unavailable]" };
     const receipt = { type: "upload" as const, session_id: child.id, batch_id: "batch", token: "retained" };
     const unavailable = Array.from({ length: 32 }, () => null);
     const blocks = [text, ...unavailable, receipt];
@@ -841,8 +841,30 @@ describe("CommandDispatcher", () => {
     assert.equal(outcome.sessionId, child.id);
     const draft = new ComposerDraft();
     draft.restore(outcome.editorContent);
-    assert.deepEqual(draft.submission(), [text, ...unavailable.map(() => ({ type: "text", text: "[attachment unavailable]" })), receipt]);
-    assert.equal(h.transport.log.count("thread/fork"), 1);
+    const destination = await harness(snapshot(), child.id);
+    const sending = destination.session.submitInbound(draft.submission());
+    const queued = await nextRequest(destination, "inbound/queue");
+    const sent = paramsOf(queued, "inbound/queue").content;
+    destination.transport.respond(queued.id, { type: "inbound_accepted", message_id: "sent", inbound_sequence: "1" });
+    const { messageId } = await sending;
+
+    const reforking = destination.dispatcher.forkAt({
+      surface_revision: "2", locator: { type: "by_message_id", message_id: messageId },
+      block_count: String(sent.length), content: [], collections: [],
+    });
+    const refork = await nextRequest(destination, "thread/fork");
+    const grandchild = sessionView({ id: "ses_9e833474-14c1-7f0a-b21d-6dc40c540d12" });
+    const restored = sent.map(block => block.type === "upload" ? { ...block, session_id: grandchild.id } : block);
+    destination.transport.respond(refork.id, {
+      type: "session_transition", thread: threadFor(grandchild), session: grandchild, editor: destination.transport.editor(grandchild, restored),
+    });
+    const reopened = await reforking;
+    assert.ok(reopened.kind === "focus_session", JSON.stringify(reopened));
+    assert.deepEqual(reopened.editorContent, [text, { ...receipt, session_id: grandchild.id }]);
+    assert.deepEqual(sent, [text, receipt]);
+    assert.match(outcome.notice ?? "", /32 attachments unavailable/i);
+    assert.doesNotMatch(reopened.notice ?? "", /unavailable/i);
+    destination.client.close();
     h.client.close();
   });
 

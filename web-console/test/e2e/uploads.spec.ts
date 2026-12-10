@@ -4,7 +4,7 @@ import { connectRemote } from './shell-actions';
 import { closeSessionView } from './shell-actions';
 import { expectSettled } from './shell-actions';
 import { expect, test } from '@playwright/test';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
@@ -77,7 +77,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     const transition = wire.responses.find(row => row.method === 'thread/fork' && row.result.session.id === destination);
     expect(transition?.result.editor).toBeTruthy();
     const locator = transition!.result.editor;
-    const forkInput = await readEditor(locator, async (block_index, offset) => {
+    const { content: forkInput } = await readEditor(locator, async (block_index, offset) => {
       const request = wire.requests.find(row => row.method === 'session/editorRead'
         && JSON.stringify(row.params.locator) === JSON.stringify(locator)
         && row.params.block_index === block_index && row.params.offset === offset);
@@ -179,7 +179,7 @@ test('24 files including a six MiB document use the binary lane without a model 
   } finally { await page.close(); const report = await fixture.stop(false); expect(report.requestCount).toBe(0); expect(report.failures).toEqual([]); }
 });
 
-test('32 independent uploads keep their 33rd text block in live and reopened native Chat', async ({ page }) => {
+test('32 uploads survive Chat reload and Retry omits unavailable attachments from the next fork', async ({ page }) => {
   const fixture = await startDogfood('web_upload_conformance');
   const wire = await wireProbe(page), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -225,5 +225,39 @@ test('32 independent uploads keep their 33rd text block in live and reopened nat
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: '/tmp/rustx-chat-33-blocks-390.png' });
     await expect(page.locator('vite-error-overlay')).toHaveCount(0); expect(errors).toEqual([]);
+
+    // Reopen with path-only claims for all files except the one the provider reads.
+    await page.goto('about:blank');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await fixture.restartApp(() => {
+      const path = join(fixture.directory, 'runtime/sessions/catalog.json');
+      const catalog = JSON.parse(readFileSync(path, 'utf8'));
+      for (const allocation of Object.values<{ files: { name: string }[]; workspace: unknown }>(catalog.sessions[session].uploads.allocations)) {
+        if (allocation.files[0].name !== 'acceptance.txt') allocation.workspace = fixture.workspaceA;
+      }
+      writeFileSync(path, JSON.stringify(catalog));
+    });
+    await page.goto('/'); await connectRemote(page, fixture.endpoint, fixture.token);
+    await openExistingSession(page, session);
+    await page.getByRole('button', { name: 'Regenerate', exact: true }).click();
+    await expect(page.getByRole('status').getByText('Omitted unavailable attachments (31).', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+    await expect(chat.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
+    await expectSettled(page, wire);
+    const replay = wire.requests.filter(row => row.method === 'inbound/queue').at(-1)!.params.content;
+    expect(replay).toHaveLength(2);
+    expect(replay).toContainEqual({ type: 'text', text: 'Use my uploaded files' });
+    expect(replay).toContainEqual(expect.objectContaining({ type: 'upload', session_id: session }));
+
+    await input.fill('/fork');
+    await expect(page.getByRole('listbox', { name: 'Commands' }).getByRole('option', { name: /fork/i })).toBeVisible();
+    await input.press('Enter');
+    await page.getByRole('dialog', { name: '/fork', exact: true }).getByRole('option', { name: /Use my uploaded files/ }).click();
+    await expect(input).toHaveValue('Use my uploaded files');
+    expect(await selectedSessionId(page)).not.toBe(session);
+    const fork = wire.responses.filter(row => row.method === 'thread/fork').at(-1)!.result.editor;
+    const pages = wire.responses.filter(row => row.method === 'session/editorRead' && row.result.page.locator.session_id === fork.session_id);
+    expect(pages).toHaveLength(2);
+    expect(pages.some(row => row.result.page.upload?.session_id === fork.session_id)).toBe(true);
   } finally { await page.close(); const report = await fixture.stop(false); expect(report.failures).toEqual([]); }
 });

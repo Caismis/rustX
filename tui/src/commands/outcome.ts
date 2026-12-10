@@ -209,16 +209,18 @@ export function focusTransition(
   transition: SessionTransition,
   verb: string,
 ): CommandOutcome {
-  const label = sessionLabel(transition.session);
+  let notice = `${verb} session ${sessionLabel(transition.session)}`;
+  if (transition.durabilityDiagnostic !== undefined) {
+    notice += `, but its durability became uncertain: ${compactDiagnostic(transition.durabilityDiagnostic)}`;
+  }
+  const missing = transition.editor?.unavailableAttachments;
+  if (missing) notice += `. ${missing} attachment${missing === 1 ? "" : "s"} unavailable and omitted.`;
   return {
     kind: "focus_session",
     sessionId: transition.session.id,
     nodeId: transition.session.active_node,
-    editorContent: transition.editorContent,
-    notice:
-      transition.durabilityDiagnostic === undefined
-        ? `${verb} session ${label}`
-        : `${verb} session ${label}, but its durability became uncertain: ${compactDiagnostic(transition.durabilityDiagnostic)}`,
+    editorContent: transition.editor?.content,
+    notice,
   };
 }
 

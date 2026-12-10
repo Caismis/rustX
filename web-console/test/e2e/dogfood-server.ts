@@ -220,9 +220,10 @@ timezone = "UTC"
       const restarted = await startApp(endpoint);
       if (new URL(restarted).href !== new URL(endpoint).href) throw new Error('Fixture restart changed the native endpoint.');
     };
-    const restartApp = async () => {
+    const restartApp = async (whileStopped?: () => void) => {
       app!.kill('SIGTERM');
       await exited(app!);
+      whileStopped?.();
       await startOnSameEndpoint();
     };
     return { automaticTitles: scenario.startsWith('web_session_title_'), hostConfigFile, fixtureHome, workspaceHost, workspaceHostUrl: workspaceHost.url, directory, endpoint, token, tokenFile, workspaceA, workspaceB, providerUrl, settings, writeSettings, control,
