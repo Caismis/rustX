@@ -117,9 +117,8 @@ impl SessionRuntimeManager {
             .configuration_bindings
             .lock()
             .expect("Session configuration bindings");
-        let observed_skills = application
-            .bound_source_reads(session.as_str(), lane)
-            .and_then(|reads| reads.skills.as_ref());
+        let observed = application.bound_source_reads(session.as_str(), lane);
+        let observed_skills = observed.and_then(|reads| reads.skills.as_ref());
         let latest_source = application
             .latest_bound_source(session.as_str())
             .map(|(source, _)| source);
@@ -138,6 +137,11 @@ impl SessionRuntimeManager {
             workspace.to_path_buf(),
             ["rustx.toml", "AGENTS.md", ".agents"].map(Into::into),
         );
+        for dependency in observed.into_iter().flat_map(|reads| &reads.instructions) {
+            if let Some((parent, name)) = dependency.parent().zip(dependency.file_name()) {
+                named(&mut plan, parent.to_path_buf(), [name.to_os_string()]);
+            }
+        }
         let agents = workspace.join(".agents");
         named(
             &mut plan,
@@ -472,6 +476,10 @@ async fn watch_session(
         let Ok((next, due, outcome)) = result else {
             return;
         };
+        #[cfg(test)]
+        if due != check && !next.needs_recapture {
+            manager.source_watch_capture_gate().park().await;
+        }
         watches = next;
         check = due;
         if outcome.is_err() {

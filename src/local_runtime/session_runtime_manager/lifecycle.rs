@@ -292,14 +292,6 @@ impl SessionRuntimeManager {
                         return Err(conflict);
                     };
                     let flight = match registry.entries.get(resident_conversation) {
-                        Some(Entry::Loading(flight))
-                            if matches!(
-                                self.execution.configuration_endpoint(session),
-                                Ok(None)
-                            ) =>
-                        {
-                            flight
-                        }
                         Some(Entry::Loading(flight) | Entry::Unloading { flight, .. })
                             if flight.local_admission.starting.load(Ordering::Acquire) =>
                         {

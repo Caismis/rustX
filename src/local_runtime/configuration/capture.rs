@@ -1057,7 +1057,7 @@ impl UserConfigManager {
         };
         let mut project_context_files = read_authored_instructions()?;
         let bound_instructions = workspace_endpoint
-            .map(|endpoint| BoundInstructions::read(endpoint, &locations.workspace))
+            .map(|endpoint| BoundInstructions::read(endpoint, &locations.workspace, observed))
             .transpose()?;
         let agents = super::super::agent_resources::load(
             definitions_workspace,
@@ -1710,28 +1710,73 @@ pub(crate) fn read_bound_mcp(
 struct BoundInstructions<'a> {
     endpoint: &'a LocalExecutionEndpoint,
     path: PathBuf,
-    snapshot: WorkspaceDocumentSnapshot,
+    document: Option<(Vec<u8>, rustx_execution_protocol::FileStamp)>,
+    dependencies: std::collections::BTreeSet<PathBuf>,
 }
 
 impl<'a> BoundInstructions<'a> {
-    const NAME: &str = crate::runtime::resources::PROJECT_CONTEXT_FILENAME;
-
-    fn read(endpoint: &'a LocalExecutionEndpoint, workspace: &Path) -> Result<Self, LaunchFailure> {
-        let path = workspace.join(Self::NAME);
-        let snapshot = Self::capture(endpoint, &path)?;
+    fn read(
+        endpoint: &'a LocalExecutionEndpoint,
+        workspace: &Path,
+        observed: &mut application::BoundSourceReads,
+    ) -> Result<Self, LaunchFailure> {
+        let path = workspace.join(crate::runtime::resources::PROJECT_CONTEXT_FILENAME);
+        let mut dependencies = std::collections::BTreeSet::new();
+        let document = Self::capture(endpoint, &path, &mut dependencies);
+        #[cfg(test)]
+        for dependency in &dependencies {
+            rustx_bounded_file::record_read(dependency);
+        }
+        observed.instructions.clone_from(&dependencies);
         Ok(Self {
             endpoint,
             path,
-            snapshot,
+            document: document?,
+            dependencies,
         })
     }
 
     fn capture(
         endpoint: &LocalExecutionEndpoint,
         path: &Path,
-    ) -> Result<WorkspaceDocumentSnapshot, LaunchFailure> {
+        dependencies: &mut std::collections::BTreeSet<PathBuf>,
+    ) -> Result<Option<(Vec<u8>, rustx_execution_protocol::FileStamp)>, LaunchFailure> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         endpoint
-            .workspace_document(Path::new(Self::NAME))
+            .read_workspace_source(path, deadline, |connection, relative| {
+                let resolved = connection.resolve_resource_entry_until(relative, deadline)?;
+                let leaves = resolved.dependencies.iter().chain(resolved.entry.as_ref().map(|(path, _)| path));
+                for leaf in leaves {
+                    dependencies.extend(
+                        leaf.ancestors()
+                            .take_while(|ancestor| !ancestor.as_os_str().is_empty())
+                            .map(|ancestor| endpoint.workspace().join(ancestor)),
+                    );
+                }
+                let Some((resolved_path, entry)) = resolved.entry else {
+                    if let Some(last) = resolved.dependencies.last() {
+                        match connection.entry_metadata_until(last, deadline) {
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                            Ok(_) => return Err(std::io::Error::other("Workspace instruction path cannot be resolved within the registered directory")),
+                        }
+                    }
+                    return Ok(None);
+                };
+                if entry.kind != rustx_execution_protocol::EntryKind::RegularFile {
+                    return Ok(None);
+                }
+                let (bytes, stamp) = connection.read_bounded_file(
+                    &resolved_path,
+                    rustx_bounded_file::MAX_RESOURCE_BYTES,
+                    deadline,
+                    || Ok(()),
+                )?;
+                if stamp != entry.stamp {
+                    return Err(std::io::Error::other("project instruction target changed during capture"));
+                }
+                Ok(Some((bytes, stamp)))
+            })
             .map_err(|error| {
                 LaunchFailure::at(
                     Some(path.into()),
@@ -1748,7 +1793,10 @@ impl<'a> BoundInstructions<'a> {
         files: &mut Vec<crate::runtime::ProjectContextFile>,
         revisions: &mut BTreeMap<PathBuf, String>,
     ) -> Result<(), LaunchFailure> {
-        if Self::capture(self.endpoint, &self.path)? != self.snapshot {
+        let mut dependencies = std::collections::BTreeSet::new();
+        if Self::capture(self.endpoint, &self.path, &mut dependencies)? != self.document
+            || dependencies != self.dependencies
+        {
             return Err(LaunchFailure::at(
                 Some(self.path),
                 "projectInstructions",
@@ -1757,7 +1805,7 @@ impl<'a> BoundInstructions<'a> {
                 "candidate discarded".into(),
             ));
         }
-        if let Some((bytes, _)) = self.snapshot.document {
+        if let Some((bytes, _)) = self.document {
             let text = std::str::from_utf8(&bytes).map_err(|error| {
                 LaunchFailure::at(
                     Some(self.path.clone()),

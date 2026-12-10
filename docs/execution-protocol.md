@@ -36,9 +36,10 @@ strings. Existing Session enrollment opens its initial context during App
 Server admission. The Product Host management socket uses
 `rustx.product-host.workspace-picker.v2`. The Server persists workspace
 registrations by environment and resolves settings and catalog requests on a
-shared Client context, including before Session creation. `rustx.toml` and
-`.agents` remain Client files. Machine enrollment, workspace registration,
-and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
+shared Client context, including before Session creation. `rustx.toml`,
+`AGENTS.md`, and `.agents` remain Client files. Workspace instruction
+capture resolves contained links on the Client and watches their dependencies.
+Machine enrollment, workspace registration, and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
 
 The Session upload carrier still uses 64 KiB chunks. The Server claims the
 correlated allocation before asking the owning Client context to materialize

@@ -1217,7 +1217,15 @@ impl SessionRuntimeManager {
                     })
                 };
             let models = available.as_ref().map_or_else(
-                || capture.as_ref().map_err(String::clone).and_then(catalog),
+                || {
+                    let capture = capture.as_ref().map_err(String::clone)?;
+                    super::super::configuration::application::ApplicationState::validate_default(
+                        capture,
+                        credentials,
+                    )?;
+                    capture.validate_resource_authority()?;
+                    catalog(capture)
+                },
                 catalog,
             );
             match capture {
@@ -1271,10 +1279,10 @@ impl SessionRuntimeManager {
                 resource,
             } = mutation
             {
-                let mut application = owner.applications.lock();
                 let result = owner
                     .configuration
                     .transfer_bound_resource(&endpoint, from, operation, &resource, &expected);
+                let mut application = owner.applications.lock();
                 let publish = result.is_ok() || matches!(&result, Err(SettingsError::Committed));
                 let mut consumers = Vec::new();
                 if publish {

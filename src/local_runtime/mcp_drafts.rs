@@ -11,7 +11,7 @@ use super::session_runtime_manager::{SessionExecutionScope, SessionRuntimeManage
 use crate::capabilities::{McpPreparation, McpPreparationState, ToolSourceId};
 use crate::runtime::cancellation::CancellationSignal;
 use crate::tools::mcp::McpServerBindings;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Notify, Semaphore, watch};
@@ -63,7 +63,7 @@ impl Inputs {
             let deadline = std::time::Instant::now()
                 + rustx_execution_protocol::transport::PAGE_REQUEST_TIMEOUT;
             let directory = endpoint
-                .read_workspace_source(Path::new(""), deadline, |connection, relative| {
+                .read_workspace_source(endpoint.workspace(), deadline, |connection, relative| {
                     connection.entry_metadata_until(relative, deadline)
                 })
                 .map_err(|error| error.to_string())?;

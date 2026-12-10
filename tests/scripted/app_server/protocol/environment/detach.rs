@@ -61,7 +61,20 @@ async fn forward_hello(client: &mut UnixStream, server: &mut UnixStream) {
         .unwrap();
     send(server, &hello).await.unwrap();
     let reply = receive::<serde_json::Value>(server).await.unwrap();
-    send(client, &reply).await.unwrap();
+    if let Err(error) = send(client, &reply).await {
+        // A rejected reconnect can lose its peer after the Client finishes
+        // teardown. The server still has to produce a typed terminal reply.
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) && matches!(
+                serde_json::from_value::<rustx_execution_protocol::DataHelloReply>(reply),
+                Ok(Err(rustx_execution_protocol::Reject::Revoked))
+            ),
+            "failed to relay Hello reply: {error}"
+        );
+    }
 }
 
 #[derive(Debug, Default)]
@@ -883,6 +896,15 @@ pub(crate) async fn delete_revoke_does_not_pin_residency_or_forget_failure() {
             .is_err()
     );
 
+    fixture
+        .manager
+        .execution_endpoint(&fixture.sessions[1].id)
+        .unwrap()
+        .settle()
+        .await
+        .unwrap();
+    fixture.manager.shutdown_workspace_machine().await.unwrap();
+    fixture.host.begin_drain_by(Instant::now());
     let failures = bounded(fixture.host.drain()).await;
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(

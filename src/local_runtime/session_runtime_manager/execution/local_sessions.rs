@@ -59,6 +59,11 @@ impl SessionRuntimeManager {
         let registration = self
             .require_registered_workspace(&input.cwd)
             .map_err(creation_error)?;
+        crate::local_runtime::configuration::capture::storage_disjoint(
+            self.configuration.runtime_root(),
+            &registration.path,
+        )
+        .map_err(creation_error)?;
         if input.authoring.is_empty() {
             self.workspace_observation(registration.id)
                 .await

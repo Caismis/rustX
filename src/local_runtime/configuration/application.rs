@@ -176,6 +176,7 @@ pub(crate) struct CapturedApplication {
 pub(crate) struct BoundSourceReads {
     pub(crate) documents: BTreeMap<std::path::PathBuf, String>,
     pub(crate) skills: Option<crate::skills::SkillWatchObservation>,
+    pub(crate) instructions: std::collections::BTreeSet<std::path::PathBuf>,
     /// Fingerprint of the observed package content, permissions and watch
     /// dependencies. Kept even if document verification rejects the capture.
     pub(crate) python_manifest: Option<String>,
@@ -883,7 +884,7 @@ impl ApplicationState {
             .map_err(|error| error.message)
     }
 
-    fn validate_default(
+    pub(in crate::local_runtime) fn validate_default(
         capture: &super::ProspectiveSessionConfig,
         credentials: &crate::credentials::CredentialSnapshot,
     ) -> Result<(), String> {

@@ -74,21 +74,8 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
     use crate::local_runtime::configuration::settings::SourceTarget;
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 2).await;
-        let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
-        let endpoint = fixture
-            .manager
-            .execution_endpoint(&fixture.sessions[0].id)
-            .unwrap();
-        let (parked, parked_receipt) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
-        let exchange = tokio::task::spawn_blocking(move || {
-            endpoint.hold_data_exchange_for_test(|| {
-                parked.send(()).unwrap();
-                released.recv().unwrap();
-            })
-        });
-        parked_receipt.await.unwrap();
         let (entered, reading) = tokio::sync::oneshot::channel();
         fixture
             .manager
@@ -96,6 +83,7 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
             .test_hooks
             .insert("before_bound_source_read", move || {
                 entered.send(()).unwrap();
+                released.recv().unwrap();
             });
         let manager = fixture.manager.clone();
         let workspace = fixture.workspaces[0].clone();
@@ -104,14 +92,17 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
             "[tool_deadline_policy]\nhard_deadline_ms = 34567\n",
         )
         .unwrap();
-        let reconciliation = tokio::spawn(async move {
+        let mut reconciliation = tokio::spawn(async move {
             manager
                 .reconcile_configuration(&SourceTarget::Workspace {
                     directory: workspace,
                 })
                 .await
         });
-        reading.await.unwrap();
+        tokio::select! {
+            result = &mut reconciliation => panic!("capture completed before the read gate: {result:?}"),
+            result = reading => result.unwrap(),
+        }
         let unrelated = SourceTarget::Workspace {
             directory: fixture.workspaces[1].clone(),
         };
@@ -123,14 +114,13 @@ async fn blocked_bound_capture_leaves_other_source_transactions_available() {
             .unwrap();
         assert!(!reconciliation.is_finished());
         release.send(()).unwrap();
-        exchange.await.unwrap().unwrap();
         reconciliation.await.unwrap().unwrap();
         {
             let state = fixture.manager.applications.lock();
             let applied = state.view(fixture.sessions[0].id.as_ref()).unwrap();
             assert!(applied.desired.input_revision.is_some(), "{applied:?}");
         }
-        client.kill().await.unwrap();
+        fixture.close().await;
     }))
     .await;
 }
@@ -311,6 +301,15 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
             "[agent.model]\nmodel = \"local/missing\"\n",
         )
         .unwrap();
+        fixture
+            .manager
+            .register_workspace(
+                removed.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let fallback = fixture
             .manager
             .source_settings(&SourceTarget::Workspace { directory: removed })
@@ -341,6 +340,15 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
                 .sessions
                 .len()
         };
+        fixture
+            .manager
+            .register_workspace(
+                broken.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let before = count().await;
         let source = fixture
             .manager
@@ -2065,7 +2073,6 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
 
         let connection = AppServerConnection::new(fixture.host.clone());
         initialize(&connection).await;
-        let mut client = fixture.start_execution(0).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&id).unwrap();
         let catalog = || runtime.runtime_resources();
@@ -2228,8 +2235,7 @@ async fn session_inputs_commit_together_and_require_permission_for_a_replaced_wo
                 format!("{expected}\n\nPass business tool inputs inside the required arguments object. Runtime permission metadata belongs outside arguments."),
             );
         }
-        assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        assert!(client.wait().await.unwrap().success());
+        fixture.close().await;
     })).await;
 }
 

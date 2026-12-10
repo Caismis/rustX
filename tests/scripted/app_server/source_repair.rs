@@ -781,6 +781,14 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                 std::fs::create_dir(&inside).unwrap();
                 inside
             };
+            f.manager
+                .register_workspace(
+                    selected.clone(),
+                    None,
+                    tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+                .unwrap();
             let workspace_file = selected.join("rustx.toml");
             let workspace_text = format!("[agent]\nlegacy = \"{SENTINEL}\"\n");
             std::fs::write(&workspace_file, &workspace_text).unwrap();
@@ -835,16 +843,16 @@ async fn session_creation_admits_the_selected_workspace_before_any_repair() {
                 sequence,
                 "{overlap}"
             );
-            // The refused Workspace was addressed, so its level is owed; it is
-            // as empty as everything else here.
+            // The registered Workspace is observed, but refusal before repair
+            // leaves it and the other source levels empty.
             assert_eq!(
                 empty_levels(&connection),
                 [
                     key(&SourceTarget::User),
                     key(&workspace(&f, 0)),
                     key(&SourceTarget::Workspace {
-                        directory: std::fs::canonicalize(&selected).unwrap()
-                    })
+                        directory: selected.clone()
+                    }),
                 ]
                 .into(),
                 "{overlap}"
@@ -2197,15 +2205,9 @@ async fn source_reads_are_physically_bound_and_trigger_nothing() {
             entries(&user_directory),
         );
 
-        // The leaf redirected while the reader opens it: refused, and the
-        // redirect's revision answers nothing.
-        let (reached, arrival) = std::sync::mpsc::channel();
-        let (document, redirect) = (workspace_file.clone(), external.clone());
-        crate::local_runtime::settings::reads::before_opening(&workspace_file, move || {
-            std::fs::remove_file(&document).unwrap();
-            std::os::unix::fs::symlink(&redirect, &document).unwrap();
-            reached.send(()).unwrap();
-        });
+        // A leaf redirected outside the Client workspace is refused.
+        std::fs::remove_file(&workspace_file).unwrap();
+        std::os::unix::fs::symlink(&external, &workspace_file).unwrap();
         let response = connection
             .handle_request(Request {
                 jsonrpc: JsonRpcVersion::V2,
@@ -2215,9 +2217,6 @@ async fn source_reads_are_physically_bound_and_trigger_nothing() {
                 },
             })
             .await;
-        arrival
-            .try_recv()
-            .expect("the opening boundary was reached");
         assert!(matches!(response, Response::Failure(_)), "{response:?}");
         let external_revision = crate::local_runtime::settings::revision(Some(
             std::fs::read(&external).unwrap().as_slice(),

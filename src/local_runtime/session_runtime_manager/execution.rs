@@ -1968,7 +1968,10 @@ impl LocalExecutionEndpoint {
                         .control()
                         .is_some_and(|current| current.same_pair(lane))
                 {
-                    return Err(io::ErrorKind::NotConnected.into());
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "Session execution unavailable: execution context is closed",
+                    ));
                 }
                 // The pair's data lock covers both selection and dispatch.
                 connection.select_context(id)?;

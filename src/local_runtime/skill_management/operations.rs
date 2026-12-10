@@ -724,6 +724,26 @@ impl UserConfigManager {
         let to_project = from == SourceScope::User;
         let moving = operation == TransferOperation::Move;
         let rewrite = !moving || source_name != destination_name;
+        let staged_user = if to_project {
+            let package =
+                self.skill_for_operation(&user, &user_collection, source_name, expected)?;
+            let source = managed_root(&package, &user_collection)
+                .ok_or(SettingsError::Invalid)?
+                .to_path_buf();
+            let source_dir = PackageDirectory::open(&source).map_err(SettingsError::Io)?;
+            let snapshot =
+                Tree::scan(&source_dir, &self.resource_io, true).map_err(SettingsError::Io)?;
+            let local = tempfile::tempdir().map_err(SettingsError::Io)?;
+            snapshot
+                .copy_to(&source_dir, local.path(), &self.resource_io, || {
+                    #[cfg(test)]
+                    self.test_hooks.reach("skill_content_preparing");
+                })
+                .map_err(SettingsError::Io)?;
+            Some((source, source_dir, snapshot, local))
+        } else {
+            None
+        };
         let user_dir = if to_project {
             SourceDirectory::observe(&user_collection)
                 .map_err(SettingsError::Io)?
@@ -785,17 +805,7 @@ impl UserConfigManager {
             expected: expected.into(),
             actual: "missing".into(),
         };
-        if to_project {
-            let package =
-                self.skill_for_operation(&user, &user_collection, source_name, expected)?;
-            let source = managed_root(&package, &user_collection).ok_or(SettingsError::Invalid)?;
-            let source_dir = PackageDirectory::open(source).map_err(SettingsError::Io)?;
-            let snapshot =
-                Tree::scan(&source_dir, &self.resource_io, true).map_err(SettingsError::Io)?;
-            let local = tempfile::tempdir().map_err(SettingsError::Io)?;
-            snapshot
-                .copy_to(&source_dir, local.path(), &self.resource_io, || {})
-                .map_err(SettingsError::Io)?;
+        if let Some((source, source_dir, snapshot, local)) = staged_user {
             if rewrite {
                 crate::skills::frontmatter::rewrite(
                     &local.path().join(SKILL_MARKDOWN_FILE),
@@ -884,7 +894,7 @@ impl UserConfigManager {
                     {
                         return Err(SettingsError::Committed);
                     }
-                    retire(source, &source_dir).map_err(|_| SettingsError::Committed)?;
+                    retire(&source, &source_dir).map_err(|_| SettingsError::Committed)?;
                 }
                 Ok(revision)
             })();
