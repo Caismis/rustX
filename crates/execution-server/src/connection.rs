@@ -310,7 +310,7 @@ impl LocalConnection {
                         .as_ref()
                         .is_some_and(|paths| listing.home == paths.home)
                     && listing.entries.len()
-                        <= 2 * rustx_execution_protocol::machine::MAX_BROWSE_ENTRIES =>
+                        <= rustx_execution_protocol::machine::MAX_BROWSE_ENTRIES =>
             {
                 Ok(listing)
             }

@@ -663,9 +663,20 @@ fn hidden_names_cannot_displace_visible_directories() {
         .unwrap();
     assert!(listing.truncated);
     assert_eq!(listing.entries[0].name, "visible-0000");
-    assert_eq!(listing.entries[MAX_BROWSE_ENTRIES].name, ".hidden-0000");
-    assert_eq!(listing.entries.len(), 2 * MAX_BROWSE_ENTRIES);
+    assert_eq!(listing.entries.len(), MAX_BROWSE_ENTRIES);
+    assert!(listing.entries.iter().all(|entry| !entry.hidden));
     assert_eq!(listing.hidden_count, MAX_BROWSE_ENTRIES + 1);
+    for index in 0..3 {
+        fs::remove_dir(rig.workspace_path.join(format!("visible-{index:04}"))).unwrap();
+    }
+    let mixed = connection
+        .list_directory(&rig.workspace_path, None)
+        .unwrap();
+    assert!(mixed.truncated);
+    assert_eq!(mixed.hidden_count, MAX_BROWSE_ENTRIES + 1);
+    assert_eq!(mixed.entries.len(), MAX_BROWSE_ENTRIES);
+    assert_eq!(mixed.entries[MAX_BROWSE_ENTRIES - 2].name, ".hidden-0000");
+    assert_eq!(mixed.entries[MAX_BROWSE_ENTRIES - 1].name, ".hidden-0001");
     let hidden = connection
         .list_directory(&rig.workspace_path, Some("hidden"))
         .unwrap();

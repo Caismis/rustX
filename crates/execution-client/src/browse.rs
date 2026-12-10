@@ -50,7 +50,7 @@ fn list(
         .filter(|filter| !filter.is_empty())
         .map(str::to_lowercase);
     // Scan every match for the hidden count and maintain independent prefixes
-    // so either visibility class remains available when the other is full.
+    // so hidden entries never displace a visible directory.
     let mut visible = Vec::new();
     let mut hidden_entries = Vec::new();
     let mut visible_count = 0;
@@ -93,6 +93,7 @@ fn list(
         keep_prefix(entries);
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     }
+    hidden_entries.truncate(MAX_BROWSE_ENTRIES - visible.len());
     let truncated = visible.len() < visible_count || hidden_entries.len() < hidden_count;
     visible.append(&mut hidden_entries);
     let mut breadcrumbs: Vec<_> = path.ancestors().map(Path::to_owned).collect();
@@ -127,11 +128,12 @@ pub(super) fn list_record(
                 page.truncated = true;
                 let visible = page.entries.partition_point(|entry| !entry.hidden);
                 let hidden = page.entries.len() - visible;
-                if visible >= hidden && visible > 1 || hidden == 0 {
-                    page.entries.drain(visible / 2..visible);
+                let limit = if hidden == 0 {
+                    visible / 2
                 } else {
-                    page.entries.truncate(visible + hidden / 2);
-                }
+                    visible + hidden / 2
+                };
+                page.entries.truncate(limit);
             }
         }
     }

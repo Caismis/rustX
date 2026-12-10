@@ -28,12 +28,12 @@ cancellation independently of data delivery.
 
 `ListDirectory` and `CreateDirectory` take absolute paths in the authenticated
 Client's filesystem and require only the machine pair. Listings contain up to
-1,000 sorted visible directories and up to 1,000 sorted hidden directories.
-They include HOME, breadcrumbs, the full number of hidden matches, and a flag
-indicating whether the count or byte limit shortened the result. Filtering runs
-across the full scan. Directory paths and entry names use the protocol's UTF-8 JSON
-strings. Existing Session enrollment opens its initial context during App
-Server admission. The Product Host management socket uses
+1,000 directories total. Sorted visible matches come first, and sorted hidden
+matches fill the remaining slots. Listings include HOME, breadcrumbs, the full
+number of hidden matches, and a flag indicating whether the count or byte limit
+shortened the result. Filtering runs across the full scan. Directory paths and
+entry names use the protocol's UTF-8 JSON strings. Existing Session enrollment
+opens its initial context during App Server admission. The Product Host management socket uses
 `rustx.product-host.workspace-picker.v2`. The Server persists workspace
 registrations by environment and resolves settings and catalog requests on a
 shared Client context, including before Session creation. `rustx.toml`,
