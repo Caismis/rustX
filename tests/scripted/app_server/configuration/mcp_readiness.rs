@@ -1585,14 +1585,14 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
 
 /// Recovery recognizes accepted work before MCP preparation, including an
 /// adopted answer obligation whose Pending Inbox is already empty.
-#[tokio::test]
+#[test]
 #[allow(clippy::too_many_lines)] // both durable forms share the real clock/admission path
-async fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
+fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
     use crate::app_server::connection::AppServerConnection;
     use crate::app_server::protocol::{Method, MethodResult};
     use crate::durable::InboxStore;
 
-    for adopted in [false, true] {
+    let exercise = |adopted| async move {
         let late = McpFixture::start().await;
         let mut fixture = Fixture::with_session_count(None, 0).await;
         configure(&fixture, &[("late", &late)]);
@@ -1732,6 +1732,14 @@ async fn durable_recovery_receipt_precedes_later_send_and_bounds_initial_mcp() {
         assert_eq!(fixture.provider.request_bodies().len(), 1);
         fixture.close().await;
         late.close().await;
+    };
+    for adopted in [false, true] {
+        // Each real Client handshakes before its test runtime advances time.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(exercise(adopted));
     }
 }
 
