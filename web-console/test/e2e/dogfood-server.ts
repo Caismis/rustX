@@ -54,10 +54,13 @@ function readiness(child: ChildProcess, output: 'stdout' | 'stderr', match: (lin
     lines.on('line', line => { const found = match(line); if (found) { clearTimeout(timer); lines.removeAllListeners('line'); lines.on('line', () => {}); resolveReady(found); } });
   });
 }
-function exited(child: ChildProcess): Promise<number | null> {
+function exited(child: ChildProcess, timeoutMs = 10_000): Promise<number | null> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode);
   return new Promise((resolveExit, reject) => {
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Child failed to exit after shutdown.')); }, 10_000);
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`Child ${child.spawnfile} (pid ${child.pid}) failed to exit after shutdown in ${timeoutMs}ms.`));
+    }, timeoutMs);
     child.once('exit', code => { clearTimeout(timer); resolveExit(code); });
   });
 }
@@ -266,7 +269,8 @@ timezone = "UTC"
           await drainAllWorkspaceHostRoutes();
           await workspaceHost.stop();
           app!.kill('SIGTERM'); provider.stdin.end();
-          const [providerCode] = await Promise.all([exited(provider), exited(app!)]);
+          // Allow the App Server its 30-second drain budget and time to exit.
+          const [providerCode] = await Promise.all([exited(provider), exited(app!, 35_000)]);
           await measurement?.afterExit?.();
           if (check && (!report.ok || providerCode !== 0)) throw new Error(`Provider scenario not satisfied (exit ${providerCode}): ${JSON.stringify(report)}`);
           return report;
