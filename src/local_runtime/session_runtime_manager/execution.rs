@@ -2742,6 +2742,10 @@ impl LocalExecutionEndpoint {
     /// live preparation on drop: the fail-closed answer when a cleanup
     /// abort cannot be delivered — capacity is never advertised as free
     /// while a ticket may still be stranded on the Client.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a Session context's settlement mutex is poisoned.
     pub fn retire_connection(&self) {
         if matches!(self.authority, EndpointAuthority::Context { .. }) {
             self.cut_pair_locked(self.settlement.lock().expect("execution settlement"));
