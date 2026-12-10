@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import { WorkspaceSessionAdmission } from '../src/workspaces/session-admission';
-import type { SessionLocation, WorkspaceCatalog } from '../src/workspaces/host';
+import type { WorkspaceCatalog } from '../src/workspaces/host';
 import type { OperationAdmission } from '../src/client/contracts';
 import { Server, endpoint } from './fixture';
 
@@ -13,42 +13,32 @@ function deferred<T>() {
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it.each([true, false])('same adapter, callback and native authority reject delayed old Host success; replacement authorized=%s', async authorized => {
+it('rejects a delayed Host observation and attaches a historical Session with an empty replacement catalog', async () => {
   const server = new Server(); await server.connect();
-  let hostId = 'old-host';
-  const entered = deferred<void>(), old = deferred<SessionLocation[]>();
-  const requests: { method: string; body: Record<string, unknown> }[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-    const method = new URL(url).pathname.split('/').at(-1)!;
-    const body = JSON.parse(init.body as string); requests.push({ method, body });
-    if (method === 'list') return Response.json({ authorityId: hostId, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
-    expect(method).toBe('classify'); expect(body.cwds).toEqual(['/workspace/A']); expect(body.endpoint).toBe(endpoint);
-    if (body.authorityId === 'old-host') { entered.resolve(); return Response.json(await old.promise); }
-    expect(body.authorityId).toBe('replacement-host');
-    return Response.json([authorized ? { authorized: true } : { authorized: false, reason: 'denied' }]);
+  let hostId = 'old-host', reads = 0;
+  const entered = deferred<void>(), release = deferred<void>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    expect(new URL(url).pathname).toMatch(/\/list$/);
+    const authorityId = hostId;
+    if (++reads === 2) { entered.resolve(); await release.promise; }
+    return Response.json({ authorityId, endpoint, workspaces: [] } satisfies WorkspaceCatalog);
   }));
-  const adapter = new HttpWorkspaceHost();
-  const authority = new WorkspaceAuthority(adapter);
-  const navigation = new WorkspaceSessionAdmission(authority, server.client);
-  server.client.setSessionAdmission(navigation.admit);
-  const native = server.client.getSnapshot().authorityId, generation = server.client.getSnapshot().generation;
+  const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
+  server.client.setSessionAdmission(new WorkspaceSessionAdmission(authority, server.client).admit);
+  const { authorityId, generation } = server.client.getSnapshot();
   try {
-    // Deliberately never construct WorkspaceAssociations.
     const pending = server.client.attach('A');
+    const rejected = expect(pending).rejects.toThrow('Authority changed before dispatch');
     await entered.promise;
-    expect(server.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(2);
-    expect(requests.map(row => row.method)).toEqual(['list', 'classify']);
-    hostId = 'replacement-host'; // Adapter and injected admission callback remain identical.
-    old.resolve([{ authorized: true }]);
-    await expect(pending).rejects.toThrow('Authority changed before dispatch');
-    expect(requests.map(row => row.method)).toEqual(['list', 'classify', 'list']);
+    hostId = 'replacement-host';
+    await authority.observe();
+    release.resolve();
+    await rejected;
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(0);
-    expect(server.client.getSnapshot().authorityId).toBe(native);
-    expect(server.client.getSnapshot().generation).toBe(generation);
-    if (authorized) await server.client.attach('A');
-    else await expect(server.client.attach('A')).rejects.toThrow('not authorized');
-    expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(authorized ? 1 : 0);
-    expect(server.client.getSnapshot().views.A.attachment).toBe(authorized ? 'attached' : 'error');
+    expect(server.client.getSnapshot()).toMatchObject({ authorityId, generation });
+    await server.client.attach('A');
+    expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+    expect(server.client.getSnapshot().views.A.attachment).toBe('attached');
   } finally { server.client.disconnect(); }
 });
 
@@ -59,12 +49,10 @@ it.each(['host', 'callback'] as const)('queued attach rechecks %s authority at t
   let hostId = 'old-host', lists = 0;
   const verifying = deferred<void>(), verification = deferred<void>();
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (new URL(url).pathname.endsWith('/list')) {
-      ++lists;
-      return Response.json({ authorityId: hostId, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } });
-    }
-    verifying.resolve(); await verification.promise;
-    return Response.json([{ authorized: true }]);
+    expect(new URL(url).pathname).toMatch(/\/list$/);
+    const authorityId = hostId;
+    if (++lists === 1) { verifying.resolve(); await verification.promise; }
+    return Response.json({ authorityId, endpoint, workspaces: [] });
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const navigation = new WorkspaceSessionAdmission(authority, server.client);
@@ -125,7 +113,7 @@ it.each(['host', 'callback', 'native', 'unavailable'] as const)('final in-flight
       entered.resolve(); await release.promise;
       if (replacement === 'unavailable') throw new Error('Host unavailable');
     }
-    return Response.json({ authorityId: captured, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } });
+    return Response.json({ authorityId: captured, endpoint, workspaces: [] });
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const navigation = new WorkspaceSessionAdmission(authority, server.client);
@@ -160,7 +148,7 @@ async function stalledFinalValidations(retirement: 'navigation' | 'callback' | '
       if (retirement === 'host') init.signal!.addEventListener('abort', () => release.resolve());
       await release.promise; init.signal!.throwIfAborted();
     }
-    return Response.json({ authorityId: captured, endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+    return Response.json({ authorityId: captured, endpoint, workspaces: [] } satisfies WorkspaceCatalog);
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   // One callback object for the whole fixture: reinstalling it must still be a new owner.
@@ -262,7 +250,7 @@ it.each(['a different callback', 'the same callback reinstalled'] as const)('a s
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (!new URL(url).pathname.endsWith('/list')) return Response.json([{ authorized: true }]);
     if (++lists === 2) { entered.resolve(init.signal!); await release.promise; }
-    return Response.json({ authorityId: 'host', endpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+    return Response.json({ authorityId: 'host', endpoint, workspaces: [] } satisfies WorkspaceCatalog);
   }));
   const authority = new WorkspaceAuthority(new HttpWorkspaceHost());
   const admit = new WorkspaceSessionAdmission(authority, server.client).admit;
@@ -335,7 +323,7 @@ it.each([['another endpoint', 'ws://127.0.0.1:9090/', false], ['a normalized-equ
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     if (new URL(url).pathname.endsWith('/list')) {
       if (++lists === 2) { entered.resolve(); await release.promise; }
-      return Response.json({ authorityId: 'host', endpoint: catalogEndpoint, workspaces: [], picker: { kind: 'unavailable', reason: 'test' } } satisfies WorkspaceCatalog);
+      return Response.json({ authorityId: 'host', endpoint: catalogEndpoint, workspaces: [] } satisfies WorkspaceCatalog);
     }
     classified.push(JSON.parse(init.body as string).endpoint);
     return Response.json([{ authorized: true }]);
@@ -353,8 +341,7 @@ it.each([['another endpoint', 'ws://127.0.0.1:9090/', false], ['a normalized-equ
     // Same authorityId either way; only the normalized endpoint decides the scope.
     expect(proof.current()).toBe(dispatches);
     expect(authority.getCatalog()).toMatchObject({ authorityId: 'host', endpoint: reported });
-    // A foreign scope is never asked to classify native endpoint A.
-    expect(classified).toEqual(dispatches ? [endpoint, endpoint] : [endpoint]);
+    expect(classified).toEqual([]);
     expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(dispatches ? 1 : 0);
     expect(server.client.getSnapshot().uncertain).toEqual([]);
   } finally { server.client.disconnect(); }

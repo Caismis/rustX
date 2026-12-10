@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 mod analysis;
 mod candidate;
 pub use analysis::WorkflowAnalysisReport;
+pub(super) use analysis::analyze_candidate;
 mod capacity;
 mod check;
 mod model_choices;
@@ -35,9 +36,10 @@ mod model_choices;
 mod tests;
 
 pub use candidate::WorkflowEdit;
-pub(super) use candidate::candidate;
+pub(super) use candidate::{candidate, candidate_from_source};
 pub(super) use capacity::Capacity;
 pub use check::{WorkflowCheckReport, WorkflowDependencies, WorkflowStructure};
+pub(super) use model_choices::captured_model_choices;
 pub use model_choices::{WorkflowModelChoices, WorkflowModelChoicesQuery};
 
 /// The byte bound of a description in the bounded library listing.
@@ -403,25 +405,7 @@ fn summarize(
     shadows_global: bool,
 ) -> Option<WorkflowFileSummary> {
     let name = path.file_name()?;
-    let file_name = name.to_string_lossy().into_owned();
-    let id = path
-        .file_stem()
-        .and_then(OsStr::to_str)
-        .and_then(|stem| WorkflowId::parse(stem).ok());
-    let mut summary = WorkflowFileSummary {
-        relative_path: scope.relative(path),
-        file_name,
-        id,
-        revision: String::new(),
-        byte_length: 0,
-        modified_ms: modified_ms(path),
-        description: None,
-        display: None,
-        nodes: None,
-        diagnostic: None,
-        shadows_global,
-        enabled: false,
-    };
+    let mut summary = summary_row(scope, path, shadows_global, modified_ms(path))?;
     let bytes = match directory.read(name) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return None,
@@ -432,8 +416,41 @@ fn summarize(
             return Some(summary);
         }
     };
+    Some(fill_summary(summary, path, &bytes))
+}
+
+fn summary_row(
+    scope: &Scope,
+    path: &Path,
+    shadows_global: bool,
+    modified_ms: Option<i64>,
+) -> Option<WorkflowFileSummary> {
+    Some(WorkflowFileSummary {
+        relative_path: scope.relative(path),
+        file_name: path.file_name()?.to_string_lossy().into_owned(),
+        id: path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .and_then(|stem| WorkflowId::parse(stem).ok()),
+        revision: String::new(),
+        byte_length: 0,
+        modified_ms,
+        description: None,
+        display: None,
+        nodes: None,
+        diagnostic: None,
+        shadows_global,
+        enabled: false,
+    })
+}
+
+fn fill_summary(
+    mut summary: WorkflowFileSummary,
+    path: &Path,
+    bytes: &[u8],
+) -> WorkflowFileSummary {
     let (definition, diagnostic) = match &summary.id {
-        Some(id) => parse(id, path, &bytes),
+        Some(id) => parse(id, path, bytes),
         None => (
             None,
             Some(WorkflowDiagnostic {
@@ -448,7 +465,7 @@ fn summarize(
             }),
         ),
     };
-    summary.revision = super::settings::revision(Some(&bytes));
+    summary.revision = super::settings::revision(Some(bytes));
     summary.byte_length = bytes.len() as u64;
     summary.description = definition.as_ref().map(|definition| {
         bounded(
@@ -469,7 +486,7 @@ fn summarize(
         .as_ref()
         .map(|definition| definition.definition.block.nodes.len());
     summary.diagnostic = diagnostic;
-    Some(fit_listing_share(summary))
+    fit_listing_share(summary)
 }
 
 /// Keep one entry within its fixed listing share. Only an entry authored
@@ -639,6 +656,120 @@ impl UserConfigManager {
             document: document.map(Box::new),
             diagnostic,
             vocabulary: self.workflow_vocabulary(target),
+            path,
+        })
+    }
+
+    pub(super) fn bound_workflow_library(
+        &self,
+        target: &SourceTarget,
+        endpoint: &super::session_runtime_manager::LocalExecutionEndpoint,
+    ) -> Result<WorkflowLibrary, SettingsError> {
+        use super::resource_directory::BoundDefinitions;
+        let scope = Scope::of(self, target);
+        let relative = Path::new("rustx.toml");
+        let config = endpoint
+            .workspace_document(relative)
+            .map_err(SettingsError::Io)?;
+        let config_bytes = config.document.as_ref().map(|(bytes, _)| bytes.as_slice());
+        let layer = super::configuration::capture::parse_layer(
+            &endpoint.workspace().join(relative),
+            config_bytes.unwrap_or_default(),
+            true,
+        )
+        .ok();
+        let configuration_revision = layer
+            .as_ref()
+            .map(|_| super::settings::revision(config_bytes));
+        let enabled = layer
+            .and_then(|layer| layer.agent)
+            .and_then(|agent| agent.workflows)
+            .unwrap_or_default();
+        let mut library = WorkflowLibrary {
+            target: target.clone(),
+            directory: scope.directory.clone(),
+            absent_revision: super::settings::revision(None),
+            files: Vec::new(),
+            diagnostic: None,
+            configuration_revision,
+        };
+        let collected = BoundDefinitions::capture_workflows(endpoint)
+            .and_then(|catalog| Ok((catalog.files(&scope.directory)?, catalog)));
+        let (paths, catalog) = match collected {
+            Ok(collection) => collection,
+            Err(error) => {
+                library.diagnostic = Some(WorkflowDiagnostic::from_resource(&error));
+                return Ok(library);
+            }
+        };
+        let user = Scope::of(self, &SourceTarget::User);
+        let global: BTreeSet<_> =
+            super::resource_directory::files(&user.boundary, &user.directory, "yaml")
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|path| path.file_name().map(OsStr::to_os_string))
+                .collect();
+        library.files.extend(paths.into_iter().filter_map(|path| {
+            let shadows = path.file_name().is_some_and(|name| global.contains(name));
+            let mut summary = summary_row(&scope, &path, shadows, None)?;
+            let (bytes, stamp) = match catalog
+                .read_stamped(&path, crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64)
+            {
+                Ok(file) => file,
+                Err(error) => {
+                    summary.diagnostic = Some(WorkflowDiagnostic::from_resource(&error));
+                    return Some(summary);
+                }
+            };
+            summary.modified_ms = stamp.modified_at_ms;
+            summary.enabled = summary.id.as_ref().is_some_and(|id| enabled.contains(id));
+            Some(fill_summary(summary, &path, &bytes))
+        }));
+        catalog.verify().map_err(|error| {
+            SettingsError::InvalidWorkflow(Box::new(WorkflowDiagnostic::from_resource(&error)))
+        })?;
+        Ok(library)
+    }
+
+    pub(super) fn bound_workflow_source(
+        &self,
+        target: &SourceTarget,
+        endpoint: &super::session_runtime_manager::LocalExecutionEndpoint,
+        id: &WorkflowId,
+    ) -> Result<WorkflowSource, SettingsError> {
+        let scope = Scope::of(self, target);
+        let path = scope.directory.join(file_name(id));
+        let relative = path
+            .strip_prefix(endpoint.workspace())
+            .map_err(|_| SettingsError::Invalid)?;
+        let source = endpoint
+            .workspace_document_with_limit(
+                relative,
+                crate::workflow_file::MAX_WORKFLOW_FILE_BYTES as u64,
+            )
+            .map_err(SettingsError::Io)?;
+        let file = source.document.as_ref();
+        let bytes = file.map(|(bytes, _)| bytes.as_slice());
+        let (document, diagnostic) = bytes.map_or((None, None), |bytes| parse(id, &path, bytes));
+        let mut vocabulary = self.workflow_vocabulary(&SourceTarget::User);
+        vocabulary.profiles.extend(
+            super::configuration::settings::bound_agent_views(endpoint)?
+                .into_iter()
+                .filter(|row| row.source.authored.is_some())
+                .map(|row| row.name),
+        );
+        vocabulary.profiles.sort();
+        vocabulary.profiles.dedup();
+        Ok(WorkflowSource {
+            target: target.clone(),
+            id: id.clone(),
+            relative_path: scope.relative(&path),
+            revision: super::settings::revision(bytes),
+            present: file.is_some(),
+            modified_ms: file.and_then(|(_, stamp)| stamp.modified_at_ms),
+            document: document.map(Box::new),
+            diagnostic,
+            vocabulary,
             path,
         })
     }

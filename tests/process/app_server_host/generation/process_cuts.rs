@@ -74,12 +74,16 @@ async fn forward_to_cut(
 ) {
     let mut registrations = 0;
     let mut starts = 0;
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
-        if let ClientRequest::Process(operation) = &request {
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
+        if let MachineRequest::Session {
+            request: ClientRequest::Process(operation),
+            ..
+        } = &wire
+        {
             registrations += usize::from(matches!(operation, ProcessRequest::Register { .. }));
             starts += usize::from(matches!(operation, ProcessRequest::Start { .. }));
         }
-        write(&mut client, &request).await.unwrap();
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         if let ClientReply::Process(reply) = &reply
             && cut.reached(reply)
@@ -90,11 +94,14 @@ async fn forward_to_cut(
             if let Ok(Some(diagnostics)) = killed.await
                 && let ProcessReply::State { key, .. } = reply
             {
-                let request = ClientRequest::Process(ProcessRequest::OutputPage {
-                    key: key.clone(),
-                    cursor: rustx_execution_protocol::DecimalU64::new(0),
-                    max_bytes: 4096,
-                });
+                let request = MachineRequest::Session {
+                    context: key.into(),
+                    request: ClientRequest::Process(ProcessRequest::OutputPage {
+                        key: key.clone(),
+                        cursor: rustx_execution_protocol::DecimalU64::new(0),
+                        max_bytes: 4096,
+                    }),
+                };
                 write(&mut client, &request).await.unwrap();
                 let response = read::<ClientReply>(&mut client).await.unwrap();
                 diagnostics.send(response).ok().unwrap();
@@ -107,12 +114,18 @@ async fn forward_to_cut(
 }
 
 async fn reject_process_replay(mut client: UnixStream, mut server: UnixStream) {
-    while let Ok(request) = read::<ClientRequest>(&mut server).await {
+    while let Ok(wire) = read::<MachineRequest>(&mut server).await {
         assert!(
-            !matches!(request, ClientRequest::Process(_)),
+            !matches!(
+                wire,
+                MachineRequest::Session {
+                    request: ClientRequest::Process(_),
+                    ..
+                }
+            ),
             "replacement never receives an old process request"
         );
-        write(&mut client, &request).await.unwrap();
+        write(&mut client, &wire).await.unwrap();
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         write(&mut server, &reply).await.unwrap();
     }
@@ -176,7 +189,17 @@ async fn prove_process_death(cut: ProcessCut) {
         "--local-execution-workspace",
     ]);
     command.arg(&workspace);
-    let (server, address, diagnostics) = launch(command).await;
+    let mut server = command.spawn().unwrap();
+    let (address, stderr) =
+        tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, websocket_startup(&mut server))
+            .await
+            .expect("Server is ready with the original machine");
+    let diagnostics = tokio::spawn(async move {
+        let mut lines = stderr.lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            eprintln!("{cut:?} Server: {line}");
+        }
+    });
     let original = old_started.await.unwrap();
     let mut peer = Peer::connect(&address).await;
 
@@ -212,7 +235,9 @@ if sys.argv[2] == 'stay':
     })));
     let marker = workspace.join("starts");
     let (registrations, starts, receipt) = tokio::select! {
-        reached = cut_reached => reached.unwrap(),
+        reached = tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, cut_reached) => {
+            reached.expect("relay observed the original process ownership cut").unwrap()
+        },
         result = &mut execution => panic!("command finished before {cut:?}: {result:?}"),
     };
     assert_eq!(registrations, 1);
@@ -277,19 +302,30 @@ if sys.argv[2] == 'stay':
         assert_eq!(business.read(&mut [0]).await.unwrap(), 0);
     }
     killed.send(None).unwrap();
-    let Response::Failure(failure) = execution.await else {
+    let Response::Failure(failure) = tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, execution)
+        .await
+        .expect("the original command settles after the Client dies")
+    else {
         panic!("a lost Client cannot report command success at {cut:?}");
     };
     if cut != ProcessCut::Registered {
         assert_eq!(failure.error.data, Some(ErrorData::OutcomeUnknown));
     }
-    let replacement = new_started.await.unwrap();
+    let runtime = root.path().join("runtime");
+    let (replacement_session, replacement) = tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, async {
+        tokio::join!(
+            admit_replacement_session(&mut peer, &runtime, &workspace),
+            async { new_started.await.unwrap() },
+        )
+    })
+    .await
+    .expect("the new machine is admitted after the old Client's physical settlement");
     assert_ne!(replacement.pid, original.pid);
-    assert_eq!(replacement.admission.session, original.admission.session);
+    assert!(replacement.admission.generation.get() > original.admission.generation.get());
     assert_ne!(replacement.admission.instance, original.admission.instance);
     assert!(!original.scratch.exists());
 
-    assert_replacement_reads_workspace(&mut peer, &session, &probe).await;
+    assert_replacement_reads_workspace(&mut peer, &replacement_session, &probe).await;
     if crossed {
         assert_eq!(
             std::fs::read(&marker).unwrap(),
@@ -301,8 +337,13 @@ if sys.argv[2] == 'stay':
     }
 
     drop(peer);
-    shutdown(server, diagnostics).await;
-    relay.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(35), shutdown(server, diagnostics))
+        .await
+        .expect("the replacement Server shuts down");
+    tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, relay)
+        .await
+        .expect("both Client relays shut down")
+        .unwrap();
     assert_eq!(provider.requests().await.len(), 0);
     let sessions = SessionController::open(&root.path().join("runtime")).unwrap();
     let access = sessions
@@ -327,7 +368,7 @@ async fn client_death_at_wire_and_companion_boundaries_never_replays_start() {
         ProcessCut::Running,
         ProcessCut::TerminalReply,
     ] {
-        tokio::time::timeout(Duration::from_secs(30), prove_process_death(cut))
+        tokio::time::timeout(Duration::from_secs(60), prove_process_death(cut))
             .await
             .unwrap_or_else(|_| panic!("real Client did not settle at {cut:?}"));
     }

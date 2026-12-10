@@ -75,9 +75,10 @@ impl ChildExecutionGrant {
                 shutdown,
                 work,
             },
+            lifetime: crate::runtime::CancellationSignal::new(),
             connection: Mutex::new(Some(connection)),
             data_slots: Arc::new(Semaphore::new(MAX_DATA_RECORDS_PER_CONNECTION)),
-            connection_released: tokio::sync::Notify::new(),
+            connection_released: Arc::default(),
             accept_stop: tokio_util::sync::CancellationToken::new(),
             settlement: Mutex::default(),
             settlement_changed: std::sync::Condvar::new(),
@@ -188,7 +189,10 @@ impl ChildExecutionRelay {
         let (parent_control, child_control) = UnixStream::pair()?;
         let grant = owner.with_connection(None, true, |connection| {
             Ok(ChildExecutionGrant {
-                admission: connection.admission().clone(),
+                admission: connection
+                    .admission()
+                    .ok_or(io::ErrorKind::NotConnected)?
+                    .clone(),
                 connection: connection.connection_id().clone(),
                 capabilities: connection.capabilities().clone(),
                 user_root: connection.user_root().to_owned(),
@@ -981,7 +985,11 @@ fn run_control(
                 ControlRequest::Health { nonce } => {
                     control.health().map(|()| ControlReply::Healthy { nonce })
                 }
-                ControlRequest::CancelMutation { ticket } if authority.owns_ticket(ticket) => {
+                ControlRequest::CancelMutation { context, ticket }
+                    if owner.admission().is_some_and(|admission| {
+                        context == rustx_execution_protocol::machine::ContextId::from(admission)
+                    }) && authority.owns_ticket(ticket) =>
+                {
                     control.cancel_mutation(ticket).map(|disposition| {
                         ControlReply::MutationCancelled {
                             ticket,
@@ -1519,12 +1527,13 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             0
         );
         std::fs::write(root.join("receipt"), b"parent still bound").unwrap();
-        let read = execution
-            .scope
-            .endpoint()
-            .unwrap()
-            .read_range(&root.join("receipt"), 0, 128, None)
-            .unwrap();
+        let endpoint = execution.scope.endpoint().unwrap();
+        let read = tokio::task::spawn_blocking(move || {
+            endpoint.read_range(&root.join("receipt"), 0, 128, None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(read.bytes, b"parent still bound");
     }
 
@@ -1586,14 +1595,17 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             },
         )
         .unwrap();
-        let parent_endpoint = manager.reserve_local_execution(&session).await.unwrap();
+        let parent_machine = manager.reserve_unix_workspace_machine().await.unwrap();
+        manager
+            .use_remote_workspace_machine(parent_machine.clone())
+            .unwrap();
 
         let scratch = tempfile::tempdir().unwrap();
         std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let proxy_path = scratch.path().canonicalize().unwrap().join("proxy.sock");
         let proxy = std::os::unix::net::UnixListener::bind(&proxy_path).unwrap();
         let mut bootstrap: Bootstrap =
-            read_record(&mut std::fs::File::open(parent_endpoint.bootstrap_path()).unwrap())
+            read_record(&mut std::fs::File::open(parent_machine.bootstrap_path()).unwrap())
                 .unwrap();
         let BootstrapEndpoint::Unix {
             socket_path: server_socket,
@@ -1620,24 +1632,24 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let mut client_proc = tokio::process::Command::new(client_bin)
             .arg("--binding-file")
             .arg(bundle.canonicalize().unwrap())
-            .arg("--workspace")
-            .arg(&root)
             .env_clear()
             .env("TMPDIR", scratch.path())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
 
-        let super::super::ExecutionListener::Unix(server_listener) = parent_endpoint.listener()
+        let super::super::ExecutionListener::Unix(server_listener) = parent_machine.listener()
         else {
             panic!("Unix listener");
         };
         let server_listener = server_listener.try_clone().unwrap();
         let open_count = Arc::new(AtomicUsize::new(0));
         let open_count_wire = open_count.clone();
-        let endpoint_ref = parent_endpoint.clone();
+        let endpoint_ref = parent_machine.clone();
         let (live_tx, live_rx) = tokio::sync::oneshot::channel();
         let proxy_join = std::thread::spawn(move || {
+            use rustx_execution_protocol::machine::MachineRequest;
+
             let (mut data_peer, _) = proxy.accept().unwrap();
             let mut data_server = UnixStream::connect(&server_socket).unwrap();
             let (server_data_accepted, _) = server_listener.accept().unwrap();
@@ -1672,11 +1684,15 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             let mut data_peer_rx = data_peer.try_clone().unwrap();
             let mut data_server_tx = data_server.try_clone().unwrap();
             let request_fwd = std::thread::spawn(move || {
-                while let Ok(req) = read_record::<ClientRequest>(&mut data_server) {
-                    if matches!(req, ClientRequest::Mcp(McpRequest::Open { .. })) {
+                while let Ok(wire) = read_record::<MachineRequest>(&mut data_server) {
+                    let req = match &wire {
+                        MachineRequest::Session { request, .. } => Some(request),
+                        _ => None,
+                    };
+                    if matches!(req, Some(ClientRequest::Mcp(McpRequest::Open { .. }))) {
                         open_count_wire.fetch_add(1, Ordering::SeqCst);
                     }
-                    if write_record(&mut data_peer, &req).is_err() {
+                    if write_record(&mut data_peer, &wire).is_err() {
                         break;
                     }
                 }
@@ -1761,6 +1777,10 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, live_rx)
             .await
             .unwrap()
+            .unwrap();
+        let parent_endpoint = manager
+            .bind_existing_session_workspace(&session)
+            .await
             .unwrap();
         let mut relay =
             ChildExecutionRelay::create(&parent_scope, &root, &conversation, &[], None).unwrap();
@@ -1920,7 +1940,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         recovered_runtime.close().await.unwrap();
         cleanup.after_child_reaped().await.unwrap();
         tokio::task::spawn_blocking(move || {
-            parent_endpoint.fence_connection_by(Instant::now() + LOCAL_HANDSHAKE_TIMEOUT)
+            parent_machine.fence_connection_by(Instant::now() + LOCAL_HANDSHAKE_TIMEOUT)
         })
         .await
         .unwrap()

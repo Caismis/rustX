@@ -11,7 +11,7 @@ import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../../browser-s
 import { selectCossOption } from './coss-select';
 
 /** Normal local composition: no dogfood helper, provider process, or Host proxy. */
-test('development launcher serves the real Web carrier, native App Server and exact-root Host', { tag: '@smoke' }, async ({ page }) => {
+test('development launcher serves the Web carrier and registers its initial Client Workspace', { tag: '@smoke' }, async ({ page }) => {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-dev-browser-'));
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const workspace = join(directory, 'workspace with spaces'); mkdirSync(workspace);
@@ -77,7 +77,7 @@ compat = { chat_reasoning_replay = "omit" }
     expect(catalog.workspaces.map((row: { displayPath: string }) => row.displayPath)).toEqual([workspace]);
     const classified = await (await page.request.post(`${clean}product-host/classify`, { headers, data: { endpoint: ready.endpoint, cwds: [workspace, nested, directory] } })).json();
     expect(classified.map((row: { authorized: boolean }) => row.authorized)).toEqual([true, false, false]);
-    expect((await page.request.post(`${clean}product-host/adopt`, { headers, data: { location: nested } })).status()).toBe(400);
+    expect((await page.request.post(`${clean}product-host/register-workspace`, { headers, data: { path: nested } })).status()).toBe(400);
     expect(await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }))).not.toContain(token);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByRole('tablist', { name: 'Settings pages' }).getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
@@ -186,7 +186,12 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     const staleProof = await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE);
     expect(staleProof).toBeTruthy();
-    await page.evaluate(([key, endpoint]) => localStorage.setItem(key, JSON.stringify({ endpoint, openViews: ['stale-session'], route: { kind: 'session', sessionId: 'stale-session' } })), ['rustx-console-view-v3', endpoint]);
+    const staleSession = 'ses_018f0000-0000-7000-8000-000000000001';
+    await page.evaluate(({ endpoint, staleSession }) => localStorage.setItem('rustx-console-view-v3', JSON.stringify({
+      endpoint, openViews: [staleSession], route: { kind: 'session', sessionId: staleSession },
+    })), { endpoint, staleSession });
+    // Leave the tab's storage in place while taking its Vite client offline.
+    await page.goto('about:blank');
     expect(await a.launcher.settle(130)).toBe(130);
     a = undefined;
 
@@ -194,7 +199,7 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     expect(new URL(b.ready.url).origin).toBe(origin);
     expect(b.ready.endpoint).toBe(endpoint);
     expect((await page.request.get(`${origin}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: staleProof! } })).status()).toBe(401);
-    await page.reload();
+    await page.goto(origin);
     await expect(page.getByText('Reopen the startup URL printed by the launcher.')).toBeVisible();
     await expect(page.getByText('SyntaxError')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Reconnect now' })).toBeVisible();
@@ -203,8 +208,9 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     await expect(page).toHaveURL(`${origin}/`);
     expect(await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE)).not.toBe(staleProof);
     await expect(page.getByRole('button', { name: 'Select Workspace second workspace' })).toBeVisible();
-    await expect(page.getByText('first workspace')).toHaveCount(0);
-    await expect(page.getByText('stale-session')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Select Workspace first workspace' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Choose Workspace' })).toContainText('second workspace');
+    await expect(page.getByText(staleSession)).toHaveCount(0);
     await chooseWorkspace(page, 'second workspace');
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     expect(errors).toEqual([]);

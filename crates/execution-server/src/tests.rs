@@ -4,8 +4,8 @@ use std::sync::Barrier;
 use std::thread;
 use std::time::Duration;
 
-use rustx_execution_protocol::EntryKind;
 use rustx_execution_protocol::transport::MAX_RECORD_BYTES;
+use rustx_execution_protocol::{EntryKind, SessionId};
 
 use super::*;
 
@@ -14,29 +14,54 @@ fn required() -> BTreeSet<Capability> {
 }
 
 fn reservation() -> Reservation {
-    reservation_in(Path::new("/work/root"))
-}
-
-fn reservation_in(workspace: &Path) -> Reservation {
     Reservation {
-        session: SessionId::new("session-1"),
         environment: EnvironmentId::new("env-1"),
         instance: ClientInstanceId::new("instance-1"),
         generation: Generation::new(NonZeroU64::MIN),
-        workspace: workspace.to_path_buf(),
         required_capabilities: required(),
     }
+}
+
+fn test_admission(binding: &Binding) -> Admission {
+    let machine = binding.admission();
+    machine.session(
+        SessionId::new("session-1"),
+        machine.generation,
+        "/work/root".into(),
+    )
+}
+
+fn test_context() -> ContextId {
+    ContextId {
+        session: SessionId::new("session-1"),
+        generation: Generation::new(NonZeroU64::MIN),
+    }
+}
+
+fn session_request(request: MachineRequest) -> io::Result<ClientRequest> {
+    match request {
+        MachineRequest::Ping => Ok(ClientRequest::Ping),
+        MachineRequest::Session { context, request } if context == test_context() => Ok(request),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn read_request(peer: &mut UnixStream) -> io::Result<ClientRequest> {
+    session_request(read_record(peer)?)
 }
 
 fn valid_hello(credential: &BindingCredential) -> Hello {
     Hello {
         version: PROTOCOL_VERSION,
-        session: SessionId::new("session-1"),
         environment: EnvironmentId::new("env-1"),
         instance: ClientInstanceId::new("instance-1"),
         generation: Generation::new(NonZeroU64::MIN),
-        workspace: PathBuf::from("/work/root"),
-        user_root: "/client/rustx".into(),
+        paths: MachinePaths {
+            cwd: "/client/work".into(),
+            home: "/client".into(),
+            roots: vec!["/".into()],
+            user_root: "/client/rustx".into(),
+        },
         capabilities: required(),
         credential: credential.clone(),
     }
@@ -63,7 +88,7 @@ fn websocket_reservation_binds_wildcard_and_publishes_the_advertised_ip() {
     assert!(matches!(
         bundle.endpoint,
         BootstrapEndpoint::WebSocket { url, certificate_der: Some(certificate) }
-            if url == format!("wss://127.0.0.1:{}/execution/v10", bound.port())
+            if url == format!("wss://127.0.0.1:{}/execution/v11", bound.port())
                 && !certificate.is_empty()
     ));
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
@@ -96,7 +121,7 @@ fn public_url_keeps_the_cleartext_listener_on_loopback() {
         "0.0.0.0:0".parse().unwrap(),
         "0.0.0.0".parse().unwrap(),
         &private.path().join("bootstrap"),
-        Some("wss://203.0.113.7:443/execution/v10"),
+        Some("wss://203.0.113.7:443/execution/v11"),
     )
     .err()
     .expect("a public URL never exposes its cleartext listener");
@@ -151,11 +176,6 @@ fn wrong_hello_fields_never_consume_a_reservation() {
             Reject::UnsupportedVersion,
         ),
         (
-            "session",
-            Box::new(|h: &mut Hello| h.session = SessionId::new("other")),
-            Reject::SessionMismatch,
-        ),
-        (
             "environment",
             Box::new(|h: &mut Hello| {
                 h.environment = EnvironmentId::new("other");
@@ -177,32 +197,9 @@ fn wrong_hello_fields_never_consume_a_reservation() {
             Reject::GenerationMismatch,
         ),
         (
-            "workspace",
-            Box::new(|h: &mut Hello| {
-                h.workspace = PathBuf::from("/work/other");
-            }),
-            Reject::WorkspaceMismatch,
-        ),
-        // `Path` equality would normalize `//` away and admit this;
-        // the literal OsStr comparison must not.
-        (
-            "workspace separator alias",
-            Box::new(|h: &mut Hello| {
-                h.workspace = PathBuf::from("/work//root");
-            }),
-            Reject::WorkspaceMismatch,
-        ),
-        (
-            "workspace dot alias",
-            Box::new(|h: &mut Hello| {
-                h.workspace = PathBuf::from("/work/./root");
-            }),
-            Reject::WorkspaceMismatch,
-        ),
-        (
             "relative User root",
-            Box::new(|h: &mut Hello| h.user_root = "rustx".into()),
-            Reject::UserRootMismatch,
+            Box::new(|h: &mut Hello| h.paths.user_root = "rustx".into()),
+            Reject::MachinePathsMismatch,
         ),
         (
             "required capability",
@@ -328,7 +325,6 @@ fn credential_is_verified_before_any_field_probe() {
     // Every field wrong, credential wrong: the verifier runs first.
     let mut probe = valid_hello(&credential);
     probe.credential = BindingCredential::from_bytes([0x00; 32]);
-    probe.session = SessionId::new("other");
     probe.version = 1;
     assert_eq!(
         binding.connect(&probe, ConnectionId::new("conn-1")),
@@ -336,36 +332,25 @@ fn credential_is_verified_before_any_field_probe() {
     );
     // Every field wrong, credential right: field checks then report.
     let mut probe = valid_hello(&credential);
-    probe.session = SessionId::new("other");
     probe.environment = EnvironmentId::new("other");
     assert_eq!(
         binding.connect(&probe, ConnectionId::new("conn-1")),
-        Err(Reject::SessionMismatch)
+        Err(Reject::EnvironmentMismatch)
     );
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
-}
-
-#[test]
-fn reserve_rejects_unnormalized_or_relative_workspaces() {
-    for workspace in ["work/root", "/work//root", "/work/../root", "/work/"] {
-        let mut reservation = reservation();
-        reservation.workspace = PathBuf::from(workspace);
-        assert!(Binding::reserve(reservation).is_err(), "{workspace}");
-    }
 }
 
 #[test]
 fn reserve_local_requires_private_parent_and_leaves_no_leftovers() {
     use std::os::unix::fs::PermissionsExt;
 
-    let workspace = tempfile::tempdir().unwrap();
     let public = tempfile::tempdir().unwrap();
     std::fs::set_permissions(public.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
 
     // A world-readable parent is never trusted, even for a valid child.
     assert!(
         Binding::reserve_local(
-            reservation_in(workspace.path()),
+            reservation(),
             &public.path().join("client.sock"),
             &public.path().join("bootstrap"),
         )
@@ -379,28 +364,28 @@ fn reserve_local_requires_private_parent_and_leaves_no_leftovers() {
     let socket = private.path().join("client.sock");
     let bundle = private.path().join("bootstrap");
     std::fs::write(&socket, b"occupied").unwrap();
-    assert!(Binding::reserve_local(reservation_in(workspace.path()), &socket, &bundle).is_err());
+    assert!(Binding::reserve_local(reservation(), &socket, &bundle).is_err());
     assert_eq!(std::fs::read(&socket).unwrap(), b"occupied");
 
     // A preexisting bootstrap path fails publication and removes the
     // freshly bound socket: no leftovers.
     std::fs::remove_file(&socket).unwrap();
     std::fs::write(&bundle, b"occupied").unwrap();
-    assert!(Binding::reserve_local(reservation_in(workspace.path()), &socket, &bundle).is_err());
+    assert!(Binding::reserve_local(reservation(), &socket, &bundle).is_err());
     assert!(!socket.exists());
     assert_eq!(std::fs::read(&bundle).unwrap(), b"occupied");
 }
 
 /// Reserves a real binding inside a private `0700` directory and
 /// returns its retained published-bundle proof for tamper tests.
-fn reserved_bundle(workspace: &Path) -> (tempfile::TempDir, std::path::PathBuf, PublishedBundle) {
+fn reserved_bundle() -> (tempfile::TempDir, std::path::PathBuf, PublishedBundle) {
     use std::os::unix::fs::PermissionsExt;
     let private = tempfile::tempdir().unwrap();
     std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = private.path().join("s");
     let bundle = private.path().join("b");
     let (_binding, _listener, published) =
-        Binding::reserve_local(reservation_in(workspace), &socket, &bundle).unwrap();
+        Binding::reserve_local(reservation(), &socket, &bundle).unwrap();
     (private, bundle, published)
 }
 
@@ -408,8 +393,7 @@ fn reserved_bundle(workspace: &Path) -> (tempfile::TempDir, std::path::PathBuf, 
 fn published_bundle_remove_preserves_foreign_replacements() {
     use std::os::unix::fs::FileTypeExt;
 
-    let workspace = tempfile::tempdir().unwrap();
-    let (private, bundle, published) = reserved_bundle(workspace.path());
+    let (private, bundle, published) = reserved_bundle();
     let original = std::fs::read(&bundle).unwrap();
     assert!(
         std::fs::symlink_metadata(&bundle)
@@ -461,7 +445,7 @@ fn published_bundle_remove_preserves_foreign_replacements() {
     // And while our own file still occupies the path, removal does
     // unlink exactly it.
     std::fs::write(&bundle, &original).unwrap();
-    let (private2, bundle2, published2) = reserved_bundle(workspace.path());
+    let (private2, bundle2, published2) = reserved_bundle();
     let _ = private;
     published2.remove();
     assert!(!bundle2.exists());
@@ -470,8 +454,7 @@ fn published_bundle_remove_preserves_foreign_replacements() {
 
 #[test]
 fn published_bundle_remove_survives_ancestor_rename() {
-    let workspace = tempfile::tempdir().unwrap();
-    let (private, bundle, published) = reserved_bundle(workspace.path());
+    let (private, bundle, published) = reserved_bundle();
 
     // Renaming the parent away moves the real directory — and the
     // retained descriptor still tracks it, so our file inside is
@@ -519,11 +502,9 @@ fn reserved(capabilities: BTreeSet<Capability>) -> (Binding, Hello) {
 fn control_hello(hello: &Hello, challenge: PairingNonce) -> PeerHello {
     PeerHello::Control(ControlHello {
         version: hello.version,
-        session: hello.session.clone(),
         environment: hello.environment.clone(),
         instance: hello.instance.clone(),
         generation: hello.generation,
-        workspace: hello.workspace.clone(),
         credential: hello.credential.clone(),
         connection_nonce: challenge,
     })
@@ -564,12 +545,14 @@ fn control_peer_loop(channel: &mut rustx_execution_transport::RecordChannel) {
         let done = matches!(request, ControlRequest::Revoke);
         receipt = Some(match request {
             ControlRequest::Health { nonce } => ControlReply::Healthy { nonce },
-            ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
+            ControlRequest::CancelMutation { ticket, .. } => ControlReply::MutationCancelled {
                 ticket,
                 disposition: CancelDisposition::Unknown,
             },
             ControlRequest::Revoke => ControlReply::Revoked,
-            ControlRequest::StopWatch { id } => ControlReply::WatchStopped { id, settled: true },
+            ControlRequest::StopWatch { id, .. } => {
+                ControlReply::WatchStopped { id, settled: true }
+            }
             ControlRequest::CancelProcess { key } => ControlReply::ProcessCancelled {
                 key,
                 disposition: rustx_execution_protocol::ProcessCancelDisposition::Unknown,
@@ -603,7 +586,7 @@ fn ws_connection(
     let address = listener.local_addr().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let endpoint = || {
-        rustx_execution_transport::ExecutionUrl::validate(&format!("ws://{address}/execution/v10"))
+        rustx_execution_transport::ExecutionUrl::validate(&format!("ws://{address}/execution/v11"))
             .unwrap()
     };
     // The data half: `PeerHello::Data` earns `Pending` and the
@@ -646,10 +629,11 @@ fn ws_connection(
             .unwrap();
         let reply: ControlHelloReply = control.receive(Some(deadline)).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
-        let ChannelAccept::Live(connection) = server.join().unwrap() else {
+        let ChannelAccept::Live(mut connection) = server.join().unwrap() else {
             panic!("the paired control lane commits the connection");
         };
         thread::spawn(move || control_peer_loop(&mut control));
+        connection.admission = Some(test_admission(binding));
         connection
     });
     (connection, client)
@@ -670,7 +654,7 @@ fn a_failed_local_preencode_never_retires_a_websocket_connection() {
     assert!(connection.exchange(&oversized).is_err());
     let deadline = Instant::now() + Duration::from_secs(10);
     let pong = thread::spawn(move || {
-        let request: ClientRequest = client.receive(Some(deadline)).unwrap();
+        let request = session_request(client.receive(Some(deadline)).unwrap()).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         client
             .send(&encode_record(&ClientReply::Pong).unwrap(), Some(deadline))
@@ -686,7 +670,7 @@ fn websocket_exchange_carries_identical_typed_records() {
     let (mut connection, mut client) = ws_connection(&binding, &hello);
     let deadline = Instant::now() + Duration::from_secs(10);
     let answer = thread::spawn(move || {
-        let request: ClientRequest = client.receive(Some(deadline)).unwrap();
+        let request = session_request(client.receive(Some(deadline)).unwrap()).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         client
             .send(&encode_record(&ClientReply::Pong).unwrap(), Some(deadline))
@@ -731,12 +715,12 @@ fn a_peer_without_the_range_capability_gets_no_request() {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     peer.set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    assert!(read_record::<ClientRequest>(&mut peer).is_err());
+    assert!(read_request(&mut peer).is_err());
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
     // The connection still serves the typed liveness exchange.
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -759,20 +743,20 @@ fn live(binding: &Binding, hello: &Hello) -> (LocalConnection, UnixStream) {
 fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let mut hello = valid_hello(&credential);
-    hello.user_root = "/volumes/client/standing-resources".into();
+    hello.paths.user_root = "/volumes/client/standing-resources".into();
     let (connection, _peer) = live(&binding, &hello);
-    assert_eq!(connection.user_root(), hello.user_root);
+    assert_eq!(connection.user_root(), hello.paths.user_root);
 }
 
 #[test]
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 12);
+    assert_eq!(PROTOCOL_VERSION, 13);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();
-    old.version = 11;
+    old.version = 12;
     let (mut data_peer, data_stream) = UnixStream::pair().unwrap();
     write_record(&mut data_peer, &PeerHello::Data(old.clone())).unwrap();
     write_record(
@@ -780,7 +764,7 @@ fn previous_wire_revision_cannot_admit_either_lane() {
         &ClientRequest::Process(ProcessRequest::Start {
             key: ProcessOperationKey {
                 incarnation: ServerIncarnation::generate(),
-                session: hello.session.clone(),
+                session: SessionId::new("session-1"),
                 instance: hello.instance.clone(),
                 generation: hello.generation,
                 operation: OperationId::new(),
@@ -821,7 +805,10 @@ fn previous_wire_revision_cannot_admit_either_lane() {
     assert_eq!(binding.status().phase, BindingPhase::Reserved);
     // Only a matched pair on the current revision can admit business work.
     let connection = pair_control_half(&binding, &hello, &challenge);
-    assert_eq!(connection.admission().version, PROTOCOL_VERSION);
+    assert_eq!(
+        connection.machine_admission().unwrap().version,
+        PROTOCOL_VERSION
+    );
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
 
@@ -859,7 +846,7 @@ fn pair_control_half(
     let (mut control_peer, control_stream) = UnixStream::pair().unwrap();
     write_record(&mut control_peer, &control_hello(hello, challenge.clone())).unwrap();
     let accepted = binding.accept_local(control_stream).unwrap();
-    let ChannelAccept::Live(connection) = accepted else {
+    let ChannelAccept::Live(mut connection) = accepted else {
         panic!("the paired control lane commits the connection");
     };
     let reply: ControlHelloReply = read_record(&mut control_peer).unwrap();
@@ -868,6 +855,7 @@ fn pair_control_half(
         let mut channel = RecordChannel::unix(control_peer);
         control_peer_loop(&mut channel);
     });
+    connection.admission = Some(test_admission(binding));
     connection
 }
 
@@ -881,7 +869,7 @@ fn the_physical_binding_fences_a_delegated_commit_receipt_with_the_wrong_size() 
     let ticket = DecimalU64::new(3);
     let worker = thread::spawn(move || {
         assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
+            read_request(&mut peer).unwrap(),
             ClientRequest::CommitWrite { ticket }
         );
         write_record(
@@ -925,7 +913,7 @@ fn disappearance_after_the_first_range_is_a_conflict_and_keeps_the_pair_live() {
         let chunk = MAX_RAW_CHUNK_BYTES as u64;
         let bound = u32::try_from(chunk).unwrap();
         assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
+            read_request(&mut peer).unwrap(),
             ClientRequest::ReadRange {
                 relative_path: path.clone(),
                 offset: DecimalU64::new(0),
@@ -950,7 +938,7 @@ fn disappearance_after_the_first_range_is_a_conflict_and_keeps_the_pair_live() {
         )
         .unwrap();
         assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
+            read_request(&mut peer).unwrap(),
             ClientRequest::ReadRange {
                 relative_path: path.clone(),
                 offset: DecimalU64::new(chunk),
@@ -966,7 +954,7 @@ fn disappearance_after_the_first_range_is_a_conflict_and_keeps_the_pair_live() {
         )
         .unwrap();
         assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
+            read_request(&mut peer).unwrap(),
             ClientRequest::ReadRange {
                 relative_path: path,
                 offset: DecimalU64::new(0),
@@ -981,10 +969,7 @@ fn disappearance_after_the_first_range_is_a_conflict_and_keeps_the_pair_live() {
             },
         )
         .unwrap();
-        assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
-            ClientRequest::Ping
-        );
+        assert_eq!(read_request(&mut peer).unwrap(), ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1043,10 +1028,10 @@ fn an_unencodable_request_never_reaches_the_wire() {
     // The still-live connection answers an exact Ping and then a
     // valid read.
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadRange { offset, .. } = request else {
             panic!("expected a range request");
         };
@@ -1227,7 +1212,7 @@ fn an_invalid_revision_retires_the_stream_and_detaches_the_binding() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadRange { offset, .. } = request else {
             panic!("expected a range request");
         };
@@ -1284,7 +1269,7 @@ fn a_contradictory_process_reply_retires_the_pair() {
     let request = ProcessRequest::Start { key: key.clone() };
 
     let answer = thread::spawn(move || {
-        let received: ClientRequest = read_record(&mut peer).unwrap();
+        let received: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(received, ClientRequest::Process(_)));
         write_record(
             &mut peer,
@@ -1324,7 +1309,7 @@ fn a_prewire_invalid_output_bound_leaves_the_pair_healthy() {
     assert!(!ProcessOutcomeUnknown::is(&error));
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -1358,11 +1343,11 @@ fn a_pending_watch_retirement_keeps_the_data_lane_open() {
     ];
     let answers = thread::spawn(move || {
         for (id, reply) in expected {
-            let request: ClientRequest = read_record(&mut peer).unwrap();
+            let request: ClientRequest = read_request(&mut peer).unwrap();
             assert_eq!(request, ClientRequest::Watch(WatchRequest::Poll { id }));
             write_record(&mut peer, &ClientReply::Watch(reply)).unwrap();
         }
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -1395,7 +1380,7 @@ fn a_size_contradiction_retires_the_stream_and_detaches_the_binding() {
     // The peer declares premature EOF: bytes end below the stamped size
     // yet no continuation cursor is offered and the bound is unfilled.
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadRange { offset, .. } = request else {
             panic!("expected a range request");
         };
@@ -1429,6 +1414,7 @@ fn entry(name: &str) -> PageEntry {
     PageEntry {
         name: name.into(),
         metadata: EntryStamp {
+            mode: 0o700,
             kind: EntryKind::RegularFile,
             stamp: FileStamp {
                 size: DecimalU64::new(1),
@@ -1468,7 +1454,7 @@ fn a_missing_directory_capability_denies_before_the_wire() {
     peer.set_nonblocking(false).unwrap();
     assert_eq!(binding.status().phase, BindingPhase::Live);
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -1487,7 +1473,7 @@ fn an_out_of_order_directory_reply_retires_the_stream() {
     // Names that are not strictly increasing are untrusted wire
     // data: the stream retires and the binding detaches.
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { .. } = request else {
             panic!("expected a directory request");
         };
@@ -1523,7 +1509,7 @@ fn a_directory_reply_with_a_wrong_cursor_retires_the_stream() {
     // A full page whose continuation cursor does not equal
     // offset + entries.len() violates the paging contract.
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
             panic!("expected a directory request");
         };
@@ -1559,7 +1545,7 @@ fn a_nul_directory_name_retires_the_stream() {
     // Every other control byte is literal name data; NUL is the one
     // byte no path API could ever carry.
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { .. } = request else {
             panic!("expected a directory request");
         };
@@ -1597,7 +1583,7 @@ fn a_directory_reply_past_the_name_cap_retires_the_stream() {
 
     let cap = u32::try_from(MAX_DIRECTORY_NAMES).unwrap();
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
             panic!("expected a directory request");
         };
@@ -1631,7 +1617,7 @@ fn a_directory_reply_past_the_name_cap_retires_the_stream() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
             panic!("expected a directory request");
         };
@@ -1668,7 +1654,7 @@ fn a_directory_page_ending_exactly_at_the_name_cap_is_legitimate() {
     // the honest answer — the directory can hold no more.
     let cap = u32::try_from(MAX_DIRECTORY_NAMES).unwrap();
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { offset, .. } = request else {
             panic!("expected a directory request");
         };
@@ -1702,7 +1688,7 @@ fn a_dot_segment_directory_name_retires_the_stream() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDirectory { .. } = request else {
             panic!("expected a directory request");
         };
@@ -1786,14 +1772,11 @@ fn skill_entry_batch_has_one_ordered_ack_and_invalid_batches_never_dispatch() {
     let observed = entries.clone();
     let answer = thread::spawn(move || {
         assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
+            read_request(&mut peer).unwrap(),
             ClientRequest::UserSkills(Request::Entries { entries: observed })
         );
         write_record(&mut peer, &ClientReply::UserSkills(Reply::Accepted)).unwrap();
-        assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
-            ClientRequest::Ping
-        );
+        assert_eq!(read_request(&mut peer).unwrap(), ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
     assert_eq!(
@@ -1850,7 +1833,7 @@ fn lost_skill_entry_batch_ack_is_unknown_and_never_replayed() {
     let expected = request.clone();
     let answer = thread::spawn(move || {
         assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
+            read_request(&mut peer).unwrap(),
             ClientRequest::UserSkills(expected)
         );
         drop(peer);
@@ -1876,7 +1859,7 @@ fn skill_chunk_frame_accepts_the_skill_limit_and_rejects_oversized_encoded_data(
         base64::engine::general_purpose::STANDARD.encode(vec![b'x'; MAX_SKILL_CHUNK_BYTES]);
     let checked = expected.clone();
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(
             request,
             ClientRequest::UserSkills(Request::Chunk {
@@ -1885,10 +1868,7 @@ fn skill_chunk_frame_accepts_the_skill_limit_and_rejects_oversized_encoded_data(
             })
         );
         write_record(&mut peer, &ClientReply::UserSkills(Reply::Accepted)).unwrap();
-        assert_eq!(
-            read_record::<ClientRequest>(&mut peer).unwrap(),
-            ClientRequest::Ping
-        );
+        assert_eq!(read_request(&mut peer).unwrap(), ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
     assert_eq!(
@@ -1936,7 +1916,7 @@ fn lost_skill_publish_reply_is_unknown_and_not_replayed() {
     let received = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = received.clone();
     let client = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::UserSkills(Request::Publish));
         observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // The peer could have published, but the reply is lost.
@@ -1962,7 +1942,7 @@ fn a_peer_without_the_write_capability_gets_no_request() {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     peer.set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    assert!(read_record::<ClientRequest>(&mut peer).is_err());
+    assert!(read_request(&mut peer).is_err());
     assert_eq!(binding.status().phase, BindingPhase::Live);
 }
 
@@ -1972,7 +1952,7 @@ fn a_conditional_write_prepares_authorizes_and_commits_on_one_connection() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::PrepareWrite {
             relative_path,
             expectation,
@@ -1997,7 +1977,7 @@ fn a_conditional_write_prepares_authorizes_and_commits_on_one_connection() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::CommitWrite { ticket } = request else {
             panic!("expected a commit request");
         };
@@ -2039,7 +2019,7 @@ fn a_prepared_reply_that_ignores_the_expectation_retires_the_stream() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         // The peer reports an original that does not satisfy the
         // expected revision it was sent.
@@ -2069,7 +2049,7 @@ fn a_denied_commit_gate_aborts_the_stage_and_never_commits() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         write_record(
             &mut peer,
@@ -2081,7 +2061,7 @@ fn a_denied_commit_gate_aborts_the_stage_and_never_commits() {
         .unwrap();
         // The only frame after a gate denial is the abort — never a
         // commit.
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::AbortWrite { ticket } = request else {
             panic!("expected an abort request, never a commit");
         };
@@ -2105,7 +2085,7 @@ fn a_lost_commit_acknowledgement_reports_an_unknown_outcome() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         write_record(
             &mut peer,
@@ -2118,7 +2098,7 @@ fn a_lost_commit_acknowledgement_reports_an_unknown_outcome() {
         // The commit request is consumed and the peer vanishes before
         // its reply: exactly one commit frame, then silence — the
         // publish may or may not have happened and no retry can tell.
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::CommitWrite { ticket } = request else {
             panic!("expected a commit request");
         };
@@ -2145,7 +2125,7 @@ fn an_explicit_commit_unknown_reports_an_unknown_outcome() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         write_record(
             &mut peer,
@@ -2155,7 +2135,7 @@ fn an_explicit_commit_unknown_reports_an_unknown_outcome() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::CommitWrite { .. }));
         write_record(
             &mut peer,
@@ -2184,7 +2164,7 @@ fn a_written_receipt_with_the_wrong_size_reports_an_unknown_outcome() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         write_record(
             &mut peer,
@@ -2194,7 +2174,7 @@ fn a_written_receipt_with_the_wrong_size_reports_an_unknown_outcome() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::CommitWrite { .. }));
         // The ticket is right and the stamp is well-formed, but the
         // size describes different bytes than were submitted: the
@@ -2228,7 +2208,7 @@ fn a_mismatched_commit_ticket_reports_an_unknown_outcome() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         write_record(
             &mut peer,
@@ -2238,7 +2218,7 @@ fn a_mismatched_commit_ticket_reports_an_unknown_outcome() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::CommitWrite { .. }));
         // A `Written` under a foreign ticket after the commit byte is
         // unknowable — the reply accounting can never be trusted.
@@ -2269,7 +2249,7 @@ fn a_prepared_mutation_never_crosses_to_another_connection() {
 
     let script = |mut peer: UnixStream| {
         thread::spawn(move || {
-            let request: ClientRequest = read_record(&mut peer).unwrap();
+            let request: ClientRequest = read_request(&mut peer).unwrap();
             assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
             write_record(
                 &mut peer,
@@ -2284,7 +2264,7 @@ fn a_prepared_mutation_never_crosses_to_another_connection() {
             // connection's own commit — a refused call that still
             // touched the wire would arrive here first and fail the
             // shape check, or arrive later and fail the tail check.
-            let request: ClientRequest = read_record(&mut peer).unwrap();
+            let request: ClientRequest = read_request(&mut peer).unwrap();
             let ClientRequest::CommitWrite { ticket } = request else {
                 panic!("expected a commit request");
             };
@@ -2299,7 +2279,7 @@ fn a_prepared_mutation_never_crosses_to_another_connection() {
             .unwrap();
             peer.set_read_timeout(Some(Duration::from_millis(200)))
                 .unwrap();
-            assert!(read_record::<ClientRequest>(&mut peer).is_err());
+            assert!(read_request(&mut peer).is_err());
         })
     };
     let answer_a = script(peer_a);
@@ -2359,7 +2339,7 @@ fn a_revoked_binding_after_prepare_sends_no_commit_frame() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareWrite { .. }));
         write_record(
             &mut peer,
@@ -2427,10 +2407,10 @@ fn a_peer_without_the_lines_capability_gets_no_request() {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     peer.set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    assert!(read_record::<ClientRequest>(&mut peer).is_err());
+    assert!(read_request(&mut peer).is_err());
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -2451,10 +2431,10 @@ fn a_zero_lines_request_never_reaches_the_wire() {
     }
     peer.set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    assert!(read_record::<ClientRequest>(&mut peer).is_err());
+    assert!(read_request(&mut peer).is_err());
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -2469,7 +2449,7 @@ fn a_lines_page_is_verified_against_the_request() {
     let (mut connection, mut peer) = live(&binding, &hello);
     let expected = "a".repeat(64);
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadLines {
             relative_path,
             offset,
@@ -2501,7 +2481,7 @@ fn a_complete_lines_page_may_show_the_trailing_empty_line() {
     let (binding, hello) = lines_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         // A source ending in a newline keeps its trailing empty
         // element on a complete page: `"a\n"` shows 2 elements.
         write_record(
@@ -2535,7 +2515,7 @@ fn assert_lines_reply_retires(
     let (binding, hello) = lines_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         write_record(&mut peer, &reply).unwrap();
     });
     let error = connection
@@ -2583,7 +2563,7 @@ fn a_lines_reply_at_the_offset_space_edge_does_not_panic() {
     let (binding, hello) = lines_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadLines { offset, .. } = request else {
             panic!("expected a lines request");
         };
@@ -2643,7 +2623,7 @@ fn a_requested_limit_may_keep_the_trailing_empty_element() {
     let (binding, hello) = lines_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         // The file `("x\n" * 2000) + "\nrest"`: the caller's limit
         // selects the empty element after the 2000th line — exempt
         // from the budgets exactly like the source's own trailing
@@ -2681,7 +2661,7 @@ fn an_invalid_utf8_error_keeps_the_connection_live() {
     let (binding, hello) = lines_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         write_record(
             &mut peer,
             &ClientReply::Error {
@@ -2689,7 +2669,7 @@ fn an_invalid_utf8_error_keeps_the_connection_live() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -2742,10 +2722,10 @@ fn a_peer_without_the_document_capability_gets_no_request() {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     peer.set_read_timeout(Some(Duration::from_millis(200)))
         .unwrap();
-    assert!(read_record::<ClientRequest>(&mut peer).is_err());
+    assert!(read_request(&mut peer).is_err());
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -2760,7 +2740,7 @@ fn a_document_page_is_verified_against_the_request() {
     let (mut connection, mut peer) = live(&binding, &hello);
     let expected = "a".repeat(64);
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::ReadDocument {
             relative_path,
             offset,
@@ -2800,7 +2780,7 @@ fn a_wrong_document_reply_kind_retires_the_stream() {
     let (binding, hello) = document_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         // A `Lines` reply to a `ReadDocument` request is a protocol
         // violation: the reply accounting cannot be trusted.
         write_record(&mut peer, &lines_reply("a", 1, 1, LineEnd::Complete)).unwrap();
@@ -2819,7 +2799,7 @@ fn a_document_reply_with_a_conflicting_source_retires_the_stream() {
     let (binding, hello) = document_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         write_record(
             &mut peer,
             &ClientReply::DocumentPage {
@@ -2850,7 +2830,7 @@ fn a_document_reply_past_the_bounds_retires_the_stream() {
         // A source the Client could never have decoded and a
         // projection beyond the decoder's own cap are both
         // untruthful — one exchange each, then the peer drains.
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         write_record(
             &mut peer,
             &ClientReply::DocumentPage {
@@ -2881,7 +2861,7 @@ fn a_document_reply_past_the_logical_bound_retires_the_stream() {
     let (binding, hello) = document_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         write_record(
             &mut peer,
             &document_reply(MAX_DOCUMENT_LOGICAL_BYTES + 1, "a", 1, 1, LineEnd::Complete),
@@ -2902,7 +2882,7 @@ fn a_document_reply_shares_the_lines_accounting() {
     let (binding, hello) = document_rig();
     let (mut connection, mut peer) = live(&binding, &hello);
     let answer = thread::spawn(move || {
-        let _: ClientRequest = read_record(&mut peer).unwrap();
+        let _: ClientRequest = read_request(&mut peer).unwrap();
         // `Complete` claims the window reached the end of the
         // decoded text, but the request asked for one line and two
         // arrived — the shared accounting catches it.
@@ -2932,10 +2912,10 @@ fn a_document_semantic_error_keeps_the_connection_live() {
             ReadError::UnsupportedDocument,
             ReadError::DocumentTooLarge,
         ] {
-            let _: ClientRequest = read_record(&mut peer).unwrap();
+            let _: ClientRequest = read_request(&mut peer).unwrap();
             write_record(&mut peer, &ClientReply::Error { kind }).unwrap();
         }
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -2981,7 +2961,7 @@ fn a_conditional_edit_prepares_authorizes_and_commits() {
     let revision = "a".repeat(64);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::PrepareEdit {
             relative_path,
             expectation,
@@ -3002,7 +2982,7 @@ fn a_conditional_edit_prepares_authorizes_and_commits() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::CommitWrite { ticket } = request else {
             panic!("expected a commit request");
         };
@@ -3043,7 +3023,7 @@ fn an_edit_refusal_projects_the_typed_reason_and_stays_live() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         write_record(
             &mut peer,
@@ -3055,7 +3035,7 @@ fn an_edit_refusal_projects_the_typed_reason_and_stays_live() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(request, ClientRequest::Ping);
         write_record(&mut peer, &ClientReply::Pong).unwrap();
     });
@@ -3086,7 +3066,7 @@ fn a_contradicting_edit_refusal_retires_the_connection() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         // Index 4 names a replacement the request never carried.
         write_record(
@@ -3116,7 +3096,7 @@ fn an_edit_prepared_reply_is_validated_before_the_gate() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         // A published size above the file cap can never be committed.
         write_record(
@@ -3148,7 +3128,7 @@ fn a_denied_edit_gate_aborts_under_the_same_deadline() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         write_record(
             &mut peer,
@@ -3159,7 +3139,7 @@ fn a_denied_edit_gate_aborts_under_the_same_deadline() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         let ClientRequest::AbortWrite { ticket } = request else {
             panic!("expected an abort request, never a commit");
         };
@@ -3184,7 +3164,7 @@ fn an_edit_commit_unknown_retires_the_connection() {
     let (mut connection, mut peer) = live(&binding, &hello);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         write_record(
             &mut peer,
@@ -3195,7 +3175,7 @@ fn an_edit_commit_unknown_retires_the_connection() {
             },
         )
         .unwrap();
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::CommitWrite { .. }));
         write_record(
             &mut peer,
@@ -3225,7 +3205,7 @@ fn an_over_cap_edit_original_retires_before_the_gate() {
     let authorized = std::sync::atomic::AtomicUsize::new(0);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         // A valid-looking stamp claiming a source the Client could
         // never have decoded.
@@ -3268,7 +3248,7 @@ fn an_empty_anchor_refusal_on_a_nonempty_anchor_retires() {
     let authorized = std::sync::atomic::AtomicUsize::new(0);
 
     let answer = thread::spawn(move || {
-        let request: ClientRequest = read_record(&mut peer).unwrap();
+        let request: ClientRequest = read_request(&mut peer).unwrap();
         assert!(matches!(request, ClientRequest::PrepareEdit { .. }));
         // The request's anchor is nonempty — the refusal contradicts
         // the request it claims to answer.
@@ -3367,12 +3347,14 @@ fn control_peer_loop_gated(
         }
         receipt = Some(match request {
             ControlRequest::Health { nonce } => ControlReply::Healthy { nonce },
-            ControlRequest::CancelMutation { ticket } => ControlReply::MutationCancelled {
+            ControlRequest::CancelMutation { ticket, .. } => ControlReply::MutationCancelled {
                 ticket,
                 disposition: CancelDisposition::Unknown,
             },
             ControlRequest::Revoke => ControlReply::Revoked,
-            ControlRequest::StopWatch { id } => ControlReply::WatchStopped { id, settled: true },
+            ControlRequest::StopWatch { id, .. } => {
+                ControlReply::WatchStopped { id, settled: true }
+            }
             ControlRequest::CancelProcess { key } => ControlReply::ProcessCancelled {
                 key,
                 disposition: rustx_execution_protocol::ProcessCancelDisposition::Unknown,
@@ -3472,7 +3454,10 @@ fn control_lane_progresses_while_a_data_write_is_physically_blocked() {
 
     // The independent lane advances anyway: fresh health proofs and
     // a real cancel receipt — while the data write is still stuck.
-    let control = binding.control().expect("a live pair has a control handle");
+    let control = binding
+        .control()
+        .expect("a live pair has a control handle")
+        .for_context(test_context());
     control.health().unwrap();
     assert_eq!(
         control.cancel_mutation(DecimalU64::new(99)).unwrap(),
@@ -3511,7 +3496,7 @@ fn congested_websocket_pair(
     let address = listener.local_addr().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let endpoint = || {
-        rustx_execution_transport::ExecutionUrl::validate(&format!("ws://{address}/execution/v10"))
+        rustx_execution_transport::ExecutionUrl::validate(&format!("ws://{address}/execution/v11"))
             .unwrap()
     };
     let (challenge, client, probe) = thread::scope(|scope| {
@@ -3558,10 +3543,11 @@ fn congested_websocket_pair(
             .unwrap();
         let reply: ControlHelloReply = control.receive(Some(deadline)).unwrap();
         assert!(reply.is_ok(), "the honest control lane commits: {reply:?}");
-        let ChannelAccept::Live(connection) = server.join().unwrap() else {
+        let ChannelAccept::Live(mut connection) = server.join().unwrap() else {
             panic!("the paired control lane commits the connection");
         };
         thread::spawn(move || control_peer_loop(&mut control));
+        connection.admission = Some(test_admission(binding));
         connection
     });
     (connection, client, probe)
@@ -3614,7 +3600,10 @@ fn control_lane_progresses_while_a_websocket_data_write_is_physically_blocked() 
     );
     assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
 
-    let control_handle = binding.control().expect("a live pair has a control handle");
+    let control_handle = binding
+        .control()
+        .expect("a live pair has a control handle")
+        .for_context(test_context());
     control_handle.health().unwrap();
     assert_eq!(
         control_handle.cancel_mutation(DecimalU64::new(99)).unwrap(),
@@ -3701,13 +3690,16 @@ fn a_mutation_cancel_waits_for_saturated_watch_stop_receipts() {
         .unwrap()
         .unwrap();
     let (connection, gate) = pair_control_half_gated(&binding, &hello, &data.challenge);
-    let control = connection.control().unwrap();
+    let control = connection.control().unwrap().for_context(test_context());
     let mut watches = Vec::new();
     for serial in 1..=MAX_CONTROL_COMMANDS {
         let id = WatchId::new(NonZeroU64::new(serial as u64).unwrap());
         let receipt = control
             .shared
-            .enqueue(ControlRequest::StopWatch { id })
+            .enqueue(ControlRequest::StopWatch {
+                id,
+                context: test_context(),
+            })
             .unwrap();
         watches.push((id, receipt));
     }
@@ -3839,10 +3831,10 @@ fn a_replayed_or_crossed_pairing_nonce_never_pairs() {
     // nonce is meaningless under Session A's attempt.
     let (binding_a, hello_a) = reserved(required());
     let mut reservation_b = reservation();
-    reservation_b.session = SessionId::new("session-2");
+    reservation_b.instance = ClientInstanceId::new("instance-2");
     let (binding_b, credential_b) = Binding::reserve(reservation_b).unwrap();
     let mut hello_b = valid_hello(&credential_b);
-    hello_b.session = SessionId::new("session-2");
+    hello_b.instance = ClientInstanceId::new("instance-2");
 
     let (mut peer_a, stream_a) = UnixStream::pair().unwrap();
     write_record(&mut peer_a, &PeerHello::Data(hello_a.clone())).unwrap();
@@ -3926,7 +3918,10 @@ fn a_verified_control_hello_waits_for_the_in_flight_channel_store() {
         panic!("control_hello builds a control record");
     };
     let shared = Arc::new(ControlShared::new());
-    let handle = ControlHandle { shared };
+    let handle = ControlHandle {
+        shared,
+        context: Some(test_context()),
+    };
     let (committed_tx, committed_rx) = mpsc::channel();
     thread::scope(|scope| {
         let committer = scope.spawn(|| {
@@ -4127,7 +4122,9 @@ fn revoke_lane_cuts_keep_only_the_original_cleanup_authority() {
         let (binding, launch) = reserved(BTreeSet::from([Capability::Connection]));
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let fence = binding.retain_recovery_fence(&root).unwrap();
+        let fence = binding
+            .retain_recovery_fence(&root, &test_admission(&binding))
+            .unwrap();
         let (mut old, _data, mut control, challenge) = admit(&binding, &launch);
         let handle = binding.control().unwrap();
         let mut recovery = launch.clone();
@@ -4202,20 +4199,30 @@ fn recovery_marker_requires_the_exact_settled_binding_owner() {
     let product = tempfile::tempdir().unwrap();
     let root = product.path().canonicalize().unwrap();
     let (original, _) = Binding::reserve(reservation()).unwrap();
-    let fence = original.retain_recovery_fence(&root).unwrap();
+    let fence = original
+        .retain_recovery_fence(&root, &test_admission(&original))
+        .unwrap();
     assert!(original.release_recovery_fence(&fence).is_err());
 
     let (impostor, _) = Binding::reserve(reservation()).unwrap();
     impostor.settle_revocation_by(Instant::now()).unwrap();
     assert!(impostor.release_recovery_fence(&fence).is_err());
     assert_eq!(
-        impostor.retain_recovery_fence(&root).err().unwrap().kind(),
+        impostor
+            .retain_recovery_fence(&root, &test_admission(&impostor))
+            .err()
+            .unwrap()
+            .kind(),
         io::ErrorKind::AlreadyExists
     );
 
     original.settle_revocation_by(Instant::now()).unwrap();
     original.release_recovery_fence(&fence).unwrap();
-    assert!(impostor.retain_recovery_fence(&root).is_ok());
+    assert!(
+        impostor
+            .retain_recovery_fence(&root, &test_admission(&impostor))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -4223,7 +4230,9 @@ fn lost_live_binding_does_not_release_its_durable_recovery_marker() {
     let product = tempfile::tempdir().unwrap();
     let root = product.path().canonicalize().unwrap();
     let (original, credential) = Binding::reserve(reservation()).unwrap();
-    let fence = original.retain_recovery_fence(&root).unwrap();
+    let fence = original
+        .retain_recovery_fence(&root, &test_admission(&original))
+        .unwrap();
     original
         .connect(&valid_hello(&credential), ConnectionId::new("original"))
         .unwrap();
@@ -4233,7 +4242,10 @@ fn lost_live_binding_does_not_release_its_durable_recovery_marker() {
     drop((original, fence));
     let (new, _) = Binding::reserve(reservation()).unwrap();
     assert_eq!(
-        new.retain_recovery_fence(&root).err().unwrap().kind(),
+        new.retain_recovery_fence(&root, &test_admission(&new))
+            .err()
+            .unwrap()
+            .kind(),
         io::ErrorKind::AlreadyExists
     );
 }
@@ -4258,10 +4270,12 @@ fn independent_domain_receipt_retires_only_the_original_session_incarnation() {
     let data = tempfile::tempdir().unwrap();
     let root = data.path().canonicalize().unwrap();
     let original = reservation();
-    let session = original.session.clone();
+    let session = test_context().session;
     let (owner, _) = Binding::reserve(original).unwrap();
     assert!(!RecoveryFence::session_pending(&root, &session).unwrap());
-    let retained = owner.retain_recovery_fence(&root).unwrap();
+    let retained = owner
+        .retain_recovery_fence(&root, &test_admission(&owner))
+        .unwrap();
     let grant = retained.arm_local_domain().unwrap();
     let mut replacement = reservation();
     replacement.instance = ClientInstanceId::new("replacement");
@@ -4281,7 +4295,9 @@ fn independent_domain_receipt_retires_only_the_original_session_incarnation() {
     RecoveryFence::require_session_settled(&root, &session).unwrap();
     assert!(!grant.receipt().exists());
     assert!(!RecoveryFence::session_pending(&root, &session).unwrap());
-    let next_fence = next.retain_recovery_fence(&root).unwrap();
+    let next_fence = next
+        .retain_recovery_fence(&root, &test_admission(&next))
+        .unwrap();
     let next_grant = next_fence.arm_local_domain().unwrap();
     place_receipt(next_grant.receipt(), grant.token());
     assert_eq!(
@@ -4294,7 +4310,7 @@ fn independent_domain_receipt_retires_only_the_original_session_incarnation() {
 
 #[cfg(target_os = "linux")]
 fn assert_erred_on_unconfirmed(next: &Binding, root: &Path) {
-    match next.retain_recovery_fence(root) {
+    match next.retain_recovery_fence(root, &test_admission(next)) {
         Ok(_) => panic!("an unconfirmed binding admitted a replacement"),
         Err(error) => assert_eq!(error.kind(), io::ErrorKind::AlreadyExists),
     }
@@ -4305,7 +4321,9 @@ fn host_cutoff_rejects_an_already_delivered_revoke_receipt() {
     let product = tempfile::tempdir().unwrap();
     let root = product.path().canonicalize().unwrap();
     let (binding, launch) = reserved(BTreeSet::from([Capability::Connection]));
-    let fence = binding.retain_recovery_fence(&root).unwrap();
+    let fence = binding
+        .retain_recovery_fence(&root, &test_admission(&binding))
+        .unwrap();
     let (mut data, data_server) = UnixStream::pair().unwrap();
     write_record(&mut data, &PeerHello::Data(launch.clone())).unwrap();
     assert!(matches!(
@@ -4375,7 +4393,7 @@ fn host_cutoff_rejects_an_already_delivered_revoke_receipt() {
     assert!(!binding.revocation_confirmed());
     binding.revoke();
     assert!(binding.release_recovery_fence(&fence).is_err());
-    assert!(RecoveryFence::session_pending(&root, &launch.session).unwrap());
+    assert!(RecoveryFence::session_pending(&root, &test_context().session).unwrap());
 }
 
 #[test]
@@ -4383,7 +4401,9 @@ fn host_cutoff_bounds_pairing_and_stops_post_cutoff_revoke() {
     let product = tempfile::tempdir().unwrap();
     let root = product.path().canonicalize().unwrap();
     let (binding, launch) = reserved(BTreeSet::from([Capability::Connection]));
-    let fence = binding.retain_recovery_fence(&root).unwrap();
+    let fence = binding
+        .retain_recovery_fence(&root, &test_admission(&binding))
+        .unwrap();
 
     let (data_1, data_server_1) = UnixStream::pair().unwrap();
     let mut data_1 = RecordChannel::unix(data_1);
@@ -4450,7 +4470,7 @@ fn host_cutoff_bounds_pairing_and_stops_post_cutoff_revoke() {
     assert!(!binding.awaiting_revocation_recovery());
     assert!(binding.release_recovery_fence(&fence).is_err());
     assert!(
-        RecoveryFence::session_pending(&root, &reservation().session).unwrap(),
+        RecoveryFence::session_pending(&root, &test_context().session).unwrap(),
         "durable recovery fence stays on disk when cutoff expires unconfirmed"
     );
 }
@@ -4487,7 +4507,7 @@ fn mcp_environment_refused_by_admit_sends_nothing_and_keeps_connection_live() {
 
     let expected = request.clone();
     let answer = thread::spawn(move || {
-        let received: ClientRequest = read_record(&mut peer).unwrap();
+        let received: ClientRequest = read_request(&mut peer).unwrap();
         assert_eq!(received, ClientRequest::McpEnvironment(expected));
         write_record(
             &mut peer,

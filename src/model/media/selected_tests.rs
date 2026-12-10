@@ -53,7 +53,7 @@ fn selected_media_copy_accounting_distinguishes_passes_items_and_exact_source_by
         uploads: UploadProjection {
             files: vec![crate::model::uploads::ResolvedUpload {
                 file: file.clone(),
-                path: "/session/source.txt".into(),
+                path: Some("/session/source.txt".into()),
             }],
         },
         conversation: Some(scope.clone()),
@@ -135,7 +135,8 @@ fn selected_media_noop_does_not_copy_or_rehash_unchanged_canonical_and_derived_b
     assert_eq!(
         snapshot
             .materialize_with_changes(&mut input, Some(&selected))
-            .unwrap(), [] as [usize; 0]
+            .unwrap(),
+        [] as [usize; 0]
     );
     let work = take_work();
     assert_eq!(work.copied_bytes, 0);
@@ -179,7 +180,11 @@ fn selected_media_deltas_equal_legacy_upload_image_semantics_and_keep_exact_froz
     for enabled in [false, true] {
         let snapshot = MediaSnapshot {
             uploads: uploads.resolve(&original).unwrap(),
-            images: [(id.clone(), crate::model::images::FrozenImage::new(png()).unwrap())].into(),
+            images: [(
+                id.clone(),
+                crate::model::images::FrozenImage::new(png()).unwrap(),
+            )]
+            .into(),
             enabled: Some(enabled),
             conversation: Some(scope.clone()),
         };
@@ -210,7 +215,8 @@ fn selected_media_deltas_equal_legacy_upload_image_semantics_and_keep_exact_froz
         assert_eq!(
             snapshot
                 .materialize_with_changes(&mut actual, Some(&selected))
-                .unwrap(), [] as [usize; 0]
+                .unwrap(),
+            [] as [usize; 0]
         );
         assert_eq!(
             actual, expected,

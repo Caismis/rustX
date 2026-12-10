@@ -18,6 +18,7 @@ import { describe, it } from "node:test";
 
 import { SlashCommandAutocompleteProvider, commandPrefix } from "../src/commands/autocomplete.ts";
 import { CommandDispatcher } from "../src/commands/dispatcher.ts";
+import { ComposerDraft } from "../src/ui/composer-draft.ts";
 import { renderModel, renderTools } from "../src/commands/presentation.ts";
 import { COMMANDS, parseCommandLine } from "../src/commands/registry.ts";
 import { emptyPresentationState } from "../src/presentation/projection.ts";
@@ -819,6 +820,54 @@ describe("CommandDispatcher", () => {
     assert.equal(h.transport.log.count("session/name"), 0);
   });
 
+  it("can fork submitted editor content again after restoring unavailable attachments", async () => {
+    const h = await harness();
+    const child = sessionView({ id: "ses_5d906140-8048-712d-8539-25aed45333a1" });
+    const text = { type: "text" as const, text: "[attachment unavailable]" };
+    const receipt = { type: "upload" as const, session_id: child.id, batch_id: "batch", token: "retained" };
+    const unavailable = Array.from({ length: 32 }, () => null);
+    const blocks = [text, ...unavailable, receipt];
+    const forking = h.dispatcher.forkAt({
+      surface_revision: "1", locator: { type: "by_ledger_position", position: 1 },
+      block_count: String(blocks.length), content: [], collections: [],
+    });
+    const fork = await nextRequest(h, "thread/fork");
+    h.transport.respond(fork.id, {
+      type: "session_transition", thread: threadFor(child), session: child, editor: h.transport.editor(child, blocks),
+    });
+
+    const outcome = await forking;
+    assert.ok(outcome.kind === "focus_session" && outcome.editorContent, JSON.stringify(outcome));
+    assert.equal(outcome.sessionId, child.id);
+    const draft = new ComposerDraft();
+    draft.restore(outcome.editorContent);
+    const destination = await harness(snapshot(), child.id);
+    const sending = destination.session.submitInbound(draft.submission());
+    const queued = await nextRequest(destination, "inbound/queue");
+    const sent = paramsOf(queued, "inbound/queue").content;
+    destination.transport.respond(queued.id, { type: "inbound_accepted", message_id: "sent", inbound_sequence: "1" });
+    const { messageId } = await sending;
+
+    const reforking = destination.dispatcher.forkAt({
+      surface_revision: "2", locator: { type: "by_message_id", message_id: messageId },
+      block_count: String(sent.length), content: [], collections: [],
+    });
+    const refork = await nextRequest(destination, "thread/fork");
+    const grandchild = sessionView({ id: "ses_9e833474-14c1-7f0a-b21d-6dc40c540d12" });
+    const restored = sent.map(block => block.type === "upload" ? { ...block, session_id: grandchild.id } : block);
+    destination.transport.respond(refork.id, {
+      type: "session_transition", thread: threadFor(grandchild), session: grandchild, editor: destination.transport.editor(grandchild, restored),
+    });
+    const reopened = await reforking;
+    assert.ok(reopened.kind === "focus_session", JSON.stringify(reopened));
+    assert.deepEqual(reopened.editorContent, [text, { ...receipt, session_id: grandchild.id }]);
+    assert.deepEqual(sent, [text, receipt]);
+    assert.match(outcome.notice ?? "", /32 attachments unavailable/i);
+    assert.doesNotMatch(reopened.notice ?? "", /unavailable/i);
+    destination.client.close();
+    h.client.close();
+  });
+
   it("returns native fork boundaries for the picker", async () => {
     const h = await harness();
     const forking = h.dispatcher.submit("/fork");
@@ -1606,7 +1655,7 @@ describe("CLI arguments", () => {
     "--runtime-root",
     "/private/state",
     "--workspace",
-    "/work/project",
+    process.cwd(),
     "--config",
     "/private/user/rustx.toml",
     "--model",
@@ -1625,10 +1674,11 @@ describe("CLI arguments", () => {
     assert.deepEqual(parsed.mode.launch, {
       config: "/private/user/rustx.toml",
       runtimeRoot: "/private/state",
+      sessionWorkspace: process.cwd(),
     });
     // Session settings are `thread/start` inputs, and stay separate.
     assert.deepEqual(parsed.sessionSettings, {
-      cwd: "/work/project",
+      cwd: process.cwd(),
       model: { model: "local/dev" },
     });
     assert.equal(parsed.sessionName, "auth refactor");
@@ -1643,11 +1693,10 @@ describe("CLI arguments", () => {
     const parsed = parseArguments(["--binary", "/usr/bin/rustx"]);
     assert.equal(parsed.mode.kind, "local");
     if (parsed.mode.kind !== "local") throw new Error("local mode");
-    // Every omitted binding keeps the App Server's canonical default; the
-    // client never fabricates a path, and never reads one.
     assert.deepEqual(parsed.mode.launch, {
       config: undefined,
       runtimeRoot: undefined,
+      sessionWorkspace: process.cwd(),
     });
     assert.equal(parsed.sessionSettings.model, null);
     assert.equal(parsed.sessionName, undefined);
@@ -1659,15 +1708,18 @@ describe("CLI arguments", () => {
     assert.equal(parsed.mode.kind, "local");
     if (parsed.mode.kind !== "local") throw new Error("local mode");
     assert.deepEqual(parsed.mode.launch.localExecution, { workspace: "/work/project", sessionId: "session-1" });
+    assert.equal(parsed.sessionSettings.cwd, "/work/project");
+    assert.equal(parsed.mode.launch.sessionWorkspace, undefined);
+    const withWorkspace = parseArguments(["--binary", "rustx", ...options, "--session", "session-1", "--workspace", process.cwd()]);
+    assert.equal(withWorkspace.mode.kind === "local" && withWorkspace.mode.launch.sessionWorkspace, process.cwd());
     assert.equal(parsed.routing.session, "session-1");
     assert.throws(() => parseArguments(["--binary", "rustx", ...options]), /requires --session/);
     assert.throws(() => parseArguments(["--connect", "wss://server.test", ...options]), /cannot be combined/);
   });
 
-  it("defaults only local Session cwd from the controlled client cwd", (t) => {
-    t.mock.method(process, "cwd", () => "/client/workspace");
-    assert.equal(parseArguments(["--binary", "rustx"]).sessionSettings.cwd, "/client/workspace");
-    assert.equal(parseArguments(["--binary", "rustx", "--workspace", "/explicit/local"]).sessionSettings.cwd, "/explicit/local");
+  it("defaults only local Session cwd from the controlled client cwd", () => {
+    assert.equal(parseArguments(["--binary", "rustx"]).sessionSettings.cwd, process.cwd());
+    assert.equal(parseArguments(["--binary", "rustx", "--workspace", "."]).sessionSettings.cwd, process.cwd());
   });
 
   it("requires an explicit absolute remote cwd without consulting client cwd", (t) => {

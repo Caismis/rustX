@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 const boundary = vi.hoisted(() => ({ observe: vi.fn(), read: vi.fn() }));
 vi.mock('../host/native-file-observation.ts', () => ({ observeNativeDelivery: boundary.observe }));
 vi.mock('../host/file-read.ts', async original => ({ ...await original<typeof import('../host/file-read.ts')>(), readNativeDelivery: boundary.read }));
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 function gate<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 it('post-ack root revalidation joins the admitted native observer before rejection and later reuse', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rustx-delivery-observation-')), a = join(root, 'a'), b = join(root, 'b');
@@ -16,7 +16,7 @@ it('post-ack root revalidation joins the admitted native observer before rejecti
   let active = 0, ended = false;
   const close = vi.fn(async () => { closing.resolve(); await physicallyClosed.promise; active--; });
   boundary.observe.mockImplementationOnce(async () => { active++; entered.resolve(); await acknowledge.promise; return { file, version: 'v1', done: physicallyClosed.promise, close }; });
-  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', productHostToken: 'private', roots: [{ id: 'a', cwd: a, displayName: 'A' }, { id: 'b', cwd: b, displayName: 'B' }], picker: false, metadataFile: join(root, 'registry.json') });
+  const host = new LocalWorkspaceHost({ endpoint: 'ws://localhost:8080', nativeFilesystem: 'shared', productHostToken: 'private', registrations: [{ id: 'a', cwd: a, displayName: 'A' }, { id: 'b', cwd: b, displayName: 'B' }], metadataFile: join(root, 'registry.json') });
   const scope = await host.listWorkspaces(), read = { target: { session_id: 'ses_00000000-0000-7000-8000-000000000001', conversation_id: 'conv_00000000-0000-7000-8000-000000000001', attachment_id: 'a', runtime_incarnation: '1' }, locator: { type: 'by_message_id' as const, message_id: 'm' }, delivery_index: 0 };
   const work = host.observeDelivery(scope, read, file, () => {}, new AbortController().signal);
   const settlement = work.then(() => { ended = true; return 'settled'; }, () => { ended = true; return 'settled'; });

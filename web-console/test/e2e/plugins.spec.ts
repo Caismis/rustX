@@ -62,7 +62,7 @@ async function importDirectory(page: Page, surface: Locator, binding: string, di
 }
 
 test('Agent Plugins follow Global, Workspace and Session authority through the browser', async ({ page }) => {
-  const fixture = await startDogfood('web_console_dogfood', undefined, { localWorkspacePicker: true, localSessionRoots: true });
+  const fixture = await startDogfood('web_console_dogfood', undefined, { serverPluginImports: true });
   const lifetime = new AbortController();
   const mcp = await startHttpMcpPeer(lifetime.signal, undefined, 'measure');
   let browserSocket: WebSocketRoute | undefined;

@@ -4,7 +4,7 @@ import { randomUuid } from '../../../protocol/app-server/random';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { FileObservationFeed } from './file-observation';
-import { WorkspaceHostError, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
 
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
@@ -165,15 +165,26 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
       throw new WorkspaceHostError('Workflow write acknowledgement lost; reread the file before editing.', undefined, true);
     }
   };
-  adoptWorkspace = (scope: WorkspaceAuthorityScope, location: string) => this.call<void>('adopt', { scope, location });
-  browseWorkspace = (scope: WorkspaceAuthorityScope, location: string, path: string, signal?: AbortSignal) =>
-    this.call<import('./host.ts').WorkspaceFolderListing>('browse-workspace', { scope, location, path }, signal);
-  registerWorkspaceFolder = (scope: WorkspaceAuthorityScope, location: string, selection: import('./host.ts').WorkspaceFolderSelection) =>
-    this.call<string>('register-workspace-folder', { scope, location, selection });
+  workspaceBrowseInfo: NonNullable<ProductHostWorkspaces['workspaceBrowseInfo']> = (scope, signal) =>
+    this.call('browse-info', { scope }, signal);
+  listClientDirectory: NonNullable<ProductHostWorkspaces['listClientDirectory']> = (scope, path, filter, signal) =>
+    this.call('list-directory', { scope, path, filter }, signal);
+  createClientDirectory: NonNullable<ProductHostWorkspaces['createClientDirectory']> = (scope, parent, name, signal) =>
+    this.workspaceMutation('create-directory', { scope, parent, name }, signal);
+  registerClientWorkspace: NonNullable<ProductHostWorkspaces['registerClientWorkspace']> = (scope, path, displayName, signal) =>
+    this.workspaceMutation('register-workspace', { scope, path, displayName }, signal);
+  private async workspaceMutation<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    try { return await this.call(method, body, signal); }
+    catch (error) {
+      if (error instanceof WorkspaceHostError) throw error;
+      throw new WorkspaceHostError('Workspace mutation acknowledgement lost', 'unavailable', true);
+    }
+  }
   renameWorkspace = (scope: WorkspaceAuthorityScope, id: string, displayName: string) => this.call<void>('rename', { scope, id, displayName });
   reorderWorkspace = (scope: WorkspaceAuthorityScope, id: string, before?: string) => this.call<void>('reorder', { scope, id, before });
   selectWorkspace = (scope: WorkspaceAuthorityScope, id: string, intent: import('./host.ts').WorkspaceSelectionIntent) => this.call<void>('select', { scope, id, intent }, undefined, true);
-  removeWorkspace = (scope: WorkspaceAuthorityScope, id: string) => this.call<void>('remove', { scope, id });
+  removeWorkspace = (scope: WorkspaceAuthorityScope, id: string) => this.workspaceMutation<void>('remove', { scope, id });
   resolveWorkspace = (id: string, endpoint: string) => this.call<{ cwd: string }>('resolve', { id, endpoint });
   classifyLocations = async (cwds: readonly string[], endpoint: string, authorityId?: string, signal?: AbortSignal) => {
     const result = await this.call<unknown>('classify', { cwds, endpoint, authorityId }, signal);
@@ -188,8 +199,9 @@ async function responseFailure(response: Response) {
   return hostFailure(await response.json());
 }
 
-interface HostFailure { message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v88.ts').ErrorData } }
+interface HostFailure { registeredPath?: string; message?: unknown; kind?: string; uncertain?: boolean; nativeError?: { message?: string; data?: import('../../../protocol/app-server/v88.ts').ErrorData } }
 function hostFailure(failure: HostFailure) {
+  if (failure.kind === 'registered-elsewhere' && typeof failure.registeredPath === 'string') return new WorkspaceRegisteredElsewhere(failure.registeredPath);
   const nativeError = failure.nativeError ?? (() => {
     if (typeof failure.message !== 'string') return undefined;
     try { return JSON.parse(failure.message).nativeError; } catch { return undefined; }

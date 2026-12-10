@@ -474,6 +474,7 @@ fn stamp(metadata: FileMetadata) -> EntryStamp {
     };
     EntryStamp {
         kind,
+        mode: metadata.mode,
         stamp: FileStamp {
             size: DecimalU64::new(metadata.size),
             revision: metadata.revision,

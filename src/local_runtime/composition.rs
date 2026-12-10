@@ -265,17 +265,21 @@ impl McpInitialSubmission {
     async fn consume_preparation(
         &self,
         paths: &AdmittedSessionConfig,
+        scope: Option<&super::session_runtime_manager::SessionExecutionScope>,
         cancellation: &crate::runtime::cancellation::CancellationSignal,
     ) -> Result<Option<crate::capabilities::McpPreparation>, LocalRuntimeError> {
         let claim = self.claim.lock().expect("initial MCP claim").take();
         match claim {
-            Some(claim) => claim.consume(paths, cancellation).await.map_err(|detail| {
-                if cancellation.is_cancelled() {
-                    LocalRuntimeError::Cancelled
-                } else {
-                    LocalRuntimeError::Capability { detail }
-                }
-            }),
+            Some(claim) => claim
+                .consume(paths, scope, cancellation)
+                .await
+                .map_err(|detail| {
+                    if cancellation.is_cancelled() {
+                        LocalRuntimeError::Cancelled
+                    } else {
+                        LocalRuntimeError::Capability { detail }
+                    }
+                }),
             None => Ok(None),
         }
     }
@@ -994,7 +998,13 @@ impl LocalConversationCore {
             if !source_demand.sources.is_empty() {
                 startup.recognize_recovery_intent(tool_runtime.sqlite_store().as_ref())?;
             }
-            let preparation = startup.consume_preparation(paths, cancellation).await?;
+            let preparation = startup
+                .consume_preparation(
+                    paths,
+                    tool_runtime.workspace().execution_scope(),
+                    cancellation,
+                )
+                .await?;
             let capability = CapabilityCoordinator::new_with_mcp_preparation(
                 CapabilityCoordinatorConfig {
                     source_demand,

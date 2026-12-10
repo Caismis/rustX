@@ -95,10 +95,11 @@ export function WorkspaceBrowser({ unclassified = [], groups, sessions, selected
     <div className={workspaceBrowserCss.listArea}>{<div className={clsx(workspaceBrowserCss.treeBody, workspaceBrowserCss.wide)}><div ref={tree} className={workspaceBrowserCss.list} role="tree" aria-label={tx('workspace:workspace-browser.session-browser')} tabIndex={-1}>
       {notices}
       {query ? sessions.map(node => renderSession(node, node => <SearchResultItem key={node.id} result={{ ...node, workspace: groups.find(group => group.sessions.some(session => session.id === node.id))?.label ?? '' }} currentId={selected} onOpen={open} t={tx} />)) : flat || groups.length === 0 ? <>{draftRow}{sessions.map(row)}</> : groups.map(group => <div className={workspaceBrowserCss.groupSection} key={group.key} data-workspace-group={group.key}>
-        <ProjectRowItem group={{ ...group, expanded: !collapsed.includes(group.key) }} menuFocusOwner={tree} t={tx}
+        <ProjectRowItem group={{ ...group, label: group.removing ? group.label + ' · ' + tx('workspace:workspace-navigation.removal-pending') : group.label,
+          expanded: !collapsed.includes(group.key) }} menuFocusOwner={tree} t={tx}
           onToggle={() => setCollapsed(value => value.includes(group.key) ? value.filter(id => id !== group.key) : [...value, group.key])}
-          onSelect={() => group.workspaceId && selectWorkspace(group.workspaceId)} onCreate={() => group.workspaceId && create(group.workspaceId)}
-          actions={group.workspaceId ? { settings: workspaceSettings ? () => workspaceSettings(group.workspaceId!, group.label) : undefined, rename: () => renameWorkspace(group.workspaceId!, group.label), delete: () => removeWorkspace(group.workspaceId!, group.label) } : undefined} />
+          onSelect={() => !group.removing && group.workspaceId && selectWorkspace(group.workspaceId)} onCreate={() => !group.removing && group.workspaceId && create(group.workspaceId)}
+          actions={group.workspaceId ? { settings: !group.removing && workspaceSettings ? () => workspaceSettings(group.workspaceId!, group.label) : undefined, rename: () => renameWorkspace(group.workspaceId!, group.label), delete: () => removeWorkspace(group.workspaceId!, group.label) } : undefined} />
         {!collapsed.includes(group.key) && <>{group.key === draftGroup && draftRow}<WorkspaceSessionRows sessions={group.sessions} selected={selected} running={runningSessions} renderRow={row} /></>}
       </div>)}
       {!flat && !query && groups.length > 0 && sessions.some(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))) && <details><summary>{tx('workspace:workspace-browser.sessions-outside-registered-workspaces')}</summary>{sessions.filter(session => !unclassified.includes(session.id) && !groups.some(group => group.sessions.some(member => member.id === session.id))).map(row)}</details>}

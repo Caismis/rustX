@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { browserAuth } from '../host/browser-auth';
 import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../browser-session';
 import { workspaceHandler } from '../host/http';
-import { LocalWorkspaceHost } from '../host/workspaces';
+import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 
 const launch = 'L'.repeat(43), transport = 'T'.repeat(43);
 const servers: Server[] = [], directories: string[] = [];
@@ -22,7 +22,7 @@ async function carrier() {
   const tokenFile = join(directory, 'token'); writeFileSync(tokenFile, transport, { mode: 0o600 });
   const config = { appServerEndpoint: 'ws://127.0.0.1:3456/', transportTokenFile: tokenFile, browserLaunchToken: launch };
   let auth = browserAuth(config);
-  const host = workspaceHandler(new LocalWorkspaceHost({ endpoint: config.appServerEndpoint, metadataFile: join(directory, 'workspaces.json'), picker: true, roots: [{ id: 'root', cwd: directory, displayName: 'Root' }] }));
+  const host = workspaceHandler(new LocalWorkspaceHost({ endpoint: config.appServerEndpoint, metadataFile: join(directory, 'workspaces.json'), registrations: [{ id: 'root', cwd: directory, displayName: 'Root' }] }));
   const server = createServer((req, res) => auth(req, res, () => { void host(req, res, () => res.end('application')); }));
   servers.push(server);
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

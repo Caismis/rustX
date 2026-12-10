@@ -65,10 +65,18 @@ pub fn valid(
                 None
             }
         }) {
-            let prefix = format!(
-                "  <file name=\"{}\" path=\"",
-                super::uploads::escape(&reference.name)
-            );
+            let name = super::uploads::escape(&reference.name);
+            if let Some(remaining) = rest.strip_prefix(&format!(
+                "  <file name=\"{name}\" status=\"attachment unavailable\" />\n"
+            )) {
+                files.push(super::uploads::ResolvedUpload {
+                    file: reference.clone(),
+                    path: None,
+                });
+                rest = remaining;
+                continue;
+            }
+            let prefix = format!("  <file name=\"{name}\" path=\"");
             let Some(after) = rest.strip_prefix(&prefix) else {
                 return false;
             };
@@ -91,7 +99,7 @@ pub fn valid(
             }
             files.push(super::uploads::ResolvedUpload {
                 file: reference.clone(),
-                path,
+                path: Some(path),
             });
             rest = remaining;
         }

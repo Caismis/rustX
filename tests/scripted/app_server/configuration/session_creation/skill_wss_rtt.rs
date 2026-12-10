@@ -392,10 +392,14 @@ impl ColdClient {
         assert!(!client_home.path().join("rustx").exists());
         let bootstrap = tempfile::tempdir().unwrap();
         std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        fixture
+            .manager
+            .settle_fixture_local_machine()
+            .await
+            .unwrap();
         let published = fixture
             .manager
-            .reserve_websocket_execution(
-                &fixture.sessions[0].id,
+            .reserve_remote_workspace_machine(
                 "127.0.0.1:0".parse().unwrap(),
                 "127.0.0.1".parse().unwrap(),
                 bootstrap.path().join("original"),
@@ -433,8 +437,6 @@ impl ColdClient {
         )
         .arg("--binding-file")
         .arg(binding)
-        .arg("--workspace")
-        .arg(published.workspace())
         .current_dir("/")
         .env_clear()
         .env("HOME", client_home.path())
@@ -444,10 +446,15 @@ impl ColdClient {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-        admit_wss_pair(published.clone()).await;
+        fixture
+            .manager
+            .use_remote_workspace_machine(published.clone())
+            .unwrap();
+        admit_wss_pair(published).await;
         let endpoint = fixture
             .manager
-            .execution_endpoint(&fixture.sessions[0].id)
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
             .unwrap();
         Self {
             home: client_home,

@@ -2,7 +2,7 @@ import {threadStatusText,ThreadStatusNotifications} from '../../../protocol/app-
 import type {ThreadStatusEntry} from '../../../protocol/app-server/v88.ts';
 import { readSourceRepairFields, type SourceRepairRead } from '../../../protocol/app-server/source-observation.ts';
 import { materializeSettings } from '../../../protocol/app-server/settings-observation.ts';
-import { readEditor } from '../../../protocol/app-server/editor.ts';
+import { readEditor, type RestoredEditor } from '../../../protocol/app-server/editor.ts';
 import { archiveDownloadUrl } from "../../../protocol/app-server/download.ts";
 import { saveSessionArchive } from "./archive.ts";
 /**
@@ -44,7 +44,6 @@ import {
   type SessionDeleteResult,
   type SessionId,
   type SurfaceRevision,
-  type UserInputBlock,
   type Notification,
   type SourceTarget,
 } from "../protocol/app-server.ts";
@@ -80,7 +79,7 @@ export type ProcessOwnership =
 export interface SessionTransition {
   session: SessionSnapshot;
   /** Fork/tree content selected before publication; never canonical history. */
-  editorContent?: UserInputBlock[];
+  editor?: RestoredEditor;
   /** Present only when the transition committed before durability was certain. */
   durabilityDiagnostic?: string;
 }
@@ -881,7 +880,7 @@ async function transitionOf(client: AppServerClient, result: {
 }): Promise<SessionTransition> {
   return {
     session: result.session,
-    editorContent: result.editor ? await readEditor(result.editor,
+    editor: result.editor ? await readEditor(result.editor,
       async (block_index, offset) => (await client.call('session/editorRead', { locator: result.editor!, block_index, offset, max_bytes: 65_536 }, 'editor_page')).page,
       () => true) : undefined,
     durabilityDiagnostic: result.durability_diagnostic ?? undefined,

@@ -191,6 +191,7 @@ impl SessionCatalog {
             session_id.clone(),
             PersistedSession {
                 ownership_generation: 0,
+                workspace_id: None,
                 uploads: uploads::UploadRegistry::default(),
                 ordinal: 1,
                 id: session_id.clone(),

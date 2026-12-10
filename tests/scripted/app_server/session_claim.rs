@@ -456,12 +456,9 @@ fn pending_execution(f: &Fixture, session: &SessionId) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn installed_resume_reaps_eight_rejected_clients_and_allows_same_session_retry() {
+async fn installed_resume_closes_rejected_contexts_and_allows_same_session_retry() {
     Box::pin(bounded(async {
         let f = Fixture::with_session_count(None, 16).await;
-        f.manager
-            .configure_local_sessions(f.workspaces.to_vec())
-            .unwrap();
         let invalid = f.workspaces[0].join("rustx.toml");
         let valid = std::fs::read(&invalid).unwrap();
         std::fs::write(&invalid, "[environment\n").unwrap();
@@ -513,7 +510,8 @@ async fn installed_resume_reaps_eight_rejected_clients_and_allows_same_session_r
         );
         assert_eq!(f.provider.request_bodies(), Vec::<String>::new());
         assert_eq!(f.host.drain().await, Vec::<String>::new());
-        f.manager.join_local_sessions().await.unwrap();
+        f.manager.join_local_sessions().await;
+        f.manager.shutdown_workspace_machine().await.unwrap();
         assert!(!pending_execution(&f, &original.id));
         assert!(!pending_execution(&f, &healthy.session.id));
     }))
@@ -527,9 +525,6 @@ async fn installed_resume_shares_client_admission_across_cold_nodes() {
             let f = Fixture::with_session_count(None, 1).await;
             let branch = second_node(&f).await;
             let root = &f.sessions[0];
-            f.manager
-                .configure_local_sessions(f.workspaces.to_vec())
-                .unwrap();
             let (entered, waiting) = tokio::sync::oneshot::channel();
             let (release, released) = std::sync::mpsc::channel();
             f.manager.configuration.test_hooks.insert(
@@ -570,7 +565,6 @@ async fn installed_resume_shares_client_admission_across_cold_nodes() {
             root_probe.before_recovery_inspection.entered().await;
             let provisional = f.manager.execution_endpoint(&root.id).unwrap();
             let pair = provisional.control().expect("real provisional Client");
-            assert!(pending_execution(&f, &root.id));
             assert!(
                 !f.manager
                     .sessions
@@ -646,7 +640,8 @@ async fn installed_resume_shares_client_admission_across_cold_nodes() {
             }
             assert_eq!(f.provider.request_bodies(), Vec::<String>::new());
             assert_eq!(f.host.drain().await, Vec::<String>::new());
-            f.manager.join_local_sessions().await.unwrap();
+            f.manager.join_local_sessions().await;
+            f.manager.shutdown_workspace_machine().await.unwrap();
             assert!(!pending_execution(&f, &root.id));
         }
     }))
@@ -654,13 +649,10 @@ async fn installed_resume_shares_client_admission_across_cold_nodes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn installed_resume_failed_physical_settlement_retains_execution_fence() {
+async fn installed_resume_with_disconnected_pair_refuses_publication() {
     Box::pin(bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
         let session = &f.sessions[0];
-        f.manager
-            .configure_local_sessions(f.workspaces.to_vec())
-            .unwrap();
         let probe = f.manager.probe(&session.active_conversation_id);
         probe.before_resident_publication.arm();
         let loading = f.load(0);
@@ -673,33 +665,20 @@ async fn installed_resume_failed_physical_settlement_retains_execution_fence() {
         assert!(
             failure
                 .to_string()
-                .contains("the local Client or its Workspace grant is unavailable"),
+                .contains("the Session execution context is unavailable"),
             "{failure}"
         );
-        assert!(pending_execution(&f, &session.id));
-        let replacement = f.load(0).await.unwrap().unwrap_err();
-        assert!(
-            replacement
-                .to_string()
-                .contains("execution binding is closed; recovery is required"),
-            "{replacement}"
-        );
+        assert!(endpoint.control().is_none());
         assert_eq!(f.provider.request_bodies(), Vec::<String>::new());
-        let failures = f.host.drain().await;
-        assert!(
-            failures
-                .iter()
-                .any(|failure| failure.contains("revocation is unconfirmed")),
-            "{failures:?}"
-        );
-        f.manager.join_local_sessions().await.unwrap();
-        assert!(pending_execution(&f, &session.id));
+        let _ = f.host.drain().await;
+        f.manager.join_local_sessions().await;
+        let _ = f.manager.shutdown_workspace_machine().await;
     }))
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn installed_grant_retirement_removes_the_settled_local_client_claim() {
+async fn removed_registration_closes_session_context_and_catalog_access() {
     use crate::app_server::{
         connection::AppServerConnection,
         protocol::{
@@ -707,108 +686,64 @@ async fn installed_grant_retirement_removes_the_settled_local_client_claim() {
             WorkspaceCatalogAuthority,
         },
     };
-    use crate::local_runtime::{
-        configuration::settings::SourceTarget, skill_management::SkillContentKind,
+    use crate::local_runtime::configuration::settings::SourceTarget;
+    let f = Fixture::with_session_count(None, 1).await;
+    let session = &f.sessions[0].id;
+    let workspace = &f.workspaces[0];
+    let row = f.manager.require_registered_workspace(workspace).unwrap();
+    let skill = workspace.join(".agents/skills/registered-guide");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), b"---\nname: registered-guide\ndescription: Workspace guide.\n---\nWorkspace instructions.\n").unwrap();
+    let runtime = f.load(0).await.unwrap().unwrap();
+    let endpoint = f.manager.execution_endpoint(session).unwrap();
+    f.manager.unload(runtime.conversation_id()).await.unwrap();
+    f.manager.remove_workspace(row.id).await.unwrap();
+    assert!(endpoint.control().is_none());
+    let connection = AppServerConnection::new(f.host.clone());
+    super::protocol::initialize(&connection).await;
+    let list = |execution_session| Method::SkillsList {
+        target: SourceTarget::Workspace {
+            directory: workspace.clone(),
+        },
+        execution_session,
+        offset: 0,
+        limit: 32,
+        expected_revision: None,
     };
-    use crate::runtime::identity::McpServerId;
-    use crate::tools::mcp::catalog::CatalogKind;
-
-    Box::pin(bounded(async {
-        let f = Fixture::with_session_count(None, 1).await;
-        let session = &f.sessions[0].id;
-        let workspace = &f.workspaces[0];
-        f.manager
-            .configure_local_sessions(vec![workspace.parent().unwrap().to_path_buf()])
-            .unwrap();
-        f.manager
-            .environment
-            .configure(std::slice::from_ref(workspace));
-        let skill = workspace.join(".agents/skills/retired-guide");
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), b"---\nname: retired-guide\ndescription: Workspace guide.\n---\nWorkspace instructions.\n").unwrap();
-        let capacity = f.manager.available_local_client_slots();
-        let runtime = f.load(0).await.unwrap().unwrap();
-        assert!(f.manager.execution.reserves_workspace(workspace));
-        assert!(pending_execution(&f, session));
-        assert_eq!(f.manager.available_local_client_slots(), capacity - 1);
-        f.manager.environment.configure(&[]);
-        f.manager.join_local_sessions().await.unwrap();
-        assert_eq!(f.manager.available_local_client_slots(), capacity);
-        assert!(!pending_execution(&f, session));
-        assert!(!f.manager.execution.reserves_workspace(workspace));
-        assert!(
-            f.manager
-                .execution
-                .configuration_endpoint(session)
-                .unwrap()
-                .is_none()
-        );
-        let route = || f.manager.source_catalog_scope(Some(session), Some(workspace));
-        assert!(route().is_err());
-        let target = SourceTarget::Workspace { directory: workspace.clone() };
-        let list = |execution_session| Method::SkillsList {
-            target: target.clone(), execution_session, offset: 0, limit: 32, expected_revision: None,
+    for execution_session in [None, Some(session.clone())] {
+        let Response::Failure(failure) = connection
+            .handle_request(Request {
+                jsonrpc: JsonRpcVersion::V2,
+                id: RequestId::Integer(60),
+                call: list(execution_session),
+            })
+            .await
+        else {
+            panic!("removed Workspace has no catalog authority");
         };
-        let mcp = |execution_session| Method::McpProbe {
-            target: target.clone(), execution_session,
-            id: McpServerId::new("inventory"), expected_revision: "prior revision".into(),
-        };
-        let workflow = |execution_session| Method::WorkflowToolCatalog {
-            target: target.clone(), execution_session, source: None, cursor: None, expected_scope: None,
-        };
-        let connection = AppServerConnection::new(f.host.clone());
-        super::protocol::initialize(&connection).await;
-        for method in [
-            list(Some(session.clone())),
-            list(None),
-            mcp(None),
-            workflow(None),
-            Method::SkillsRead {
-                target: target.clone(), execution_session: Some(session.clone()), name: "retired-guide".into(),
-                kind: SkillContentKind::Instructions, offset: 0, max_bytes: 1024, expected_revision: None,
-            },
-            Method::McpSourceRead {
-                target: target.clone(), execution_session: session.clone(),
-            },
-            Method::McpCatalog {
-                target: target.clone(), execution_session: Some(session.clone()),
-                id: McpServerId::new("inventory"), expected_revision: "prior revision".into(), kind: CatalogKind::Tools,
-            },
-        ] {
-            let Response::Failure(failure) = connection.handle_request(Request {
-                jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(60), call: method,
-            }).await else { panic!("a local catalog cannot use Server authoring after the grant retires"); };
-            assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
-        }
-        f.manager.environment.configure(std::slice::from_ref(workspace));
-        assert!(route().is_err(), "restoring a grant does not bind a Session");
-        for method in [mcp(Some(session.clone())), workflow(Some(session.clone()))] {
-            let Response::Failure(failure) = connection.handle_request(Request {
-                jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(62), call: method,
-            }).await else { panic!("a grant cannot substitute for the exact Session's Client"); };
-            assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
-        }
-        let MethodResult::Skills { page, authority } = super::protocol::call(&connection, 61, list(None)).await else {
-            panic!("an unscoped catalog with a valid grant can use a private Client");
-        };
-        assert_eq!(authority, WorkspaceCatalogAuthority::Client);
-        let [skill] = page.data.as_slice() else { panic!("one Workspace Skill: {page:?}"); };
-        assert_eq!(skill.catalog.name, "retired-guide");
-        assert!(!f.manager.execution.reserves_workspace(workspace));
-        assert!(!rustx_execution_server::RecoveryFence::workspace_pending(&f.archive_root, workspace).unwrap());
-        drop(runtime);
-        assert_eq!(f.host.drain().await, Vec::<String>::new());
-        assert_eq!(f.provider.request_bodies(), Vec::<String>::new());
-    }))
-    .await;
+        assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
+    }
+    f.manager
+        .register_workspace(
+            workspace.clone(),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let MethodResult::Skills { page, authority } =
+        super::protocol::call(&connection, 61, list(None)).await
+    else {
+        panic!("the shared Client reads the re-registered Workspace");
+    };
+    assert_eq!(authority, WorkspaceCatalogAuthority::Client);
+    assert_eq!(page.data[0].catalog.name, "registered-guide");
+    f.close().await;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResumeCut {
     Reservation,
-    BeforePhysicalStartup,
-    #[cfg(target_os = "linux")]
-    SupervisorReady,
     CapturedConfiguration,
     BeforeComposition,
     Prepared,
@@ -820,36 +755,23 @@ async fn installed_resume_drain_cancels_every_admission_phase_and_settles_cleanl
     Box::pin(bounded(async {
         for cut in [
             ResumeCut::Reservation,
-            ResumeCut::BeforePhysicalStartup,
-            #[cfg(target_os = "linux")]
-            ResumeCut::SupervisorReady,
             ResumeCut::CapturedConfiguration,
             ResumeCut::BeforeComposition,
             ResumeCut::Prepared,
             ResumeCut::Activated,
         ] {
             let f = Fixture::with_session_count(None, 1).await;
-            f.manager
-                .configure_local_sessions(f.workspaces.to_vec())
-                .unwrap();
             let session = &f.sessions[0];
             let id = &session.active_conversation_id;
             let probe = f.manager.probe(id);
             let gate = match cut {
-                ResumeCut::Reservation
-                | ResumeCut::BeforePhysicalStartup
-                | ResumeCut::CapturedConfiguration => None,
-                #[cfg(target_os = "linux")]
-                ResumeCut::SupervisorReady => None,
+                ResumeCut::Reservation | ResumeCut::CapturedConfiguration => None,
                 ResumeCut::BeforeComposition => Some(&probe.before_recovery_inspection),
                 ResumeCut::Prepared => Some(&probe.before_prepared_admission),
                 ResumeCut::Activated => Some(&probe.before_resident_publication),
             };
             let hook = match cut {
                 ResumeCut::Reservation => Some("before_resumed_client_preparation"),
-                ResumeCut::BeforePhysicalStartup => Some("before_local_client_startup"),
-                #[cfg(target_os = "linux")]
-                ResumeCut::SupervisorReady => Some("after_local_supervisor_ready"),
                 ResumeCut::CapturedConfiguration => Some("before_bound_initial_publication"),
                 _ => None,
             };
@@ -862,7 +784,6 @@ async fn installed_resume_drain_cancels_every_admission_phase_and_settles_cleanl
                 });
                 (waiting, release)
             });
-            let capacity = f.manager.available_local_client_slots();
             if let Some(gate) = gate {
                 gate.arm();
             }
@@ -904,42 +825,10 @@ async fn installed_resume_drain_cancels_every_admission_phase_and_settles_cleanl
                 None
             } else {
                 let endpoint = f.manager.execution_endpoint(&session.id).unwrap();
-                let authenticated = match cut {
-                    ResumeCut::BeforePhysicalStartup => false,
-                    #[cfg(target_os = "linux")]
-                    ResumeCut::SupervisorReady => false,
-                    _ => true,
-                };
-                assert_eq!(endpoint.control().is_some(), authenticated, "{cut:?}");
-                assert!(pending_execution(&f, &session.id), "{cut:?}");
+                assert!(endpoint.control().is_some(), "{cut:?}");
                 Some(endpoint)
             };
-            assert_eq!(
-                f.manager.available_local_client_slots(),
-                capacity - 1,
-                "{cut:?}"
-            );
-            let authorities = || {
-                std::fs::read_dir(f.archive_root.join("execution-pending"))
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| entry.unwrap().path())
-                    .filter(|path| {
-                        path.extension()
-                            .is_some_and(|extension| extension == "authority")
-                    })
-                    .count()
-            };
             f.host.begin_drain();
-            if cut == ResumeCut::BeforePhysicalStartup {
-                assert_eq!(
-                    f.host.settle_execution().await,
-                    Vec::<String>::new(),
-                    "{cut:?}"
-                );
-                assert!(!pending_execution(&f, &session.id));
-                assert_eq!(authorities(), 0);
-            }
             let host = f.host.clone();
             let draining = tokio::spawn(async move { host.drain().await });
             probe
@@ -948,18 +837,6 @@ async fn installed_resume_drain_cancels_every_admission_phase_and_settles_cleanl
                 .wait_for(|n| *n == 1)
                 .await
                 .unwrap();
-            #[cfg(target_os = "linux")]
-            if cut == ResumeCut::SupervisorReady {
-                let endpoint = endpoint.as_ref().expect("setup has an endpoint");
-                // The guardian has reported ready, while the Client has yet
-                // to receive G. The Host joined the startup owner and cannot
-                // forget the marker or independent authority in this window.
-                endpoint.settlement_joined.notified().await;
-                assert!(!draining.is_finished());
-                assert!(pending_execution(&f, &session.id));
-                assert_eq!(authorities(), 1);
-                assert!(endpoint.control().is_none());
-            }
             if let Some(release) = release {
                 release.send(()).unwrap();
             } else {
@@ -971,19 +848,14 @@ async fn installed_resume_drain_cancels_every_admission_phase_and_settles_cleanl
                 "{cut:?}"
             );
             assert_eq!(draining.await.unwrap(), Vec::<String>::new(), "{cut:?}");
-            f.manager.join_local_sessions().await.unwrap();
+            f.manager.join_local_sessions().await;
             assert_eq!(f.manager.residency(id), ResidencyState::Unloaded, "{cut:?}");
             assert!(
                 endpoint.is_none_or(|endpoint| endpoint.control().is_none()),
                 "{cut:?}"
             );
             assert!(!pending_execution(&f, &session.id), "{cut:?}");
-            assert_eq!(authorities(), 0, "{cut:?}");
-            assert_eq!(
-                f.manager.available_local_client_slots(),
-                capacity,
-                "{cut:?}"
-            );
+            f.manager.shutdown_workspace_machine().await.unwrap();
             assert_eq!(f.provider.request_bodies(), Vec::<String>::new(), "{cut:?}");
             assert!(
                 !f.manager

@@ -526,10 +526,6 @@ async fn symlinked_home_with_no_collection_still_binds() {
             std::fs::remove_dir(&collection).unwrap();
         }
         assert!(!collection.exists());
-        fixture
-            .manager
-            .configure_local_sessions(fixture.workspaces.to_vec())
-            .unwrap();
         let created = fixture
             .manager
             .create_session(
@@ -567,7 +563,8 @@ async fn symlinked_home_with_no_collection_still_binds() {
             []
         );
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        fixture.manager.join_local_sessions().await.unwrap();
+        fixture.manager.join_local_sessions().await;
+        fixture.manager.shutdown_workspace_machine().await.unwrap();
     }))
     .await;
 }
@@ -922,7 +919,10 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
         assert_eq!(client.id(), pid);
         // Replaying the old timeout capability cannot affect the new pair.
         stale_timeout();
-        let current = endpoint.clone();
+        assert!(endpoint.control().is_none());
+        let current = fixture
+            .reopen_session_context(&fixture.sessions[0].id)
+            .await;
         tokio::task::spawn_blocking(move || {
             current.user_skills_inquiry(
                 &rustx_execution_protocol::skills::Request::RootIdentity,

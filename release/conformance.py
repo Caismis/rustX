@@ -39,13 +39,13 @@ PROCESS_CASES = (
     "app_server_concurrent_sessions_finish_across_external_disconnect",
     "t10_stdio_cli_eof_preserves_gated_attempt_and_original_canonical_commit",
     "app_server_websocket_drain_supervises_active_root_and_cold_resume",
-    "standalone_server_commits_a_model_turn_without_a_client_or_helpers",
+    "app_server_commits_a_model_turn_and_reads_cold_history_without_a_client",
     "app_server_archive_stdio_download_works_without_web_or_runtime_attachment",
-    "standalone_server_reports_mcp_overflow_without_launching_a_client_or_spilling",
-    "near_limit_http_mcp_body_commits_only_a_bounded_preview_without_a_client",
+    "http_mcp_reports_overflow_without_client_storage",
+    "near_limit_http_mcp_body_commits_only_a_bounded_preview_without_client_storage",
     "http_mcp_imports_complete_output_through_the_bound_client",
-    "execution_enrollment_precedes_client_and_workspace_configuration_readiness",
-    "installed_workspace_picker_uses_a_private_client_and_reaps_before_registration",
+    "execution_enrollment_waits_for_client_and_session_deletion_keeps_it",
+    "installed_machine_workspaces_keep_configuration_and_contexts_separate",
     "installed_stdio_lists_local_workspace_skills_without_the_web_picker",
     "installed_web_discovers_workspace_mcp_and_workflow_tools_before_creating_a_session",
     "local_execution_fails_exactly_when_the_sibling_client_is_absent",
@@ -56,12 +56,12 @@ PROCESS_CASES = (
     "doctor_probes_selected_managed_python_in_an_owned_client",
 )
 HOST_CASES = (
-    "standalone_server_validates_large_host_stream_without_a_client",
-    "standalone_server_arbitrates_two_streaming_host_candidates_without_a_client",
+    "app_server_validates_large_host_stream_without_client_storage",
+    "app_server_arbitrates_two_streaming_host_candidates_without_client_storage",
     "host_effect_is_unknown_after_process_death_and_is_never_automatically_replayed",
 )
 LINUX_HOST_CASES = (
-    "generation::deleted_session_recovers_only_for_cleanup_in_the_original_client",
+    "generation::session_deletion_waits_for_machine_reconnection_and_closes_only_its_context",
     "generation::a_published_host_output_cannot_cross_a_local_client_generation",
     "generation::host_result_after_client_death_at_private_save_cuts",
     "generation::client_death_after_canonical_host_result_cannot_rewrite_saved_history",
@@ -78,10 +78,11 @@ CLIENT_CASES = (
 LINUX_CASES = (
     "local_client_setup_failure_settles_before_retrying_the_same_session",
     "local_restart_requires_namespace_settlement_after_server_sigkill",
-    "client_sigkill_advances_only_the_original_session_generation",
+    "client_sigkill_recovers_the_machine_on_next_session_admission",
     "trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session",
 )
 MOUNT_CASES = (
+    "installed_machine_workspace_settings_use_the_client_mount",
     "explicit_composition_reads_from_client_mount_namespace",
     "managed_python_prepares_and_runs_in_the_bound_client_mount",
     "stdio_mcp_session_runs_and_publishes_from_the_client_mount_view",
@@ -236,8 +237,7 @@ def tui_terminal(binary: Path, cwd: Path, environment: dict, bootstrap: dict, wo
         os.close(master)
 
 
-def configure(binary: Path, cwd: Path, environment: dict, endpoint: str,
-              grant: Path | None = None) -> Path:
+def configure(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Path:
     cli(binary, ["init", "--template", "openai-chat", "--provider", "local", "--model-id", "test",
                  "--endpoint", endpoint, "--credential-env", "TEST_KEY",
                  "--context-window", "128000", "--max-output", "4096",
@@ -246,8 +246,6 @@ def configure(binary: Path, cwd: Path, environment: dict, endpoint: str,
     config = cwd / "config.toml"
     authored = 'approval_mode = "full_access"\n' + defaults.read_text()
     authored += '\n[agent.tools]\nbuiltin = ["read", "bash", "write"]\n'
-    if grant:
-        authored += f"\n[app_server]\nenvironment_roots = [{json.dumps(str(grant))}]\n"
     config.write_text(authored)
     return config
 
@@ -295,19 +293,24 @@ def tui_create(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Non
                 raise RuntimeError(f"Installed TUI did not render {expected!r}: {bytes(screen[-8192:])!r}")
 
             def bindings():
-                return {state["session"]: state for path in (native / "execution-pending").glob("*.json")
-                        if (state := json.loads(path.read_text()))["workspace"] == str(workspace)}
+                return [json.loads(path.read_text())
+                        for path in sorted((native / "execution-pending").glob("*.json"))]
+
+            def sessions():
+                return set(json.loads((native / "sessions/catalog.json").read_text())["sessions"])
 
             try:
                 observe(b"Enter Send")
-                first = bindings()
-                require(len(first) == 1, "TUI startup has no exact Client")
+                machine = bindings()
+                require(len(machine) == 1 and machine[0]["workspace"] == "/",
+                        "TUI startup has no machine Client")
+                first = sessions()
+                require(len(first) == 1, "TUI startup did not publish a Session")
                 os.write(master, b"/new\r")
                 observe(b"created session")
-                second = bindings()
-                require(len(second) == 2 and second.keys() > first.keys(), "TUI /new reused the startup binding")
-                require(len({state["instance"] for state in second.values()}) == 2,
-                        "TUI Sessions share an execution Client instance")
+                second = sessions()
+                require(len(second) == 2 and second > first, "TUI /new did not publish a second Session")
+                require(bindings() == machine, "TUI /new replaced or duplicated the machine Client")
                 os.write(master, b"exercise terminal-session\r")
                 observe(b"Installed tools complete for terminal-session")
                 require((workspace / "written.txt").read_text() == "write-terminal-session\n" and
@@ -316,7 +319,7 @@ def tui_create(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Non
                 tail = stop_terminal(terminal, master, timeout=30)
                 remaining = bindings()
                 require(not remaining,
-                        f"Installed TUI left Session execution unsettled {sorted(remaining)}: {tail!r}")
+                        f"Installed TUI left machine execution unsettled: {tail!r}")
             finally:
                 if terminal.poll() is None:
                     os.killpg(terminal.pid, signal.SIGTERM)
@@ -331,7 +334,8 @@ def tui_create(binary: Path, cwd: Path, environment: dict, endpoint: str) -> Non
 
 
 def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
-        *, browser: bool, grants: bool = True, resume: bool = False) -> None:
+        *, browser: bool, fresh: bool = False, resume: bool = False,
+        remote_client: Path | None = None) -> None:
     # Keep the Web owner separate so a failed assertion cannot leave processes behind.
     workspace = cwd / "workspace"
     home = cwd / "home"
@@ -352,12 +356,28 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
                        if os.uname().sysname == "Darwin" else ".cache/ms-playwright")))}
     if key := os.environ.get("RUSTX_INSTALLED_BROWSER_EXECUTABLE"):
         environment["RUSTX_INSTALLED_BROWSER_EXECUTABLE"] = key
-    config = cwd / "config.toml" if resume else configure(binary, cwd, environment, endpoint, workspace if grants else None)
+    config = cwd / "config.toml" if resume else configure(binary, cwd, environment, endpoint)
+    arguments = [binary, "web", "--no-open", "--port", "0", "--app-server-port", "0",
+                 "--runtime-root", native, "--config", config]
+    client_args = [binary.resolve().with_name("rustx-execution-client")]
+    if remote_client:
+        physical = cwd / "client-files"
+        (physical / "shared").mkdir(parents=True)
+        (workspace / "server-only").mkdir()
+        decoy = workspace / "shared/web-isolated"
+        decoy.mkdir(parents=True)
+        (decoy / "rustx.toml").write_text("server-decoy [\n")
+        (decoy / "seed.txt").write_text("server-decoy\n")
+        scratch = cwd / "client-tmp"
+        scratch.mkdir()
+        bundle = cwd / "private/client.bootstrap"
+        arguments += ["--execution-ws-listen", "127.0.0.1:0", "--execution-bootstrap-out", bundle]
+        client_args = [remote_client, bundle, physical, scratch]
+    elif not fresh:
+        arguments += ["--workspace", workspace]
     started = time.monotonic()
     with (cwd / "web.log").open("w+") as errors:
-        launcher = subprocess.Popen([binary, "web", "--workspace", workspace, "--no-open",
-                                     "--port", "0", "--app-server-port", "0",
-                                     "--runtime-root", native, "--config", config],
+        launcher = subprocess.Popen(arguments,
                                     cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=errors, start_new_session=True, bufsize=0)
         try:
@@ -415,41 +435,37 @@ def web(binary: Path, cwd: Path, environment: dict, endpoint: str,
                     return json.loads(payload)
 
                 catalog = post("list", {})
-                require(catalog["picker"]["kind"] == "browser", "Installed Host must expose the bound Workspace picker")
-                [location] = catalog["picker"]["locations"]
+                require(catalog.get("workspaceManagement") is True, "Installed Host must expose Client workspace management")
                 scope = {key: catalog[key] for key in ("authorityId", "endpoint")}
-                coordinates = {"scope": scope, "location": location["id"]}
-                post("browse-workspace", {**coordinates, "path": "../"}, 400)
-                if grants:
-                    root = post("browse-workspace", {**coordinates, "path": ""})
-                    require("project" in root["folders"], "Installed picker lost the directory")
-                    selected = post("browse-workspace", {**coordinates, "path": "project"})
-                    if not resume:
-                        require(selected["folders"] == [], "Empty selection returned extra entries")
+                if not remote_client:
+                    browse = post("browse-info", {"scope": scope})
+                    require(Path(browse["home"]) == home, "Installed picker must start at Client HOME")
+                    post("list-directory", {"scope": scope, "path": "../"}, 400)
+                if not fresh and not remote_client:
+                    require(catalog.get("preferredWorkspace") in {row["id"] for row in catalog["workspaces"]
+                            if Path(row["displayPath"]) == workspace}, "Initial Workspace was not selected")
+                    listing = post("list-directory", {"scope": scope, "path": str(workspace), "filter": "PROJECT"})
+                    require(any(entry["name"] == "project" for entry in listing["entries"]), "Installed picker lost the directory")
                     if not browser:
-                        identifier = post("register-workspace-folder", {**coordinates, "selection": {
-                            "path": "project", "revision": selected["revision"],
-                        }})
+                        identifier = post("register-workspace", {"scope": scope, "path": str(workspace / "project")})
                         registered = post("list", {})
                         require(any(row["id"] == identifier and Path(row["displayPath"]) == workspace / "project"
-                                    for row in registered["workspaces"]), "Installed picker did not register the confirmed directory")
-                else:
-                    post("browse-workspace", {**coordinates, "path": "project"}, 400)
+                                    for row in registered["workspaces"]), "Installed picker did not register the Client directory")
             finally:
                 connection.close()
             print(f"Web bootstrap and static assets ready in {(time.monotonic() - started) * 1000:.1f} ms", flush=True)
             if browser:
+                mode = "remote" if remote_client else "resumed" if resume else "fresh" if fresh else "local"
                 run = subprocess.run([shutil.which("node"), ROOT / "web-console/test/installed-composition.ts",
-                                      startup.decode(), native, workspace,
-                                      "resumed" if resume else "granted" if grants else "exact-only"],
+                                      startup.decode(), native, workspace, mode, *client_args],
                                      cwd=cwd, env=environment, timeout=180)
                 require(run.returncode == 0, "Installed Web browser proof failed")
-                print("Installed Web browser and Workspace ownership verified", flush=True)
-            # Separate native connection proves that the invalid request did
-            # not terminate the Server owned by this still-running carrier.
-            tui(binary, cwd, environment, bootstrap, workspace)
-            print("Installed TUI rendered the Session catalog and disconnected", flush=True)
-            require(launcher.poll() is None, "TUI disconnect shut down the Web owner")
+                print(f"Installed Web browser proof passed ({mode})", flush=True)
+            if not fresh and not remote_client:
+                # A separate native connection leaves the carrier owner running.
+                tui(binary, cwd, environment, bootstrap, workspace)
+                print("Installed TUI rendered the Session catalog and disconnected", flush=True)
+                require(launcher.poll() is None, "TUI disconnect shut down the Web owner")
             launcher.terminate()
             require(launcher.wait(timeout=30) == 143, "Unexpected Web owner shutdown status")
         finally:
@@ -516,7 +532,9 @@ def main() -> None:
         bundle = products / "rustx/bin/rustx"
         require("--execution-bootstrap-out" in cli(server, ["app-server", "--help"], cwd, environment),
                 "Server bootstrap help is incomplete")
-        require("--binding-file" in cli(client, ["--help"], cwd, environment), "Client bootstrap help is incomplete")
+        client_help = cli(client, ["--help"], cwd, environment)
+        require("--binding-file" in client_help and "--workspace" not in client_help,
+                "Client help must describe machine enrollment")
         expected_client_version = (f"rustX Client {manifests[0]['version']} "
                                    f"(Execution Protocol v{manifests[0]['execution_protocol']})")
         require(cli(client, ["--version"], cwd, environment).strip() == expected_client_version,
@@ -535,19 +553,23 @@ def main() -> None:
         require("--local-execution-workspace" in cli(launcher, ["tui", "--help"], cwd, environment),
                 "Installed TUI help is incomplete")
         with installed_provider() as provider:
-            for name in ("web", "terminal", "exact-root"):
+            for name in ("web", "terminal", "fresh", "remote"):
                 (cwd / name).mkdir()
             try:
                 web(launcher, cwd / "web", environment, provider.root, browser=options.browser_proof)
                 if options.browser_proof:
                     web(launcher, cwd / "web", environment, provider.root, browser=True, resume=True)
-                    web(launcher, cwd / "exact-root", environment, provider.root, browser=True, grants=False)
+                    web(launcher, cwd / "fresh", environment, provider.root, browser=True, fresh=True)
+                    if options.mount_proof:
+                        web(launcher, cwd / "remote", environment, provider.root, browser=True, remote_client=client)
                 tui_create(launcher, cwd / "terminal", environment, provider.root)
             finally:
                 require(not provider.errors, f"Installed tool results: {provider.errors}")
             names = {"terminal-session"}
             if options.browser_proof:
-                names.update(("web-root", "web-child", "web-fork", "web-resume"))
+                names.update(("web-root", "web-child", "web-fork", "web-resume", "web-fresh"))
+                if options.mount_proof:
+                    names.add("web-isolated")
             provider.assert_calls(names)
         if options.process_harness:
             process_proof(options.process_harness.resolve(), products, options.mount_proof)

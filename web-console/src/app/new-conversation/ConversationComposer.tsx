@@ -6,17 +6,13 @@ import { useEffect, useEffectEvent, useState, useSyncExternalStore, type Compone
 import type { SessionModelConfig } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
-import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceCatalog, type WorkspaceFolderSelection } from '../../workspaces/host';
-import { WorkspaceFolderDialog } from '../../workspaces/WorkspaceFolderDialog';
+import type { ProductHostWorkspaces } from '../../workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { WorkspaceAssociations, WorkspaceMutation } from '../../workspaces/associations';
 import { sameEndpoint } from '../../workspaces/endpoint';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Button } from '../../presentation/primitives/Button';
-import { DialogSurface } from '../../presentation/primitives/DialogSurface';
 import { IconChevronDownOutline14, IconFolderClose16 } from '../../presentation/primitives/icons';
 import { heroShellCss } from '../../presentation/agent/heroShellCss';
-import { modalCss } from '../../presentation/primitives/modalCss';
 import { useModelPreference } from '../model-preference';
 import { ComposerDraft } from '../composer/draft';
 import { useAttachmentIntake } from '../composer/use-attachment-intake';
@@ -33,7 +29,7 @@ function passivePermissionUpdate(reason: Message) {
   return reason.key === 'workspace:approval.reading' || reason.key === 'workspace:approval.applying' || reason.key === 'workspace:approval.saved';
 }
 
-export function ConversationComposer({ visible = true, client, host, authority, associations, initialWorkspace, workspacePicked, current, preparePublication, draftOwner, binding, active, activeView, context, consumed, intakeCommitted = true }: { visible?: boolean; intakeCommitted?: boolean; draftOwner?: ComposerDraft; authority: WorkspaceAuthority; associations: WorkspaceAssociations; activeView?: SessionView; binding: string; active?: ComponentProps<typeof AgentComposer>; context?: ReactNode; consumed?: { id: string; sequence: number }; client: AppServerClient; host: ProductHostWorkspaces; initialWorkspace?: string; workspacePicked?: (id: string) => void; current: () => boolean; preparePublication: () => ((id: string) => (() => boolean) | void) }) {
+export function ConversationComposer({ visible = true, client, host, authority, initialWorkspace, workspacePicked, current, preparePublication, draftOwner, binding, active, activeView, context, consumed, intakeCommitted = true }: { visible?: boolean; intakeCommitted?: boolean; draftOwner?: ComposerDraft; authority: WorkspaceAuthority; activeView?: SessionView; binding: string; active?: ComponentProps<typeof AgentComposer>; context?: ReactNode; consumed?: { id: string; sequence: number }; client: AppServerClient; host: ProductHostWorkspaces; initialWorkspace?: string; workspacePicked?: (id: string) => void; current: () => boolean; preparePublication: () => ((id: string) => (() => boolean) | void) }) {
   const tx = useTranslation();
   const [workspaceId, setWorkspace] = useState(initialWorkspace);
   const [owner, setOwner] = useState(binding);
@@ -41,9 +37,7 @@ export function ConversationComposer({ visible = true, client, host, authority, 
   const editor = draftOwner ?? localDraft;
   const [intent, setIntent] = useState<SessionModelConfig>();
   const catalog = useSyncExternalStore(authority.subscribeCatalog, authority.getCatalog);
-  const [error, setError] = useNotice(), [menu, setMenu] = useState(false), [add, setAdd] = useState<{
-    mutation: WorkspaceMutation; picker: Extract<WorkspaceCatalog['picker'], { locations: unknown }>;
-  }>(), [adopting, setAdopting] = useState(false);
+  const [error, setError] = useNotice(), [menu, setMenu] = useState(false);
   // Transport transitions never remount this draft: each submission binds the
   // authority current at its own gesture, and a committed Session survives.
   const transport = useClientSelector(client, transportSelection, sameValue);
@@ -70,21 +64,6 @@ export function ConversationComposer({ visible = true, client, host, authority, 
   const bound = sameEndpoint(catalog?.endpoint, transport.endpoint);
   const selected = bound ? catalog?.workspaces.find(w => w.id === workspaceId) : undefined;
   const pick = (id: string) => { setWorkspace(id); workspacePicked?.(id); setMenu(false); };
-  const adopt = async (mutation: WorkspaceMutation, location: string, selection?: WorkspaceFolderSelection) => {
-    if (adopting) return;
-    setAdopting(true); setError('');
-    try {
-      const id = selection ? await host.registerWorkspaceFolder!(mutation.scope, location, selection) : undefined;
-      if (!selection) await host.adoptWorkspace(mutation.scope, location);
-      if (!mutation.commit() || !current()) return;
-      const next = await authority.observe();
-      if (!current() || !mutation.current() || !next.current()) return;
-      setAdd(undefined);
-      const adopted = next.catalog.workspaces.find(w => id ? w.id === id : w.location === location);
-      if (adopted) pick(adopted.id);
-    } catch (e) { if (current()) setError(String(e)); }
-    finally { setAdopting(false); }
-  };
   const chooseModel = (selection: SessionModelConfig) => setIntent(selection);
   const conversationId = activeView?.nodeConversationId ?? activeView?.target?.conversation_id ?? activeView?.snapshot?.conversation_id;
   const conversationIdentity = activeView && conversationId ? { session_id: activeView.id, conversation_id: conversationId } : undefined;
@@ -106,15 +85,9 @@ export function ConversationComposer({ visible = true, client, host, authority, 
     {!active && <div className={heroShellCss.headline}><h1 className={heroShellCss.titleGroup}>{tx('common:conversation-composer.what-would-you-like-to-build')}</h1></div>}
     {!active && <div className={heroShellCss.workspaceRow}>
       <Menu open={menu} autoFocus selectedId={selected?.id} onClose={() => setMenu(false)}
-        items={[...(bound ? catalog?.workspaces ?? [] : []).map(w => ({ id: w.id, label: w.displayName, icon: <IconFolderClose16 size={16}/> })), ...(bound && (catalog?.picker.kind === 'configured' || catalog?.picker.kind === 'browser' && host.browseWorkspace && host.registerWorkspaceFolder) ? [{ id: '::add-workspace', label: tx('common:conversation-composer.add-workspace') }] : [])]}
-        onSelect={id => {
-          if (id !== '::add-workspace') { pick(id); return; }
-          setMenu(false);
-          const mutation = associations.captureMutation(catalog);
-          if (!mutation) { setError(String(new WorkspaceHostError('Workspace Host authority replaced', 'authority_replaced'))); return; }
-          if (catalog?.picker.kind === 'configured' || catalog?.picker.kind === 'browser') setAdd({ mutation, picker: catalog.picker });
-        }}
-        anchor={<button type="button" className={heroShellCss.workspace} aria-label={tx('common:conversation-composer.choose-workspace')} aria-haspopup="menu" aria-expanded={menu} disabled={!drafting || adopting} onClick={() => setMenu(v => !v)}><IconFolderClose16 size={16}/><span className={heroShellCss.workspaceLabel}>{selected?.displayName ?? tx('common:conversation-composer.choose-workspace')}</span><IconChevronDownOutline14 size={12}/></button>}/>
+        items={(bound ? catalog?.workspaces ?? [] : []).map(w => ({ id: w.id, label: w.displayName, icon: <IconFolderClose16 size={16}/> }))}
+        onSelect={pick}
+        anchor={<button type="button" className={heroShellCss.workspace} aria-label={tx('common:conversation-composer.choose-workspace')} aria-haspopup="menu" aria-expanded={menu} disabled={!drafting} onClick={() => setMenu(v => !v)}><IconFolderClose16 size={16}/><span className={heroShellCss.workspaceLabel}>{selected?.displayName ?? tx('common:conversation-composer.choose-workspace')}</span><IconChevronDownOutline14 size={12}/></button>}/>
     </div>}
     <ComposerContextStack todo={context} goal={null} queue={null} composer={<WorkspaceControls visible={visible} presentationKey={binding} client={client} host={host} workspaceId={active ? initialWorkspace : workspaceId}>{(source, approval) => {
       // Recent models seed new conversations only while still offered in this
@@ -132,16 +105,10 @@ export function ConversationComposer({ visible = true, client, host, authority, 
         (active ? initialWorkspace : selected) && quietControl(<WorkspacePermission source={source} approval={approval} disabled={active ? pending || !live : !drafting}/>), quietControl(toolbar), picker, !active && !!selected && approval.reading && approval.block()?.key === 'workspace:approval.reading')}
       </AgentControls>{!active && selected && guidance && !passivePermissionUpdate(guidance) && <small role="status">{displayText(tx, guidance)}</small>}</>;
     }}</WorkspaceControls>}/>
-    {!active && catalog?.picker.kind === 'unavailable' && !selected && <small role="status">{catalog.picker.reason}</small>}
-    {!active && !add && error && <p role="alert">{error}</p>}
+    {!active && error && <p role="alert">{error}</p>}
     {flow && (flow.session || activeView) && pending && !['attaching', 'uploading', 'admitting'].includes(flow.phase) && <p className="w-[calc(100%-48px)] max-w-[var(--dsh-composer-card-max-width)] mt-[8px] mx-auto mb-0 [color:var(--dsw-alias-label-secondary)] text-[12px] leading-[18px] wrap-anywhere [&_pre]:whitespace-pre-wrap" role="status" data-first-submission={flow.phase}>{tx(flow.phase === 'paused' ? 'agent:upload.paused' : flow.phase === 'attaching' ? 'common:startup.attaching' : flow.phase === 'uploading' ? 'common:startup.uploading' : flow.phase === 'admitting' ? 'common:startup.admitting' : flow.phase === 'uncertain' ? 'common:startup.uncertain' : flow.failedPhase === 'attaching' ? 'common:startup.attach-failed' : flow.failedPhase === 'uploading' ? 'common:startup.upload-failed' : 'common:startup.admission-failed')}</p>}
     {flow?.error != null && <div className="w-[calc(100%-48px)] max-w-[var(--dsh-composer-card-max-width)] mt-[8px] mx-auto mb-0 [color:var(--dsw-alias-label-secondary)] text-[12px] leading-[18px] wrap-anywhere [&_pre]:whitespace-pre-wrap" role="alert">{activeView && !flow.session ? tx('common:startup.attach-failed') : !flow.session && flow.phase === 'rejected' ? tx('common:conversation-composer.no-session-was-created-correct-the-draft-or-workspace-and-submit') : flow.session ? null : tx('common:conversation-composer.creation-outcome-uncertain-inspect-native-sessions-before-starti')}<details><summary>{tx('common:app.show-details')}</summary><pre>{String(flow.error)}</pre>{flow.session && <p>{tx('common:conversation-composer.session-value-was-created-value-upload-s-committed-inspect-that', { p0: flow.session.id, p1: flow.receipts.length })}</p>}</details></div>}
     {flow?.phase === 'paused' && <Button onClick={() => void submissions.continueUploads(flow, firstSubmitPort(client, host, current, preparePublication))}>{tx('agent:upload.continue')}</Button>}
     {flow && ['failed', 'uncertain'].includes(flow.phase) && <Button onClick={() => { if (submissions.discard(flow)) { intake.clear(); const state = editor.snapshot(); if (state) editor.replace(state.incarnation); } }}>{tx('common:conversation-composer.discard-first-submission-draft')}</Button>}
-    {add?.picker.kind === 'browser' ? <WorkspaceFolderDialog host={host} scope={add.mutation.scope} locations={add.picker.locations}
-      busy={adopting} error={error} close={() => setAdd(undefined)} add={(location, selection) => void adopt(add.mutation, location, selection)} />
-      : <DialogSurface open={!!add} onClose={() => { if (!adopting) setAdd(undefined); }} title={tx('common:conversation-composer.add-workspace-2')} overlayClassName={`${modalCss.root} ${modalCss.scrim}`} className={modalCss.dialog}>
-        <div className={modalCss.content}><div className={modalCss.header}><h2 className={modalCss.titleCls}>{tx('common:conversation-composer.add-workspace-2')}</h2></div><div className={modalCss.body}><p>{tx('common:conversation-composer.choose-a-location-authorized-by-this-product-host')}</p>{error && <p role="alert">{error}</p>}{add?.picker.locations.map(location => <Button key={location.id} disabled={adopting} onClick={() => void adopt(add.mutation, location.id)}>{location.displayName}</Button>)}<Button disabled={adopting} onClick={() => setAdd(undefined)}>{tx('common:conversation-composer.cancel')}</Button></div></div>
-      </DialogSurface>}
   </div>;
 }

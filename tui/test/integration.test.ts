@@ -165,6 +165,15 @@ class ServerFixture {
     return workspace;
   }
 
+  launch(...names: string[]) {
+    const localSessionRoots = names.map(name => {
+      const path = this.fixture.path(name);
+      mkdirSync(path, { recursive: true });
+      return realpathSync(path);
+    });
+    return { runtimeRoot: this.runtimeRoot, localSessionRoots };
+  }
+
   settings(name: string): SessionSettings {
     return { cwd: this.workspace(name) };
   }
@@ -195,7 +204,7 @@ class ExternalAppServer {
   }
 
   /** Starts the server and waits for the address it actually bound. */
-  static async start(server: ServerFixture): Promise<ExternalAppServer> {
+  static async start(server: ServerFixture, ...roots: string[]): Promise<ExternalAppServer> {
     const child = spawn(
       BINARY,
       [
@@ -203,6 +212,7 @@ class ExternalAppServer {
         "--runtime-root", server.runtimeRoot,
         "--listen", "ws://127.0.0.1:0",
         "--token-file", server.fixture.path("token"),
+        ...roots.flatMap(path => ["--local-session-root", path]),
       ],
       { env: server.env, stdio: ["pipe", "pipe", "pipe"] },
     ) as ChildProcessWithoutNullStreams;
@@ -271,7 +281,7 @@ it('renders one native multi-call compaction through the actual TUI client and r
   const fixture = ServerFixture.create('rustx-tui-chunked-', provider.url());
   writeFileSync(join(fixture.home, 'rustx/rustx.toml'), 'approval_mode = \"full_access\"\n' + compactionCatalog(provider.baseUrl, CREDENTIAL_VARIABLE)
     + '[agent.model]\nmodel = "fixture/chat-model"\n' + compactionModelFields);
-  const external = await ExternalAppServer.start(fixture);
+  const external = await ExternalAppServer.start(fixture, fixture.workspace("chunked"));
   let host = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
   let passed = false;
   try {
@@ -353,9 +363,13 @@ it('early TUI startup waits for live MCP discovery before its first provider req
     fixture = ServerFixture.create('rustx-tui-mcp-startup-', provider.url());
     const cwd = fixture.workspace('selected-source');
     gate = await mcpStartupGate(cwd, t.signal);
-    const creator = await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: fixture.runtimeRoot }, env: fixture.env, signal: t.signal });
+    const launchCwd = t.mock.method(process, 'cwd', () => cwd);
+    const parsed = parseArguments(['--binary', BINARY, '--runtime-root', fixture.runtimeRoot, '--name', 'MCP startup']);
+    launchCwd.mock.restore();
+    assert.equal(parsed.mode.kind, 'local');
+    const creator = await AppServerHost.spawnLocal({ binary: BINARY, launch: parsed.mode.launch, env: fixture.env, signal: t.signal });
     host = creator;
-    const focus = await startupWait(() => prepareStartup(creator, parseArguments(['--binary', BINARY, '--workspace', cwd, '--name', 'MCP startup'])), t.signal);
+    const focus = await startupWait(() => prepareStartup(creator, parsed), t.signal);
     assert.ok('connecting' in focus && focus.connecting, 'the editable TUI can open before attachment');
     const connecting = focus.connecting;
     const nodeId = connecting.nodeId;
@@ -403,7 +417,7 @@ it('early TUI startup waits for live MCP discovery before its first provider req
 it("same-model TUI command persists inherited intent then delegates explicit NoOp to the native owner", { skip: SKIP, timeout: 120_000 }, async () => {
   const provider = await ProviderEmulator.start("tui_multi_session");
   const fixture = ServerFixture.create("rustx-tui-explicit-model-", provider.url());
-  let host = await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: fixture.runtimeRoot }, env: fixture.env });
+  let host = await AppServerHost.spawnLocal({ binary: BINARY, launch: fixture.launch("inherited-model"), env: fixture.env });
   try {
     const settings = fixture.settings("inherited-model");
     const created = await host.createSession(settings);
@@ -451,7 +465,7 @@ it("live profile selection crosses the real TUI/App Server boundary while the or
   const configPath = join(fixture.home, "rustx/rustx.toml");
   const config = readFileSync(configPath, "utf8").replace('[models."fixture/integration-model"]', '[models."fixture/integration-model"]\ndefault_profile = "high"');
   writeFileSync(configPath, config + '\n[models."fixture/integration-model".profiles.high]\nrequest_params = \'{"reasoning_effort":"high"}\'\n[models."fixture/integration-model".profiles.low]\nmax_output_tokens = 1024\n');
-  const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: fixture.runtimeRoot }, env: fixture.env });
+  const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: fixture.launch("live-profile"), env: fixture.env });
   let passed = false;
   try {
     const settings = fixture.settings("live-profile");
@@ -512,7 +526,7 @@ it('manages a Global plugin before opening a Session and reads its adopted Skill
     name: 'cad', version: '1.0.0', description: 'CAD fixture',
   }));
   writeFileSync(join(directory, 'skills/check/SKILL.md'), '---\nname: check\ndescription: Check a drawing\n---\nFixture\n');
-  const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: isolated.runtimeRoot }, env: isolated.env });
+  const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: isolated.launch("plugin-workspace"), env: isolated.env });
   const target = { kind: 'user' } as const;
   const read = () => readPluginInventory(host.client, target, 'cad', () => true);
   try {
@@ -551,6 +565,48 @@ it('manages a Global plugin before opening a Session and reads its adopted Skill
   } finally { await host.shutdown(); isolated.cleanup(); }
 });
 
+it('local resume preserves the catalog until a new Session uses the launch workspace', { skip: SKIP }, async () => {
+  const isolated = ServerFixture.create('rustx-resume-catalog-', 'http://127.0.0.1:1/v1');
+  const a = isolated.workspace('a'), b = isolated.workspace('b');
+  const registry = () => JSON.parse(readFileSync(join(isolated.runtimeRoot, 'workspaces.json'), 'utf8'));
+  const launch = async (cwd: string, ...args: string[]) => {
+    const parsed = parseArguments(['--binary', BINARY, '--runtime-root', isolated.runtimeRoot, '--workspace', cwd, ...args]);
+    assert.equal(parsed.mode.kind, 'local');
+    const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: parsed.mode.launch, env: isolated.env });
+    return { host, parsed };
+  };
+  try {
+    const first = await launch(a, '--resume');
+    let id: string;
+    try {
+      const focus = await prepareStartup(first.host, first.parsed);
+      assert.ok('connecting' in focus && focus.connecting);
+      id = focus.connecting.sessionId;
+    } finally { await first.host.shutdown(); }
+    const initial = registry();
+    assert.deepEqual(initial.map((row: { path: string }) => row.path), [a]);
+    for (const cwd of [b, isolated.fixture.path('missing')]) {
+      const browser = await launch(cwd, '--resume');
+      try {
+        const focus = await prepareStartup(browser.host, browser.parsed);
+        assert.deepEqual(focus.resumePage?.sessions.map(row => row.id), [id]);
+      } finally { await browser.host.shutdown(); }
+      assert.deepEqual(registry(), initial);
+    }
+    const next = await launch(b, '--session', id);
+    try {
+      const focus = await prepareStartup(next.host, next.parsed);
+      assert.ok('connecting' in focus && focus.connecting);
+      assert.equal(focus.connecting.sessionId, id);
+      assert.deepEqual(registry(), initial);
+      const created = await next.host.createSession(next.parsed.sessionSettings);
+      assert.notEqual(created.session.id, id);
+      assert.deepEqual((await next.host.listSessions()).sessions.map(row => row.cwd).sort(), [a, b]);
+      assert.deepEqual(registry().map((row: { path: string }) => row.path).sort(), [a, b]);
+    } finally { await next.host.shutdown(); }
+  } finally { isolated.cleanup(); }
+});
+
 describe("local self-hosted mode: one owned App Server child over stdio", { skip: SKIP }, () => {
   let provider: ProviderEmulator;
   let server: ServerFixture;
@@ -566,7 +622,7 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
 
   it("C01 C02 C12 C20 real TUI Settings author without Sessions or runtime allocation", { timeout: 90_000 }, async () => {
     const isolated = ServerFixture.create("rustx-settings-zero-", provider.url("/v1"));
-    const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: isolated.runtimeRoot }, env: isolated.env });
+    const host = await AppServerHost.spawnLocal({ binary: BINARY, launch: isolated.launch("explicit-workspace"), env: isolated.env });
     try {
       const dispatcher = new CommandDispatcher({ host, session: undefined, diagnostics: () => { throw new Error("not requested"); }, sessionSettings: isolated.settings("authoring") });
       assert.equal((await host.client.call("session/list", { offset: 0, limit: 32 }, "sessions")).sessions.length, 0);
@@ -588,7 +644,7 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
   it("keeps one child across every Session, and never replaces it", { timeout: 90_000 }, async () => {
     const host = await AppServerHost.spawnLocal({
       binary: BINARY,
-      launch: { runtimeRoot: server.runtimeRoot },
+      launch: server.launch("ses_fa57a52d-bf08-7902-9852-9730a3e99db6", "ses_e8de016f-bd70-782f-ad23-25e81df82550"),
       env: server.env,
     });
     try {
@@ -623,7 +679,7 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
   it("runs Session A while Session B is visible, and repairs A from authoritative state", { timeout: 120_000 }, async (t) => {
     const host = await AppServerHost.spawnLocal({
       binary: BINARY,
-      launch: { runtimeRoot: server.runtimeRoot },
+      launch: server.launch("multi-a", "multi-b"),
       env: server.env,
     });
     try {
@@ -707,7 +763,7 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
     // JSONL record — which a completed handshake proves.
     const host = await AppServerHost.spawnLocal({
       binary: BINARY,
-      launch: { runtimeRoot: server.runtimeRoot },
+      launch: server.launch("stderr-session"),
       env: server.env,
       stderrTailBytes: 2048,
     });
@@ -727,62 +783,67 @@ describe("local self-hosted mode: one owned App Server child over stdio", { skip
     // when a process it owns disappears mid-request.
     const child = AppServerChild.spawn({
       binary: BINARY,
-      launch: { runtimeRoot: server.runtimeRoot },
+      launch: server.launch("death-session"),
       env: server.env,
     });
-    const transport = new StdioTransport({
-      input: child.stdout,
-      output: child.stdin,
-      label: "stdio integration",
-    });
-    void child.wait().then((exit) => {
-      transport.reportProcessExit(exit.code, exit.signal, exit.spawnError);
-    });
-    const client = await AppServerClient.initialize({ transport });
+    try {
+      const transport = new StdioTransport({
+        input: child.stdout,
+        output: child.stdin,
+        label: "stdio integration",
+      });
+      void child.wait().then((exit) => {
+        transport.reportProcessExit(exit.code, exit.signal, exit.spawnError);
+      });
+      const client = await AppServerClient.initialize({ transport });
 
-    const created = await client.call(
-      "thread/start",
-      { settings: server.settings("death-session") },
-      "session_transition",
-    );
-    const pending = client.call(
-      "thread/resume",
-      {threadId:(created.session.id).replace(/^ses_/, 'conv_')},
-      "attached",
-    );
-    // The process dies with a request in flight.
-    process.kill(child.pid!, "SIGKILL");
-
-    const failure = await pending.then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    // `session/attach` can change server state, so a lost response is an
-    // unknown outcome — not a failure, and never something to resend.
-    assert.ok(failure instanceof UncertainOutcomeError, String(failure));
-    assert.ok(failure.transportFailure instanceof TransportClosedError);
-    // SIGKILL can be observed first by the pending pipe write, stdout EOF
-    // (at a boundary or mid-record), or the process-exit callback. These are
-    // all transport facts; their order never changes the uncertain outcome.
-    if (failure.transportFailure.reason === "write_error") {
-      const cause = failure.transportFailure.cause;
-      assert.ok(cause instanceof Error && "code" in cause);
-      assert.equal(cause.code, "EPIPE");
-    } else if (failure.transportFailure.reason === "framing_error") {
-      const cause = failure.transportFailure.cause;
-      assert.ok(cause instanceof JsonlFramingError, String(cause));
-      assert.equal(cause.kind, "truncated_record");
-    } else {
-      assert.ok(
-        failure.transportFailure.reason === "process_exit" ||
-        failure.transportFailure.reason === "input_eof",
-        failure.transportFailure.reason,
+      const created = await client.call(
+        "thread/start",
+        { settings: server.settings("death-session") },
+        "session_transition",
       );
+      const pending = client.call(
+        "thread/resume",
+        {threadId:(created.session.id).replace(/^ses_/, 'conv_')},
+        "attached",
+      );
+      // The process dies with a request in flight.
+      process.kill(child.pid!, "SIGKILL");
+
+      const failure = await pending.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      // `session/attach` can change server state, so a lost response is an
+      // unknown outcome — not a failure, and never something to resend.
+      assert.ok(failure instanceof UncertainOutcomeError, String(failure));
+      assert.ok(failure.transportFailure instanceof TransportClosedError);
+      // SIGKILL can be observed first by the pending pipe write, stdout EOF
+      // (at a boundary or mid-record), or the process-exit callback. These are
+      // all transport facts; their order never changes the uncertain outcome.
+      if (failure.transportFailure.reason === "write_error") {
+        const cause = failure.transportFailure.cause;
+        assert.ok(cause instanceof Error && "code" in cause);
+        assert.equal(cause.code, "EPIPE");
+      } else if (failure.transportFailure.reason === "framing_error") {
+        const cause = failure.transportFailure.cause;
+        assert.ok(cause instanceof JsonlFramingError, String(cause));
+        assert.equal(cause.kind, "truncated_record");
+      } else {
+        assert.ok(
+          failure.transportFailure.reason === "process_exit" ||
+          failure.transportFailure.reason === "input_eof",
+          failure.transportFailure.reason,
+        );
+      }
+      // Nothing here claims a turn settled, an interaction was answered, or a
+      // tool completed. The client only lost its ability to observe.
+      assert.ok(client.closed);
+      assert.deepEqual(await child.wait(), { code: null, signal: "SIGKILL" });
+    } finally {
+      child.requestShutdown();
+      await child.waitOrTerminate();
     }
-    // Nothing here claims a turn settled, an interaction was answered, or a
-    // tool completed. The client only lost its ability to observe.
-    assert.ok(client.closed);
-    assert.deepEqual(await child.wait(), { code: null, signal: "SIGKILL" });
   });
 });
 
@@ -794,7 +855,9 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
   before(async () => {
     provider = await ProviderEmulator.start("tui_multi_session");
     server = ServerFixture.create("rustx-tui-ws-", provider.url("/v1"));
-    external = await ExternalAppServer.start(server);
+    const repairRoots = ['converge', 'evict'].flatMap(prefix => Array.from({ length: 65 }, (_, i) => `${prefix}-w${i}`));
+    const launch = server.launch('resume-A', 'resume-B', 'remote-session', 'remote-b', 'replay-session', ...repairRoots);
+    external = await ExternalAppServer.start(server, ...launch.localSessionRoots);
   });
   after(async () => {
     await external?.stop();
@@ -806,7 +869,11 @@ describe("existing/remote mode: WebSocket to an externally managed App Server", 
     const owner = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
     const browser = await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN });
     try {
-      const a = await openSession(owner, server.settings("resume-A"));
+      const firstWorkspace = server.workspace("resume-A");
+      const firstLaunch = parseArguments(["--connect", external.endpoint, "--token-file", server.fixture.path("token"), "--workspace", firstWorkspace, "--name", "TUI integration fixture"]);
+      const first = await prepareStartup(owner, firstLaunch);
+      assert.ok('connecting' in first && first.connecting);
+      const a = await owner.attach(first.connecting.sessionId, first.connecting.nodeId);
       const settings = server.settings("resume-B");
       const b = await owner.createSession(settings);
       const attachments: string[] = [];
@@ -1216,7 +1283,7 @@ describe("cross-transport parity", { skip: SKIP }, () => {
 
     const local = await AppServerHost.spawnLocal({
       binary: BINARY,
-      launch: { runtimeRoot: server.runtimeRoot },
+      launch: server.launch("parity-stdio"),
       env: server.env,
     });
     let overStdio;
@@ -1227,7 +1294,7 @@ describe("cross-transport parity", { skip: SKIP }, () => {
       await local.shutdown();
     }
 
-    const external = await ExternalAppServer.start(server);
+    const external = await ExternalAppServer.start(server, server.workspace("parity-ws"));
     const remote = await AppServerHost.connectRemote({
       endpoint: external.endpoint,
       token: TRANSPORT_TOKEN,
@@ -1257,13 +1324,13 @@ describe("bounded product lifecycle", { skip: SKIP }, () => {
     for (const remote of [false, true]) {
       const provider = await ProviderEmulator.start("app_server_lifecycle");
       const server = ServerFixture.create("rustx-lifecycle-", provider.url("/v1"));
-      const external = remote ? await ExternalAppServer.start(server) : undefined;
+      const external = remote ? await ExternalAppServer.start(server, ...server.launch("cycle-0", "cycle-1", "cycle-2").localSessionRoots) : undefined;
       let passed = false;
       try {
         for (let cycle = 0; cycle < 3; cycle++) {
           const host = external
             ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN })
-            : await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: server.runtimeRoot }, env: server.env });
+            : await AppServerHost.spawnLocal({ binary: BINARY, launch: server.launch(`cycle-${cycle}`), env: server.env });
           try {
             let baseline = (await host.client.call("server/diagnostics", {}, "diagnostics")).snapshot;
             // On the same external process, wait for actual prior socket reaping.
@@ -1313,8 +1380,9 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native child transcri
   writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["researcher"]\n[agent.tools]\nbuiltin = ["ask_user", "job_list", "job_status", "job_wait", "job_cancel"]\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
   writeFileSync(join(workspace, ".agents/agents/researcher.toml"), 'description = "Research history"\ninstructions = "Inspect canonical child history"\n[tools]\nbuiltin = ["ask_user"]\n');
-  const external = carrier === "websocket" ? await ExternalAppServer.start(server) : undefined;
-  let host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: server.runtimeRoot }, env: server.env });
+  const launch = server.launch('parent', 'unrelated');
+  const external = carrier === "websocket" ? await ExternalAppServer.start(server, ...launch.localSessionRoots) : undefined;
+  let host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch, env: server.env });
   const sent: string[] = [];
   const call = host.client.call.bind(host.client);
   t.mock.method(host.client, "call", (...args: Parameters<typeof call>) => { sent.push(args[0]); return call(...args); });
@@ -1488,8 +1556,9 @@ for (const carrier of ["stdio", "websocket"] as const) it(`native Agent interrup
   writeFileSync(join(workspace, "rustx.toml"), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');
   mkdirSync(join(workspace, ".agents/agents"), { recursive: true });
   writeFileSync(join(workspace, ".agents/agents/reviewer.toml"), 'description = "Review"\ninstructions = "Inspect the workspace"\n[tools]\nbuiltin = ["read"]\n');
-  const external = carrier === "websocket" ? await ExternalAppServer.start(server) : undefined;
-  const host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch: { runtimeRoot: server.runtimeRoot }, env: server.env });
+  const launch = server.launch('parent');
+  const external = carrier === "websocket" ? await ExternalAppServer.start(server, ...launch.localSessionRoots) : undefined;
+  const host = external ? await AppServerHost.connectRemote({ endpoint: external.endpoint, token: TRANSPORT_TOKEN }) : await AppServerHost.spawnLocal({ binary: BINARY, launch, env: server.env });
   try {
     const session = await openSession(host, { cwd: workspace });
     await session.submitInbound([{ type: "text", text: "TUI_AGENT_PARENT: delegate a review" }]);

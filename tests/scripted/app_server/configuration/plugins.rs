@@ -29,6 +29,18 @@ async fn connection(fixture: &Fixture) -> AppServerConnection {
     connection
 }
 
+async fn register_workspace(fixture: &Fixture) {
+    fixture
+        .manager
+        .register_workspace(
+            fixture.workspaces[0].clone(),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+}
+
 fn plugin(root: &Path, binding: &str) -> PathBuf {
     let directory = root.join(binding);
     let skill = directory.join("skills/check");
@@ -457,10 +469,10 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
             .unwrap(),
         );
         std::fs::write(&path, toml::to_string(&authored).unwrap()).unwrap();
-        let mut client = fixture.start_execution(0).await;
+        let session_id = &fixture.sessions[0].id;
+        fixture.manager.bind_existing_session_workspace(session_id).await.unwrap();
         let connection = connection(&fixture).await;
         let target = json!({"kind":"workspace","directory":workspace});
-        let session_id = &fixture.sessions[0].id;
         let mut list_target = target.clone();
         list_target["execution_session"] = json!(session_id);
         let page = list(&connection, &list_target).await;
@@ -517,7 +529,6 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
         );
         assert_eq!(std::fs::read_to_string(user_path).unwrap(), user);
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
-        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }
@@ -526,10 +537,7 @@ async fn plug641_p4_bound_client_edits_preserve_unavailable_members() {
 async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture
-            .manager
-            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
-            .unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let user = json!({"kind":"user"});
         let workspace = &fixture.workspaces[0];
@@ -622,7 +630,7 @@ async fn plug641_p4_four_machine_target_imports_publish_complete_packages() {
 async fn plug641_p4_remove_vs_restore_vs_disable() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture.manager.configure_local_sessions(vec![fixture.workspaces[0].clone()]).unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let user = json!({"kind":"user"});
         let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
@@ -649,10 +657,7 @@ async fn plug641_p4_remove_vs_restore_vs_disable() {
 async fn plug641_review_workspace_can_enable_a_user_installation() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture
-            .manager
-            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
-            .unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
         let user = json!({"kind":"user"});
@@ -703,10 +708,7 @@ async fn plug641_review_workspace_can_enable_a_user_installation() {
 async fn plug641_review_force_refresh_preserves_scope_authoring() {
     Box::pin(bounded(async {
         let fixture = Fixture::with_session_count(None, 0).await;
-        fixture
-            .manager
-            .configure_local_sessions(vec![fixture.workspaces[0].clone()])
-            .unwrap();
+        register_workspace(&fixture).await;
         let connection = connection(&fixture).await;
         let user = json!({"kind":"user"});
         let workspace = json!({"kind":"workspace","directory":fixture.workspaces[0]});
@@ -788,10 +790,8 @@ async fn plug641_review_force_refresh_advances_an_existing_workspace_pin() {
         applied(&fixture, 0).await;
         assert_eq!(row(&list(&connection, &session).await, "demo")["application"]["adopted_ref"], *reloaded);
         assert!(path.is_dir());
-        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
-            .unwrap().settle().await.unwrap();
-        assert!(client.wait().await.unwrap().success());
         fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
     })).await;
 }
 
@@ -810,9 +810,9 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
                 std::fs::write(manifest, data.to_string()).unwrap();
             }
             binding(&connection, &user, "demo", json!({"enabled":true})).await;
+            let mut client = fixture.start_execution(0).await;
             let mut sessions = Vec::new();
             for index in 0..2 {
-                let client = fixture.start_execution(index).await;
                 fixture.load(index).await.unwrap().unwrap();
                 let target = session_target(&fixture, index);
                 let initial = list(&connection, &target).await;
@@ -822,7 +822,7 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
                 assert!(edit.get("error").is_none(), "{edit}");
                 applied(&fixture, index).await;
                 let pinned = list(&connection, &target).await;
-                sessions.push((target, client, pinned));
+                sessions.push((target, pinned));
             }
             let registration = crate::tools::mcp::plugin_registration("demo", "fixture");
             let asset = |index: usize| {
@@ -835,14 +835,14 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
             assert_eq!(asset(0), b"complete package");
             assert_eq!(asset(1), b"complete package");
             std::fs::write(source.join("asset.txt"), b"reloaded package").unwrap();
-            let (first, _, before) = &sessions[0];
+            let (first, before) = &sessions[0];
             let reload = result(&connection, "plugin/refresh", json!({
                 "target": first, "binding":"demo", "expected_revision":row(before, "demo")["refresh_revision"],
                 "force":version.is_some()
             })).await;
             assert_eq!(reload["result"]["changed"], true);
             let mut generation = None;
-            for (index, (target, mut client, before)) in sessions.into_iter().enumerate() {
+            for (index, (target, before)) in sessions.into_iter().enumerate() {
                 applied(&fixture, index).await;
                 let after = list(&connection, &target).await;
                 let entry = row(&after, "demo");
@@ -854,11 +854,9 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
                 assert_eq!(generation.get_or_insert_with(|| refreshed.to_owned()).as_str(), refreshed);
                 assert_eq!(entry["application"]["adopted_ref"], entry["effective_ref"]);
                 assert_eq!(asset(index), b"reloaded package");
-                fixture.manager.execution.close_session_admission(&fixture.sessions[index].id)
-                    .unwrap().settle().await.unwrap();
-                assert!(client.wait().await.unwrap().success());
             }
             fixture.close().await;
+            assert!(client.wait().await.unwrap().success());
         }
     }))
     .await;
@@ -948,10 +946,8 @@ async fn plug641_review_inventory_explains_missing_client_dependencies() {
             let diagnostic = item["preparation_diagnostic"].as_str().unwrap();
             assert!(diagnostic.contains("Execution Client") && diagnostic.contains(command), "{diagnostic}");
         }
-        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
-            .unwrap().settle().await.unwrap();
-        assert!(client.wait().await.unwrap().success());
         fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
     })).await;
 }
 
@@ -998,9 +994,9 @@ async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_fact
         assert_eq!(row(&after, "demo")["application"]["state"], "applied");
         fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
             .unwrap().settle().await.unwrap();
-        assert!(client.wait().await.unwrap().success());
         let disconnected = list(&connection, &session).await;
         assert_eq!(row(&disconnected, "demo")["application"]["state"], "unknown");
         fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
     })).await;
 }

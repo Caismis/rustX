@@ -184,7 +184,8 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
   const revision = config.state === 'structured' ? config.revision : undefined;
   const editable = available && !bound && !awaitingAssociation && (!sessionCandidate || authoringConfirmed) && !!observation && !readError && transport.connection === 'connected';
   const skillTransferScope = module === 'skills' && visible && showingWorkspace && editable && directory
-    && boundSkillState?.status === 'ready' && boundSkillState.authority === 'authoring' ? JSON.stringify([lifetime, boundKey, directory]) : undefined;
+    && boundSkillState?.status === 'ready' && (boundSkillState.authority === 'authoring' || (!sessionCandidate && boundSkillState.authority === 'client'))
+    ? JSON.stringify([lifetime, boundKey, directory]) : undefined;
   const activeTransfer = pendingTransfer && (pendingTransfer.intent.family !== 'skill' || (
     !!skillTransferScope && pendingTransfer.skillScope === skillTransferScope
   )) ? pendingTransfer : undefined;
@@ -243,7 +244,9 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
     }
   }, [agentEditor, detail, skillFocused]);
   const editingGlobal = showingWorkspace && detailScope === 'user';
-  const editorSource = editingGlobal ? globalSource : source;
+  const editorSource = editingGlobal ? globalSource : source && globalSource && module === 'mcp'
+    ? { ...source, user_mcp: globalSource.user_mcp }
+    : source;
   const editorActor = editingGlobal ? globalActor : actor;
   const editorTarget = editingGlobal ? userSettingsTarget : target;
   const editorEditable = editingGlobal ? globalEditable : editable;
@@ -457,7 +460,7 @@ function ResourcePage({ module, visible, client, host, authority, associations, 
                 query={query} view={view} refresh={catalogRefresh} onRefresh={refresh} workspaceLabel={workspace?.displayName}
                 openPlugin={openPlugin} bindDisplayWrite={bindSkillDisplayWrite} bindDelete={bindSkillDelete} onTransfer={transfer} transferDisabled={transferDisabled}
                 onCatalogState={workspaceSkills ? observeSkills : undefined}
-                onFocusChange={setSkillFocused} bodyDisabled={!editable && boundSkillState?.authority !== 'client'} />
+                onFocusChange={setSkillFocused} bodyDisabled={!editable} />
                 : <fieldset className="border-0 p-0 m-0 min-w-0" disabled={!editable} key={lifetime}>{renderResources(source, scope)}</fieldset>}
             </SourceContext></SettingsActorContext>}
           </>}

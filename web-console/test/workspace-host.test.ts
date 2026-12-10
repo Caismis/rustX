@@ -1,133 +1,87 @@
-import { WorkspaceAuthority } from '../src/workspaces/authority';
 // @vitest-environment node
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { workspaceHandler } from '../host/http';
 import { LocalWorkspaceHost } from '../host/workspaces';
-import { startWorkspaceHost } from './e2e/workspace-host';
+import { FixtureWorkspaceHost } from './fixture-workspace-host';
+
 const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { force: true, recursive: true })); });
-function fixture(picker = true, endpoint = 'ws://127.0.0.1:8080/') {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-host-'))); directories.push(directory);
-  const a = join(directory, 'A'), b = join(directory, 'B'); mkdirSync(a); mkdirSync(b);
-  const config = { endpoint, picker, metadataFile: join(directory, 'registrations.json'), roots: [{ id: 'a', cwd: a, displayName: 'Alpha' }, { id: 'b', cwd: b, displayName: 'Beta' }] };
-  return { config, a, b, host: new LocalWorkspaceHost(config), endpoint, directory };
+function fixture(endpoint = 'ws://127.0.0.1:8080/') {
+  const directory = mkdtempSync(join(tmpdir(), 'workspace-host-')); directories.push(directory);
+  const a = join(directory, 'A'), b = join(directory, 'B');
+  mkdirSync(a); mkdirSync(b);
+  const config = { endpoint, metadataFile: join(directory, 'preferences.json'),
+    registrations: [{ id: 'a', cwd: a, displayName: 'Alpha' }, { id: 'b', cwd: b, displayName: 'Beta' }] };
+  return { config, a, b, host: new FixtureWorkspaceHost(config), endpoint };
 }
-it('Host metadata groups exact native cwd without owning Session state; unregister/restart cannot recreate registrations', async () => {
-  const { host, config, a, b, directory, endpoint } = fixture();
-  const [alpha, beta] = (await host.listWorkspaces()).workspaces;
-  const sessions = Object.freeze([{ id: 'cold', cwd: a }, { id: 'other', cwd: b }]);
-  const before = JSON.stringify(sessions);
-  symlinkSync(a, join(directory, 'alias'));
-  mkdirSync(join(a, 'descendant'));
-  expect(await host.classifyLocations([join(a, 'descendant')], endpoint)).toEqual([{ authorized: false, reason: 'denied' }]);
-  expect(await host.classifyLocations([a, b, join(directory, 'alias'), a + '-outside'], endpoint)).toEqual([{ authorized: true, workspaceId: alpha.id }, { authorized: true, workspaceId: beta.id }, { authorized: true, workspaceId: alpha.id }, { authorized: false, reason: 'unavailable' }]);
-  await host.renameWorkspace(await host.listWorkspaces(), alpha.id, 'Renamed'); await host.reorderWorkspace(await host.listWorkspaces(), beta.id, alpha.id);
-  expect((await host.listWorkspaces()).workspaces.map(row => row.displayName)).toEqual(['Beta', 'Renamed']);
-  expect(await host.resolveWorkspace(alpha.id, endpoint)).toEqual({ cwd: a });
-  await host.removeWorkspace(await host.listWorkspaces(), alpha.id);
-  expect(await host.classifyLocations(sessions.map(row => row.cwd), endpoint)).toEqual([{ authorized: true }, { authorized: true, workspaceId: beta.id }]);
-  expect(JSON.stringify(sessions)).toBe(before);
-  expect((await new LocalWorkspaceHost(config).listWorkspaces()).workspaces.map(row => row.id)).toEqual([beta.id]);
-  expect(readFileSync(config.metadataFile, 'utf8')).not.toMatch(/cwd|session|trust|config/i);
-  await host.adoptWorkspace(await host.listWorkspaces(), 'a'); expect((await host.listWorkspaces()).workspaces).toHaveLength(2);
-});
-it('only configured opaque handles authorize locations; no path fallback, disabled picker, or cross-process route', async () => {
-  const one = fixture(false), two = fixture(true, 'ws://127.0.0.1:8081/');
-  const [a] = (await one.host.listWorkspaces()).workspaces;
-  expect((await one.host.listWorkspaces()).picker.kind).toBe('unavailable');
-  await expect(one.host.adoptWorkspace(await one.host.listWorkspaces(), 'a')).rejects.toThrow('unavailable');
-  await expect(two.host.adoptWorkspace(await two.host.listWorkspaces(), one.a)).rejects.toThrow('unavailable');
-  await expect(two.host.resolveWorkspace(a.id, two.endpoint)).rejects.toThrow('Unknown');
-  await expect(one.host.resolveWorkspace(a.id, two.endpoint)).rejects.toThrow('different rustX process');
-  await expect(one.host.classifyLocations(Array(33).fill(one.a), one.endpoint)).rejects.toThrow('bounded');
-});
-it('HTTP carrier refuses path adoption and cross-origin mutations', async () => {
-  const f = fixture(); const service = await startWorkspaceHost(f.config);
-  try {
-    const catalog = await service.host.listWorkspaces(), scope = { authorityId: catalog.authorityId, endpoint: catalog.endpoint };
-    const response = await fetch(`${service.url}/product-host/adopt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, location: '/arbitrary/path' }) });
-    expect(response.status).toBe(400);
-    expect((await response.json()).message).toContain('Authorized location is unavailable');
-    const foreign = await fetch(`${service.url}/product-host/list`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://foreign.example' }, body: '{}' });
-    expect(foreign.status).toBe(400);
-  } finally { await service.stop(); }
+
+it('groups exact Server-registered paths and persists presentation preferences', async () => {
+  const { host, config, a, b, endpoint } = fixture();
+  const scope = await host.listWorkspaces();
+  const [alpha, beta] = scope.workspaces;
+  expect(await host.classifyLocations([a, b, `${a}/descendant`], endpoint)).toEqual([
+    { authorized: true, workspaceId: alpha.id }, { authorized: true, workspaceId: beta.id }, { authorized: false, reason: 'denied' },
+  ]);
+  await host.renameWorkspace(scope, alpha.id, 'Renamed');
+  await host.reorderWorkspace(scope, beta.id, alpha.id);
+  expect((await new FixtureWorkspaceHost(config).listWorkspaces()).workspaces.map(row => row.displayName)).toEqual(['Beta', 'Renamed']);
+  expect(readFileSync(config.metadataFile, 'utf8')).not.toMatch(/path|cwd|root|session|config/i);
+  await host.removeWorkspace(scope, alpha.id);
+  expect(await host.classifyLocations([a, b], endpoint)).toEqual([{ authorized: false, reason: 'denied' }, { authorized: true, workspaceId: beta.id }]);
+  await expect(host.resolveWorkspace(alpha.id, endpoint)).rejects.toMatchObject({ kind: 'workspace_unavailable' });
+  expect(await host.resolveWorkspace(beta.id, endpoint)).toEqual({ cwd: b });
 });
 
-it('refuses persisted folder registrations that have no authorized root', () => {
-  const f = fixture();
-  const old = JSON.stringify([{ id: 'old', location: 'external', displayName: 'Outside',
-    folder: { path: f.b, device: '1', inode: '2' } }]);
-  writeFileSync(f.config.metadataFile, old);
-  expect(() => new LocalWorkspaceHost(f.config)).toThrow('Invalid Host registrations');
-  expect(readFileSync(f.config.metadataFile, 'utf8')).toBe(old);
+it('drops legacy Host metadata and takes registrations from the Server', async () => {
+  const { config, a, b } = fixture();
+  writeFileSync(config.metadataFile, JSON.stringify([
+    { id: 'a', root: b, displayName: 'Legacy Root' },
+    { id: 'b', folder: { root: a }, displayName: 'Legacy Folder' },
+    { id: 'missing', displayName: 'Removed' },
+  ]));
+  const host = new FixtureWorkspaceHost(config);
+  expect((await host.listWorkspaces()).workspaces).toMatchObject([
+    { id: 'a', displayName: 'Alpha', displayPath: a }, { id: 'b', displayName: 'Beta', displayPath: b },
+  ]);
+  expect(JSON.parse(readFileSync(config.metadataFile, 'utf8'))).toEqual([{ id: 'missing', displayName: 'Removed' }]);
 });
 
-it('requires the private native directory lane and refuses paths outside the selected root', async () => {
-  const f = fixture();
-  const host = new LocalWorkspaceHost({ ...f.config, browsePicker: true, nativeFilesystem: 'shared',
-    transportToken: 'ordinary-token', productHostToken: 'private-token' });
-  try {
-    const scope = await host.listWorkspaces();
-    expect(scope.picker.kind).toBe('browser');
-    await expect(host.browseWorkspace(scope, 'a', '../B')).rejects.toThrow('Invalid directory browser path');
-    await expect(host.browseWorkspace(scope, 'a', f.b)).rejects.toThrow('Invalid directory browser path');
-    await expect(host.browseWorkspace(scope, 'a', '')).rejects.toThrow('could not browse');
-    expect((await host.listWorkspaces()).workspaces).toEqual(scope.workspaces);
-  } finally { await host.close(); }
+it('disables browsing without the private management credential', async () => {
+  const { config } = fixture();
+  const host = new LocalWorkspaceHost(config);
+  const catalog = await host.listWorkspaces();
+  expect(catalog.workspaceManagement).toBeUndefined();
+  expect(catalog.workspaces).toEqual([]);
+  await expect(host.workspaceBrowseInfo(catalog)).rejects.toMatchObject({ kind: 'unavailable' });
 });
 
-it('canonical endpoint identity accepts URL equivalence and rejects different hosts/ports', async () => {
-  const f = fixture(true, 'ws://LOCALHOST:80'), id = (await f.host.listWorkspaces()).workspaces[0].id;
-  expect(await f.host.resolveWorkspace(id, 'ws://localhost/')).toEqual({ cwd: f.a });
-  expect(await f.host.classifyLocations([f.a], 'ws://localhost:80/./')).toEqual([{ authorized: true, workspaceId: id }]);
-  await expect(f.host.resolveWorkspace(id, 'ws://localhost:81/')).rejects.toThrow('different rustX process');
-  await expect(f.host.resolveWorkspace(id, 'ws://example.test/')).rejects.toThrow('different rustX process');
-});
-
-it('unavailable roots fail fresh admission, unregister preserves it, and symlink/replacement revoke it', async () => {
-  const { host, a, b, config, endpoint } = fixture();
+it('accepts equivalent endpoints and refuses a different process', async () => {
+  const { host, a } = fixture('ws://LOCALHOST:80');
   const [workspace] = (await host.listWorkspaces()).workspaces;
-  const { WorkspaceSessionAdmission } = await import('../src/workspaces/session-admission');
-  const client = { getSnapshot: () => ({ generation: 1, endpoint }), request: async () => ({type:'settings',projection:{revision:'0',cwd:a,inline:{cwd:a},reference:null}}) } as unknown as import('../src/client/app-server').AppServerClient;
-  const admission = new WorkspaceSessionAdmission(new WorkspaceAuthority(host), client);
-  expect(await (await admission.admit('native-session', () => true) as import('../src/client/contracts').OperationAdmission).validate(new AbortController().signal)).toBe(true);
-  rmSync(a, { recursive: true });
-  expect(await host.classifyLocations([a], endpoint)).toEqual([{ authorized: false, reason: 'unavailable', clientCatalogWorkspaceId: workspace.id }]);
-  await expect(admission.admit('native-session', () => true)).rejects.toThrow('not authorized');
-  mkdirSync(a); await host.removeWorkspace(await host.listWorkspaces(), workspace.id);
-  expect(await host.classifyLocations([a], endpoint)).toEqual([{ authorized: true }]);
-  expect(await (await admission.admit('native-session', () => true) as import('../src/client/contracts').OperationAdmission).validate(new AbortController().signal)).toBe(true);
-  rmSync(a, { recursive: true }); symlinkSync(b, a);
-  expect(await host.classifyLocations([a], endpoint)).toEqual([{ authorized: false, reason: 'denied' }]);
-  await expect(admission.admit('native-session', () => true)).rejects.toThrow('not authorized');
-  rmSync(a); mkdirSync(a);
-  const replacement = new LocalWorkspaceHost({ ...config, roots: config.roots.filter(root => root.cwd !== a) });
-  expect(await replacement.classifyLocations([a], endpoint)).toEqual([{ authorized: false, reason: 'denied' }]);
-  const revoked = new WorkspaceSessionAdmission(new WorkspaceAuthority(replacement), client);
-  await expect(revoked.admit('native-session', () => true)).rejects.toThrow('not authorized');
-  expect((await replacement.listWorkspaces()).authorityId).not.toBe((await host.listWorkspaces()).authorityId);
-  await expect(replacement.classifyLocations([b], endpoint, (await host.listWorkspaces()).authorityId)).rejects.toThrow('replaced');
+  expect(await host.resolveWorkspace(workspace.id, 'ws://localhost/')).toEqual({ cwd: a });
+  await expect(host.resolveWorkspace(workspace.id, 'ws://localhost:81/')).rejects.toThrow('different rustX process');
 });
 
-it('the HTTP carrier preserves definitive Host replacement observations', async () => {
-  const f = fixture(); const service = await startWorkspaceHost(f.config);
+it('the HTTP carrier rejects cross-origin calls and preserves Host replacement errors', async () => {
+  const { host, a, endpoint } = fixture();
+  const server = createServer(workspaceHandler(host));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture HTTP address');
+  const url = `http://127.0.0.1:${address.port}/product-host`;
   try {
-    const response = await fetch(`${service.url}/product-host/classify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cwds: [f.a], endpoint: f.endpoint, authorityId: 'retired-host' }) });
+    const response = await fetch(`${url}/classify`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cwds: [a], endpoint, authorityId: 'retired-host' }) });
     expect(response.status).toBe(400);
     expect((await response.json()).kind).toBe('authority_replaced');
-  } finally { await service.stop(); }
-});
-
-it('unregister and re-adopt changes registration identity under the same Host authority', async () => {
-  const { host, a, endpoint } = fixture();
-  const before = await host.listWorkspaces(), old = before.workspaces[0];
-  await host.removeWorkspace(await host.listWorkspaces(), old.id);
-  expect(await host.classifyLocations([a], endpoint, before.authorityId)).toEqual([{ authorized: true }]);
-  await host.adoptWorkspace(await host.listWorkspaces(), 'a');
-  const after = await host.listWorkspaces(), replacement = after.workspaces.find(row => row.location === 'a')!;
-  expect(after.authorityId).toBe(before.authorityId);
-  expect(replacement.id).not.toBe(old.id);
-  expect(await host.classifyLocations([a], endpoint, before.authorityId)).toEqual([{ authorized: true, workspaceId: replacement.id }]);
+    const foreign = await fetch(`${url}/list`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://foreign.example' }, body: '{}' });
+    expect(foreign.status).toBe(400);
+  } finally {
+    await host.close();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });

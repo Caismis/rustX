@@ -1012,6 +1012,8 @@ async fn the_process_stays_alive_and_serves_when_optional_capabilities_fail() {
         .arg(root.path().join("rustx.toml"))
         .arg("--runtime-root")
         .arg(root.path().join("private"))
+        .arg("--local-session-root")
+        .arg(&workspace)
         .env_clear()
         .env("HOME", home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())

@@ -283,9 +283,19 @@ impl ControlShared {
 #[derive(Clone)]
 pub struct ControlHandle {
     pub(super) shared: Arc<ControlShared>,
+    pub(super) context: Option<ContextId>,
 }
 
 impl ControlHandle {
+    /// Routes unkeyed tickets and watches to the given Session context.
+    #[must_use]
+    pub fn for_context(&self, context: ContextId) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            context: Some(context),
+        }
+    }
+
     /// A liveness round trip on the control lane: the fresh nonce must
     /// come back echoed — never a replayed proof.
     ///
@@ -337,12 +347,20 @@ impl ControlHandle {
         ticket: DecimalU64,
         deadline: Instant,
     ) -> io::Result<CancelDisposition> {
-        let receipt = self.enqueue_until(&ControlRequest::CancelMutation { ticket }, deadline)?;
+        let context = self
+            .context
+            .clone()
+            .ok_or_else(connection::unknown_context)?;
+        let receipt = self.enqueue_until(
+            &ControlRequest::CancelMutation { context, ticket },
+            deadline,
+        )?;
         match receipt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Ok(ControlReply::MutationCancelled {
                 ticket: echoed,
                 disposition,
             })) if echoed == ticket => Ok(disposition),
+            Ok(Ok(ControlReply::UnknownContext { .. })) => Err(connection::unknown_context()),
             Ok(Ok(_)) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "control cancel receipt answers a foreign ticket",
@@ -389,6 +407,13 @@ impl ControlHandle {
         key: &rustx_execution_protocol::process::ProcessOperationKey,
         deadline: Instant,
     ) -> io::Result<ProcessCancelDisposition> {
+        if self
+            .context
+            .as_ref()
+            .is_some_and(|context| ContextId::from(key) != *context)
+        {
+            return Err(connection::unknown_context());
+        }
         let receipt = self.enqueue_until(
             &ControlRequest::CancelProcess { key: key.clone() },
             deadline,
@@ -398,6 +423,7 @@ impl ControlHandle {
                 key: echoed,
                 disposition,
             })) if echoed == *key => Ok(disposition),
+            Ok(Ok(ControlReply::UnknownContext { .. })) => Err(connection::unknown_context()),
             Ok(Ok(_)) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "control cancel receipt answers a foreign process key",
@@ -432,12 +458,17 @@ impl ControlHandle {
     /// # Errors
     /// Returns the same errors as [`Self::stop_watch`].
     pub fn stop_watch_by(&self, id: WatchId, deadline: Instant) -> io::Result<()> {
-        let receipt = self.enqueue_until(&ControlRequest::StopWatch { id }, deadline)?;
+        let context = self
+            .context
+            .clone()
+            .ok_or_else(connection::unknown_context)?;
+        let receipt = self.enqueue_until(&ControlRequest::StopWatch { context, id }, deadline)?;
         match receipt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Ok(ControlReply::WatchStopped {
                 id: echoed,
                 settled: true,
             })) if echoed == id => Ok(()),
+            Ok(Ok(ControlReply::UnknownContext { .. })) => Err(connection::unknown_context()),
             Ok(Err(error)) => Err(error),
             Ok(Ok(_)) => Err(io::Error::other("native watch cleanup was not confirmed")),
             Err(_) => Err(io::ErrorKind::TimedOut.into()),
@@ -617,6 +648,7 @@ impl ControlWorker {
             .expect("the bounded control worker spawns");
         Self {
             handle: ControlHandle {
+                context: None,
                 shared: worker_shared,
             },
             join,
@@ -644,7 +676,7 @@ pub(super) fn receipt_matches(request: &ControlRequest, reply: &ControlReply) ->
             nonce == echoed
         }
         (
-            ControlRequest::CancelMutation { ticket },
+            ControlRequest::CancelMutation { ticket, .. },
             ControlReply::MutationCancelled { ticket: echoed, .. },
         ) => ticket == echoed,
         (
@@ -652,7 +684,15 @@ pub(super) fn receipt_matches(request: &ControlRequest, reply: &ControlReply) ->
             ControlReply::ProcessCancelled { key: echoed, .. },
         ) => key == echoed,
         (ControlRequest::Revoke, ControlReply::Revoked) => true,
-        (ControlRequest::StopWatch { id }, ControlReply::WatchStopped { id: echoed, .. }) => {
+        (
+            ControlRequest::CancelMutation { context, .. }
+            | ControlRequest::StopWatch { context, .. },
+            ControlReply::UnknownContext { context: echoed },
+        ) => context == echoed,
+        (ControlRequest::CancelProcess { key }, ControlReply::UnknownContext { context }) => {
+            ContextId::from(key) == *context
+        }
+        (ControlRequest::StopWatch { id, .. }, ControlReply::WatchStopped { id: echoed, .. }) => {
             id == echoed
         }
         _ => false,

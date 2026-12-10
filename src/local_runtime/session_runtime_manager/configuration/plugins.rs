@@ -200,6 +200,9 @@ impl SessionRuntimeManager {
                 SourceMutation::Config { mutation },
             );
         };
+        if matches!(mutation, ConfigMutation::AppServer { .. }) {
+            return Err(SettingsError::Invalid);
+        }
         let mut document = self.configuration.plugin_document(target, Some(endpoint))?;
         if document.revision != expected {
             return Err(directory::conflict(target, expected, &document.revision));
@@ -385,7 +388,7 @@ impl SessionRuntimeManager {
         .map(|receipt| (receipt, diagnostics))
     }
 
-    fn finish_plugin_transaction(
+    pub(super) fn finish_plugin_transaction(
         &self,
         target: &SourceTarget,
         bound_source: bool,
@@ -398,7 +401,7 @@ impl SessionRuntimeManager {
         let publish = result.is_ok() || matches!(&result, Err(SettingsError::Committed));
         let bound = if publish {
             let bound = if bound_source {
-                self.collect_configuration_consumers(&mut application, target, false)
+                self.collect_configuration_consumers(&mut application, target)
             } else {
                 self.capture_source_consumers(&mut application, target)
             };

@@ -4435,7 +4435,13 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             .await
             .unwrap()
             .session;
-        let files = controller
+        let execution = crate::session_execution_support::ExecutionFixture::for_session(
+            workspace.path(),
+            controller,
+            session.id.clone(),
+        );
+        let files = execution
+            .session_controller()
             .upload(
                 &session.id,
                 None,
@@ -4446,6 +4452,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             )
             .await
             .unwrap();
+        execution.settle().await;
         let MessageBlock::User(first) = &mut history[0] else {
             unreachable!()
         };
@@ -4659,7 +4666,7 @@ impl rustx::model::uploads::UploadProjectionResolver for FailedMediaResolver {
                     UserContentBlock::UploadedFile(f) if seen.insert(f.clone()) => {
                         Some(rustx::model::uploads::ResolvedUpload {
                             file: f.clone(),
-                            path: path.clone(),
+                            path: Some(path.clone()),
                         })
                     }
                     _ => None,

@@ -2,6 +2,54 @@
 
 use super::*;
 
+fn valid_machine_paths(paths: &MachinePaths) -> bool {
+    [&paths.cwd, &paths.home, &paths.user_root]
+        .into_iter()
+        .chain(&paths.roots)
+        .all(|path| {
+            is_normalized_absolute_path(path) && !path.as_os_str().as_encoded_bytes().contains(&0)
+        })
+        && !paths.roots.is_empty()
+}
+
+fn receive_peer_hello(
+    channel: &mut RecordChannel,
+    deadline: Instant,
+) -> io::Result<Result<PeerHello, Reject>> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u16,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    enum LaneVersion {
+        Data(Version),
+        Control(Version),
+    }
+
+    // Inspect the revision before decoding the fields that changed in v13.
+    let wire: Box<serde_json::value::RawValue> = channel.receive(Some(deadline))?;
+    let version: LaneVersion =
+        serde_json::from_str(wire.get()).map_err(|_| io::ErrorKind::InvalidData)?;
+    let reject = Reject::UnsupportedVersion;
+    let refusal = match version {
+        LaneVersion::Data(v) if v.version != PROTOCOL_VERSION => {
+            Some(encode_record(&DataHelloReply::Err(reject))?)
+        }
+        LaneVersion::Control(v) if v.version != PROTOCOL_VERSION => {
+            Some(encode_record(&ControlHelloReply::Err(reject))?)
+        }
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        channel.send(&refusal, Some(deadline))?;
+        return Ok(Err(reject));
+    }
+    serde_json::from_str(wire.get())
+        .map(Ok)
+        .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
 static SERVER_INCARNATION: std::sync::OnceLock<ServerIncarnation> = std::sync::OnceLock::new();
 
 /// The one process-wide Server incarnation — allocated once, never per
@@ -18,16 +66,12 @@ pub fn server_incarnation() -> ServerIncarnation {
 /// ever be checked against them. A `Hello` is never trusted to select the
 /// required capabilities or the expected instance.
 pub struct Reservation {
-    /// The Session the binding belongs to.
-    pub session: SessionId,
     /// The logical execution environment.
     pub environment: EnvironmentId,
     /// The only Client instance that may ever connect.
     pub instance: ClientInstanceId,
     /// The only generation accepted for that instance.
     pub generation: Generation,
-    /// The exact normalized absolute workspace.
-    pub workspace: PathBuf,
     /// Capabilities the Hello must claim.
     pub required_capabilities: BTreeSet<Capability>,
 }
@@ -264,7 +308,7 @@ struct Inner {
 
 struct RecoveryProof {
     verifier: [u8; 32],
-    user_root: PathBuf,
+    paths: MachinePaths,
     capabilities: BTreeSet<Capability>,
     deadline: Option<Instant>,
 }
@@ -275,18 +319,21 @@ fn recovery_admission_is_closed_at_the_fixed_deadline() {
     use rustx_execution_protocol::{DETACHED_CLIENT_RETENTION, SAME_INSTANCE_RECOVERY_WINDOW};
 
     let reservation = Reservation {
-        session: SessionId::new("session-recovery"),
         environment: EnvironmentId::new("test"),
         instance: ClientInstanceId::new("retained"),
         generation: Generation::new(std::num::NonZeroU64::MIN),
-        workspace: "/workspace".into(),
         required_capabilities: BTreeSet::new(),
     };
     let (binding, _) = Binding::reserve(reservation).unwrap();
     let mut state = binding.inner();
     state.recovery = Some(RecoveryProof {
         verifier: [0; 32],
-        user_root: "/client/rustx".into(),
+        paths: MachinePaths {
+            cwd: "/client".into(),
+            home: "/client".into(),
+            roots: vec!["/".into()],
+            user_root: "/client/rustx".into(),
+        },
         capabilities: BTreeSet::new(),
         deadline: None,
     });
@@ -406,8 +453,8 @@ struct PendingPair {
     deadline: Instant,
     /// The data lane's connection identity, reserved for the commit.
     connection: ConnectionId,
-    /// The Client-owned resource root reported by the data lane.
-    user_root: PathBuf,
+    /// The Client-local filesystem paths reported on the data lane.
+    paths: MachinePaths,
     /// The capabilities the data Hello claimed.
     capabilities: BTreeSet<Capability>,
     /// The held data channel — `None` only in the narrow window between
@@ -447,22 +494,13 @@ impl FencedHandles {
 impl Binding {
     /// Reserves a binding and issues its credential from OS randomness.
     ///
-    /// The returned [`BindingCredential`] is the only copy; the `Binding`
-    /// stores only its SHA-256 verifier. The workspace must already be a
-    /// normalized absolute path — it is validated lexically and never
-    /// touched on disk.
+    /// The returned [`BindingCredential`] is the only copy. The `Binding`
+    /// stores its SHA-256 verifier.
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] if the workspace is not a
-    /// normalized absolute path, or an OS error if randomness fails.
+    /// Returns an OS error if randomness fails.
     pub fn reserve(reservation: Reservation) -> io::Result<(Self, BindingCredential)> {
-        if !is_normalized_absolute_path(&reservation.workspace) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "workspace must be a normalized absolute path",
-            ));
-        }
         let mut secret = [0u8; BindingCredential::LENGTH];
         getrandom::fill(&mut secret).map_err(io::Error::other)?;
         let credential = BindingCredential::from_bytes(secret);
@@ -500,17 +538,19 @@ impl Binding {
     /// Returns the typed [`Reject`] the paired path would deliver on
     /// the wire.
     #[cfg(test)]
-    pub fn connect(&self, hello: &Hello, connection: ConnectionId) -> Result<Admission, Reject> {
+    pub fn connect(
+        &self,
+        hello: &Hello,
+        connection: ConnectionId,
+    ) -> Result<MachineAdmission, Reject> {
         let mut inner = self.inner();
         self.check_identity(
             &inner,
             &hello.credential,
             hello.version,
-            &hello.session,
             &hello.environment,
             &hello.instance,
             hello.generation,
-            &hello.workspace,
             Some(hello),
         )?;
         match inner.phase {
@@ -529,25 +569,21 @@ impl Binding {
     }
 
     /// The reserved identity every lane's Hello must echo — the
-    /// [`Admission`] both pairing replies deliver.
-    fn admission(&self) -> Admission {
-        Admission {
+    /// [`MachineAdmission`] both pairing replies deliver.
+    #[must_use]
+    pub fn admission(&self) -> MachineAdmission {
+        MachineAdmission {
             version: PROTOCOL_VERSION,
             server_incarnation: server_incarnation(),
-            session: self.reservation.session.clone(),
             environment: self.reservation.environment.clone(),
             instance: self.reservation.instance.clone(),
             generation: self.reservation.generation,
-            workspace: self.reservation.workspace.clone(),
         }
     }
 
-    /// The shared identity gate both lanes pass: the credential verifier
-    /// is checked first so no identity field can be probed without valid
-    /// authentication; then every field must match the reservation
-    /// exactly — the workspace by literal `OsStr` bytes, so
-    /// `/work//root` never aliases `/work/root`. The data lane
-    /// additionally proves the required capability subset.
+    /// Both lanes authenticate the credential before checking the reserved
+    /// machine identity. The data lane also checks the startup paths and
+    /// required capabilities.
     ///
     /// # Errors
     ///
@@ -559,11 +595,9 @@ impl Binding {
         inner: &Inner,
         credential: &BindingCredential,
         version: u16,
-        session: &SessionId,
         environment: &EnvironmentId,
         instance: &ClientInstanceId,
         generation: Generation,
-        workspace: &Path,
         data_hello: Option<&Hello>,
     ) -> Result<(), Reject> {
         let offered: [u8; 32] = Sha256::digest(credential.as_bytes()).into();
@@ -578,9 +612,6 @@ impl Binding {
         if version != PROTOCOL_VERSION {
             return Err(Reject::UnsupportedVersion);
         }
-        if session != &self.reservation.session {
-            return Err(Reject::SessionMismatch);
-        }
         if environment != &self.reservation.environment {
             return Err(Reject::EnvironmentMismatch);
         }
@@ -590,14 +621,11 @@ impl Binding {
         if generation != self.reservation.generation {
             return Err(Reject::GenerationMismatch);
         }
-        if workspace.as_os_str() != self.reservation.workspace.as_os_str() {
-            return Err(Reject::WorkspaceMismatch);
-        }
         if let Some(hello) = data_hello
-            && (!is_normalized_absolute_path(&hello.user_root)
-                || recovery.is_some_and(|proof| proof.user_root != hello.user_root))
+            && (!valid_machine_paths(&hello.paths)
+                || recovery.is_some_and(|proof| proof.paths != hello.paths))
         {
-            return Err(Reject::UserRootMismatch);
+            return Err(Reject::MachinePathsMismatch);
         }
         let capabilities = data_hello.map(|hello| &hello.capabilities);
         if let Some(capabilities) = capabilities
@@ -670,17 +698,15 @@ impl Binding {
         hello: &Hello,
         connection: ConnectionId,
         deadline: Instant,
-    ) -> io::Result<Result<(PairingNonce, u64, Admission, Instant), Reject>> {
+    ) -> io::Result<Result<(PairingNonce, u64, MachineAdmission, Instant), Reject>> {
         let mut inner = self.inner();
         if let Err(reject) = self.check_identity(
             &inner,
             &hello.credential,
             hello.version,
-            &hello.session,
             &hello.environment,
             &hello.instance,
             hello.generation,
-            &hello.workspace,
             Some(hello),
         ) {
             return Ok(Err(reject));
@@ -703,7 +729,7 @@ impl Binding {
         // never superseded — a second authenticated data claim while a
         // negotiation is underway is refused outright, so the honest
         // pair's half cannot be evicted and at most one pending attempt
-        // (and one watchdog) ever exists per Session.
+        // (and one watchdog) exists per binding.
         if self.inner.pending_alive(&mut inner) {
             return Ok(Err(Reject::AlreadyConnected));
         }
@@ -719,7 +745,7 @@ impl Binding {
             deadline,
             connection,
             capabilities: hello.capabilities.clone(),
-            user_root: hello.user_root.clone(),
+            paths: hello.paths.clone(),
             channel: None,
             shutdown: None,
             wake: None,
@@ -778,11 +804,9 @@ impl Binding {
             &inner,
             &hello.credential,
             hello.version,
-            &hello.session,
             &hello.environment,
             &hello.instance,
             hello.generation,
-            &hello.workspace,
             None,
         )?;
         let offered: [u8; 32] = Sha256::digest(hello.connection_nonce.as_bytes()).into();
@@ -853,7 +877,7 @@ impl Binding {
             inner.recovery = Some(RecoveryProof {
                 verifier: Sha256::digest(credential.as_bytes()).into(),
                 capabilities: pending.capabilities.clone(),
-                user_root: pending.user_root.clone(),
+                paths: pending.paths.clone(),
                 deadline: None,
             });
         }
@@ -872,7 +896,7 @@ impl Binding {
             channel: pending.channel.take().expect("channel checked above"),
             connection: pending.connection,
             capabilities: pending.capabilities,
-            user_root: pending.user_root,
+            paths: pending.paths,
             admission: self.admission(),
             deadline: pending.deadline,
         })
@@ -1105,8 +1129,20 @@ impl Binding {
     ///
     /// Refuses an existing unsettled marker, an unsafe directory or a write
     /// whose durability cannot be established. No credential is persisted.
-    pub fn retain_recovery_fence(&self, product_root: &Path) -> io::Result<RecoveryFence> {
-        RecoveryFence::create(product_root, &self.admission(), Arc::downgrade(&self.inner))
+    pub fn retain_recovery_fence(
+        &self,
+        product_root: &Path,
+        context: &Admission,
+    ) -> io::Result<RecoveryFence> {
+        if self.admission().session(
+            context.session.clone(),
+            context.generation,
+            context.workspace.clone(),
+        ) != *context
+        {
+            return Err(invalid_input("context belongs to a different machine"));
+        }
+        RecoveryFence::create(product_root, context, Arc::downgrade(&self.inner))
     }
 
     /// Remove the exact marker after this binding's physical settlement.
@@ -1179,10 +1215,9 @@ impl Binding {
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] for untrusted paths or an
-    /// invalid workspace, [`io::ErrorKind::AlreadyExists`] when the socket
-    /// or bootstrap path already exists, and the underlying OS error for
-    /// bind/write failures.
+    /// Returns [`io::ErrorKind::InvalidInput`] for untrusted paths,
+    /// [`io::ErrorKind::AlreadyExists`] when the socket or bootstrap path
+    /// already exists, and the underlying OS error for bind/write failures.
     pub fn reserve_local(
         reservation: Reservation,
         socket_path: &Path,
@@ -1381,7 +1416,10 @@ impl Binding {
         // the channel's only borrow: one for the stored lane, one for
         // the pending watchdog's poll.
         let lane_handle = channel.shutdown_handle()?;
-        let hello: PeerHello = channel.receive(Some(deadline))?;
+        let hello = match receive_peer_hello(&mut channel, deadline)? {
+            Ok(hello) => hello,
+            Err(reject) => return Ok(ChannelAccept::Rejected(reject)),
+        };
         match hello {
             PeerHello::Data(hello) => {
                 let connection = fresh_connection_id()?;
@@ -1419,6 +1457,7 @@ impl Binding {
                 let shared = Arc::new(ControlShared::new());
                 let handle = ControlHandle {
                     shared: shared.clone(),
+                    context: None,
                 };
                 match self.commit_pair(
                     &hello,
@@ -1459,9 +1498,12 @@ impl Binding {
                             usable: true,
                             closed: false,
                             capabilities: commit.capabilities,
-                            user_root: commit.user_root,
+                            user_root: commit.paths.user_root.clone(),
+                            paths: Some(commit.paths),
                             connection: commit.connection,
-                            admission: commit.admission,
+                            machine_admission: Some(commit.admission),
+                            admission: None,
+                            contexts: std::collections::HashMap::new(),
                         }))
                     }
                     Err(reject) => {
@@ -1577,12 +1619,12 @@ pub(super) struct PairCommit {
     channel: RecordChannel,
     /// The data lane's reserved connection identity.
     connection: ConnectionId,
-    /// The Client-owned resource root reported by the data lane.
-    user_root: PathBuf,
+    /// The Client-local filesystem paths reported on the data lane.
+    paths: MachinePaths,
     /// The capabilities the data Hello claimed.
     capabilities: BTreeSet<Capability>,
     /// The shared admission both lanes' replies carry.
-    admission: Admission,
+    admission: MachineAdmission,
     /// The data lane's armed pairing deadline — carried through so the
     /// control lane's admission delivery is clamped to
     /// `min(first, second)` and a late second half can never stretch the

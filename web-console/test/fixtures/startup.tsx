@@ -99,12 +99,20 @@ if (new URL(location.href).searchParams.has('reading-window')) {
   });
   const records = entries.map((_, index) => traceRecord(index + 1, { kind: index % 2 ? 'context' : index % 4 ? 'assistant' : 'user', location: { attempt_id: `reading-turn-${Math.floor(index / 4)}` }, request: null, preview: { text: index % 2 ? 'Goal status model context' : `History message ${index / 2 + 1}`, truncated: false } }));
   saved.trace = { records: records.slice(-8), next_cursor: records.at(-8)!.position };
+  const read = { conversation_id: saved.conversation_id, activation_id: null, revision: '0', through: frontier, domain_revisions: {}, collection_cuts: {}, source_cut: { read: cut, ledger_through: cut.ledger_through, surface_revision: cut.surface_revision, transcript_total: cut.transcript_total, inherited_through: '0' } };
   server.handlers.set('session/trace', request => {
     if (request.method !== 'session/trace') throw Error('Expected Trace read');
     const before = request.params.before;
     const rows = (before ? records.filter(record => Number(record.position.slice(6)) < Number(before.slice(6))) : records).slice(-request.params.limit);
-    const read = { conversation_id: saved.conversation_id, activation_id: null, revision: '0', through: frontier, domain_revisions: {}, collection_cuts: {}, source_cut: { read: cut, ledger_through: cut.ledger_through, surface_revision: cut.surface_revision, transcript_total: cut.transcript_total, inherited_through: '0' } };
     return {refreshed:traceRefreshed(request), type: 'trace', page: { read_cut: read, records: rows, next_cursor: rows[0]?.id === 'trace:1' ? null : rows[0]?.position } };
+  });
+  server.handlers.set('session/traceSearch', request => {
+    if (request.method !== 'session/traceSearch' || server.snapshots.get(request.params.session_id) !== saved) throw Error('Expected reading-window Trace search');
+    const { before, limit, query } = request.params;
+    const matches = records.filter(record => (!before || Number(record.position.slice(6)) < Number(before.slice(6)))
+      && record.preview?.text.toLowerCase().includes(query.toLowerCase()));
+    const rows = matches.slice(-limit);
+    return { type: 'session_trace_history', conversation_id: saved.conversation_id, page: { read_cut: read, records: rows, next_cursor: matches.length > rows.length ? rows[0].position : null } };
   });
 }
 let advanceHistory: (() => Promise<void>) | undefined;

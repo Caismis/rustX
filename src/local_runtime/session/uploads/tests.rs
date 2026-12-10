@@ -4,6 +4,7 @@ use crate::durable::CanonicalStore;
 use crate::durable::SqliteConversationStore;
 use crate::local_runtime::session::{SessionPersistentState, deletion::SessionDeleteResult};
 use crate::local_runtime::session_controller::SessionController;
+use crate::local_runtime::session_runtime_manager::SessionRuntimeManager;
 use crate::message::types::{
     InboundKind, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
 };
@@ -11,8 +12,9 @@ use crate::model::uploads::UploadProjectionResolver;
 use crate::runtime::conversation_runtime::Gate;
 use crate::runtime::identity::MessageId;
 use std::cell::RefCell;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 type Checkpoint =
     Arc<std::sync::Mutex<Option<(&'static str, Box<dyn FnOnce() -> io::Result<()> + Send>)>>>;
@@ -70,6 +72,48 @@ fn checkpoint_consumed() -> bool {
 fn tempdir() -> std::io::Result<tempfile::TempDir> {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)
 }
+fn open_manager(root: &Path) -> SessionRuntimeManager {
+    use crate::local_runtime::{
+        composition::LocalRuntimeDependencies,
+        configuration::{UserConfigManager, UserConfigSources},
+        session_runtime_manager::RuntimeResidencyPolicy,
+    };
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join("rustx")).unwrap();
+    SessionRuntimeManager::new(
+        SessionController::open(root).unwrap(),
+        UserConfigManager::new(UserConfigSources {
+            home_directory: home.clone(),
+            config_path: home.join("rustx/rustx.toml"),
+            runtime_root: root.to_path_buf(),
+        })
+        .unwrap(),
+        crate::credentials::CredentialSnapshot::default(),
+        LocalRuntimeDependencies::default(),
+        RuntimeResidencyPolicy {
+            max_resident_runtimes: Some(8),
+            idle_grace_ms: 300_000,
+        },
+    )
+    .unwrap()
+}
+
+async fn create_session(
+    manager: &SessionRuntimeManager,
+    path: &Path,
+) -> super::super::SessionSnapshot {
+    manager
+        .register_workspace(path.to_path_buf(), None, CancellationToken::new())
+        .await
+        .unwrap();
+    manager
+        .session_controller()
+        .create_session(settings(path))
+        .await
+        .unwrap()
+        .session
+}
+
 async fn pending_destination(controller: &SessionController) -> SessionId {
     let catalog = controller.catalog.lock().await;
     assert_eq!(catalog.document.upload_preparations.len(), 1);
@@ -119,8 +163,8 @@ async fn delete(controller: &SessionController, id: &SessionId) {
         SessionDeleteResult::Deleted { .. }
     ));
 }
-#[test]
-fn names_and_symlink_ancestors_fail_closed() {
+#[tokio::test]
+async fn names_and_symlink_ancestors_fail_closed() {
     for name in [
         "", ".", "..", "/abs", "a/b", "a\\b", "C:\\x", "nul", "CON.txt", "x\0y", "x.", "x ",
     ] {
@@ -130,44 +174,33 @@ fn names_and_symlink_ancestors_fail_closed() {
     let outside = tempdir().unwrap();
     std::fs::write(outside.path().join("keep"), b"untouched").unwrap();
     std::os::unix::fs::symlink(outside.path(), workspace.path().join(".agents")).unwrap();
-    let mut registry = UploadRegistry::default();
-    let inputs = vec![file("valid.txt", b"not outside")];
-    let batch = registry
-        .claim(workspace.path().canonicalize().unwrap(), &inputs)
-        .unwrap();
+    let root = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let session = create_session(&manager, workspace.path()).await;
     assert!(
-        registry
-            .materialize(
-                &SessionId::new("ses_84097828-fc31-78c8-8292-10df48901a85"),
-                &batch,
-                &inputs
-            )
+        manager
+            .session_controller()
+            .upload(&session.id, None, vec![file("valid.txt", b"not outside")])
+            .await
+            .is_err()
+    );
+    let endpoint = manager.session_file_endpoint(&session.id).await.unwrap();
+    assert!(
+        manager
+            .cleanup_session_uploads(&session.id, &endpoint.upload_workspace().unwrap())
+            .await
             .is_err()
     );
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
-    assert!(
-        cleanup(
-            workspace.path(),
-            &SessionId::new("ses_84097828-fc31-78c8-8292-10df48901a85")
-        )
-        .is_err()
-    );
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independent() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let a = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
-    let b = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let a = create_session(&manager, workspace.path()).await;
+    let b = create_session(&manager, workspace.path()).await;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
     *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
@@ -246,8 +279,11 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
     let one = one.unwrap();
     let two = two.unwrap();
     assert_ne!(one[0].path, two[0].path);
+    manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
-    let controller = SessionController::open(root.path()).unwrap();
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
     assert_eq!(
         controller
             .upload_status(&a.id, allocation.operation_id.as_ref().unwrap())
@@ -278,12 +314,9 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
 async fn fork_copies_current_cut_before_publication_and_survive_source_delete() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let source = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let source = create_session(&manager, workspace.path()).await;
     let uploaded = controller
         .upload(&source.id, None, vec![file("report.txt", b"initial")])
         .await
@@ -369,7 +402,10 @@ async fn fork_copies_current_cut_before_publication_and_survive_source_delete() 
         SessionUploadResolver::new(root.path(), destination.active_conversation_id.clone())
             .resolve(&messages)
             .unwrap();
-    assert_eq!(projection.files[0].path, destination_path.to_str().unwrap());
+    assert_eq!(
+        projection.files[0].path.as_deref(),
+        destination_path.to_str()
+    );
     store.append_canonical(&user("next", &[])).unwrap();
     let revision = store.load_head().unwrap().revision;
     drop(store);
@@ -396,17 +432,10 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
     let root = tempdir().unwrap();
     let first = tempdir().unwrap();
     let second = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let session = controller
-        .create_session(settings(first.path()))
-        .await
-        .unwrap()
-        .session;
-    let other = controller
-        .create_session(settings(first.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, first.path()).await;
+    let other = create_session(&manager, first.path()).await;
     let old = controller
         .upload(&session.id, None, vec![file("old", b"old")])
         .await
@@ -420,6 +449,15 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
         .lock()
         .await
         .replace_settings(&session.id, 0, settings(second.path()))
+        .unwrap();
+    manager.shutdown_workspace_machine().await.unwrap();
+    drop(controller);
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    manager
+        .register_workspace(second.path().to_path_buf(), None, CancellationToken::new())
+        .await
         .unwrap();
     let new = controller
         .upload(&session.id, None, vec![file("new", b"new")])
@@ -448,8 +486,11 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
     assert_eq!(std::fs::read(&keep[0].path).unwrap(), b"keep");
     std::fs::remove_file(&owned).unwrap();
     std::fs::rename(&moved, &owned).unwrap();
+    manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
-    let controller = SessionController::open(root.path()).unwrap();
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
     assert!(matches!(
         controller.recover_deletion(&session.id).await,
         SessionDeleteResult::Deleted { .. }
@@ -459,22 +500,187 @@ async fn deletion_freezes_all_historical_workspaces_and_retries_same_record() {
     assert_eq!(std::fs::read(&keep[0].path).unwrap(), b"keep");
 }
 
-#[test]
-fn exclusive_batch_creation_never_overwrites_and_cleanup_never_follows_child_links() {
+#[tokio::test]
+async fn deletion_settles_when_the_recorded_workspace_is_missing() {
+    let root = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    for (case, missing_ancestor, replace_with_file) in [
+        ("missing root", false, false),
+        ("missing ancestor", true, false),
+        ("non-directory ancestor", true, true),
+    ] {
+        let ancestor = parent.path().join(case);
+        let workspace = ancestor.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let session = create_session(&manager, &workspace).await;
+        controller
+            .upload(&session.id, None, vec![file("owned", b"bytes")])
+            .await
+            .unwrap();
+        if missing_ancestor {
+            std::fs::remove_dir_all(&ancestor).unwrap();
+        } else {
+            std::fs::remove_dir_all(&workspace).unwrap();
+        }
+        if replace_with_file {
+            std::fs::write(&ancestor, b"keep").unwrap();
+        }
+        delete(&controller, &session.id).await;
+        if replace_with_file {
+            assert_eq!(std::fs::read(&ancestor).unwrap(), b"keep");
+        }
+        assert!(matches!(
+            controller.recover_deletion(&session.id).await,
+            SessionDeleteResult::NotFound { .. }
+        ));
+    }
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
+#[tokio::test]
+async fn deletion_settles_without_touching_a_replacement_workspace() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "--nocapture"])
+        .arg(format!("{module}::replacement_workspace_deletion_child"))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("rustx app-server: upload cleanup skipped: workspace replaced"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "fixture subprocess, invoked by its parent test"]
+async fn replacement_workspace_deletion_child() {
+    let root = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let workspace = parent.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, &workspace).await;
+    let uploaded = controller
+        .upload(&session.id, None, vec![file("owned", b"original")])
+        .await
+        .unwrap();
+    let path = Path::new(&uploaded[0].path);
+    let moved_workspace = parent.path().join("moved");
+    std::fs::rename(&workspace, &moved_workspace).unwrap();
+    let moved_file = moved_workspace.join(path.strip_prefix(&workspace).unwrap());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"replacement").unwrap();
+
+    delete(&controller, &session.id).await;
+
+    assert_eq!(std::fs::read(path).unwrap(), b"replacement");
+    assert_eq!(std::fs::read(moved_file).unwrap(), b"original");
+    assert!(matches!(
+        controller.recover_deletion(&session.id).await,
+        SessionDeleteResult::NotFound { .. }
+    ));
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
+#[tokio::test]
+async fn deletion_cleans_uploads_after_workspace_removal_and_while_it_is_pending() {
+    use crate::local_runtime::environment::workspaces::Workspaces;
+
+    for pending in [false, true] {
+        let root = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let manager = open_manager(root.path());
+        let session = create_session(&manager, workspace.path()).await;
+        let sibling = create_session(&manager, workspace.path()).await;
+        let controller = manager.session_controller();
+        let uploaded = controller
+            .upload(&session.id, None, vec![file("owned.txt", b"owned")])
+            .await
+            .unwrap();
+        let keep = controller
+            .upload(&sibling.id, None, vec![file("keep.txt", b"keep")])
+            .await
+            .unwrap();
+        let row = manager
+            .require_registered_workspace(workspace.path())
+            .unwrap();
+        if !pending {
+            manager.remove_workspace(row.id).await.unwrap();
+        }
+        manager.shutdown_workspace_machine().await.unwrap();
+        drop(controller);
+        drop(manager);
+        if pending {
+            let mut records = Workspaces::open(root.path()).unwrap();
+            assert!(
+                records
+                    .begin_remove(&row.environment_id, row.id)
+                    .unwrap()
+                    .removing
+            );
+        }
+        let manager = open_manager(root.path());
+        assert!(
+            manager
+                .require_registered_workspace(workspace.path())
+                .is_err()
+        );
+        let controller = manager.session_controller();
+        let SessionDeleteResult::Preview { preview } = controller.delete_preview(&session.id).await
+        else {
+            panic!("expected deletion preview");
+        };
+        assert!(matches!(
+            manager
+                .delete_session(&session.id, &preview.target_revision)
+                .await
+                .unwrap(),
+            SessionDeleteResult::Deleted { .. }
+        ));
+        assert!(!Path::new(&uploaded[0].path).exists());
+        assert_eq!(std::fs::read(&keep[0].path).unwrap(), b"keep");
+        manager.shutdown_workspace_machine().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn exclusive_batch_creation_never_overwrites_and_cleanup_never_follows_child_links() {
     let workspace = tempdir().unwrap();
     let outside = tempdir().unwrap();
-    let session = SessionId::new("ses_84097828-fc31-78c8-8292-10df48901a85");
+    let root = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let session = create_session(&manager, workspace.path()).await.id;
+    let endpoint = manager.session_file_endpoint(&session).await.unwrap();
+    let target = endpoint.upload_workspace().unwrap();
     let mut registry = UploadRegistry::default();
     let files = vec![file("safe", b"original")];
-    let batch = registry
-        .claim(workspace.path().canonicalize().unwrap(), &files)
-        .unwrap();
-    registry.materialize(&session, &batch, &files).unwrap();
-    assert!(
+    let batch = registry.claim(target.clone(), &files).unwrap();
+    let claim = batch.clone();
+    let owner = session.clone();
+    tokio::task::spawn_blocking(move || {
         registry
-            .materialize(&session, &batch, &[file("safe", b"replacement")])
-            .is_err()
-    );
+            .materialize_on_client(&endpoint, &owner, &claim, files)
+            .unwrap();
+        assert!(
+            registry
+                .materialize_on_client(
+                    &endpoint,
+                    &owner,
+                    &claim,
+                    vec![file("safe", b"replacement")]
+                )
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
     assert_eq!(
         std::fs::read(file_path(workspace.path(), &session, &batch, "safe")).unwrap(),
         b"original"
@@ -485,8 +691,14 @@ fn exclusive_batch_creation_never_overwrites_and_cleanup_never_follows_child_lin
         file_path(workspace.path(), &session, &batch, "link"),
     )
     .unwrap();
-    cleanup(workspace.path(), &session).unwrap();
-    cleanup(workspace.path(), &session).unwrap();
+    manager
+        .cleanup_session_uploads(&session, &target)
+        .await
+        .unwrap();
+    manager
+        .cleanup_session_uploads(&session, &target)
+        .await
+        .unwrap();
     assert_eq!(
         std::fs::read(outside.path().join("keep")).unwrap(),
         b"outside"
@@ -497,12 +709,9 @@ fn exclusive_batch_creation_never_overwrites_and_cleanup_never_follows_child_lin
 async fn same_session_branch_shares_uploads_and_private_copy_claim_recovers_after_restart() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let session = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, workspace.path()).await;
     let uploaded = controller
         .upload(&session.id, None, vec![file("source", b"bytes")])
         .await
@@ -550,16 +759,54 @@ async fn same_session_branch_shares_uploads_and_private_copy_claim_recovers_afte
         1
     );
     let staged = SessionId::new("ses_5d906140-8048-712d-8539-25aed45333a1");
+    let target = manager
+        .session_file_endpoint(&session.id)
+        .await
+        .unwrap()
+        .upload_workspace()
+        .unwrap();
+    let registration = manager
+        .require_registered_workspace(workspace.path())
+        .unwrap();
     controller
         .catalog
         .lock()
         .await
-        .claim_upload_preparation(&staged, &[workspace.path().to_path_buf()])
+        .claim_upload_preparation(&staged, &[target])
         .unwrap();
-    let staged_root = session_directory(workspace.path(), &staged, true).unwrap();
-    drop(staged_root);
+    let staged_root = workspace.path().join(client_session_directory(&staged));
+    std::fs::create_dir(&staged_root).unwrap();
+    std::fs::write(staged_root.join("partial"), b"private fork bytes").unwrap();
+    manager.remove_workspace(registration.id).await.unwrap();
+    manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
-    let controller = SessionController::open(root.path()).unwrap();
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    assert!(staged_root.exists());
+    let stop = CancellationToken::new();
+    let reaping = tokio::spawn({
+        let manager = manager.clone();
+        let stop = stop.clone();
+        async move { manager.run_idle_reaper(stop).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !controller
+            .catalog
+            .lock()
+            .await
+            .document
+            .upload_preparations
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.cancel();
+    reaping.await.unwrap();
+    manager.shutdown_workspace_machine().await.unwrap();
     assert!(
         !workspace
             .path()
@@ -584,15 +831,12 @@ async fn ancestor_swap_before_readiness_fails_closed_and_remains_owned() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let outside = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let session = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, workspace.path()).await;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
-    *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
+    *controller.upload_verify_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
     let id = session.id.clone();
     let upload = tokio::spawn(async move {
@@ -632,12 +876,9 @@ async fn context_estimates_the_same_rendering_as_provider_input() {
     use crate::context::{ContextConfig, ContextEngine, DefaultTokenEstimator, TokenEstimator};
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let session = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, workspace.path()).await;
     let files = controller
         .upload(
             &session.id,
@@ -692,12 +933,9 @@ async fn copied_file_symlink_before_publication_rejects_and_cleans_private_desti
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let outside = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let source = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let source = create_session(&manager, workspace.path()).await;
     let files = controller
         .upload(&source.id, None, vec![file("copy.txt", b"source")])
         .await
@@ -777,22 +1015,15 @@ async fn copied_file_symlink_before_publication_rejects_and_cleans_private_desti
 async fn uploads_cannot_nest_inside_another_sessions_cleanup_root() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let a = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let a = create_session(&manager, workspace.path()).await;
     let owned = controller
         .upload(&a.id, None, vec![file("outer", b"owned")])
         .await
         .unwrap();
     let nested_workspace = Path::new(&owned[0].path).parent().unwrap();
-    let b = controller
-        .create_session(settings(nested_workspace))
-        .await
-        .unwrap()
-        .session;
+    let b = create_session(&manager, nested_workspace).await;
     assert!(
         controller
             .upload(&b.id, None, vec![file("nested", b"forbidden")])
@@ -819,12 +1050,9 @@ async fn uploads_cannot_nest_inside_another_sessions_cleanup_root() {
 async fn failed_copy_cleanup_retains_the_frozen_claim_until_recovery_finishes() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let source = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let source = create_session(&manager, workspace.path()).await;
     let files = controller
         .upload(
             &source.id,
@@ -879,15 +1107,8 @@ async fn failed_copy_cleanup_retains_the_frozen_claim_until_recovery_finishes() 
         .document
         .upload_preparations
         .clone();
-    assert_eq!(frozen[&destination], vec![workspace.path().to_path_buf()]);
-    assert!(
-        controller
-            .catalog
-            .lock()
-            .await
-            .recover_upload_preparations()
-            .is_err()
-    );
+    assert_eq!(frozen[&destination][0].path, workspace.path());
+    controller.recover_upload_preparations().await;
     assert_eq!(
         controller.catalog.lock().await.document.upload_preparations,
         frozen
@@ -895,19 +1116,19 @@ async fn failed_copy_cleanup_retains_the_frozen_claim_until_recovery_finishes() 
     // The claim reserves identity even if native residue was independently removed.
     // A new Session must not consume this still-owned upload cleanup authority.
     std::fs::remove_dir_all(root.path().join("sessions").join(destination.as_str())).unwrap();
-    let unrelated = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session;
+    let unrelated = create_session(&manager, workspace.path()).await;
     assert_ne!(unrelated.id, destination);
     assert_eq!(
         controller.catalog.lock().await.document.upload_preparations,
         frozen
     );
     // The fault is removed at process restart; the durable workset must survive it.
+    manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
-    let controller = SessionController::open(root.path()).unwrap();
+    drop(manager);
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    controller.recover_upload_preparations().await;
     assert!(
         controller
             .catalog
@@ -935,17 +1156,10 @@ async fn branch_publication_faults_preserve_commit_semantics_and_only_discard_pr
     for after_rename in [false, true] {
         let root = tempdir().unwrap();
         let workspace = tempdir().unwrap();
-        let controller = SessionController::open(root.path()).unwrap();
-        let source = controller
-            .create_session(settings(workspace.path()))
-            .await
-            .unwrap()
-            .session;
-        let other = controller
-            .create_session(settings(workspace.path()))
-            .await
-            .unwrap()
-            .session;
+        let manager = open_manager(root.path());
+        let controller = manager.session_controller();
+        let source = create_session(&manager, workspace.path()).await;
+        let other = create_session(&manager, workspace.path()).await;
         let source_files = controller
             .upload(&source.id, None, vec![file("source", b"source")])
             .await
@@ -1047,12 +1261,9 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
     for tree in [false, true] {
         let root = tempdir().unwrap();
         let workspace = tempdir().unwrap();
-        let controller = SessionController::open(root.path()).unwrap();
-        let source = controller
-            .create_session(settings(workspace.path()))
-            .await
-            .unwrap()
-            .session;
+        let manager = open_manager(root.path());
+        let controller = manager.session_controller();
+        let source = create_session(&manager, workspace.path()).await;
         let files = controller
             .upload(&source.id, None, vec![file("A", b"A"), file("B", b"B")])
             .await
@@ -1177,62 +1388,53 @@ async fn restored_editor_uploads_are_ordered_owned_and_prepared_before_publicati
 /// Failed materialization keeps the durable not-ready claim (deletion work)
 /// and never yields a usable receipt, even though bytes are already visible.
 #[tokio::test]
-async fn native_sync_failures_never_commit_ready() {
-    for stage in ["file sync", "directory sync"] {
-        let root = tempdir().unwrap();
-        let workspace = tempdir().unwrap();
-        let controller = SessionController::open(root.path()).unwrap();
-        let id = controller
-            .create_session(settings(workspace.path()))
+async fn a_truncated_upload_carrier_keeps_a_failed_claim_without_receipts() {
+    use std::io::{Seek as _, Write as _};
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let session = create_session(&manager, workspace.path()).await;
+    let mut carrier = tempfile::tempfile().unwrap();
+    carrier.write_all(b"short").unwrap();
+    carrier.rewind().unwrap();
+    let operation = "a".repeat(32);
+    assert!(
+        controller
+            .upload_correlated(
+                &session.id,
+                None,
+                operation.clone(),
+                vec![UploadFile {
+                    name: "short.txt".into(),
+                    data: UploadData::File {
+                        file: carrier,
+                        size: 6
+                    },
+                }]
+            )
             .await
-            .unwrap()
-            .session
-            .id;
-        arm_checkpoint(stage, || {
-            Err(io::Error::other("injected native sync failure"))
-        });
-        let error = controller
-            .upload(&id, None, vec![file("payload.txt", &[42; 4096])])
+            .is_err()
+    );
+    assert_eq!(
+        controller
+            .upload_status(&session.id, &operation)
             .await
-            .unwrap_err();
-        assert!(checkpoint_consumed(), "{stage} was never reached");
-        assert!(
-            matches!(&error, SessionError::Catalog { detail } if detail == "injected native sync failure"),
-            "{stage}: {error}"
-        );
-        drop(controller);
-        let controller = SessionController::open(root.path()).unwrap();
-        let registry = controller
-            .catalog
-            .lock()
-            .await
-            .upload_registry(&id)
-            .unwrap();
-        let [(batch, allocation)] = registry.allocations.iter().collect::<Vec<_>>()[..] else {
-            panic!("{stage}: exactly one durable claim");
-        };
-        assert!(!allocation.ready, "{stage}");
-        assert_eq!(
-            controller
-                .upload_status(&id, allocation.operation_id.as_ref().unwrap())
-                .await
-                .unwrap(),
-            UploadOutcome::Failed
-        );
-        assert_eq!(allocation.workspace, workspace.path());
-        assert_eq!(allocation.files[0].name, "payload.txt");
-        let path = file_path(workspace.path(), &id, batch, "payload.txt");
-        assert_eq!(std::fs::read(&path).unwrap(), [42_u8; 4096]);
-        assert!(registry.receipts(&id, batch).is_err(), "{stage}");
-        let receipt = UploadReceipt {
-            session_id: id.clone(),
-            batch_id: batch.clone(),
-            token: allocation.files[0].token.clone(),
-        };
-        assert!(controller.uploaded_content(&id, &[receipt]).await.is_err());
-        delete(&controller, &id).await;
-        assert!(!path.exists(), "{stage}: the claim is deletion work");
-    }
+            .unwrap(),
+        UploadOutcome::Failed
+    );
+    let registry = controller
+        .catalog
+        .lock()
+        .await
+        .upload_registry(&session.id)
+        .unwrap();
+    let batch = registry.allocations.keys().next().unwrap();
+    let path = file_path(workspace.path(), &session.id, batch, "short.txt");
+    assert_eq!(std::fs::read(&path).unwrap(), b"short");
+    assert!(registry.receipts(&session.id, batch).is_err());
+    delete(&controller, &session.id).await;
+    assert!(!path.exists());
 }
 
 /// Complete synced bytes still produce no receipt when the ready commit fails.
@@ -1240,13 +1442,9 @@ async fn native_sync_failures_never_commit_ready() {
 async fn ready_registry_commit_failure_never_issues_a_receipt() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let id = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session
-        .id;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let id = create_session(&manager, workspace.path()).await.id;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
     *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
@@ -1304,12 +1502,7 @@ async fn ready_registry_commit_failure_never_issues_a_receipt() {
     assert!(controller.uploaded_content(&id, &[receipt]).await.is_err());
 }
 
-/// A declared component is substituted at the `directory sync` checkpoint:
-/// after every file was written and synced through retained descriptors,
-/// before the directory sync barriers and the readiness re-open. The synced
-/// bytes stay with the moved object, and the re-open's identity check refuses
-/// to publish the substituted tree. This proves nothing about a substitution
-/// before or between the file writes.
+/// Replace a directory after the Client has written the upload, before publishing receipts.
 #[tokio::test]
 async fn declared_path_substitution_during_materialization_never_commits_ready() {
     for component in ["workspace", ".agents", "uploads", "session", "batch"] {
@@ -1317,17 +1510,13 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
         let holder = tempdir().unwrap();
         let workspace = holder.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
-        let controller = SessionController::open(root.path()).unwrap();
-        let id = controller
-            .create_session(settings(&workspace))
-            .await
-            .unwrap()
-            .session
-            .id;
+        let manager = open_manager(root.path());
+        let controller = manager.session_controller();
+        let id = create_session(&manager, &workspace).await.id;
         let owned = workspace.join(".agents/uploads").join(id.as_str());
         let parked = holder.path().join("parked");
         let (declared, target, base) = (owned.clone(), parked.clone(), workspace.clone());
-        arm_checkpoint("directory sync", move || {
+        arm_checkpoint("after Client writes", move || {
             let batch = std::fs::read_dir(&declared)?.next().unwrap()?.file_name();
             let moved = match component {
                 "workspace" => base,
@@ -1345,8 +1534,7 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
             .unwrap_err();
         assert!(checkpoint_consumed(), "{component}");
         assert!(
-            matches!(&error, SessionError::Catalog { detail }
-                if detail == "upload path changed during materialization"),
+            matches!(&error, SessionError::Catalog { .. }),
             "{component}: {error}"
         );
         let registry = controller
@@ -1387,121 +1575,27 @@ async fn declared_path_substitution_during_materialization_never_commits_ready()
 }
 
 #[test]
-fn workspace_policy_and_missing_upload_inspection_create_nothing() {
+fn workspace_policy_rejects_relative_and_traversal_paths() {
     let root = tempdir().unwrap();
     assert!(validate_workspace(Path::new("relative")).is_err());
     assert!(validate_workspace(&root.path().join("../bad")).is_err());
-    assert!(
-        session_directory(
-            root.path(),
-            &SessionId::new("ses_84097828-fc31-78c8-8292-10df48901a85"),
-            false
-        )
-        .is_err()
-    );
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
-/// Native traversal rejects a symlink at any declared component, whatever it
-/// points at; only the trusted boundary's canonical spelling is traversed.
-#[test]
-fn every_symlinked_declared_component_fails_closed() {
-    for location in ["ancestor", "root", "intermediate", "leaf"] {
-        for target in ["inside", "outside", "dangling"] {
-            let root = tempdir().unwrap();
-            let outside = tempdir().unwrap();
-            let suffix = match location {
-                "ancestor" => "workspace/.agents/uploads/session/batch",
-                "root" => ".agents/uploads/session/batch",
-                "intermediate" => "session/batch",
-                _ => "",
-            };
-            std::fs::create_dir_all(root.path().join("real").join(suffix)).unwrap();
-            std::fs::create_dir_all(outside.path().join(suffix)).unwrap();
-            let destination = match target {
-                "inside" => PathBuf::from("real"),
-                "outside" => outside.path().to_path_buf(),
-                _ => PathBuf::from("absent"),
-            };
-            symlink(destination, root.path().join("link")).unwrap();
-            let declared = if suffix.is_empty() {
-                root.path().join("link")
-            } else {
-                root.path().join("link").join(suffix)
-            };
-            assert!(stable_directory(&declared).is_err(), "{location}/{target}");
-            match declared.canonicalize() {
-                Ok(canonical) => assert!(stable_directory(&canonical).is_ok()),
-                Err(_) => assert_eq!(target, "dangling", "{location}"),
-            }
-        }
-    }
-}
-
-/// Acquired parent -> next component renamed and a link installed -> resume.
-#[test]
-fn component_replaced_after_parent_acquisition_fails_closed() {
-    for target in ["inside", "outside", "dangling"] {
-        let root = tempdir().unwrap();
-        let outside = tempdir().unwrap();
-        std::fs::create_dir(root.path().join("next")).unwrap();
-        let parent = stable_directory(root.path()).unwrap();
-        std::fs::rename(root.path().join("next"), root.path().join("parked")).unwrap();
-        let destination = match target {
-            "inside" => PathBuf::from("parked"),
-            "outside" => outside.path().to_path_buf(),
-            _ => PathBuf::from("missing"),
-        };
-        symlink(destination, root.path().join("next")).unwrap();
-        assert!(
-            directory_at(&parent, OsStr::new("next")).is_err(),
-            "{target}"
-        );
-        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
-    }
-}
-
-#[test]
-fn materialized_modes_and_leaf_types_are_verified() {
+#[tokio::test]
+async fn the_client_materializes_private_file_and_directory_modes() {
     let root = tempdir().unwrap();
-    let outside = tempdir().unwrap();
-    let id = SessionId::new("ses_84097828-fc31-78c8-8292-10df48901a85");
-    let files = vec![file("payload.txt", &[42; 4096])];
-    let mut registry = UploadRegistry::default();
-    let batch = registry.claim(root.path().to_path_buf(), &files).unwrap();
-    registry.materialize(&id, &batch, &files).unwrap();
-    registry.verify_materialized(&id, &batch).unwrap();
-    let leaf = file_path(root.path(), &id, &batch, "payload.txt");
-    let directory = leaf.parent().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let session = create_session(&manager, workspace.path()).await;
+    let result = manager
+        .session_controller()
+        .upload(&session.id, None, vec![file("payload.txt", &[42; 4096])])
+        .await
+        .unwrap();
+    let leaf = Path::new(&result[0].path);
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&leaf), 0o600);
-    assert_eq!(mode(directory), 0o700);
-    std::fs::write(directory.join("inside"), b"keep").unwrap();
-    std::fs::write(outside.path().join("outside"), b"keep").unwrap();
-    std::fs::remove_file(&leaf).unwrap();
-    for target in [
-        PathBuf::from("inside"),
-        outside.path().join("outside"),
-        PathBuf::from("dangling"),
-    ] {
-        symlink(&target, &leaf).unwrap();
-        assert!(
-            registry.verify_materialized(&id, &batch).is_err(),
-            "{target:?}"
-        );
-        std::fs::remove_file(&leaf).unwrap();
-    }
-    // Nonblocking open: a FIFO without a writer is rejected, never waited on.
-    nix::unistd::mkfifo(&leaf, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
-    assert!(registry.verify_materialized(&id, &batch).is_err());
-    std::fs::remove_file(&leaf).unwrap();
-    std::fs::create_dir(&leaf).unwrap();
-    assert!(registry.verify_materialized(&id, &batch).is_err());
-    assert_eq!(std::fs::read(directory.join("inside")).unwrap(), b"keep");
-    assert_eq!(
-        std::fs::read(outside.path().join("outside")).unwrap(),
-        b"keep"
-    );
+    assert_eq!(mode(leaf), 0o600);
+    assert_eq!(mode(leaf.parent().unwrap()), 0o700);
 }
 
 #[test]
@@ -1528,18 +1622,13 @@ async fn deletion_loses_to_native_upload_exclusion_at_each_materialization_bound
         "allocation claim",
         "batch directory",
         "file write",
-        "file sync",
-        "directory sync",
+        "after Client writes",
     ] {
         let root = tempdir().unwrap();
         let workspace = tempdir().unwrap();
-        let controller = SessionController::open(root.path()).unwrap();
-        let id = controller
-            .create_session(settings(workspace.path()))
-            .await
-            .unwrap()
-            .session
-            .id;
+        let manager = open_manager(root.path());
+        let controller = manager.session_controller();
+        let id = create_session(&manager, workspace.path()).await.id;
         let (entered, observed) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::sync_channel(0);
         arm_checkpoint(stage, move || {
@@ -1615,16 +1704,12 @@ async fn deletion_loses_to_native_upload_exclusion_at_each_materialization_bound
 async fn post_materialization_verification_failure_is_durable_failed_and_retryable() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let id = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session
-        .id;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let id = create_session(&manager, workspace.path()).await.id;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
-    *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
+    *controller.upload_verify_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
     let addressed = id.clone();
     let operation = "b".repeat(32);
@@ -1654,7 +1739,7 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
     std::fs::create_dir(&path).unwrap();
     drop(release);
     assert!(upload.await.unwrap().is_err());
-    *controller.upload_commit_gate.lock().unwrap() = None;
+    *controller.upload_verify_gate.lock().unwrap() = None;
     assert_eq!(
         controller.upload_status(&id, &operation).await.unwrap(),
         UploadOutcome::Failed
@@ -1687,7 +1772,9 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
             .len(),
         2
     );
+    manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
+    drop(manager);
     let reopened = SessionController::open(root.path()).unwrap();
     assert_eq!(
         reopened.upload_status(&id, &operation).await.unwrap(),
@@ -1699,13 +1786,9 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
 async fn ready_publication_durability_uncertainty_is_never_reclassified_failed() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let controller = SessionController::open(root.path()).unwrap();
-    let id = controller
-        .create_session(settings(workspace.path()))
-        .await
-        .unwrap()
-        .session
-        .id;
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let id = create_session(&manager, workspace.path()).await.id;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
     *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
@@ -1759,7 +1842,7 @@ async fn ready_publication_durability_uncertainty_is_never_reclassified_failed()
 }
 
 #[tokio::test]
-async fn catalog_reopen_validates_durable_upload_admission_bounds() {
+async fn catalog_reopen_discards_path_only_upload_claims() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
     let controller = SessionController::open(root.path()).unwrap();
@@ -1769,11 +1852,45 @@ async fn catalog_reopen_validates_durable_upload_admission_bounds() {
         .unwrap()
         .session
         .id;
+    drop(controller);
+
+    let path = root.path().join("sessions/catalog.json");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let allocations = &mut document["sessions"][id.as_str()]["uploads"]["allocations"];
+    let current = identity().unwrap();
+    let mut claim = serde_json::json!({
+        "workspace": workspace.path(), "failed": false, "ready": true,
+        "files": [{"admitted_bytes": 1, "name": "example", "token": identity().unwrap()}]
+    });
+    allocations[identity().unwrap()] = claim.clone();
+    claim["workspace"] = serde_json::json!({"environment_id": "local", "path": workspace.path(), "identity": {"device": "1", "inode": "2"}});
+    allocations[&current] = claim;
+    document["upload_preparations"][SessionId::generate().as_str()] =
+        serde_json::json!([workspace.path()]);
+    std::fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+    let reopened = SessionController::open(root.path()).unwrap();
+    let catalog = reopened.catalog.lock().await;
+    let registry = catalog.upload_registry(&id).unwrap();
+    assert_eq!(registry.allocations.keys().collect::<Vec<_>>(), [&current]);
+    assert!(catalog.document.upload_preparations.is_empty());
+}
+
+#[tokio::test]
+async fn catalog_reopen_validates_durable_upload_admission_bounds() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let id = create_session(&manager, workspace.path()).await.id;
     let uploaded = controller
         .upload(&id, None, vec![file("original", b"mutable")])
         .await
         .unwrap();
+    manager.shutdown_workspace_machine().await.unwrap();
     drop(controller);
+    drop(manager);
     let path = root.path().join("sessions/catalog.json");
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

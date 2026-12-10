@@ -494,12 +494,15 @@ for(const width of [1440,390]) test(`independent resources have exact global and
    writeFileSync(join(root,'workflows',`${prefix}_flow.yaml`),workflow);
    writeFileSync(join(root,'agents',`${prefix}-reviewer.toml`),`description = "${prefix} reviewer"\ninstructions = "Review carefully."\n`);
    const skillFile=join(skill,'SKILL.md');
-   const instructionFile=prefix==='global'?join(f.directory,'shared-global-guide.md'):skillFile;
-   writeFileSync(instructionFile,`---\nname: ${prefix}-guide\ndescription: A ${prefix} skill for reviewing changes.\n---\n# ${prefix} guide\n${prefix} guide instructions.\n`);
-   if(instructionFile!==skillFile)symlinkSync(instructionFile,skillFile);
+   writeFileSync(skillFile,`---\nname: ${prefix}-guide\ndescription: A ${prefix} skill for reviewing changes.\n---\n# ${prefix} guide\n${prefix} guide instructions.\n`);
    const url = prefix === 'global' ? globalMcpUrl : localMcpUrl;
    writeFileSync(join(root,'mcp.toml'),`[mcp_servers.${prefix}-server]\nurl = "${url}"\n`);
   }
+  const linkedSkill = join(userRoot, 'skills', 'inspect-guide');
+  mkdirSync(linkedSkill);
+  const linkedInstructions = join(f.directory, 'inspect-guide.md');
+  writeFileSync(linkedInstructions, '---\nname: inspect-guide\ndescription: A linked guide.\n---\n# Linked guide\nLinked guide instructions.\n');
+  symlinkSync(linkedInstructions, join(linkedSkill, 'SKILL.md'));
   const localMcp = join(workspaceRoot, 'mcp.toml');
   writeFileSync(localMcp, readFileSync(localMcp, 'utf8') + '\n[mcp_servers.offline-server]\ntype = "stdio"\ncommand = "/missing-mcp-fixture"\n');
   const projectSkills=join(workspaceRoot,'skills');
@@ -526,13 +529,12 @@ for(const width of [1440,390]) test(`independent resources have exact global and
   await expect(globalSkill).toContainText('A global skill for reviewing changes.');
   await expect(globalSkill).not.toContainText('SKILL.md');
   await expect(globalSkill.getByRole('switch')).toBeChecked();
-  const openSkill=globalSkill.getByRole('button',{name:'global-guide',exact:true});
-  await openSkill.click();
+  await skills.getByRole('button',{name:'inspect-guide',exact:true}).click();
   // Read-only instructions render as an in-page detail inside the Skills
   // region: no dialog, no editable fields, '← Skills' returns to the list.
   const detail=skills;
-  await expect(detail.getByRole('heading',{name:'global-guide',exact:true})).toBeVisible();
-  await expect(detail).toContainText('global guide instructions.');
+  await expect(detail.getByRole('heading',{name:'inspect-guide',exact:true})).toBeVisible();
+  await expect(detail).toContainText('Linked guide instructions.');
   await expect(detail.getByRole('heading',{name:/^name:/})).toHaveCount(0);
   await expect(detail).toContainText('SKILL.md');
   await expect(detail.getByRole('textbox')).toHaveCount(0);await expect(detail.locator('.cm-editor')).toHaveCount(0);

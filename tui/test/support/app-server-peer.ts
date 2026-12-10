@@ -42,7 +42,11 @@ import type {
   RpcError,
   RuntimeClientCursor,
   RuntimeClientEvent,
+  UserInputBlock,
 } from "../../src/protocol/app-server.ts";
+
+// A null fixture block models an upload whose allocation was discarded.
+type EditorBlocks = (UserInputBlock | null)[];
 
 type SubscribedSeed=Omit<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'> & Partial<Pick<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'>>;
 const registrations=new Map<string,string>();
@@ -134,8 +138,8 @@ export class FakeTransport extends BaseTransport {
   /** Explicit server snapshot for lifecycle-only fixtures; status tests leave
    * this unstaged so they can control every response and notification. */
   stageThread(thread: import('../../../protocol/app-server/v88.ts').Thread): void { this.#threadSnapshots.set(thread.id, thread); }
-  #editors=new Map<string,import('../../src/protocol/app-server.ts').UserInputBlock[]>();
-  editor(session:{id:string,active_node:string},content:import('../../src/protocol/app-server.ts').UserInputBlock[]|null|undefined) {
+  #editors=new Map<string,EditorBlocks>();
+  editor(session:{id:string,active_node:string},content:EditorBlocks|null|undefined) {
     if(content==null)return null;
     const locator={session_id:session.id,node_id:session.active_node,source_session:session.id,source_node:session.active_node,source_surface_revision:'1'};
     this.#editors.set(JSON.stringify(locator),content);return locator;
@@ -171,7 +175,7 @@ export class FakeTransport extends BaseTransport {
       const {locator,block_index,max_bytes}=request.params;const offset=Number(request.params.offset);
       const content=this.#editors.get(JSON.stringify(locator))??[],block=content[block_index];
       const next_block=block_index+1<content.length?block_index+1:null;
-      if(!block){this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block:null,upload:null,chunk:null}});return;}
+      if(!block){this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block,upload:null,chunk:null}});return;}
       if(block.type==='upload'){this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block,upload:{session_id:block.session_id,batch_id:block.batch_id,token:block.token},chunk:null}});return;}
       const data=Buffer.from(block.text,'utf8'),end=Math.min(offset+max_bytes,data.length);
       this.respond(request.id,{type:'editor_page',page:{locator,block_index,next_block,upload:null,chunk:{content_ref:{conversation_id:'conv_01900000-0000-7000-8000-000000000002',source:{type:'canonical_message_block',component:'payload',locator:{type:"by_message_id",message_id:'editor-fixture'},block_index},representation:'utf8_text',content_revision:1,readable_end:data.length},offset,data_base64:data.subarray(offset,end).toString('base64'),end_offset:end,readable_end:data.length,next_offset:end<data.length?end:null,complete:end===data.length}}});

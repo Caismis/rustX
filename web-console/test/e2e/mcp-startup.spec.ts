@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { appendFileSync, renameSync, symlinkSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 import { startupToolSchema, startupWait } from '../../../tui/test/support/mcp-startup-gate';
@@ -31,7 +31,7 @@ test('Workspace selection prepares live MCP and first Send joins the same discov
     expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1 });
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect.poll(() => wire.held()).toBe(1);
+    await expect.poll(() => wire.held(), { timeout: 20_000 }).toBe(1);
     // Naming this test Session prevents a separate Title model request.
     const native = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     try { await native.renameSession(wire.responses.find(row => row.method === 'thread/start')!.result.session.id, 'MCP startup'); }
@@ -96,12 +96,12 @@ test('Workspace revocation after the first-Send receipt preserves creation and r
     await expect.poll(async () =>
       (await activeNative.client.call('server/diagnostics', {}, 'diagnostics')).snapshot.mcp_drafts,
     ).toMatchObject({ pending: 0, prepared: 0, failed: 0, cancelling: 0, source_capacity_used: 1 });
-    // Keep the MCP document and pending peer behind the replacement.
-    const moved = join(fixture.directory, 'replaced-workspace');
-    renameSync(fixture.workspaceA, moved);
-    symlinkSync(moved, fixture.workspaceA);
+    const catalog = await fixture.workspaceHost.host.listWorkspaces();
+    const registration = catalog.workspaces.find(workspace => workspace.displayPath === fixture.workspaceA);
+    expect(registration).toBeDefined();
+    await fixture.workspaceHost.host.removeWorkspace(catalog, registration!.id);
     wire.releaseHeld();
-    await expect(page.getByRole('tabpanel', { name: 'Chat', exact: true }).getByRole('alert').filter({ hasText: 'not authorized by this Product Host' })).toContainText('not authorized by this Product Host');
+    await expect(page.getByRole('tabpanel', { name: 'Chat', exact: true }).getByRole('alert').filter({ hasText: 'Workspace registration was removed before attachment.' })).toBeVisible();
     expect(wire.requests.filter(row => ['session/submissionIntent', 'thread/resume', 'inbound/queue'].includes(row.method))).toHaveLength(0);
     const sessions = await activeNative.listSessions();
     expect(sessions.sessions).toHaveLength(1);

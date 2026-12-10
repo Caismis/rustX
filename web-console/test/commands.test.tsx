@@ -582,6 +582,21 @@ describe('typed native operations and continuation fencing', () => {
     expect(methods().filter(method => method === 'inbound/queue')).toHaveLength(1);
     expect(server.client.target('A').conversation_id).toBe('conversation-A');
   });
+  it('Retry keeps the source selected when its only upload is unavailable', async () => {
+    const { scope, fixture, selection } = await subject();
+    fixture.content.shift(); // Only the original upload remains in this message.
+    server.handlers.set('session/editorRead', request => {
+      if (request.method !== 'session/editorRead') throw new Error('wrong method');
+      return { type: 'editor_page', page: { locator: request.params.locator, block_index: 0, next_block: null, chunk: null, upload: null } };
+    });
+    await expect(scope.transition('retry', selection)).rejects.toThrow(/Branch branch-A committed.*unavailable attachments \(1\)/);
+    expect(server.client.getSnapshot().views.A.nodeId).toBe('node-A');
+    expect(server.client.target('A')).toEqual(scope.target);
+    expect(methods()).not.toContain('session/switchNode');
+    expect(methods()).not.toContain('session/submissionIntent');
+    expect(methods()).not.toContain('inbound/queue');
+    expect(fixture.committed).toHaveLength(1);
+  });
   it('independent Fork remains safe with accepted source work', async () => {
     const { scope, selection } = await subject();
     await server.client.send('A', 'Accepted task');

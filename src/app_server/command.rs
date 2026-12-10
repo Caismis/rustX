@@ -195,7 +195,7 @@ impl Commands {
     pub fn start(
         self: &Arc<Self>,
         params: &ExecParams,
-        manager: crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
+        manager: &crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
         events: Arc<super::service_events::Events>,
         owner: super::host::ServerOperation,
     ) -> Result<oneshot::Receiver<Result<ExecResult, RpcError>>, RpcError> {
@@ -205,26 +205,7 @@ impl Commands {
         let endpoint = manager
             .execution_endpoint(&params.session_id)
             .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
-        // Logical authorization only: the admitted workspace must sit
-        // under a configured environment root — before dispatch and again
-        // inside the operation task's gate.
-        let authorized = || {
-            manager
-                .process_policy()
-                .environment_roots
-                .iter()
-                .any(|root| endpoint.workspace().starts_with(root))
-        };
-        if !authorized() {
-            return Err(domain(ErrorData::EnvironmentUnauthorized));
-        }
-        // The live root retirement signal from the authorized logical
-        // policy — a removal races the operation's START grant through
-        // the control-lane cancel the task forwards.
-        let root_retired = manager
-            .environment
-            .retirement(endpoint.workspace())
-            .ok_or_else(|| domain(ErrorData::EnvironmentUnauthorized))?;
+        let root_retired = endpoint.workspace_lifetime();
         let admission = endpoint
             .admission()
             .ok_or_else(|| domain(ErrorData::ExecutionUnavailable))?
@@ -314,7 +295,6 @@ impl Commands {
                 spec,
                 process_id.clone(),
                 streaming,
-                manager,
                 events,
                 cancellation.clone(),
                 root_retired,
@@ -731,7 +711,6 @@ async fn run(
     spec: ProcessSpec,
     process_id: String,
     streaming: bool,
-    manager: crate::local_runtime::session_runtime_manager::SessionRuntimeManager,
     events: Arc<super::service_events::Events>,
     cancellation: crate::runtime::CancellationSignal,
     root_retired: crate::runtime::CancellationSignal,
@@ -875,12 +854,7 @@ async fn run(
         if !cancelled
             && (cancellation.is_cancelled()
                 || root_retired.is_cancelled()
-                || events.closed.is_cancelled()
-                || !manager
-                    .process_policy()
-                    .environment_roots
-                    .iter()
-                    .any(|root| endpoint.workspace().starts_with(root)))
+                || events.closed.is_cancelled())
         {
             cancelled = true;
             cancellation.cancel();

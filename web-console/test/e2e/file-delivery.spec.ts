@@ -199,7 +199,9 @@ test('explicit native delivery, safe shared viewers, actual original-byte downlo
     await download(chinese.getByRole('button', { name: '下载制品', exact: true }), 'source.rs', readFileSync(join(fixture.workspaceA, 'source.rs')));
     await chinese.getByRole('button', { name: /^关闭预览 / }).first().click(); await expect.poll(countUrls).toBe(0);
     const hostScope = await fixture.workspaceHost.host.listWorkspaces();
-    await fixture.workspaceHost.host.removeWorkspace(hostScope, hostScope.workspaces.find(row => row.location === 'root-a')!.id);
+    const workspace = hostScope.workspaces.find(row => row.displayPath === fixture.workspaceA);
+    expect(workspace).toBeDefined();
+    await fixture.workspaceHost.host.removeWorkspace(hostScope, workspace!.id);
     await card('source.rs').getByRole('button', { name: '在侧边栏预览 source.rs', exact: true }).click();
     await expect(chinese.getByRole('alert')).toContainText('源文件授权已撤销');
     await expect(chinese.getByRole('button', { name: '下载制品', exact: true })).toBeVisible();

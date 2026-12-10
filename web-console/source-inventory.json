@@ -1964,12 +1964,8 @@
         "../../locale/translation",
         "../../presentation/agent/heroShellCss",
         "../../presentation/primitives/Button",
-        "../../presentation/primitives/DialogSurface",
         "../../presentation/primitives/Menu",
         "../../presentation/primitives/icons",
-        "../../presentation/primitives/modalCss",
-        "../../workspaces/WorkspaceFolderDialog",
-        "../../workspaces/associations",
         "../../workspaces/authority",
         "../../workspaces/endpoint",
         "../../workspaces/host",
@@ -1991,7 +1987,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "0057f6d2aa894d5b2dd9398a9599418d974ac737f36d20b487dd3b52f87935ed",
+      "local_sha256": "ce4d804c5191b7e39c6d968ccc46b5a917d7bffb9fec7d87524dc16570183a68",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -3323,7 +3319,7 @@
           "treatment": "Task count, stop confirmation, duration and output disclosure wording follows the Harness job menu."
         }
       ],
-      "local_sha256": "8158361f39369ccdc4a7da47fbb2f020162e6e5e73aff7d79ab3ad57ab7285fa"
+      "local_sha256": "9114507d2fa304d7c8610ca1ea56a1d7405a3f864d988210540dd8cf1f4cfe08"
     },
     {
       "upstream": "packages/client/ui-workspace/src/client/locales.ts",
@@ -3500,7 +3496,7 @@
         "provisional Session identity, archive, durable browser membership"
       ],
       "retained_dependencies": [],
-      "local_sha256": "82cdc79ab173c3de882fc4d803194cf88d3dfc74df7c96d2e7106e37ebb7b8ef",
+      "local_sha256": "928a1846cbb221ec08675059fee9dcbd6044c2153649ecb5e382503d7c16bc31",
       "classification": "B",
       "additional_sources": [
         {
@@ -6173,7 +6169,7 @@
         "clsx",
         "react"
       ],
-      "local_sha256": "5839f02099f2d3068866523964ca00154b84813863ff715e3b69355835582088",
+      "local_sha256": "6eff32202a0a3b22d6cdf67133a1f7bc84808d37d03207bfbf7b33cbac4d0b40",
       "classification": "B",
       "additional_sources": [
         {
@@ -6278,7 +6274,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "1974bfaf69f39458a3f4332b30d5d5167ba32b082adcfe718c3f82787f538c67"
+      "local_sha256": "ba1fedb8ba6975021d6e190946c254f1f76a5f8b9821023a4357293425706b51"
     },
     {
       "commit": "ce7073d51254c26cd63b22a60835b8f948deb447",
@@ -6296,7 +6292,7 @@
       "excluded_dependencies": [
         "Cordis, Remote, upstream Workspace/Session stores, eager blank Session creation and default-directory initialization"
       ],
-      "local_sha256": "541e075beb4a89550738d005591e5071c5ef50d635425fca55ac28412959494c"
+      "local_sha256": "ba64b86ad47a0c93336867aeb782f603f098ac0cfb9aacb241f3bf6ec3cc8606"
     },
     {
       "upstream": "packages/client/ui-dockkit/tests/apply.client.spec.ts",

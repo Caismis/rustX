@@ -89,7 +89,20 @@ impl UserConfigManager {
         context: Option<&Path>,
         explain: bool,
     ) -> Result<WorkflowCheckReport, SettingsError> {
-        target.validate()?;
+        self.check_workflow_at(target, id, document, context, explain, None)
+    }
+
+    pub(in crate::local_runtime) fn check_workflow_at(
+        &self,
+        target: &SourceTarget,
+        id: &WorkflowId,
+        document: WorkflowFileDocument,
+        context: Option<&Path>,
+        explain: bool,
+        endpoint: Option<
+            &std::sync::Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+        >,
+    ) -> Result<WorkflowCheckReport, SettingsError> {
         let context = match (target, context) {
             (SourceTarget::Workspace { directory }, None) => Some(directory.clone()),
             (SourceTarget::Workspace { directory }, Some(context)) if context == directory => {
@@ -98,11 +111,18 @@ impl UserConfigManager {
             (SourceTarget::Workspace { .. }, Some(_)) => return Err(SettingsError::Invalid),
             (SourceTarget::User, context) => context.map(Path::to_path_buf),
         };
-        if let Some(directory) = &context {
-            SourceTarget::Workspace {
-                directory: directory.clone(),
+        match endpoint {
+            Some(endpoint) if context.as_deref() == Some(endpoint.workspace()) => {}
+            Some(_) => return Err(SettingsError::Invalid),
+            None => {
+                target.validate()?;
+                if let Some(directory) = &context {
+                    SourceTarget::Workspace {
+                        directory: directory.clone(),
+                    }
+                    .validate()?;
+                }
             }
-            .validate()?;
         }
         let path = file_path(self, target, id);
         let presentation = document
@@ -146,7 +166,7 @@ impl UserConfigManager {
             },
             explanation: explain.then(|| Box::new(program.inspect())),
             dependencies: context.map_or(WorkflowDependencies::NotChecked, |context| {
-                self.candidate_dependencies(context, program)
+                self.candidate_dependencies(context, program, endpoint)
             }),
         })
     }
@@ -157,15 +177,20 @@ impl UserConfigManager {
         &self,
         workspace: PathBuf,
         program: WorkflowProgram,
+        endpoint: Option<
+            &std::sync::Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
+        >,
     ) -> WorkflowDependencies {
         let unavailable = |workspace: PathBuf, reason: &str| WorkflowDependencies::Unavailable {
             context: workspace,
             reason: bounded(reason, MAX_WORKFLOW_DIAGNOSTIC_BYTES),
         };
-        let prospective = match self
-            .capture_application(&SessionConfigInput::new(workspace.clone()), None)
-            .and_then(|captured| captured.context)
-        {
+        let input = SessionConfigInput::new(workspace.clone());
+        let captured = match endpoint {
+            Some(endpoint) => self.capture_workspace_application(&input, endpoint),
+            None => self.capture_application(&input, None),
+        };
+        let prospective = match captured.and_then(|captured| captured.context) {
             Ok(prospective) => prospective,
             Err(reason) => return unavailable(workspace, &reason),
         };

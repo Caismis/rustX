@@ -103,6 +103,9 @@ impl SessionRuntimeManager {
         plugin_edit: Option<SessionPluginEdit>,
         request: crate::app_server::host::ServerOperation,
     ) -> Result<u64, SessionInputError> {
+        self.session_file_endpoint(&session)
+            .await
+            .map_err(|_| SessionInputError::ExecutionUnavailable)?;
         let owner = self.clone();
         tokio::task::spawn_blocking(move || {
             let _request = request;
@@ -161,7 +164,8 @@ impl SessionRuntimeManager {
             let source_cut = application.source_cut(&settings.cwd);
             let endpoint = self
                 .configuration_endpoint(session)
-                .map_err(|_| SessionInputError::ExecutionUnavailable)?;
+                .map_err(|_| SessionInputError::ExecutionUnavailable)?
+                .ok_or(SessionInputError::ExecutionUnavailable)?;
             let bindings = self
                 .sessions
                 .configuration_bindings
@@ -169,9 +173,7 @@ impl SessionRuntimeManager {
                 .expect("Session configuration bindings");
             let retained = bindings.get(session);
             let retained_model = retained.map(|binding| binding.input.model.clone());
-            let bound_cut = endpoint
-                .as_ref()
-                .map(|_| application.bound_source_cut(session));
+            let bound_cut = application.bound_source_cut(session);
             (settings, endpoint, retained_model, source_cut, bound_cut)
         };
         let mut input = settings.input();
@@ -179,29 +181,18 @@ impl SessionRuntimeManager {
             input.model = model;
         }
         let lane = endpoint
-            .as_ref()
-            .map(|endpoint| {
-                endpoint
-                    .control()
-                    .ok_or(SessionInputError::ExecutionUnavailable)
-            })
-            .transpose()?;
+            .control()
+            .ok_or(SessionInputError::ExecutionUnavailable)?;
         let mut reads = BoundSourceReads::default();
         let capture = self.configuration.capture_session_application_with_python(
             &input,
             &self.credentials,
-            endpoint.as_ref(),
+            Some(&endpoint),
             None,
             &mut reads,
         );
         let unavailable = || {
-            if endpoint
-                .as_ref()
-                .zip(lane.as_ref())
-                .is_some_and(|(endpoint, lane)| {
-                    endpoint.with_live_control_lane(lane, || ()).is_none()
-                })
-            {
+            if endpoint.with_live_control_lane(&lane, || ()).is_none() {
                 SessionInputError::ExecutionUnavailable
             } else {
                 SessionInputError::Invalid
@@ -216,14 +207,11 @@ impl SessionRuntimeManager {
         let current_endpoint = self
             .configuration_endpoint(session)
             .map_err(|_| SessionInputError::ExecutionUnavailable)?;
-        let same_endpoint = match (&endpoint, &current_endpoint) {
-            (None, None) => true,
-            (Some(before), Some(after)) => Arc::ptr_eq(before, after),
-            _ => false,
-        };
-        if !same_endpoint
+        if current_endpoint
+            .as_ref()
+            .is_none_or(|current| !Arc::ptr_eq(&endpoint, current))
             || application.source_cut(&input.cwd) != source_cut
-            || bound_cut.is_some_and(|cut| application.bound_source_changed_since(session, cut))
+            || application.bound_source_changed_since(session, bound_cut)
         {
             return Err(SessionInputError::SourceChanged);
         }
@@ -232,12 +220,9 @@ impl SessionRuntimeManager {
         if actual != expected {
             return Err(SessionError::StaleSettings { expected, actual }.into());
         }
-        let pair = endpoint.as_ref().zip(lane.as_ref());
-        if let Some((endpoint, lane)) = pair {
-            endpoint
-                .with_live_control_lane(lane, || ())
-                .ok_or(SessionInputError::ExecutionUnavailable)?;
-        }
+        endpoint
+            .with_live_control_lane(&lane, || ())
+            .ok_or(SessionInputError::ExecutionUnavailable)?;
         if catalog.lineage(session, None)?.1 == settings {
             return Ok(actual);
         }
@@ -247,28 +232,24 @@ impl SessionRuntimeManager {
         if revision.is_ok() || revision.as_ref().is_err_and(SessionError::committed) {
             application.cancel_bound_capture(session);
             let scope = session.to_string();
-            if let Some((endpoint, lane)) = pair {
-                if endpoint
-                    .with_live_control_lane(lane, || {
-                        application.publish_bound_observation(
-                            scope.clone(),
-                            &input.cwd,
-                            Ok(capture),
-                            reads,
-                            lane.clone(),
-                            super::super::configuration::application::BoundObservationMode::Explicit,
-                        );
-                    })
-                    .is_none()
-                {
-                    // The visible settings stay committed. A new capture
-                    // must use their revision and the next admitted pair.
-                    application.capture_bound_source(scope, &input.cwd, Err(
-                        "Workspace configuration unavailable: the Execution Client disconnected or is closing".into(),
-                    ));
-                }
-            } else {
-                application.capture_bound_source(scope, &input.cwd, Ok(capture));
+            if endpoint
+                .with_live_control_lane(&lane, || {
+                    application.publish_bound_observation(
+                        scope.clone(),
+                        &input.cwd,
+                        Ok(capture),
+                        reads,
+                        lane.clone(),
+                        super::super::configuration::application::BoundObservationMode::Explicit,
+                    );
+                })
+                .is_none()
+            {
+                // The visible settings stay committed. The next capture uses
+                // their revision and the next admitted pair.
+                application.capture_bound_source(scope, &input.cwd, Err(
+                    "Workspace configuration unavailable: the Execution Client disconnected or is closing".into(),
+                ));
             }
             self.applications.notify(&application);
             drop(catalog);

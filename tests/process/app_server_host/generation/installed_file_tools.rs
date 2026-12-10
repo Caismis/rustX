@@ -73,29 +73,31 @@ fn carries_tool_work(request: &ClientRequest) -> bool {
 }
 
 async fn count_wire(mut client: UnixStream, mut server: UnixStream, wire: Arc<Mutex<Wire>>) {
-    while let Ok((request, request_bytes)) = read_frame::<ClientRequest>(&mut server).await {
+    while let Ok((request, request_bytes)) = read_frame::<MachineRequest>(&mut server).await {
         write(&mut client, &request).await.unwrap();
         let (reply, reply_bytes) = read_frame::<ClientReply>(&mut client).await.unwrap();
         {
             let mut report = wire.lock().unwrap();
             report.pair.record(request_bytes, reply_bytes);
-            if carries_tool_work(&request) {
-                report.tools.record(request_bytes, reply_bytes);
-            }
-            report.read += usize::from(matches!(request, ClientRequest::ReadLines { .. }));
-            report.grep += usize::from(matches!(
-                request,
-                ClientRequest::Search {
-                    spec: rustx_execution_protocol::SearchSpec::Grep { .. },
-                    ..
+            if let MachineRequest::Session { request, .. } = request {
+                if carries_tool_work(&request) {
+                    report.tools.record(request_bytes, reply_bytes);
                 }
-            ));
-            report.edit += usize::from(matches!(request, ClientRequest::PrepareEdit { .. }));
-            report.commit += usize::from(matches!(request, ClientRequest::CommitWrite { .. }));
-            report.bash_read +=
-                usize::from(matches!(request, ClientRequest::ReadBashOutput { .. }));
-            report.bash_grep +=
-                usize::from(matches!(request, ClientRequest::SearchBashOutput { .. }));
+                report.read += usize::from(matches!(request, ClientRequest::ReadLines { .. }));
+                report.grep += usize::from(matches!(
+                    request,
+                    ClientRequest::Search {
+                        spec: rustx_execution_protocol::SearchSpec::Grep { .. },
+                        ..
+                    }
+                ));
+                report.edit += usize::from(matches!(request, ClientRequest::PrepareEdit { .. }));
+                report.commit += usize::from(matches!(request, ClientRequest::CommitWrite { .. }));
+                report.bash_read +=
+                    usize::from(matches!(request, ClientRequest::ReadBashOutput { .. }));
+                report.bash_grep +=
+                    usize::from(matches!(request, ClientRequest::SearchBashOutput { .. }));
+            }
         }
         if write(&mut server, &reply).await.is_err() {
             break;

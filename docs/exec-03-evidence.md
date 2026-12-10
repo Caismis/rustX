@@ -176,27 +176,25 @@ receives a typed failure. The paired wire fixture rejects a second
 Conversation and matches Grep by the published filename. The execution
 handshake refuses revision 5 on both lanes before business dispatch.
 
-The Workflow editor can list an authored HTTP source for an unclaimed
-Workspace, including when an unbound Session is selected. The authoring
-catalog starts no stdio or Managed Python process in that state. A reserved
-Workspace requires its exact Session and pins that Client for capture and
-listing. A different Session, an unavailable Client document or an
-outstanding recovery record prevents using the Server's Workspace view.
-The recovery check observes the original claim without consuming a receipt.
+The Workflow editor can list a Workspace source before a Session exists.
+A registered Workspace uses a context on its shared Client for capture and
+listing. Session-specific catalog calls still check the exact Session and
+workspace. For the Server-owned authoring path, the recovery check observes
+the original claim without consuming a receipt.
 
 The same admission applies to the MCP diagnostics. The
-`workspace_mcp_management_requires_its_binding_only_after_reservation`
-regression queries both public RPCs against a real HTTP peer, rejects a
-Session from another Workspace, and parks a third list request while the
-Workspace is reserved. Releasing the peer's response cannot make the old
-authored result current. Subsequent queries leave the exact list count at
-three and the business invocation count at zero.
+`workspace_mcp_management_follows_registration_lifetime` regression queries
+both public RPCs against a real HTTP peer, rejects a Session from another
+Workspace, and holds a response across unregistration. The response cannot
+make the removed Workspace current, and the peer receives no business
+invocations.
 
 An explicit Doctor plan verifies the authored Workspace directory identity
 before opening a Client or probing a source. A same-path replacement fails
 that plan before a process starts. A queued draft independently checks its
-physical identity at transfer. A stale draft supplies no prepared runtime
-to the new Session. Its ordinary first preparation still connects to the
+workspace identity at transfer. Registered drafts capture the Client
+instance and registration, and compare their HTTP MCP bindings with the
+admitted Session. A stale draft supplies no prepared runtime to the new Session. Its ordinary first preparation still connects to the
 admitted HTTP source once when the Workspace is a valid directory.
 
 ## Session-authored configuration

@@ -166,6 +166,11 @@ export class WorkspaceAssociations {
       return true;
     } };
   }
+  async commitRegistration(mutation: WorkspaceMutation, id: string, signal: AbortSignal) {
+    if (!mutation.commit()) return false;
+    const next = await this.authority.observe(signal);
+    return !signal.aborted && mutation.current() && next.current() && next.catalog.workspaces.some(row => row.id === id);
+  }
   refresh() { this.refreshCatalog(); }
   /** A same-scope committed unregister is stronger than a later failed catalog reread. */
   private refreshCatalog(removed?: string) {

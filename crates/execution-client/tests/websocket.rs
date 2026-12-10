@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rustx_execution_protocol::machine::ContextId;
 use rustx_execution_protocol::transport::{read_record, write_record};
 use rustx_execution_protocol::{
     BindingCredential, Bootstrap, BootstrapEndpoint, Capability, ClientInstanceId, EnvironmentId,
@@ -23,13 +24,11 @@ use rustx_execution_server::{Binding, BindingPhase, Reservation};
 
 const ACCEPT_DEADLINE: Duration = Duration::from_secs(30);
 
-fn reservation(workspace: &Path) -> Reservation {
+fn reservation() -> Reservation {
     Reservation {
-        session: SessionId::new("session-1"),
         environment: EnvironmentId::new("env-1"),
         instance: ClientInstanceId::new("instance-1"),
         generation: Generation::new(NonZeroU64::MIN),
-        workspace: workspace.to_path_buf(),
         required_capabilities: BTreeSet::from([Capability::Connection]),
     }
 }
@@ -62,7 +61,7 @@ fn ws_rig_listening(listen: &str, advertise: &str) -> Rig {
     let (workspace, workspace_path) = private_dir();
     let bundle = private_path.join("bootstrap");
     let (binding, listener, _published) = Binding::reserve_websocket(
-        reservation(&workspace_path),
+        reservation(),
         listen.parse().unwrap(),
         advertise.parse().unwrap(),
         &bundle,
@@ -73,7 +72,7 @@ fn ws_rig_listening(listen: &str, advertise: &str) -> Rig {
         advertise.parse().unwrap(),
         listener.local_addr().unwrap().port(),
     );
-    let url = format!("wss://{advertised}/execution/v10");
+    let url = format!("wss://{advertised}/execution/v11");
     let mut file = fs::File::open(&bundle).unwrap();
     let published: Bootstrap = read_record(&mut file).unwrap();
     assert!(matches!(
@@ -91,13 +90,11 @@ fn ws_rig_listening(listen: &str, advertise: &str) -> Rig {
     }
 }
 
-fn client(bundle: &Path, workspace: &Path) -> Command {
+fn client(bundle: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rustx-execution-client"));
     command
         .arg("--binding-file")
         .arg(bundle)
-        .arg("--workspace")
-        .arg(workspace)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -106,10 +103,7 @@ fn client(bundle: &Path, workspace: &Path) -> Command {
 }
 
 fn spawn_client(rig: &Rig) -> Child {
-    client(&rig.bundle, &rig.workspace_path)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+    client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap()
 }
 
 /// Accepts one TCP peer, reporting an early client exit instead of
@@ -274,7 +268,7 @@ fn websocket_skill_transfer_keeps_control_responsive_and_publishes_a_whole_packa
     use rustx_execution_protocol::{DecimalU64, MAX_RAW_CHUNK_BYTES};
     let rig = ws_rig();
     let (_home, home) = private_dir();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &home)
         .stderr(Stdio::piped())
         .spawn()
@@ -414,7 +408,7 @@ fn websocket_revoke_during_skill_transfer_removes_only_the_private_stage() {
     let personal = home.join("rustx/.agents/skills/personal");
     fs::create_dir_all(&personal).unwrap();
     fs::write(personal.join("SKILL.md"), b"personal").unwrap();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &home)
         .stderr(Stdio::piped())
         .spawn()
@@ -510,8 +504,6 @@ fn websocket_skill_eviction_respects_low_client_descriptor_limit() {
         .arg(env!("CARGO_BIN_EXE_rustx-execution-client"))
         .arg("--binding-file")
         .arg(&rig.bundle)
-        .arg("--workspace")
-        .arg(&rig.workspace_path)
         .env_clear()
         .env("HOME", &home)
         .stdin(Stdio::null())
@@ -637,7 +629,7 @@ fn websocket_skill_transfer_recovers_after_a_staged_chunk() {
     let personal = home.join("rustx/.agents/skills/personal");
     fs::create_dir_all(&personal).unwrap();
     fs::write(personal.join("SKILL.md"), b"personal").unwrap();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &home)
         .stderr(Stdio::piped())
         .spawn()
@@ -776,7 +768,7 @@ fn websocket_skill_transfer_preserves_published_lease_after_recovery() {
     use rustx_execution_protocol::skills::{Reply, Request};
     let rig = ws_rig();
     let (_home, home) = private_dir();
-    let mut child = client(&rig.bundle, &rig.workspace_path)
+    let mut child = client(&rig.bundle)
         .env("HOME", &home)
         .stderr(Stdio::piped())
         .spawn()
@@ -905,7 +897,21 @@ fn accept_connection(rig: &Rig, child: &mut Child) -> rustx_execution_server::Lo
         let stream = accept_stream(rig, child).expect("client connects");
         match admit_stream(rig, stream, deadline).expect("handshake succeeds") {
             rustx_execution_server::ChannelAccept::Pending => {}
-            rustx_execution_server::ChannelAccept::Live(connection) => return connection,
+            rustx_execution_server::ChannelAccept::Live(mut connection) => {
+                if !rig.binding.awaiting_revocation_recovery() {
+                    connection
+                        .open_context(
+                            ContextId {
+                                session: SessionId::new("session-1"),
+                                generation: Generation::new(NonZeroU64::MIN),
+                            },
+                            rig.workspace_path.clone(),
+                            None,
+                        )
+                        .unwrap();
+                }
+                return connection;
+            }
             rustx_execution_server::ChannelAccept::Rejected(reject) => {
                 panic!("admission rejected: {reject}")
             }
@@ -983,11 +989,11 @@ fn websocket_credential_mismatch_leaves_the_binding_reserved() {
 }
 
 #[test]
-fn websocket_session_version_and_generation_mismatches_stay_reserved() {
+fn websocket_environment_version_and_generation_mismatches_stay_reserved() {
     type Tamper = (&'static str, fn(&mut Bootstrap));
     let tampers: [Tamper; 3] = [
-        ("session", |b: &mut Bootstrap| {
-            b.session = SessionId::new("session-2");
+        ("environment", |b: &mut Bootstrap| {
+            b.environment = EnvironmentId::new("other-environment");
         }),
         ("generation", |b: &mut Bootstrap| {
             b.generation = Generation::new(NonZeroU64::new(7).unwrap());
@@ -1022,11 +1028,11 @@ fn websocket_plaintext_nonloopback_and_wrong_path_never_connect() {
     // before a byte leaves the process — the listener never accepts.
     let address = rig.listener.local_addr().unwrap();
     for url in [
-        format!("ws://192.0.2.10:{}/execution/v10", address.port()),
-        format!("ws://{address}/execution/v10"),
+        format!("ws://192.0.2.10:{}/execution/v11", address.port()),
+        format!("ws://{address}/execution/v11"),
         format!("wss://{address}/other"),
-        format!("wss://user@{address}/execution/v10"),
-        format!("wss://{address}/execution/v10?token=1"),
+        format!("wss://user@{address}/execution/v11"),
+        format!("wss://{address}/execution/v11?token=1"),
     ] {
         tamper_bundle(&rig, |bootstrap| {
             bootstrap.endpoint = BootstrapEndpoint::WebSocket {
@@ -1034,10 +1040,7 @@ fn websocket_plaintext_nonloopback_and_wrong_path_never_connect() {
                 certificate_der: None,
             };
         });
-        let mut child = client(&rig.bundle, &rig.workspace_path)
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = client(&rig.bundle).stderr(Stdio::piped()).spawn().unwrap();
         assert!(
             !wait_bounded(&mut child).success(),
             "client must refuse endpoint {url}"
@@ -1077,7 +1080,7 @@ fn websocket_plaintext_never_consumes_the_tls_reservation() {
     // A plaintext peer fails at the TLS handshake; the binding
     // stays Reserved and the real Client still wins afterwards.
     let mut raw = TcpStream::connect(rig.listener.local_addr().unwrap()).unwrap();
-    raw.write_all(b"GET /execution/v10 HTTP/1.1\r\nHost: x\r\n\r\n")
+    raw.write_all(b"GET /execution/v11 HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
     raw.flush().unwrap();
     let (stream, _) = rig.listener.accept().unwrap();
@@ -1104,7 +1107,7 @@ fn websocket_slow_peer_shares_one_absolute_deadline() {
     // die on the armed deadline, not get a budget per fragment.
     let deadline = Instant::now() + Duration::from_millis(700);
     let mut raw = TcpStream::connect(rig.listener.local_addr().unwrap()).unwrap();
-    raw.write_all(b"GET /execution/v10 HTTP/1.1\r\n").unwrap();
+    raw.write_all(b"GET /execution/v11 HTTP/1.1\r\n").unwrap();
     let (stream, _) = rig.listener.accept().unwrap();
     let outcome = rustx_execution_transport::accept(stream, deadline);
     let elapsed = deadline.saturating_duration_since(Instant::now());

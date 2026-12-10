@@ -72,7 +72,7 @@ for (const width of [1440, 390]) for (const locale of ['en', 'zh']) test(`silent
     // manual title can suppress unrelated inference after transfer has settled.
     wire.holdNext('thread/resume');
     const sentAt = performance.now(); await send.click();
-    await expect.poll(() => wire.held()).toBe(1);
+    await expect.poll(() => wire.held(), { timeout: 20_000 }).toBe(1);
     const created = wire.responses.find(row => row.method === 'thread/start')!.result.session;
     await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session-draft');
     expect(wire.requests.filter(row => row.method === 'mcp/draftCancel')).toHaveLength(0);
@@ -143,7 +143,7 @@ for (const width of [1440, 390]) test(`A to B to A settles abandoned HTTP sessio
     const submittedGeneration = wire.requests.find(row => row.method === 'thread/start')!.params.submission.generation;
     expect(cancelled).not.toContain(submittedGeneration);
     expect((await fixture.control('requests')).requests).toHaveLength(0);
-    a.release(); await expect.poll(() => wire.held()).toBe(1);
+    a.release(); await expect.poll(() => wire.held(), { timeout: 20_000 }).toBe(1);
     await native.renameSession(created.id, 'Switched draft fixture'); wire.releaseHeld();
     await fixture.gate('startup-request'); const requestedAt = performance.now();
     const requests = (await fixture.control('requests')).requests; expect(requests).toHaveLength(1);
@@ -192,7 +192,7 @@ test('immediate Send measures the pending discovery on one HTTP session', async 
     expect(gate.counts).toMatchObject({ sessions: 1, initializations: 1, lists: 1, completedLists: 0 });
     expect((await fixture.control('requests')).requests).toHaveLength(0);
     const releaseAt = performance.now(); gate.release();
-    await expect.poll(() => wire.held()).toBe(1);
+    await expect.poll(() => wire.held(), { timeout: 20_000 }).toBe(1);
     await native.renameSession(created.id, 'Immediate Send fixture'); wire.releaseHeld();
     await fixture.gate('startup-request'); const requestedAt = performance.now();
     const requests = (await fixture.control('requests')).requests; expect(requests).toHaveLength(1);

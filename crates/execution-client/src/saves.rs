@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     io::{self, Read},
     path::Path,
-    sync::{Arc, Mutex, TryLockError, mpsc},
+    sync::{Arc, Mutex, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -24,7 +24,6 @@ use crate::bash_capture::{CaptureFile, Captures};
 const MAX_FILES: usize = 16;
 const MAX_BYTES_PER_FILE: u64 = 17 * 1024 * 1024;
 const MAX_OPERATIONS: usize = 4096;
-const CLEANUP_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Saves {
     admission: Admission,
@@ -55,18 +54,7 @@ impl Saves {
         }
     }
 
-    /// Cleans abandoned files even when the Server could not send Abort and
-    /// no other save requests arrive. The maintenance owner runs off both
-    /// transport lanes. A failed unlink leaves the entry and its quota held.
-    pub(crate) fn maintain(registry: &Mutex<Self>, stop: &mpsc::Receiver<()>) {
-        while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(CLEANUP_INTERVAL) {
-            if let Ok(mut saves) = registry.try_lock() {
-                saves.reap_expired(Instant::now());
-            }
-        }
-    }
-
-    fn reap_expired(&mut self, now: Instant) {
+    pub(super) fn reap_expired(&mut self, now: Instant) {
         if self.closed {
             return;
         }
@@ -412,7 +400,7 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Release);
         saves.reap_expired(cutoff);
         assert_eq!(saves.files.available(), MAX_FILES - 2);
-        saves.reap_expired(cutoff + CLEANUP_INTERVAL);
+        saves.reap_expired(cutoff + Duration::from_secs(1));
         assert_eq!(saves.files.available(), MAX_FILES - 1);
         assert_eq!(
             saves

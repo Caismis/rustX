@@ -18,8 +18,8 @@ afterEach(async () => { vi.unstubAllGlobals(); if (server) { server.closeAllConn
 async function serve(previewDocument: NonNullable<ProductHostWorkspaces['previewDocument']>, readDelivery?: ProductHostWorkspaces['readDelivery'], observation?: ProductHostWorkspaces['observeDelivery']) {
   const unexpected = async (): Promise<never> => { throw new Error('Unexpected Workspace metadata operation'); };
   const host: ProductHostWorkspaces = { previewDocument, readDelivery, observeDelivery: observation,
-    listWorkspaces: async () => ({ ...scope, workspaces: [], picker: { kind: 'unavailable', reason: 'fixture' } }),
-    adoptWorkspace: unexpected, renameWorkspace: unexpected, selectWorkspace: async () => {}, reorderWorkspace: unexpected, removeWorkspace: unexpected,
+    listWorkspaces: async () => ({ ...scope, workspaces: [] }),
+    renameWorkspace: unexpected, selectWorkspace: async () => {}, reorderWorkspace: unexpected, removeWorkspace: unexpected,
     resolveWorkspace: unexpected, classifyLocations: unexpected };
   const handler = workspaceHandler(host);
   server = createServer((req, res) => { void handler(req, res); });

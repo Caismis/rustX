@@ -116,7 +116,13 @@ impl Fixture {
         }
     }
     fn command(&self, listen: &str) -> Command {
-        self.command_with_program(server_program(), listen)
+        let mut command = self.command_with_program(server_program(), listen);
+        for directory in ["a", "b"] {
+            command
+                .arg("--local-session-root")
+                .arg(self.root.path().join(directory));
+        }
+        command
     }
     fn command_with_program(&self, program: impl AsRef<std::ffi::OsStr>, listen: &str) -> Command {
         let mut command = Command::new(program);
@@ -336,7 +342,7 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
 }
 
 #[tokio::test]
-async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
+async fn app_server_commits_a_model_turn_and_reads_cold_history_without_a_client() {
     bounded(async {
         use rustx::app_server::protocol::*;
         let provider = crate::common::FixtureServer::start_with_body(|_, _, _| {
@@ -353,24 +359,12 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
         )
         .unwrap();
 
-        let (bin, rustx) = isolated_server_bin();
-        let isolated = || {
-            Command::new(&rustx)
-                .args(["app-server", "--listen", "stdio", "--runtime-root"])
-                .arg(fixture.root.path().join("runtime"))
-                .current_dir(fixture.root.path())
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", bin.path())
-                .env("TEST_KEY", "fixture")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap()
-        };
-        let mut child = isolated();
+        let (_bin, rustx) = isolated_server_pair();
+        let workspace = fixture.root.path().join("a");
+        let mut child = local_exec_command(&rustx, &fixture, fixture.sessions[0].as_str(), &workspace)
+            .env("TEST_KEY", "fixture")
+            .spawn()
+            .unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
         let session = fixture.sessions[0].clone();
@@ -425,7 +419,6 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
             Some((settlement_ms, cpu - before_cpu, writes - before_writes, peak_kib))
         } else { None };
         let request_count = provider.request_bodies().len();
-        assert_standalone_product_files(bin.path());
         assert_eq!(
             std::fs::read_dir(fixture.root.path().join("a"))
                 .unwrap()
@@ -444,9 +437,12 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
             at: rustx::durable::reading::ConversationWindowAt::Latest,
             limit: 8,
         };
-        let workspace = fixture.root.path().join("a");
         std::fs::rename(&workspace, fixture.root.path().join("retired")).unwrap();
-        let mut cold = isolated();
+        let (bin, server) = isolated_server_bin();
+        let mut cold = fixture.command_with_program(server, "stdio")
+            .env_clear().env("HOME", &home).env("PATH", bin.path())
+            .spawn().unwrap();
+        assert_standalone_product_files(bin.path());
         let client = driver::jsonl(cold.stdout.take().unwrap(), cold.stdin.take().unwrap());
         initialize_client(&client).await;
         #[cfg(target_os = "linux")]
@@ -494,13 +490,13 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-async fn standalone_server_reports_mcp_overflow_without_launching_a_client_or_spilling() {
+async fn http_mcp_reports_overflow_without_client_storage() {
     http_mcp_output(HttpMcpOutput::PreviewOverflow).await;
 }
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-async fn near_limit_http_mcp_body_commits_only_a_bounded_preview_without_a_client() {
+async fn near_limit_http_mcp_body_commits_only_a_bounded_preview_without_client_storage() {
     http_mcp_output(HttpMcpOutput::NearLimit).await;
 }
 
@@ -619,12 +615,14 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
             assert!(!workspace.join(locator).exists());
         }
         std::fs::create_dir(bin.path().join("tmp")).unwrap();
+        symlink(&workspace, bin.path().join("workspace")).unwrap();
         std::fs::write(&launcher, r#"#!/bin/sh
 set -eu
 bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
 export TMPDIR="$bin/tmp"
 unset RUSTX_CLIENT_DOMAIN_STAGING
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$4" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@"
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$workspace" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@"
 "#).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::create_dir(physical.join("commands")).unwrap();
@@ -995,13 +993,15 @@ def echo() -> str:
         let launch = if isolated_mount {
             assert!(!workspace.join(".agents/tools").exists());
             std::fs::create_dir(bin.path().join("tmp")).unwrap();
+            std::os::unix::fs::symlink(&workspace, bin.path().join("workspace")).unwrap();
             // This fixture introduces a second mount launcher. Run the
             // actual Client with a private mount-owned temporary root.
             // The native case keeps the guardian's admitted PID and proves
             // the independent Store settlement protocol.
-            r#"export TMPDIR="$bin/tmp"
+            r#"workspace=$(readlink "$bin/workspace")
+export TMPDIR="$bin/tmp"
 unset RUSTX_CLIENT_DOMAIN_STAGING
-exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$4" --bind "$HOME" "$HOME" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@""#
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$workspace" --bind "$HOME" "$HOME" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@""#
         } else {
             r#"exec "$bin/client-real" "$@""#
         };
@@ -1049,15 +1049,19 @@ export XDG_DATA_HOME="$HOME/.local/share"
         assert!(matches!(&deletion, MethodResult::Deletion {
             result: SessionDeletionResult::Deleted { session_id }
         } if session_id == session), "{deletion:?}");
-        assert_eq!(store.read_dir().unwrap().count(), 1);
-        for stage in staging {
-            assert!(!stage.path().exists(), "authenticated Revoke confirmed staging removal");
+        assert_eq!(store.read_dir().unwrap().count(), 1 + staging.len());
+        for stage in &staging {
+            assert!(stage.path().exists(), "Session deletion leaves the machine's staging root live");
         }
         assert!(installed.path().join("source/common.py").is_file());
         assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\n");
         peer.close().await;
         detach_then_shutdown(&mut server).await;
         assert!(server.wait().await.unwrap().success());
+        assert_eq!(store.read_dir().unwrap().count(), 1);
+        for stage in staging {
+            assert!(!stage.path().exists(), "machine revocation confirmed staging removal");
+        }
         assert!(installed.path().join("source/common.py").is_file());
     })).await;
 }
@@ -1111,15 +1115,15 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 types::{ManagedOutputContinuation, ToolExecutionStatus},
             },
         };
-        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
+        use std::os::unix::fs::FileTypeExt as _;
 
         let fixture = Fixture::new().await;
-        let with_client = matches!(case, HttpMcpOutput::BoundImport);
+        let with_storage = matches!(case, HttpMcpOutput::BoundImport);
         let over_limit = matches!(case, HttpMcpOutput::Oversized);
         #[cfg(target_os = "linux")]
         let measurement_bytes = std::env::var("RUSTX_HTTP_MCP_MEASUREMENT_BYTES").ok().map(|value| {
             let bytes: usize = value.parse().expect("measurement body size in bytes");
-            assert!(!over_limit && !with_client, "measure the standalone HTTP MCP path");
+            assert!(!over_limit && !with_storage, "measure HTTP MCP with unavailable Client storage");
             assert!((FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1..=16 * 1024 * 1024 - 4096).contains(&bytes));
             bytes
         });
@@ -1182,38 +1186,13 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         )
         .unwrap();
 
-        let (bin, rustx) = if with_client { isolated_server_pair() } else { isolated_server_bin() };
-        if !with_client {
-            let launch_probe = bin.path().join("rustx-execution-client");
-            std::fs::write(
-                &launch_probe,
-                "#!/bin/sh\nprintf 'launch\n' >> \"${0%/*}/client-launches\"\nexit 99\n",
-            ).unwrap();
-            std::fs::set_permissions(launch_probe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let (bin, rustx) = isolated_server_pair();
         let session = &fixture.sessions[0];
         let scratch = fixture.root.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
         let workspace = fixture.root.path().join("a").canonicalize().unwrap();
-        let client_scratch = bin.path().join("client-scratch");
-        let mut command = if with_client {
-            std::fs::create_dir(&client_scratch).unwrap();
-            let launcher = bin.path().join("rustx-execution-client");
-            std::fs::rename(&launcher, bin.path().join("client-real")).unwrap();
-            std::fs::write(&launcher,
-                r#"#!/bin/sh
-set -eu
-bin=${0%/*}
-export TMPDIR="$bin/client-scratch"
-exec "$bin/client-real" "$@"
-"#,
-            ).unwrap();
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
-            local_exec_command(&rustx, &fixture, session.as_str(), &workspace)
-        } else {
-            fixture.command_with_program(rustx, "stdio")
-        };
-        let mut child = command
+        let client_scratch = stage_client_capture_storage(bin.path(), with_storage);
+        let mut child = local_exec_command(&rustx, &fixture, session.as_str(), &workspace)
             .env_clear()
             .env("HOME", home)
             .env("PATH", bin.path())
@@ -1229,7 +1208,7 @@ exec "$bin/client-real" "$@"
             let (cpu, writes) = process_cpu_and_write_counters(&process);
             (process, cpu, writes, std::time::Instant::now())
         });
-        let attempt = start_turn(&client, &target, "overflow without execution binding").await;
+        let attempt = start_turn(&client, &target, "overflow through a machine Workspace").await;
         // The attachment is already subscribed. Its settlement publication
         // provides the outcome without reading a checkpoint during a mutation.
         loop {
@@ -1263,19 +1242,10 @@ exec "$bin/client-real" "$@"
                 "http_mcp_business_rpcs": 1,
             }));
         }
-        let scratch_entries = std::fs::read_dir(&scratch).unwrap()
-            .map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
-        if with_client {
-            let [binding] = scratch_entries.as_slice() else {
-                panic!("Server scratch contains only the local binding: {scratch_entries:?}");
-            };
-            assert!(binding.file_name().unwrap().to_string_lossy().starts_with("rx-"));
-            let mut binding_entries = std::fs::read_dir(binding).unwrap()
-                .map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
-            binding_entries.sort_unstable();
-            assert_eq!(binding_entries, ["b", "s"], "only bootstrap and Unix socket");
-            assert!(binding.join("s").metadata().unwrap().file_type().is_socket());
-            assert!(binding.join("b").metadata().unwrap().len() <= 4096);
+        let binding = assert_only_client_binding(&scratch);
+        assert!(binding.join("s").metadata().unwrap().file_type().is_socket());
+        assert!(binding.join("b").metadata().unwrap().len() <= 4096);
+        if with_storage {
             let captures = std::fs::read_dir(&client_scratch).unwrap().filter_map(|entry| {
                 let entry = entry.unwrap();
                 entry.file_name().to_string_lossy().starts_with("rustx-save-").then(|| entry.path())
@@ -1284,8 +1254,6 @@ exec "$bin/client-real" "$@"
             let files = std::fs::read_dir(directory).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
             let [file] = files.as_slice() else { panic!("one physical published file: {files:?}") };
             assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "x".repeat(original_bytes));
-        } else {
-            assert_eq!(scratch_entries, [] as [PathBuf; 0], "no Server Spill before teardown");
         }
         result(&client, Method::SessionDetach { target }).await;
         client.close().await;
@@ -1305,11 +1273,7 @@ exec "$bin/client-real" "$@"
             names.contains(&"echo"),
             "HTTP MCP tool not advertised: {names:?}"
         );
-        assert!(
-            !bin.path().join("client-launches").exists(),
-            "zero Client starts"
-        );
-        if with_client {
+        if with_storage {
             assert!(std::fs::read_dir(&client_scratch).unwrap().all(|entry| {
                 !entry.unwrap().file_name().to_string_lossy().starts_with("rustx-save-")
             }));
@@ -1375,7 +1339,7 @@ exec "$bin/client-real" "$@"
                 tool.result.truncation.as_ref().and_then(|cut| cut.original_bytes),
                 Some(original_bytes as u64)
             );
-            if with_client {
+            if with_storage {
                 assert!(matches!(
                     tool.result.managed_output.as_deref(),
                     Some(ManagedOutputContinuation::Complete { locator }) if locator.starts_with("/.rustx-output/import")
@@ -1385,8 +1349,8 @@ exec "$bin/client-real" "$@"
                 assert!(matches!(
                     tool.result.managed_output.as_deref(),
                     Some(ManagedOutputContinuation::Unavailable { diagnostic })
-                        if diagnostic.contains("no eligible Execution Client save binding")
-                ));
+                        if diagnostic == "Full output was not saved through the selected Execution Client."
+                ), "{:?}", tool.result.managed_output);
                 assert!(!preview.as_text().contains("Read or Grep"));
             }
         }
@@ -1531,6 +1495,56 @@ pub(super) fn isolated_server_pair() -> (tempfile::TempDir, PathBuf) {
     (bin, rustx)
 }
 
+pub(super) fn stage_client_capture_storage(bin: &std::path::Path, available: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = bin.join("client-scratch");
+    if available {
+        std::fs::create_dir(&scratch).unwrap();
+    } else {
+        // A regular file makes directory creation fail even for privileged tests.
+        std::fs::write(&scratch, b"capture storage unavailable").unwrap();
+    }
+    let launcher = bin.join("rustx-execution-client");
+    std::fs::rename(&launcher, bin.join("client-real")).unwrap();
+    std::fs::write(
+        &launcher,
+        r#"#!/bin/sh
+set -eu
+bin=${0%/*}
+export TMPDIR="$bin/client-scratch"
+exec "$bin/client-real" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    scratch
+}
+
+pub(super) fn assert_only_client_binding(scratch: &std::path::Path) -> PathBuf {
+    let entries = std::fs::read_dir(scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    let [binding] = entries.as_slice() else {
+        panic!("Server scratch must contain only the local binding: {entries:?}");
+    };
+    assert!(
+        binding
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("rx-")
+    );
+    let mut entries = std::fs::read_dir(binding)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    assert_eq!(entries, ["b", "s"], "only bootstrap and Unix socket");
+    binding.clone()
+}
+
 fn local_exec_command(
     binary: &std::path::Path,
     f: &Fixture,
@@ -1611,10 +1625,7 @@ fn remote_exec_command_with(
 /// The operator step of the remote composition: the staged real Client
 /// started independently against the provisioned bundle — no
 /// environment, sealed stdio, exactly the documented invocation.
-fn staged_client_command(
-    bundle: &std::path::Path,
-    workspace: &std::path::Path,
-) -> std::process::Command {
+fn staged_client_command(bundle: &std::path::Path) -> std::process::Command {
     let executable = staged_execution_client();
     assert!(
         executable.is_file(),
@@ -1624,8 +1635,6 @@ fn staged_client_command(
     command
         .arg("--binding-file")
         .arg(bundle)
-        .arg("--workspace")
-        .arg(workspace)
         .current_dir("/")
         .env_clear()
         .stdin(Stdio::null())
@@ -1698,7 +1707,7 @@ async fn local_execution_rejects_a_workspace_that_is_not_the_reserved_one() {
         assert!(!output.status.success(), "unexpected success");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("not the Session's reserved workspace"),
+            stderr.contains("Workspace does not match the Session's Workspace"),
             "{stderr}"
         );
         assert!(
@@ -1746,7 +1755,7 @@ async fn local_execution_rejects_an_unknown_session() {
         let output = child.wait_with_output().await.unwrap();
         assert!(!output.status.success(), "unexpected success");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("local execution:"), "{stderr}");
+        assert!(stderr.contains("unknown Session"), "{stderr}");
         assert!(!stderr.contains("client executable is absent"), "{stderr}");
     })
     .await;
@@ -2154,7 +2163,7 @@ async fn remote_execution_serves_session_reads_over_websocket() {
             .unwrap();
         write_record(&mut stale, &obsolete).unwrap();
         drop(stale);
-        let refused = Command::from(staged_client_command(&stale_path, &workspace))
+        let refused = Command::from(staged_client_command(&stale_path))
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .output()
@@ -2163,7 +2172,7 @@ async fn remote_execution_serves_session_reads_over_websocket() {
         assert!(!refused.status.success());
         assert!(String::from_utf8_lossy(&refused.stderr).contains("unsupported protocol version"));
 
-        let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+        let execution = staged_client_command(&bundle).spawn().unwrap();
         let mut execution = ReapChild(execution);
 
         // Admission runs in the background accept loop while management
@@ -2363,9 +2372,9 @@ async fn remote_execution_wildcard_listener_publishes_the_advertised_ip() {
         assert_eq!(address.scheme(), "wss");
         assert_eq!(address.host_str(), Some("127.0.0.1"));
         assert_ne!(address.port(), Some(0));
-        assert_eq!(address.path(), "/execution/v10");
+        assert_eq!(address.path(), "/execution/v11");
 
-        let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+        let execution = staged_client_command(&bundle).spawn().unwrap();
         let mut execution = ReapChild(execution);
         await_admission(&client, &f.sessions[0], &workspace.join("marker")).await;
         let MethodResult::FileChunk { chunk } = result(
@@ -2538,17 +2547,14 @@ async fn assert_seeded_environment_tree(
 }
 
 #[tokio::test]
-async fn execution_enrollment_precedes_client_and_workspace_configuration_readiness() {
+async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
     bounded(async {
         use rustx::app_server::{protocol::*, session_deletion::SessionDeletionResult};
         use std::path::Path;
-        use rustx_execution_protocol::Bootstrap;
-        use rustx_execution_protocol::transport::read_record;
         use std::os::unix::fs::PermissionsExt as _;
 
         let f = Fixture::new().await;
         let workspace = f.root.path().join("a");
-        grant_environment_roots(&f, std::slice::from_ref(&workspace));
         let project = workspace.join("rustx.toml");
         let choice = workspace.join("selectable");
         std::fs::create_dir(&choice).unwrap();
@@ -2569,85 +2575,65 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
             .unwrap();
         let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
         initialize_client(&client).await;
-        let bootstrap: Bootstrap = read_record(&mut std::fs::File::open(&bundle).unwrap()).unwrap();
-        let id = SessionId::parse(bootstrap.session.as_str()).unwrap();
-        assert!(!f.sessions.contains(&id));
-        assert_eq!(bootstrap.workspace, workspace);
-        assert!(matches!(
-            result(&client, Method::SessionRead { session_id: id.clone() }).await,
-            MethodResult::Session { session } if session.id == id
-        ));
-        let browse = || Method::FsReadDirectory {
-            session_id: id.clone(),
-            path: workspace.display().to_string(),
-            offset: 0,
-            limit: 16,
-            expected_revision: None,
+        let list = || Method::SessionList { query: None, offset: 0, limit: 32 };
+        assert!(matches!(result(&client, list()).await, MethodResult::Sessions { sessions, .. }
+            if sessions.len() == f.sessions.len()));
+        let mut execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
+        let id = loop {
+            let MethodResult::Sessions { sessions, .. } = result(&client, list()).await else { panic!("Session catalog") };
+            if let Some(session) = sessions.into_iter().find(|session| !f.sessions.contains(&session.id)) {
+                break session.id.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
-        let Response::Failure(before) = rpc(&client, 18, browse()).await else {
-            panic!("browse before authenticated Client")
-        };
-        assert_eq!(before.error.data, Some(ErrorData::ExecutionUnavailable));
-
-        let thread_id = app_server_conformance::thread_id(&client, id.clone()).await;
-        let Response::Failure(before_attach) = rpc(
-            &client,
-            42,
-            Method::SessionAttach {
-                thread_id: thread_id.clone(),
-            },
-        )
-        .await
-        else {
-            panic!("configuration before authenticated Client");
-        };
-        assert!(
-            before_attach
-                .error
-                .message
-                .contains("no client is admitted"),
-            "{before_attach:?}"
-        );
         assert_eq!(diagnostics(&client).await.loaded, 0);
-        std::fs::write(project, b"[broken").unwrap();
-        let execution = ReapChild(staged_client_command(&bundle, &workspace).spawn().unwrap());
-        await_admission(&client, &id, &workspace.join("marker")).await;
-        assert!(matches!(
-            result(&client, browse()).await,
-            MethodResult::DirectoryPage { page }
-                if page.entries.iter().any(|entry| entry.file_name == "selectable" && entry.metadata.is_directory)
-        ));
-        let browse_path = |path: &Path| Method::FsReadDirectory {
+        let browse = |path: &Path| Method::FsReadDirectory {
             session_id: id.clone(),
             path: path.display().to_string(),
             offset: 0,
             limit: 16,
             expected_revision: None,
         };
+        let observe_directory = |path: &Path| {
+            let request = browse(path);
+            let client = &client;
+            async move {
+                loop {
+                    match rpc(client, 43, request.clone()).await {
+                        Response::Success(response) => return Ok(response.result),
+                        Response::Failure(failure)
+                            if failure.error.data == Some(ErrorData::EnvironmentCapacityOrConflict) =>
+                        {
+                            // A configuration watch can briefly own the shared data lane.
+                            tokio::task::yield_now().await;
+                        }
+                        Response::Failure(failure) => return Err(failure),
+                    }
+                }
+            }
+        };
+        await_admission(&client, &id, &workspace.join("marker")).await;
         assert!(matches!(
-            result(&client, browse_path(&choice)).await,
-            MethodResult::DirectoryPage { page }
+            observe_directory(&workspace).await,
+            Ok(MethodResult::DirectoryPage { page })
+                if page.entries.iter().any(|entry| entry.file_name == "selectable" && entry.metadata.is_directory)
+        ));
+        assert!(matches!(
+            observe_directory(&choice).await,
+            Ok(MethodResult::DirectoryPage { page })
                 if page.next_offset.is_none() && page.entries.len() == 1
                     && page.entries[0].file_name == "keep.txt"
         ));
-        let Response::Failure(outside) =
-            rpc(&client, 43, browse_path(&f.root.path().join("b"))).await
-        else {
+        let Err(outside) = observe_directory(&f.root.path().join("b")).await else {
             panic!("an absolute path outside the authorized root was accepted");
         };
         assert_eq!(outside.error.data, Some(ErrorData::EnvironmentUnauthorized));
-        let Response::Failure(linked) =
-            rpc(&client, 43, browse_path(&workspace.join("outside"))).await
-        else {
+        let Err(linked) = observe_directory(&workspace.join("outside")).await else {
             panic!("a directory symlink escaped the authorized root");
         };
         // openat with NOFOLLOW can report ELOOP or ENOTDIR, depending on the OS.
         assert!(matches!(linked.error.data,
-            Some(ErrorData::EnvironmentUnauthorized | ErrorData::EnvironmentResourceNotFound)));
-        assert!(matches!(
-            rpc(&client, 44, Method::SessionAttach { thread_id }).await,
-            Response::Failure(_)
-        ));
+            Some(ErrorData::EnvironmentUnauthorized | ErrorData::EnvironmentResourceNotFound)), "unexpected symlink error: {:?}", linked.error);
         assert!(matches!(
             result(&client, Method::SessionRead { session_id: id.clone() }).await,
             MethodResult::Session { .. }
@@ -2668,17 +2654,15 @@ async fn execution_enrollment_precedes_client_and_workspace_configuration_readin
                 if session_id == id
         ));
         assert_eq!(std::fs::read(choice.join("keep.txt")).unwrap(), b"keep after cancelling selection");
-        assert!(matches!(rpc(&client, 45, browse()).await, Response::Failure(_)));
+        assert!(matches!(rpc(&client, 45, browse(&workspace)).await, Response::Failure(_)));
         assert!(matches!(
             rpc(&client, 46, Method::SessionRead { session_id: id }).await,
             Response::Failure(_)
         ));
-        assert!(tokio::task::spawn_blocking(move || {
-            let mut execution = execution;
-            execution.0.wait().unwrap()
-        }).await.unwrap().success());
+        assert!(execution.0.try_wait().unwrap().is_none(), "deleting a Session must keep the machine Client");
         client.close().await;
         terminate(&server);
+        assert!(tokio::task::spawn_blocking(move || execution.0.wait().unwrap()).await.unwrap().success());
         let output = server.wait_with_output().await.unwrap();
         assert!(
             output.status.success(),
@@ -2973,7 +2957,7 @@ async fn seeded_transcript_over_websocket() -> Vec<String> {
         .expect("spawn staged server");
     let client = driver::jsonl(server.stdout.take().unwrap(), server.stdin.take().unwrap());
     initialize_client(&client).await;
-    let execution = staged_client_command(&bundle, &workspace).spawn().unwrap();
+    let execution = staged_client_command(&bundle).spawn().unwrap();
     let mut execution = ReapChild(execution);
     await_admission(&client, &f.sessions[0], &workspace.join("marker")).await;
     let transcript = seeded_operations(
@@ -3111,13 +3095,20 @@ async fn explicit_composition_reads_from_client_mount_namespace() {
         // required: the owner-only snapshot check needs POSIX permissions.
         let scratch = bin.join("tmp");
         std::fs::create_dir(&scratch).unwrap();
-        // The test-only launcher: `$4` is the Server's explicit trusted
-        // `--workspace` value; the real Client still rechecks it byte for
-        // byte against the bootstrap record.
+        // The fixture owns the bind mount destination. The Client is
+        // launched with its machine bootstrap and opens the Workspace later.
         let launcher = bin.join("rustx-execution-client");
+        std::os::unix::fs::symlink(&workspace, bin.join("workspace")).unwrap();
         std::fs::write(
             &launcher,
-            "#!/bin/sh\nset -eu\nbin=${0%/*}\nexport TMPDIR=\"$bin/tmp\"\nunset RUSTX_CLIENT_DOMAIN_STAGING\nexec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind \"$bin/physical\" \"$4\" --tmpfs \"$bin/tmp\" -- \"$bin/client-real\" \"$@\"\n",
+            r#"#!/bin/sh
+set -eu
+bin=${0%/*}
+workspace=$(readlink "$bin/workspace")
+export TMPDIR="$bin/tmp"
+unset RUSTX_CLIENT_DOMAIN_STAGING
+exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind "$bin/physical" "$workspace" --tmpfs "$bin/tmp" -- "$bin/client-real" "$@"
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3503,7 +3494,7 @@ async fn json_response(socket: &mut Socket) -> serde_json::Value {
     }
 }
 
-async fn picker_request(
+pub(super) async fn picker_request(
     endpoint: &str,
     token: &str,
     record: serde_json::Value,
@@ -3512,13 +3503,17 @@ async fn picker_request(
         .await
         .expect("authenticated Product Host picker");
     socket
-        .send(Message::Text(record.to_string().into()))
+        .send(Message::Text(
+            serde_json::json!({"id": 1, "request": record})
+                .to_string()
+                .into(),
+        ))
         .await
         .unwrap();
     let Message::Text(response) = socket.next().await.unwrap().unwrap() else {
         panic!("picker response must be JSON");
     };
-    serde_json::from_str(response.as_str()).unwrap()
+    serde_json::from_str::<serde_json::Value>(response.as_str()).unwrap()["result"].clone()
 }
 
 fn picker_upgrade(
@@ -3533,7 +3528,7 @@ fn picker_upgrade(
     .unwrap();
     request.headers_mut().insert(
         "sec-websocket-protocol",
-        format!("rustx.product-host.workspace-picker.v1, rustx-product-host.{token}")
+        format!("rustx.product-host.workspace-picker.v2, rustx-product-host.{token}")
             .parse()
             .unwrap(),
     );
@@ -3575,17 +3570,17 @@ async fn installed_stdio_lists_local_workspace_skills_without_the_web_picker() {
         let target = SourceTarget::Workspace { directory: workspace };
         let MethodResult::Skills { page, authority } = result(&client, Method::SkillsList {
             target: target.clone(), execution_session: None, offset: 0, limit: 32, expected_revision: None,
-        }).await else { panic!("unscoped Workspace Skills use a private Client") };
+        }).await else { panic!("Workspace Skills use the shared Client") };
         assert_eq!(authority, WorkspaceCatalogAuthority::Client);
         let [skill] = page.data.as_slice() else { panic!("expected one Skill, got {page:?}") };
         assert_eq!(skill.catalog.name, "local-guide");
-        assert!(skill.operation_revision.is_none());
+        assert!(skill.operation_revision.is_some());
         let MethodResult::SkillContent { content } = result(&client, Method::SkillsRead {
             target, execution_session: None, name: "local-guide".into(),
             kind: SkillContentKind::Instructions, offset: 0, max_bytes: 1024, expected_revision: None,
-        }).await else { panic!("private Client read the Workspace instructions") };
+        }).await else { panic!("shared Client read the Workspace instructions") };
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(content.data_base64).unwrap(), instructions);
-        assert_eq!(markers(), before, "both private Clients settled before the replies");
+        assert_eq!(markers(), before, "workspace observation reused the machine connection");
         client.close().await;
         expect_clean_stdio_shutdown(server).await;
         assert_eq!(markers(), Vec::<PathBuf>::new());
@@ -3660,78 +3655,581 @@ async fn installed_stdio_tolerates_slow_local_domain_authority_sync() {
 }
 
 #[tokio::test]
-async fn installed_workspace_picker_uses_a_private_client_and_reaps_before_registration() {
-    bounded(async {
-        use rustx_execution_server::RecoveryFence;
-        use serde_json::json;
-        use std::os::unix::fs::{PermissionsExt as _, symlink};
+#[allow(clippy::too_many_lines)]
+async fn installed_machine_workspaces_keep_configuration_and_contexts_separate() {
+    use rustx::app_server::protocol::{Method, MethodResult, Response, WorkspaceCatalogAuthority};
+    use rustx::app_server::session_deletion::SessionDeletionResult;
+    use rustx::local_runtime::configuration::settings::SourceTarget;
+    use serde_json::json;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    bounded(Box::pin(async {
         const SECRET: &str = "workspace-picker-private-authority-0123456789abcdef";
         let fixture = Fixture::new().await;
-        let workspace = fixture.root.path().join("a");
-        let outside = fixture.root.path().join("b");
-        let child_dir = workspace.join("project");
-        std::fs::create_dir(&child_dir).unwrap();
-        std::fs::write(workspace.join("rustx.toml"), b"invalid [").unwrap();
-        std::fs::write(child_dir.join("original"), b"keep").unwrap();
-        symlink(&outside, workspace.join("alias")).unwrap();
-        grant_environment_roots(&fixture, std::slice::from_ref(&workspace));
-
+        let a = fixture.root.path().join("a");
+        let b = fixture.root.path().join("b");
+        let alias = fixture.root.path().join("alias");
+        symlink(&a, &alias).unwrap();
+        for (directory, marker) in [(&a, "alpha"), (&b, "beta")] {
+            let skill = directory.join(".agents/skills").join(marker);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), format!("---\nname: {marker}\ndescription: {marker} skill.\n---\n{marker} instructions\n")).unwrap();
+            let started = directory.join("mcp-started");
+            std::fs::write(directory.join(".agents/mcp.toml"), format!(
+                "[mcp_servers.{marker}]\ncommand = '/bin/sh'\nargs = ['-c', 'touch \"$1\"', 'fixture-mcp', {}]\n",
+                serde_json::to_string(&started).unwrap(),
+            )).unwrap();
+            std::fs::write(directory.join("marker"), marker).unwrap();
+        }
+        // A malformed workspace cannot interfere with a directory-only RPC.
+        std::fs::write(a.join("rustx.toml"), b"invalid [").unwrap();
+        let registry = fixture.root.path().join("runtime/workspaces.json");
+        std::fs::write(&registry, json!([{"root": a}, {"folder": {"root": b}}]).to_string()).unwrap();
         let (_bin, executable) = isolated_server_pair();
+        let token_file = fixture.root.path().join("picker-token");
+        std::fs::write(&token_file, SECRET).unwrap();
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let c = fixture.root.path().join("c");
+        std::fs::create_dir(&c).unwrap();
+        let spawn = |seed: bool| {
+            let mut command = fixture.command_with_program(executable.clone(), "ws://127.0.0.1:0");
+            command.arg("--token-file").arg(fixture.root.path().join("token"))
+                .arg("--product-host-token-file").arg(&token_file);
+            if seed {
+                command.arg("--local-session-root").arg(&c);
+            }
+            command.spawn().unwrap()
+        };
+        let mut server = spawn(false);
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let error = tokio_tungstenite::connect_async(picker_upgrade(&endpoint, driver::TOKEN)).await.unwrap_err();
+        let tokio_tungstenite::tungstenite::Error::Http(response) = error else {
+            panic!("ordinary App Server credentials cannot use workspace management");
+        };
+        assert_eq!(response.status(), 401);
+        let request = |record| picker_request(&endpoint, SECRET, record);
+        assert_eq!(request(json!({"operation": "list-workspaces"})).await["Ok"], json!([]));
+        assert!(!registry.exists());
+        let browse = request(json!({"operation": "browse-info"})).await;
+        assert!(browse["Ok"]["home"].as_str().is_some_and(|path| std::path::Path::new(path).is_absolute()), "{browse}");
+        let listing = request(json!({"operation": "list-directory", "path": fixture.root.path()})).await;
+        assert!(listing["Ok"]["entries"].as_array().unwrap().iter().any(|entry| entry["name"] == "alias" && entry["symlink"] == true));
+        let a_row = request(json!({"operation": "register", "path": a})).await;
+        let a_id = a_row["Ok"]["id"].as_str().expect("registered A");
+        let same = request(json!({"operation": "register", "path": alias})).await;
+        assert_eq!(same["Ok"]["id"], a_id);
+        let b_row = request(json!({"operation": "register", "path": b})).await;
+        let b_id = b_row["Ok"]["id"].as_str().expect("registered B");
+        assert_ne!(a_id, b_id);
+        let settings = |id: &str| json!({"operation": "read-settings", "workspace_id": id});
+        let malformed = request(settings(a_id)).await;
+        assert!(malformed["Ok"]["workspace"]["diagnostic"].is_string(), "{malformed}");
+        assert!(!a.join("mcp-started").exists());
+        assert!(!b.join("mcp-started").exists());
+        assert!(!b.join("rustx.toml").exists());
+        std::fs::remove_file(a.join("rustx.toml")).unwrap();
+        let a_settings = request(settings(a_id)).await;
+        let b_settings = request(settings(b_id)).await;
+        let edit = |id: &str, doc: &serde_json::Value, tool| json!({
+            "operation": "write-settings", "workspace_id": id,
+            "expected_revision": doc["Ok"]["workspace"]["revision"],
+            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": [tool]}}
+        });
+        let (a_saved, b_view) = tokio::join!(request(edit(a_id, &a_settings, "read")), request(settings(b_id)));
+        assert!(a_saved.get("Ok").is_some(), "{a_saved}");
+        assert_eq!(b_view["Ok"]["workspace"]["revision"], b_settings["Ok"]["workspace"]["revision"]);
+        assert!(!b.join("rustx.toml").exists());
+        let b_saved = request(edit(b_id, &b_settings, "grep")).await;
+        assert!(b_saved.get("Ok").is_some(), "{b_saved}");
+        let a_bytes = std::fs::read_to_string(a.join("rustx.toml")).unwrap();
+        let b_bytes = std::fs::read_to_string(b.join("rustx.toml")).unwrap();
+        assert!(a_bytes.contains("read"), "{a_bytes}");
+        assert!(b_bytes.contains("grep"), "{b_bytes}");
+        for (path, bytes, deadline) in [(&a, a_bytes, 31_000), (&b, b_bytes, 32_000)] {
+            std::fs::write(path.join("rustx.toml"), format!("{bytes}\n[tool_deadline_policy]\nhard_deadline_ms = {deadline}\n")).unwrap();
+        }
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        let mut server = spawn(false);
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let request = |record| picker_request(&endpoint, SECRET, record);
+        let rows = request(json!({"operation": "list-workspaces"})).await;
+        assert_eq!(rows["Ok"].as_array().unwrap().len(), 2);
+        let client = driver::websocket(&endpoint).await;
+        initialize_client(&client).await;
+        let mut sessions = Vec::new();
+        for (workspace, id, marker, deadline) in [(&a, a_id, "alpha", 31_000), (&b, b_id, "beta", 32_000)] {
+            let settings = request(settings(id)).await;
+            assert!(settings["Ok"]["workspace_mcp"]["authored"].get(marker).is_some(), "{settings}");
+            let MethodResult::SessionTransition { session, .. } = result(&client, Method::SessionCreate {
+                settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
+                input_references: None, submission: None, dynamic_tools: Vec::new(),
+            }).await else { panic!("create a Session on the registered workspace") };
+            let MethodResult::Skills { page, authority } = result(&client, Method::SkillsList {
+                target: SourceTarget::Workspace { directory: workspace.clone() }, execution_session: Some(session.id.clone()),
+                offset: 0, limit: 32, expected_revision: None,
+            }).await else { panic!("registered Workspace Skills") };
+            assert_eq!(authority, WorkspaceCatalogAuthority::Client);
+            assert_eq!(page.data.iter().map(|skill| skill.catalog.name.as_str()).collect::<Vec<_>>(), [marker]);
+            let attached = attach(&client, session.id.clone(), 10 + i64::try_from(sessions.len()).unwrap() * 3).await;
+            assert_eq!(effective_tool_deadline(&client, attached).await, deadline);
+            sessions.push(session.id);
+        }
+        let MethodResult::SessionTransition { session: spare, .. } = result(&client, Method::SessionCreate {
+            settings: SessionPersistentState::from_input(&SessionConfigInput::new(a.clone())),
+            input_references: None, submission: None, dynamic_tools: Vec::new(),
+        }).await else { panic!("another context on the same Client") };
+        let MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } } = result(&client,
+            Method::SessionDeletePreview { session_id: spare.id.clone() }
+        ).await else { panic!("Session deletion preview") };
+        assert!(matches!(result(&client, Method::SessionDelete {
+            session_id: spare.id, expected_target_revision: preview.target_revision,
+        }).await, MethodResult::Deletion { result: SessionDeletionResult::Deleted { .. } }));
+        let read = |session_id, path: &std::path::Path| Method::FsReadFile { session_id, path: path.join("marker").display().to_string(), offset: 0, max_bytes: 32, expected_revision: None };
+        assert!(matches!(result(&client, read(sessions[0].clone(), &a)).await, MethodResult::FileChunk { .. }));
+        let removed = request(json!({"operation": "remove", "workspace_id": a_id})).await;
+        assert!(removed.get("Ok").is_some(), "{removed}");
+        assert!(a.join("rustx.toml").is_file());
+        assert!(matches!(result(&client, read(sessions[1].clone(), &b)).await, MethodResult::FileChunk { .. }));
+        assert!(matches!(rpc(&client, 53, read(sessions[0].clone(), &a)).await, Response::Failure(_)));
+        assert!(matches!(result(&client, Method::SessionRead { session_id: sessions[0].clone() }).await, MethodResult::Session { .. }));
+        assert!(matches!(result(&client, Method::ConfigurationReconcile { target: SourceTarget::User }).await, MethodResult::ConfigurationReceipt { .. }));
+        let rows = request(json!({"operation": "list-workspaces"})).await;
+        assert_eq!(rows["Ok"], json!([b_row["Ok"]]));
+        client.close().await;
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        let mut server = spawn(true);
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let rows = picker_request(&endpoint, SECRET, json!({"operation": "list-workspaces"})).await;
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+        let rows = rows["Ok"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "restart in C should retain B and register C");
+        assert_eq!(rows[0], b_row["Ok"]);
+        assert_eq!(rows[1]["path"], json!(c));
+    })).await;
+}
+
+#[tokio::test]
+async fn installed_machine_workspace_seeds_legacy_registry_and_retries_interrupted_removal() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    bounded(async {
+        const SECRET: &str = "workspace-restart-authority-0123456789abcdef";
+        let fixture = Fixture::new().await;
+        let workspace = fixture.root.path().join("a");
+        let registry = fixture.root.path().join("runtime/workspaces.json");
+        std::fs::write(&registry, json!([{"root": workspace}]).to_string()).unwrap();
+        let token = fixture.root.path().join("picker-token");
+        std::fs::write(&token, SECRET).unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (_bin, executable) = isolated_server_pair();
+        let spawn = || {
+            fixture
+                .command_with_program(executable.clone(), "ws://127.0.0.1:0")
+                .arg("--token-file")
+                .arg(fixture.root.path().join("token"))
+                .arg("--product-host-token-file")
+                .arg(&token)
+                .arg("--local-session-root")
+                .arg(&workspace)
+                .spawn()
+                .unwrap()
+        };
+        let list = json!({"operation": "list-workspaces"});
+        let mut server = spawn();
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let rows = picker_request(&endpoint, SECRET, list.clone()).await;
+        assert_eq!(
+            rows["Ok"][0]["path"],
+            json!(workspace),
+            "launcher seed: {rows}"
+        );
+        let id = rows["Ok"][0]["id"].clone();
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        // The registry is at the durable begin-remove cut after a Server exit.
+        let mut pending: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+        pending[0]["removing"] = true.into();
+        std::fs::write(&registry, pending.to_string()).unwrap();
+        let mut server = spawn();
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let request = |record| picker_request(&endpoint, SECRET, record);
+        let rows = request(list.clone()).await;
+        assert_eq!(
+            rows["Ok"][0]["id"], id,
+            "retry remains visible after restart: {rows}"
+        );
+        assert_eq!(rows["Ok"][0]["removing"], true);
+        let register = json!({"operation": "register", "path": workspace});
+        let blocked = request(register.clone()).await;
+        assert_eq!(blocked["Err"]["code"], "busy", "{blocked}");
+        let removed = request(json!({"operation": "remove", "workspace_id": id})).await;
+        assert_eq!(removed, json!({"Ok": null}), "{removed}");
+        assert!(workspace.is_dir());
+        assert_eq!(request(list.clone()).await, json!({"Ok": []}));
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+
+        let mut server = spawn();
+        let (endpoint, _stderr) = websocket_startup(&mut server).await;
+        let rows = picker_request(&endpoint, SECRET, list).await;
+        let added = picker_request(&endpoint, SECRET, register).await;
+        assert!(added["Ok"]["id"].is_string(), "{added}");
+        assert_ne!(added["Ok"]["id"], id);
+        terminate(&server);
+        assert!(server.wait().await.unwrap().success());
+        assert_eq!(
+            rows["Ok"],
+            json!([added["Ok"]]),
+            "explicit relaunch in the removed workspace"
+        );
+    })
+    .await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires bubblewrap with user and mount namespaces"]
+async fn installed_machine_workspace_settings_use_the_client_mount() {
+    use base64::Engine as _;
+    use rustx::app_server::protocol::{Method, MethodResult};
+    use rustx::local_runtime::configuration::settings::SourceTarget;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    Box::pin(bounded(async {
+        const SECRET: &str = "workspace-mount-authority-0123456789abcdef0123456789";
+        let fixture = Fixture::new().await;
+        let workspace = fixture.root.path().join("a");
+        let decoy = workspace.join("rustx.toml");
+        std::fs::write(&decoy, b"decoy [").unwrap();
+        let (_binaries, executable) = isolated_server_bin();
+        let physical = fixture.root.path().join("client-mount");
+        std::fs::create_dir_all(physical.join("client-only")).unwrap();
+        let skill = physical.join(".agents/skills/isolated");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), b"---\nname: isolated\ndescription: Client-only skill.\n---\nInstructions.\n").unwrap();
+        let bootstrap = fixture.root.path().join("private/bootstrap");
         let token_file = fixture.root.path().join("picker-token");
         std::fs::write(&token_file, SECRET).unwrap();
         std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut server = fixture.command_with_program(executable, "ws://127.0.0.1:0")
             .arg("--token-file").arg(fixture.root.path().join("token"))
             .arg("--product-host-token-file").arg(token_file)
-            .arg("--local-workspace-picker")
-            .spawn().unwrap();
+            .args(["--execution-ws-listen", "127.0.0.1:0", "--execution-bootstrap-out"])
+            .arg(&bootstrap).spawn().unwrap();
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
-        let error = tokio_tungstenite::connect_async(picker_upgrade(&endpoint, driver::TOKEN))
-            .await.unwrap_err();
-        let tokio_tungstenite::tungstenite::Error::Http(response) = error else {
-            panic!("ordinary App Server credentials cannot use the picker");
+        let scratch = fixture.root.path().join("client-tmp");
+        std::fs::create_dir(&scratch).unwrap();
+        let mut client = Command::new("/usr/bin/bwrap")
+            .args(["--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs"])
+            .arg(&scratch).arg("--bind").arg(&physical).arg(&workspace)
+            .arg("--bind").arg(fixture.root.path().join("home")).arg(fixture.root.path().join("home"))
+            .arg("--")
+            .arg(staged_execution_client()).arg("--binding-file").arg(&bootstrap)
+            .env("HOME", fixture.root.path().join("home"))
+            .env("TMPDIR", &scratch)
+            .stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true)
+            .spawn().unwrap();
+        let request = |record| picker_request(&endpoint, SECRET, record);
+        let listing = loop {
+            let listed = request(json!({"operation": "list-directory", "path": workspace})).await;
+            if listed["Err"]["code"] != "unavailable" {
+                break listed;
+            }
+            assert!(client.try_wait().unwrap().is_none(), "Client exited before admission: {listed}");
+            tokio::task::yield_now().await;
         };
-        assert_eq!(response.status(), 401);
+        assert!(listing["Ok"]["entries"].as_array().unwrap().iter().any(|entry| entry["name"] == "client-only"), "{listing}");
+        let created = request(json!({"operation": "create-directory", "parent": workspace, "name": "created-by-client"})).await;
+        assert_eq!(created["Ok"], json!(workspace.join("created-by-client")));
+        assert!(physical.join("created-by-client").is_dir());
+        assert!(!workspace.join("created-by-client").exists());
+        let row = request(json!({"operation": "register", "path": workspace})).await;
+        let id = row["Ok"]["id"].as_str().expect("Client directory registration");
+        let settings = request(json!({"operation": "read-settings", "workspace_id": id})).await;
+        assert!(settings["Ok"]["workspace"]["diagnostic"].is_null(), "{settings}");
+        let written = request(json!({
+            "operation": "write-settings", "workspace_id": id, "expected_revision": settings["Ok"]["workspace"]["revision"],
+            "mutation": {"kind": "config", "mutation": {"unit": "native_tools", "authored": ["read"]}}
+        })).await;
+        assert!(written.get("Ok").is_some(), "{written}");
+        assert_eq!(std::fs::read(decoy).unwrap(), b"decoy [");
+        assert!(std::fs::read_to_string(physical.join("rustx.toml")).unwrap().contains("read"));
+        let app = driver::websocket(&endpoint).await;
+        initialize_client(&app).await;
+        let read_skill = || async {
+            let MethodResult::Skills { page, .. } = result(&app, Method::SkillsList {
+                target: SourceTarget::Workspace { directory: workspace.clone() },
+                execution_session: None,
+                offset: 0,
+                limit: 32,
+                expected_revision: None,
+            }).await else { panic!("Client skill page"); };
+            page.data.into_iter().find(|row| row.catalog.name == "isolated").unwrap()
+        };
+        let descriptor = read_skill().await;
+        let revision = serde_json::to_value(&descriptor).unwrap()["display"]["revision"].clone();
+        assert!(revision.is_string());
+        let written = request(json!({
+            "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+            "mutation": {"kind": "skill_display", "name": "isolated", "authored": {"display_name": "Client display"}}
+        })).await;
+        assert!(written.get("Ok").is_some(), "{written}");
+        assert!(std::fs::read_to_string(skill.join("agents/openai.yaml")).unwrap().contains("Client display"));
+        let delete_skill = |revision| request(json!({
+            "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+            "mutation": {"kind": "skill_delete", "name": "isolated"}
+        }));
+        let stale = delete_skill(descriptor.operation_revision.unwrap()).await;
+        assert_eq!(stale["Err"]["code"], "source_conflict", "{stale}");
+        let deleted = delete_skill(read_skill().await.operation_revision.unwrap()).await;
+        assert!(deleted.get("Ok").is_some(), "{deleted}");
+        assert!(!skill.exists());
+        let wrote_agent = request(json!({
+            "operation": "write-settings", "workspace_id": id,
+            "expected_revision": settings["Ok"]["absent_resource_revision"],
+            "mutation": {"kind": "agent", "name": "reviewer", "authored": {"description": "Client agent", "instructions": "Review."}}
+        })).await;
+        assert!(wrote_agent.get("Ok").is_some(), "{wrote_agent}");
+        let updated = request(json!({"operation": "read-settings", "workspace_id": id})).await;
+        assert!(updated["Ok"]["agents"].as_array().unwrap().iter().any(|entry| {
+            entry["name"] == "reviewer" && entry["source"]["authored"]["description"] == "Client agent"
+        }), "{updated}");
+        assert!(physical.join(".agents/agents/reviewer.toml").is_file());
+        let transfer = |from, operation, family, source, destination, revision: serde_json::Value| {
+            request(json!({
+                "operation": "write-settings", "workspace_id": id, "expected_revision": revision,
+                "mutation": {"kind": "resource_transfer", "from": from, "operation": operation,
+                             "resource": {"family": family, "source": source, "destination": destination}}
+            }))
+        };
+        let user_agents = fixture.root.path().join("home/rustx/.agents/agents");
+        let copied = transfer("workspace", "copy", "agent", "reviewer", "user-reviewer", wrote_agent["Ok"]["revision"].clone()).await;
+        assert!(copied.get("Ok").is_some(), "{copied}");
+        assert!(std::fs::read_to_string(user_agents.join("user-reviewer.toml")).unwrap().contains("Client agent"));
+        let stale = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", json!("stale")).await;
+        assert_eq!(stale["Err"]["code"], "source_conflict", "{stale}");
+        let moved = transfer("user", "move", "agent", "user-reviewer", "moved-reviewer", copied["Ok"]["revision"].clone()).await;
+        assert!(moved.get("Ok").is_some(), "{moved}");
+        assert!(physical.join(".agents/agents/moved-reviewer.toml").is_file());
+        assert!(!user_agents.join("user-reviewer.toml").exists());
 
-        let probe = |directory: &std::path::Path| json!({"root": workspace, "directory": directory});
-        let result = picker_request(&endpoint, SECRET, probe(&workspace)).await;
-        assert_eq!(result["Ok"]["folders"], json!(["project"]), "{result}");
-        for path in [&outside, &workspace.join("alias")] {
-            assert!(picker_request(&endpoint, SECRET, probe(path)).await["Err"].is_string());
-        }
-        let runtime = fixture.root.path().join("runtime");
-        assert!(!RecoveryFence::workspace_pending(&runtime, &workspace).unwrap());
-        let first = picker_request(&endpoint, SECRET, probe(&child_dir)).await;
-        let previous = first["Ok"]["revision"].as_str().expect("directory revision");
-        let original = workspace.join("old");
-        std::fs::rename(&child_dir, &original).unwrap();
-        std::fs::create_dir(&child_dir).unwrap();
-        let verify = |expected: &str| json!({"root": workspace, "directory": child_dir, "expected": expected});
-        let stale = picker_request(&endpoint, SECRET, verify(previous)).await;
-        assert_eq!(stale["Err"], "The folder changed. Browse to it again before adding it.");
-        let updated = picker_request(&endpoint, SECRET, probe(&child_dir)).await;
-        let current = updated["Ok"]["revision"].as_str().unwrap();
-        assert_ne!(current, previous);
-        let confirmation = picker_request(&endpoint, SECRET, verify(current)).await;
-        assert_eq!(confirmation["Ok"]["revision"], current);
-        assert!(!RecoveryFence::workspace_pending(&runtime, &workspace).unwrap());
-        assert_eq!(std::fs::read(original.join("original")).unwrap(), b"keep");
-        let crowded = workspace.join("crowded");
-        std::fs::create_dir(&crowded).unwrap();
-        for index in 0..=rustx_execution_protocol::MAX_DIRECTORY_NAMES {
-            std::fs::create_dir(crowded.join(format!("folder-{index:04}"))).unwrap();
-        }
-        let overflow = picker_request(&endpoint, SECRET, probe(&crowded)).await;
-        assert!(overflow["Err"].as_str().is_some_and(|error| error.contains("limit 4096 directory entries")), "{overflow}");
-        assert!(!RecoveryFence::workspace_pending(&runtime, &workspace).unwrap());
+        let user_skills = fixture.root.path().join("home/rustx/.agents/skills");
+        let package = user_skills.join("transfer-source");
+        std::fs::create_dir_all(package.join("references")).unwrap();
+        let skill_bytes = b"---\nname: transfer-source\ndescription: Installed transfer fixture.\n---\nRead references/guide.md.\n";
+        std::fs::write(package.join("SKILL.md"), skill_bytes).unwrap();
+        std::fs::write(package.join("references/guide.md"), b"nested resource").unwrap();
+        let script = package.join("references/check.sh");
+        std::fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let MethodResult::Skills { page, .. } = result(&app, Method::SkillsList {
+            target: SourceTarget::User, execution_session: None, offset: 0, limit: 32, expected_revision: None,
+        }).await else { panic!("User Skill listing"); };
+        let revision = page.data.into_iter().find(|row| row.catalog.name == "transfer-source").unwrap().operation_revision.unwrap();
+        let copied = transfer("user", "copy", "skill", "transfer-source", "transfer-client", json!(revision)).await;
+        assert!(copied.get("Ok").is_some(), "{copied}");
+        let installed = physical.join(".agents/skills/transfer-client");
+        assert_eq!(std::fs::read(installed.join("references/guide.md")).unwrap(), b"nested resource");
+        assert_eq!(mode(installed.join("references/check.sh")), 0o750);
+        assert!(std::fs::read_to_string(installed.join("SKILL.md")).unwrap().contains("name: transfer-client"));
+        assert_eq!(std::fs::read(package.join("SKILL.md")).unwrap(), skill_bytes);
+        let moved = transfer("workspace", "move", "skill", "transfer-client", "transfer-returned", copied["Ok"]["revision"].clone()).await;
+        assert!(moved.get("Ok").is_some(), "{moved}");
+        assert!(!installed.exists());
+        assert_eq!(std::fs::read(user_skills.join("transfer-returned/references/guide.md")).unwrap(), b"nested resource");
+        assert_eq!(mode(user_skills.join("transfer-returned/references/check.sh")), 0o750);
+        let created = request(json!({
+            "operation": "write-settings", "workspace_id": id,
+            "expected_revision": settings["Ok"]["absent_resource_revision"],
+            "mutation": {"kind": "workflow", "id": "review", "edit": {"operation": "create", "description": "Client workflow"}}
+        })).await;
+        assert!(created.get("Ok").is_some(), "{created}");
+        let target = SourceTarget::Workspace { directory: workspace.clone() };
+        let MethodResult::WorkflowLibrary { library } = result(&app, Method::WorkflowList { target: target.clone() }).await else {
+            panic!("Client Workflow listing");
+        };
+        let [workflow] = library.files.as_slice() else { panic!("Client Workflow row") };
+        assert_eq!(workflow.description.as_deref(), Some("Client workflow"));
+        let MethodResult::WorkflowSource { source } = result(&app, Method::WorkflowRead {
+            target, id: rustx::runtime::workflow::WorkflowId::parse("review").unwrap(),
+        }).await else { panic!("Client Workflow file") };
+        assert!(source.document.is_some());
+        assert_eq!(source.revision, workflow.revision);
+        let removed = request(json!({
+            "operation": "write-settings", "workspace_id": id, "expected_revision": workflow.revision,
+            "mutation": {"kind": "workflow", "id": "review", "edit": {"operation": "delete"}}
+        })).await;
+        assert!(removed.get("Ok").is_some(), "{removed}");
+        assert!(!physical.join(".agents/workflows/review.yaml").exists());
+        assert!(!workspace.join(".agents").exists());
+        std::fs::write(physical.join("client-only/marker"), b"from the Client").unwrap();
+        let MethodResult::SessionTransition { session, .. } = result(&app, Method::SessionCreate {
+            settings: SessionPersistentState::from_input(&SessionConfigInput::new(workspace.clone())),
+            input_references: None, submission: None, dynamic_tools: Vec::new(),
+        }).await else { panic!("Session on the Client mount") };
+        let MethodResult::FileChunk { chunk } = result(&app, Method::FsReadFile {
+            session_id: session.id.clone(), path: workspace.join("client-only/marker").display().to_string(),
+            offset: 0, max_bytes: 32, expected_revision: None,
+        }).await else { panic!("read a file on the Client mount") };
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(chunk.data_base64).unwrap(), b"from the Client");
+        assert!(!workspace.join("client-only").exists());
+        prove_isolated_upload_and_fork(&app, &endpoint, &fixture, &session, &workspace, &physical).await;
+        app.close().await;
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
-        let catalog = SessionController::open(&runtime).unwrap();
+        assert!(client.wait().await.unwrap().success());
+    })).await;
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines)] // One carrier exchange followed by an exact historical fork.
+async fn prove_isolated_upload_and_fork(
+    app: &driver::Driver,
+    url: &str,
+    fixture: &Fixture,
+    session: &rustx::local_runtime::session::SessionSnapshot,
+    workspace: &std::path::Path,
+    physical: &std::path::Path,
+) {
+    use rustx::app_server::protocol::{Method, MethodResult, UserInputBlock};
+    use rustx::local_runtime::session::uploads::{UPLOAD_POLICY, UploadMetadata, UploadOutcome};
+    use rustx::message::types::{MessageBlock, UserContentBlock};
+    use rustx::observation::content::CanonicalContentLocator;
+    let target = attach(app, session.id.clone(), 87).await;
+    let bytes = vec![0x9a; 2 * UPLOAD_POLICY.max_chunk_bytes + 1];
+    let operation_id = uuid::Uuid::new_v4().simple().to_string();
+    let MethodResult::UploadPrepared { transfer } = result(
+        app,
+        Method::SessionUploadPrepare {
+            target: target.clone(),
+            operation_id: operation_id.clone(),
+            files: vec![UploadMetadata {
+                name: "mount-data.bin".into(),
+                size: bytes.len(),
+            }],
+        },
+    )
+    .await
+    else {
+        panic!("prepare binary upload");
+    };
+    let mut request = format!("{}{}", url.trim_end_matches('/'), transfer.path)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        "rustx.session-upload.v1".parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    for chunk in bytes.chunks(UPLOAD_POLICY.max_chunk_bytes) {
         assert_eq!(
-            catalog.list_sessions(None, 0, 16).await.unwrap().sessions.len(),
-            fixture.sessions.len()
+            socket.next().await.unwrap().unwrap(),
+            Message::Text("next".into())
         );
-    }).await;
+        socket
+            .send(Message::Binary(chunk.to_vec().into()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::Text("finish".into())
+    );
+    socket.send(Message::Text("finish".into())).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::Text("settled".into())
+    );
+    let MethodResult::UploadStatus {
+        outcome: UploadOutcome::Ready { files },
+    } = result(
+        app,
+        Method::SessionUploadStatus {
+            target: target.clone(),
+            operation_id,
+        },
+    )
+    .await
+    else {
+        panic!("ready upload");
+    };
+    let [uploaded] = files.as_slice() else {
+        panic!("one upload receipt");
+    };
+    let source = std::path::Path::new(&uploaded.path)
+        .strip_prefix(workspace)
+        .unwrap();
+    assert_eq!(std::fs::read(physical.join(source)).unwrap(), bytes);
+    assert!(!workspace.join(source).exists());
+    let decoy = workspace.join(source);
+    std::fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    std::fs::write(&decoy, b"same path on the Server").unwrap();
+
+    let MethodResult::TurnInputAccepted { .. } = result(
+        app,
+        Method::TurnStart {
+            target: target.clone(),
+            input_id: uuid::Uuid::new_v4().to_string(),
+            content: vec![UserInputBlock::Upload(uploaded.receipt.clone())],
+        },
+    )
+    .await
+    else {
+        panic!("upload receipt accepted as input");
+    };
+    settled(app, &target).await;
+    let store = rustx::durable::SqliteConversationStore::open_existing(
+        session.active_conversation_id.clone(),
+        &fixture
+            .root
+            .path()
+            .join("runtime/sessions")
+            .join(session.id.as_str())
+            .join("store.sqlite"),
+    )
+    .unwrap();
+    let message_id = store.load_canonical().unwrap().into_iter().find_map(|message| match message {
+        MessageBlock::User(user) if user.content.iter().any(|block| matches!(block, UserContentBlock::UploadedFile(file) if file == &uploaded.file)) => Some(user.id),
+        _ => None,
+    }).expect("durable attachment input");
+    let MethodResult::SessionTransition {
+        session: fork,
+        editor: Some(_),
+        ..
+    } = result(
+        app,
+        Method::SessionFork {
+            session_id: session.id.clone(),
+            node_id: None,
+            surface_revision: store.load_head().unwrap().revision,
+            boundary: CanonicalContentLocator::ByMessageId { message_id },
+            side: rustx::local_runtime::session::LineageSide::Before,
+        },
+    )
+    .await
+    else {
+        panic!("fork with upload editor receipt");
+    };
+    let fork_file = std::path::Path::new(".agents/uploads")
+        .join(fork.id.as_str())
+        .join(&uploaded.file.batch_id)
+        .join(&uploaded.file.name);
+    assert_eq!(
+        std::fs::read(physical.join(fork_file.as_path())).unwrap(),
+        bytes
+    );
+    assert!(!workspace.join(fork_file).exists());
+    assert_eq!(std::fs::read(decoy).unwrap(), b"same path on the Server");
 }
 
 #[cfg(feature = "mcp-fixture")]
@@ -3754,17 +4252,14 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
 
     bounded(Box::pin(async {
         let fixture = Fixture::new().await;
-        let root = fixture.root.path().join("a");
-        let workspace = root.join("project");
+        let workspace = fixture.root.path().join("a/project");
         let resources = workspace.join(".agents");
         std::fs::create_dir_all(&resources).unwrap();
-        grant_environment_roots(&fixture, std::slice::from_ref(&root));
         let runtime = fixture.root.path().join("runtime");
         let pending = || RecoveryFence::workspace_pending(&runtime, &workspace).unwrap();
         let mcp = McpFixture::default();
         let list_calls = mcp.list_tools_calls.clone();
         let catalog_reads = || list_calls.load(Ordering::Relaxed);
-        let (mcp_runtime, mcp_workspace) = (runtime.clone(), workspace.clone());
         let private_ip = match workspace_http::ensure_private_ipv4_or_reexec(
             "app_server::installed_web_discovers_workspace_mcp_and_workflow_tools_before_creating_a_session",
         ) {
@@ -3778,13 +4273,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
         let mut mcp_config = StreamableHttpServerConfig::default().with_json_response(true);
         mcp_config.allowed_hosts = vec![address.to_string()];
         let service = StreamableHttpService::<McpFixture, LocalSessionManager>::new(
-            move || {
-                assert!(
-                    RecoveryFence::workspace_pending(&mcp_runtime, &mcp_workspace).unwrap(),
-                    "the granted Workspace's private Client owns each MCP connection"
-                );
-                Ok(mcp.clone())
-            },
+            move || Ok(mcp.clone()),
             std::sync::Arc::default(),
             mcp_config,
         );
@@ -3823,7 +4312,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             .arg("--token-file")
             .arg(fixture.root.path().join("token"))
             .arg("--local-session-root")
-            .arg(&root)
+            .arg(&workspace)
             .spawn()
             .unwrap();
         let (endpoint, _stderr) = websocket_startup(&mut server).await;
@@ -3906,17 +4395,10 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             reply = &mut first => panic!("slow source completed before reaching its peer: {reply:?}"),
             entered = first_request.wait_for(|started| *started) => { entered.unwrap(); }
         }
-        let mut second = Box::pin(list(102, "inventory"));
-        let queue_witness = rustx_execution_protocol::transport::LOCAL_HANDSHAKE_TIMEOUT
-            + std::time::Duration::from_secs(1);
-        assert!(
-            tokio::time::timeout(queue_witness, &mut second).await.is_err(),
-            "the second request must stay queued past the former five-second cutoff"
-        );
-        assert!(pending());
-        assert_eq!(catalog_reads(), 2, "the queued source has not connected");
+        assert_eq!(catalog_reads(), 2, "source discovery started no additional MCP calls");
         allow.send_replace(true);
-        let (first, second) = tokio::join!(first, second);
+        let first = first.await;
+        let second = list(102, "inventory").await;
         for (reply, expected) in [(first, "slow_inventory"), (second, "inventory")] {
             let Response::Success(response) = reply else { panic!("{expected} failed: {reply:?}") };
             let MethodResult::WorkflowToolCatalog { catalog } = response.result else {
@@ -5188,6 +5670,8 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let mut child = user.command("ws://127.0.0.1:0")
                 .arg("--config").arg(config.join("rustx.toml"))
                 .arg("--token-file").arg(user.root.path().join("token"))
+                .arg("--local-session-root").arg(user.root.path().join("a"))
+                .arg("--local-session-root").arg(user.root.path().join("b"))
                 .arg("--local-execution-session").arg(user.sessions[0].as_str())
                 .arg("--local-execution-workspace").arg(user.root.path().join("a"))
                 .env("TEST_KEY", format!("fake-{identity}"))
@@ -5196,8 +5680,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             startup_stderr.push(stderr);
             let client = driver::websocket(&endpoint).await;
             initialize_client(&client).await;
-            // Exercise writable catalog management while execution stays
-            // bound to the exact Session reserved before this Client started.
+            // Exercise independent Sessions on one machine Client.
             let MethodResult::SessionTransition { session: other, .. } = result(&client, Method::SessionCreate { input_references: None, dynamic_tools: Vec::new(), submission: None,
                 settings: SessionPersistentState::from_input(&SessionConfigInput::new(user.root.path().join("a")))
             }).await else { panic!("created") };
@@ -5294,7 +5777,13 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         assert!(completed["messages"].to_string().contains("result-a"), "completed A checkpoint: {completed:#}");
         assert!(!completed["messages"].to_string().contains("result-b"));
         assert_eq!(pa.requests().await.len(), 2);
-        let (mut replacement, url, _stderr) = users[1].1.ws().await;
+        // Cold catalog, settings and history reads must not request a machine
+        // or consume the crashed Client's settlement receipt before re-admission.
+        let user_b = &users[1].1;
+        let mut replacement = user_b.command_with_program(server_program(), "ws://127.0.0.1:0")
+            .arg("--token-file").arg(user_b.root.path().join("token"))
+            .spawn().unwrap();
+        let (url, _stderr) = websocket_startup(&mut replacement).await;
         let recovered = driver::websocket(&url).await;
         initialize_client(&recovered).await;
         assert_eq!(diagnostics(&recovered).await.loaded, 0);
@@ -5317,12 +5806,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         assert!(history_body.contains("b:unset"));
         assert!(!history_body.contains("fake-b"));
         assert!(!history_body.contains("result-b"));
-        let thread_id = app_server_conformance::thread_id(&recovered, session.clone()).await;
-        let Response::Failure(attach_failure) = rpc(&recovered, 3, Method::SessionAttach { thread_id }).await else {
-            panic!("bare Server cannot attach while the previous execution claim is outstanding");
-        };
-        assert!(attach_failure.error.message.contains("unsettled execution binding"));
-        assert_eq!(diagnostics(&recovered).await.loaded, 0);
+        assert_eq!(diagnostics(&recovered).await.loaded, 0, "cold reads never attach a Session");
         let workspace = users[1].1.root.path().join("a");
         let effect = workspace.join("host-effect");
         assert_eq!(std::fs::read(&effect).unwrap(), b"x");
@@ -5564,8 +6048,8 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
 
 /// The complete owned-process lifecycle through the one external protocol
 /// (relocated from the retired standalone launch process): `rustx app-server
-/// --listen stdio` binds only host defaults (no path flags, empty `PATH`),
-/// stdout starts with the protocol, the attached Session reports its model,
+/// --listen stdio` uses its default User config and runtime paths with an empty
+/// `PATH`, stdout starts with the protocol, and the attached Session reports its model,
 /// tools and safe catalog, a real turn reaches the provider with the catalog's
 /// request parameters and credential, a workspace MCP definition the Agent
 /// does not select stays inert, and shutdown is an explicit owner signal.
@@ -5640,7 +6124,8 @@ chat_reasoning_replay = "omit"
             .env("HOME", &home)
             .env("PATH", "")
             .env("RUSTX_PROCESS_TEST_KEY", "process-secret")
-            .args(["app-server", "--listen", "stdio"])
+            .args(["app-server", "--listen", "stdio", "--local-session-root"])
+            .arg(&workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -5717,12 +6202,12 @@ async fn app_server_failed_attach_composition_leaves_the_catalog_untouched() {
     bounded(async {
         let f = Fixture::new().await;
         let catalog_path = f.root.path().join("runtime/sessions/catalog.json");
-        // The Session's Workspace no longer exists, so it cannot compose.
-        std::fs::remove_dir(f.root.path().join("a")).unwrap();
-        let before = std::fs::read(&catalog_path).unwrap();
         let mut child = f.command("stdio").spawn().unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
+        // Remove the registered directory before the Session tries to compose.
+        std::fs::remove_dir(f.root.path().join("a")).unwrap();
+        let before = std::fs::read(&catalog_path).unwrap();
         let response = rpc(
             &client,
             2,
@@ -7229,7 +7714,8 @@ os._exit(os.waitstatus_to_exitcode(status))
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn client_sigkill_advances_only_the_original_session_generation() {
+async fn client_sigkill_recovers_the_machine_on_next_session_admission() {
+    use rustx::app_server::protocol::{Method, MethodResult};
     use std::os::unix::fs::PermissionsExt as _;
     use tokio::io::AsyncReadExt as _;
 
@@ -7273,6 +7759,7 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
         let probe = workspace.join("probe");
         std::fs::write(&probe, b"physical Workspace").unwrap();
         let mut server = local_exec_command(&executable, &fixture, session.as_str(), &workspace)
+            .env("TEST_KEY", "fixture")
             .spawn()
             .unwrap();
         let first = client_namespace_pid(&listener).await;
@@ -7298,16 +7785,41 @@ os.execv({client:?}, [{client:?}, *sys.argv[1:]])
         let original = admission();
         assert_eq!(original.generation.get(), 1);
         kill(first, Signal::SIGKILL).unwrap();
-        let second = client_namespace_pid(&listener).await;
+        // A create is admitted only after the old machine has physically settled.
+        let machine =
+            rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+        let runtime = fixture.root.path().join("runtime");
+        while rustx_execution_server::RecoveryFence::session_pending(&runtime, &machine).unwrap() {
+            tokio::task::yield_now().await;
+        }
+        let create = async {
+            let MethodResult::SessionTransition { session, .. } = result(
+                &driver,
+                Method::SessionCreate {
+                    settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+                        workspace.clone(),
+                    )),
+                    input_references: None,
+                    submission: None,
+                    dynamic_tools: Vec::new(),
+                },
+            )
+            .await
+            else {
+                panic!("Session admitted on the replacement machine")
+            };
+            session.id
+        };
+        let (recovered_session, second) = tokio::join!(create, client_namespace_pid(&listener));
         assert_ne!(first, second);
         let recovered = admission();
-        assert_eq!(recovered.generation.get(), 2);
+        assert!(recovered.generation.get() > original.generation.get());
         assert_eq!(recovered.server_incarnation, original.server_incarnation);
         assert_eq!(recovered.session, original.session);
         assert_ne!(recovered.instance, original.instance);
         assert_eq!(recovered.workspace, original.workspace);
         assert!(server.try_wait().unwrap().is_none());
-        await_admission(&driver, session, &probe).await;
+        await_admission(&driver, &recovered_session, &probe).await;
         assert_eq!(std::fs::read(&probe).unwrap(), b"physical Workspace");
         driver.close().await;
         detach_then_shutdown(&mut server).await;
@@ -7376,7 +7888,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             original.stdin.take().unwrap(),
         );
         initialize_client(&driver).await;
-        let mut execution = ReapChild(staged_client_command(&bundle, &workspace).spawn().unwrap());
+        let mut execution = ReapChild(staged_client_command(&bundle).spawn().unwrap());
         await_admission(&driver, session, &first_probe).await;
         let history = || Method::SessionHistory {
             session_id: session.clone(),
@@ -7542,9 +8054,11 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             Some(libc::SIGKILL)
         );
         let pending = || {
-            rustx_execution_server::RecoveryFence::workspace_pending(
+            rustx_execution_server::RecoveryFence::session_pending(
                 &fixture.root.path().join("runtime"),
-                &workspace,
+                &rustx_execution_protocol::SessionId::new(
+                    "ses_00000000-0000-7000-8000-000000000001",
+                ),
             )
             .unwrap()
         };
@@ -7597,24 +8111,23 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         assert!(matches!(cold_history, MethodResult::SessionHistory { .. }));
         assert_eq!(serde_json::to_value(cold_history).unwrap(), history_before);
 
-        let MethodResult::SessionTransition {
-            session: alternate, ..
-        } = result(
-            &driver,
-            Method::SessionCreate {
-                settings: SessionPersistentState::from_input(&SessionConfigInput::new(
-                    workspace.clone(),
-                )),
-                input_references: None,
-                submission: None,
-                dynamic_tools: Vec::new(),
-            },
-        )
-        .await
-        else {
-            panic!("another unbound Session in the same Workspace");
-        };
-        for execution_session in [Some(session.clone()), Some(alternate.id), None] {
+        assert!(matches!(
+            rpc(
+                &driver,
+                79,
+                Method::SessionCreate {
+                    settings: SessionPersistentState::from_input(&SessionConfigInput::new(
+                        workspace.clone()
+                    )),
+                    input_references: None,
+                    submission: None,
+                    dynamic_tools: Vec::new(),
+                }
+            )
+            .await,
+            Response::Failure(_)
+        ));
+        for execution_session in [Some(session.clone()), None] {
             for method in catalogs(execution_session) {
                 let Response::Failure(refused) = rpc(&driver, 80, method).await else {
                     panic!("a prior physical owner bars the Server-authored Workspace catalog");
@@ -7629,7 +8142,10 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
             panic!("the prior Client still owns Workspace configuration");
         };
         assert!(
-            attach.error.message.contains("unsettled execution binding"),
+            attach
+                .error
+                .message
+                .contains("requires physical settlement"),
             "{attach:?}"
         );
 
@@ -7662,7 +8178,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
         };
         assert_eq!(after.revision, projection.revision);
         assert_eq!(std::fs::read(decoy).unwrap(), decoy_bytes);
-        assert_offline_session_deletion(&driver, session).await;
+        assert_unsettled_machine_prevents_session_deletion(&driver, session).await;
         assert!(private_database.is_file());
         assert_eq!(std::fs::read(&first_probe).unwrap(), b"a");
         await_admission(&driver, other, &other_probe).await;
@@ -7725,7 +8241,7 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
         drop(authority);
         let mut guardian = Command::new(bin.path().join("interactive-supervisor"))
             .arg("client-domain").arg(&remote_proof).arg(bin.path().join("rustx-execution-client"))
-            .arg("--binding-file").arg(&bundle).arg("--workspace").arg(&workspace)
+            .arg("--binding-file").arg(&bundle)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut lease = guardian.stdin.take().unwrap();
         lease.write_all(&token).await.unwrap();
@@ -7791,7 +8307,7 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
             .spawn().unwrap();
         let restored = driver::jsonl(replacement.stdout.take().unwrap(), replacement.stdin.take().unwrap());
         initialize_client(&restored).await;
-        let mut new_client = ReapChild(staged_client_command(&fresh, &workspace).spawn().unwrap());
+        let mut new_client = ReapChild(staged_client_command(&fresh).spawn().unwrap());
         await_admission(&restored, session, &probe).await;
         assert!(!proof.exists());
         assert_eq!(std::fs::read(probe).unwrap(), b"unchanged bytes");
@@ -7802,50 +8318,43 @@ async fn trusted_remote_host_receipt_allows_a_new_server_to_admit_the_session() 
     }).await;
 }
 
-async fn assert_offline_session_deletion(driver: &driver::Driver, session: &SessionId) {
+async fn assert_unsettled_machine_prevents_session_deletion(
+    driver: &driver::Driver,
+    session: &SessionId,
+) {
     use rustx::app_server::{
-        protocol::{Method, MethodResult},
+        protocol::{Method, MethodResult, Response},
         session_deletion::SessionDeletionResult,
     };
+    let preview = || Method::SessionDeletePreview {
+        session_id: session.clone(),
+    };
     let MethodResult::Deletion {
-        result: SessionDeletionResult::Preview { preview },
-    } = result(
+        result: SessionDeletionResult::Preview { preview: before },
+    } = result(driver, preview()).await
+    else {
+        panic!("offline Session remains available for inspection");
+    };
+    let Response::Failure(failed) = rpc(
         driver,
-        Method::SessionDeletePreview {
+        83,
+        Method::SessionDelete {
             session_id: session.clone(),
+            expected_target_revision: before.target_revision.clone(),
         },
     )
     .await
     else {
-        panic!("offline Session should remain eligible for logical deletion");
+        panic!("cannot confirm deletion while the original machine owns the Workspace");
     };
-    let deleted = result(
-        driver,
-        Method::SessionDelete {
-            session_id: session.clone(),
-            expected_target_revision: preview.target_revision,
-        },
-    )
-    .await;
-    let MethodResult::Deletion {
-        result: SessionDeletionResult::CommittedCleanupPending { session_id },
-    } = deleted
-    else {
-        panic!("unconfirmed physical owner must retain cleanup: {deleted:?}");
-    };
-    assert_eq!(&session_id, session);
-    let recovered = result(
-        driver,
-        Method::SessionRecoverDeletion {
-            session_id: session.clone(),
-        },
-    )
-    .await;
-    let MethodResult::Deletion {
-        result: SessionDeletionResult::CommittedCleanupPending { session_id },
-    } = recovered
-    else {
-        panic!("retry still lacks physical cleanup evidence: {recovered:?}");
-    };
-    assert_eq!(&session_id, session);
+    assert!(
+        failed
+            .error
+            .message
+            .contains("requires physical settlement"),
+        "{failed:?}"
+    );
+    assert!(matches!(result(driver, preview()).await,
+        MethodResult::Deletion { result: SessionDeletionResult::Preview { preview } }
+            if preview.target_revision == before.target_revision));
 }

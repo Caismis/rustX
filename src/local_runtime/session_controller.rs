@@ -180,6 +180,9 @@ pub struct SessionController {
     pub(crate) upload_commit_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     #[cfg(test)]
+    pub(crate) upload_verify_gate:
+        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    #[cfg(test)]
     pub(crate) copy_upload_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     #[cfg(test)]
@@ -197,6 +200,7 @@ pub struct SessionController {
     >,
     // Allocation of the one process runtime owner, not ownership of its registry.
     pub(crate) runtime_owner: Arc<std::sync::OnceLock<()>>,
+    pub(super) execution: Option<Arc<super::session_runtime_manager::SessionRuntimeManager>>,
     pub(crate) preparation: Arc<tokio::sync::Mutex<()>>,
     /// Test-only wait observer for the preparation owner. It is notified when a
     /// task's preparation-lock future is polled and returns `Pending`, i.e. the
@@ -241,7 +245,7 @@ impl SessionController {
             None => SessionCatalog::empty(&controller)?,
         };
         catalog.retain_lifecycle(controller);
-        catalog.recover_upload_preparations()?;
+        catalog.recover_empty_upload_preparations()?;
         // Recover derived activity after a process exit, before serving catalog pages.
         // This inspects durable messages without composing or selecting runtimes.
         for id in catalog.persisted_session_ids() {
@@ -262,12 +266,15 @@ impl SessionController {
             #[cfg(test)]
             upload_commit_gate: Arc::default(),
             #[cfg(test)]
+            upload_verify_gate: Arc::default(),
+            #[cfg(test)]
             copy_upload_gate: Arc::default(),
             #[cfg(test)]
             copy_publication_gate: Arc::default(),
             catalog: Arc::new(tokio::sync::Mutex::new(catalog)),
             configuration_bindings: Arc::default(),
             runtime_owner: Arc::default(),
+            execution: None,
             preparation: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             create_preparation_wait: Arc::new(tokio::sync::Notify::new()),
@@ -375,6 +382,10 @@ impl SessionController {
             detail: e.to_string(),
         })?;
         let mut prepared = prepared?;
+        prepared.workspace_id = hook_scope
+            .as_ref()
+            .and_then(|scope| scope.endpoint().ok())
+            .and_then(|endpoint| endpoint.workspace_registration_id());
         prepared.dynamic_tools = dynamic_tools;
         if let Some(paths) = &binding
             && !paths.config.hooks.is_empty()
@@ -591,7 +602,12 @@ impl SessionController {
         if let Some(gate) = gate {
             let _ = tokio::task::spawn_blocking(move || gate.enter()).await;
         }
-        let result = work.settle().await;
+        let result = async {
+            work.settle().await?;
+            self.cleanup_upload_roots(&record.session_id, &record.upload_workspaces)
+                .await
+        }
+        .await;
         self.catalog.lock().await.finish_delete(&record, result)
     }
 }

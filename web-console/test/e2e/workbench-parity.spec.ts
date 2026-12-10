@@ -43,17 +43,19 @@ for (const locale of ['en', 'zh'] as const) for (const narrow of [false, true]) 
     await collapse.hover();
     await expect(page.getByRole('tooltip', { name: locale === 'zh' ? '收起侧边栏' : 'Collapse sidebar', exact: true })).toBeVisible();
     await mode.hover();
-    await expect(page.getByRole('tooltip')).toContainText(narrow ? (locale === 'zh' ? '退出全屏' : 'Exit fullscreen') : (locale === 'zh' ? '全屏' : 'Fullscreen'));
-    await expect(page.getByRole('tooltip').locator('kbd')).toHaveCount(5);
+    const modeText = narrow ? (locale === 'zh' ? '退出全屏' : 'Exit fullscreen') : (locale === 'zh' ? '全屏' : 'Fullscreen');
+    const modeTooltip = page.getByRole('tooltip').filter({ hasText: modeText });
+    await expect(modeTooltip).toBeVisible();
+    await expect(modeTooltip.locator('kbd')).toHaveCount(5);
     const split = panel.locator('[data-dockkit-split-button]');
     if (narrow) {
       await expect(split).toBeDisabled();
       await split.locator('..').hover();
-      await expect(page.getByRole('tooltip')).toContainText(locale === 'zh' ? '栏宽不足' : 'Not enough width');
+      await expect(page.getByRole('tooltip').filter({ hasText: locale === 'zh' ? '栏宽不足' : 'Not enough width' })).toBeVisible();
     } else {
       await split.click();
       await panel.locator('[data-dockkit-split-button]').last().locator('..').hover();
-      await expect(page.getByRole('tooltip')).toContainText(locale === 'zh' ? '已达两格上限' : 'Two panes is the limit');
+      await expect(page.getByRole('tooltip').filter({ hasText: locale === 'zh' ? '已达两格上限' : 'Two panes is the limit' })).toBeVisible();
     }
     await page.screenshot({ path: info.outputPath('right-sidebar-chrome.png') });
   });

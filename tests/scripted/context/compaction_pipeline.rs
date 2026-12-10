@@ -495,7 +495,7 @@ async fn summary_fragment_covers_the_frozen_upload_path_without_reading_the_file
         .engine
         .set_upload_resolver(Arc::new(FixedUpload(ResolvedUpload {
             file: reference,
-            path: path.to_string_lossy().into_owned(),
+            path: Some(path.to_string_lossy().into_owned()),
         })));
     let store = SqliteConversationStore::in_memory(conversation()).unwrap();
     run_pipeline(&[message], &store, &context, &CancellationSignal::new())

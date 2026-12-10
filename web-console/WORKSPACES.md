@@ -1,81 +1,28 @@
 # Product Host Workspace navigation
 
-Workspace registrations are Product Host navigation/authorization metadata.
-`SessionPersistentState.cwd` is the single durable rustX cwd authority. A Host
-registration is neither a runtime container nor a trusted-project configuration
-layer. Host navigation authorization is separate from native User < Workspace configuration.
+The App Server registers directories on its execution Client. A Workspace ID
+identifies a directory in that execution environment. A Session retains its own
+cwd, configuration, and execution context. Each Workspace stores `rustx.toml`
+and `.agents` in its root on the Client filesystem.
 
-## Concrete local Host
+## Product Host configuration
 
-`host/workspaces.ts::LocalWorkspaceHost` runs in Node. An operator provides a finite
-set of absolute roots and one rustX endpoint. Construction canonicalizes roots;
-resolution rechecks physical identity. The browser submits opaque registration or
-configured-location handles, never paths to authorize. `host/http.ts` exposes the
-small typed `src/workspaces/host.ts` contract using same-origin JSON POSTs.
-That environment-neutral module owns Workspace/configuration DTOs, pure result
-validation, and the single `WorkspaceHostError` class. Its runtime syntax must be
-loadable by native Node type stripping; generated protocol imports remain type-only.
-Both Node Host modules import that contract directly, preserving `instanceof`
-identity. `src/workspaces/http-host.ts` alone owns the browser `HttpWorkspaceHost`
-adapter and its `carrierFetch` dependency; browser composition imports it directly.
-The neutral module never re-exports the browser adapter. Dev's transitive compiler
-scope enforces `erasableSyntaxOnly`, and a clean native child regression exercises
-real Host classification and HTTP authority-error serialization.
+`host/workspaces.ts::LocalWorkspaceHost` serves the typed contract in
+`src/workspaces/host.ts` through same-origin JSON requests. The Web carrier
+authenticates browser requests. The Host uses a separate private credential for
+the App Server management connection. `HttpWorkspaceHost` is the browser adapter.
 
-Normal local development uses [the dev launcher](../DEVELOPMENT.md), which owns
-the ephemeral Product Host configuration and a persistent Workspace registry at
-`$XDG_STATE_HOME/rustx/web/<profile>/workspaces.json` (defaulting to
-`~/.local/state`). Registrations, order, names and the manually selected Workspace
-survive launcher restarts. The following describes the distinct case of an
-independently managed Product Host with operator-owned configuration and metadata.
-The launcher carrier authenticates browser requests before the Workspace middleware.
-Its bootstrap DTO contains only native transport admission material, never roots.
-Browser authentication cannot add roots; Remote Settings cannot grant filesystem access.
-Create its JSON file outside the repository/runtime root, e.g.:
+The launcher supplies the endpoint and private credentials. It stores presentation
+preferences under `$XDG_STATE_HOME/rustx/web/<profile>/workspaces.json`, defaulting
+to `~/.local/state`. The App Server persists registrations in its runtime directory.
+When `rustx web --workspace /absolute/path` is supplied, startup registers the path
+through the Client and selects the returned Workspace ID.
 
-```json
-{
-  "endpoint": "ws://127.0.0.1:8080/",
-  "picker": true,
-  "metadataFile": "/home/me/.local/state/rustx-web/workspaces.json",
-  "roots": [
-    { "id": "project-a", "cwd": "/home/me/projects/a", "displayName": "Project A" }
-  ]
-}
-```
-
-Create the metadata parent directory first. Start the loopback local carrier:
-
-```sh
-RUSTX_WORKSPACE_HOST_CONFIG=/absolute/path/host.json pnpm --dir web-console dev
-# Or, after building:
-RUSTX_WORKSPACE_HOST_CONFIG=/absolute/path/host.json pnpm --dir web-console preview
-```
-
-The first start registers the configured roots. Subsequent starts retain Host
-names/order/unregistrations in the metadata file, published through atomic rename.
-One Host instance owns this file. Metadata contains only registration ID, authorized
-location handle and display name; array order is Workspace order. It contains no
-Session IDs, trust flags or configuration blobs. Roots remain operator configuration,
-not browser state. Restart after changing the authorized root set; registrations
-referring to removed locations must be removed from the operator-owned metadata.
-
-With `picker: true`, **Add Workspace** offers only configured authorized locations,
-including roots previously unregistered. With `picker: false`, Add is absent and the
-UI explains capability absence. Without a configured Host, native existing Sessions
-remain listable as unclassified, new attachments and creation are unavailable, and
-Host absence is visible.
-There is no arbitrary path field or localStorage authorization fallback.
-
-`HttpWorkspaceHost` is injectable into `App`. A remote Product Host can implement
-this same concrete contract behind its authenticated same-origin deployment route.
-This local adapter supplies no remote authentication, multi-user ACL, OS picker,
-recursive directory browser or OS filesystem sandbox. Host routing and browser
-binding share `endpointIdentity` / `sameEndpoint`, based
-on `URL.href`; equivalent URL spellings identify the same process endpoint.
-Authorization uses the endpoint captured by the current native connection, not an
-uncommitted browser connection field. Per-user deployments retain
-`user A -> Host A + rustX A` and `user B -> Host B + rustX B`.
+**Add Workspace** opens at the Client's HOME. Enter an absolute path or navigate
+using the list, breadcrumbs, and parent button. Filter results on the Client, reveal
+hidden entries, or create a child directory. The Add button registers the current
+directory and selects it. Settings can be saved before a Session exists. Removing
+a Workspace retires its active contexts and keeps its files and saved Session history.
 
 ## Native projections and lifetimes
 
@@ -86,22 +33,19 @@ observations are replaceable, not execution authority; detached, attached, runni
 pending inbound and disconnected/stale observations have distinct labels.
 Only a current attached native snapshot supplies running/pending markers.
 
-The Host's `classifyLocations` classifies a bounded page by exact canonical root
-identity. `config.roots` is authorization; registrations are navigation metadata
-covering some of those roots. An authorized root without a registration produces
-`{ authorized: true }`: its Session is ungrouped and may still be opened. Outside roots produce `{ authorized: false, reason: 'denied' }`; filesystem
-failures produce `{ authorized: false, reason: 'unavailable' }`: their Sessions remain durable
-and listable, but this Web Product Host refuses new attachment/cold resume. Aliases
-resolve on the Host; descendants are not implicitly authorized. No second durable
-Session-to-Workspace map exists. Search uses the native bounded summary query;
-Directory request identity and connection generation suppress obsolete responses. There is no transcript index.
+The Host's `classifyLocations` classifies a bounded page against the App Server's
+registered Workspace paths. An unregistered Session remains listable. The Client
+validates directory identity when the App Server opens a workspace context.
+Registration follows aliases on the Client, while each descendant Workspace is
+registered independently. Request identity and connection generation suppress
+obsolete display results.
 
 Workspace selection only changes navigation. It does not attach every Session,
 unload, cancel, change cwd, rewrite history or alter trust. Session opening attaches
 only that Session, including cold resume, after current Host admission. Switching
 focus leaves unrelated work
-alone. Unregister removes metadata only; its Sessions remain durable and visible
-ungrouped. Session deletion and view detach remain separate explicit operations.
+alone. Unregister retires the Workspace contexts. Its saved Sessions remain visible
+ungrouped. Session deletion and view detach are separate operations.
 `WorkspaceSessionAdmission` owns the Web admission policy. The client's single
 attachment entry point calls this injected policy for every new attachment,
 including saved-tab restoration/reconnect, sidebar Open/Fork, toolbar Attach,
@@ -164,8 +108,7 @@ unloaded or stale snapshots cannot claim current activity. A Host classification
 result is correlated through captured Session ID/cwd pairs and fenced by request,
 generation, catalog revision and authority identity. Cloned or reordered summary
 arrays do not invalidate compatible evidence. Collapse and search selection remain disposable; there is no
-persisted Session-to-Workspace membership map. Unregister changes Host metadata
-only, retaining authorized unclassified Sessions and committed native operations.
+persisted Session-to-Workspace membership map. Unregister retires the Workspace registration and preserves Session history.
 
 Unclassified Sessions remain reachable through the bounded “Sessions outside registered Workspaces” disclosure or native metadata search. They are never a synthetic Workspace.
 
@@ -203,16 +146,15 @@ and evidence and establish the replacement catalog baseline. It never changes th
 new authority and display owners. None of these identifiers alone grant access.
 
 Registration writes have two distinct Product Host authority fences. The dispatch
-fence requires every `adoptWorkspace`, `renameWorkspace`, `reorderWorkspace`, and
-`removeWorkspace` call to supply a `WorkspaceAuthorityScope` containing the expected
+fence requires every `registerClientWorkspace`, `renameWorkspace`, `reorderWorkspace`,
+and `removeWorkspace` call to supply a `WorkspaceAuthorityScope` containing the expected
 `authorityId` and endpoint. HTTP carries it as `scope` alongside the operation's
 arguments, for example `{scope: {authorityId: "host-A", endpoint: "ws://localhost/"},
 id: "W"}` for `/product-host/remove`. Missing/malformed scopes are refused before
-dispatch. `LocalWorkspaceHost`, which owns the immutable instance authority ID,
-checks that ID and the normalized endpoint immediately before changing registrations.
-Remove checks inside its registration lane after waiting for any native configuration
-operation. The check and registration commit have no asynchronous gap; metadata is
-committed by atomic rename before success returns. A mismatch is a definite
+dispatch. `LocalWorkspaceHost` checks the instance authority ID and normalized endpoint
+before dispatch. Remove checks inside its registration lane after waiting for
+pending configuration writes. The App Server commits register and remove operations.
+The Host publishes display preferences by atomic rename. A mismatch is a definite
 `WorkspaceHostError` with kind `authority_replaced`, zero registration changes and
 no metadata rewrite, preserved by HTTP. There is no retry against the replacement.
 Browser preflight cannot enforce this boundary: an A-scoped request may arrive at B
@@ -220,12 +162,10 @@ even while the browser's A observation still appears current.
 
 The settlement fence separately prevents a legitimately executed A mutation's late
 response from changing B's display. `captureMutation()` returns the captured dispatch
-scope together with `current()` and `commit()` for display settlement. Sidebar
-metadata dialogs and the Composer Add Workspace picker retain that capability and
-their picker inputs from opening, rather than recapturing replacement authority at
-confirmation. Composer observes catalogs through the shared authority owner and
-commits through the shared display owner before its own navigation continuation.
-Neither owner performs the Host write: UI orchestration passes the scope to the Host.
+scope together with `current()` and `commit()` for display settlement. The sidebar
+metadata dialogs and Add Workspace picker capture the scope when they open and
+carry it through confirmation. The picker commits the observed registration
+through the shared display owner before selecting it.
 Host metadata mutation authority, native App Server authority, display association
 evidence, and native operation admission remain separate. These metadata preconditions
 do not change read, configuration, resolution or native admission APIs.
@@ -238,9 +178,8 @@ whether to queue the operation. When the operation reaches the front of native R
 backpressure, `AppServerClient` reserves a bounded dispatch slot and calls the proof's
 `validate`, which observes the current Product Host again and **classifies the captured
 exact cwd again** under that fresh observation and the captured normalized endpoint.
-Only a fresh `authorized: true` passes; `unavailable` (a configured root deleted) and
-`denied` (a root path now resolving to another physical directory) refuse with no RPC
-sent, even when the Host process and its `authorityId` never changed. The client then
+A fresh `authorized: true` is required for dispatch. Context admission on the
+App Server then checks the registered directory identity with the Client. The client then
 checks the captured Host epoch, native generation and endpoint, navigation
 continuation and injected admission callback identity synchronously before socket
 send. Callback identity and Host authority are separate fences. Fork admission uses the

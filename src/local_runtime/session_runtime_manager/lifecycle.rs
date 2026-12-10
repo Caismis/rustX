@@ -292,15 +292,6 @@ impl SessionRuntimeManager {
                         return Err(conflict);
                     };
                     let flight = match registry.entries.get(resident_conversation) {
-                        Some(Entry::Loading(flight))
-                            if self.local_sessions_configured()
-                                && matches!(
-                                    self.execution.configuration_endpoint(session),
-                                    Ok(None)
-                                ) =>
-                        {
-                            flight
-                        }
                         Some(Entry::Loading(flight) | Entry::Unloading { flight, .. })
                             if flight.local_admission.starting.load(Ordering::Acquire) =>
                         {
@@ -519,26 +510,12 @@ impl SessionRuntimeManager {
         self.compose(access, flight).await
     }
 
-    fn configuration_endpoint_for_admission(
-        &self,
-        flight: &Flight,
-        session: &SessionId,
-    ) -> Result<Option<Arc<LocalExecutionEndpoint>>, RuntimeManagerError> {
-        let endpoint =
-            flight.with_admission(self, || self.execution.configuration_endpoint(session))?;
-        if endpoint.is_none() {
-            self.require_unclaimed_workspace(session)?;
-        }
-        Ok(endpoint)
-    }
-
     fn initial_session_configuration(
         &self,
         access: &SessionAccess,
         flight: &Flight,
         provisional: Option<&Arc<LocalExecutionEndpoint>>,
     ) -> Result<AdmittedSessionConfig, RuntimeManagerError> {
-        use super::super::configuration::application::ApplicationState;
         let session = &access.session.id;
         let bindings = &self.sessions.configuration_bindings;
         flight.with_admission(self, || Ok(()))?;
@@ -560,59 +537,42 @@ impl SessionRuntimeManager {
                 )
             };
             let endpoint = if let Some(endpoint) = provisional {
-                Some(endpoint.clone())
+                endpoint.clone()
             } else {
-                self.configuration_endpoint_for_admission(flight, session)?
+                flight
+                    .with_admission(self, || self.execution.configuration_endpoint(session))?
+                    .ok_or_else(|| error("Workspace configuration binding is unavailable"))?
             };
-            if endpoint.is_none() {
-                self.repair_session_sources(&input);
-            }
+            self.repair_user_source();
+            self.repair_bound_workspace(&endpoint);
+            let source_cut = self.applications.lock().source_cut(&input.cwd);
+            let capture = self.configuration.capture_session_application(
+                &input,
+                &self.credentials,
+                Some(&endpoint),
+            );
+            #[cfg(test)]
+            self.configuration
+                .test_hooks
+                .reach("before_bound_initial_publication");
             let mut application = self.applications.lock();
-            let paths = if let Some(endpoint) = endpoint {
-                let source_cut = application.source_cut(&input.cwd);
-                drop(application);
-                let capture = ApplicationState::initial_bound_session(
-                    &self.configuration,
-                    &input,
-                    &self.credentials,
-                    &endpoint,
-                    true,
-                );
-                #[cfg(test)]
-                self.configuration
-                    .test_hooks
-                    .reach("before_bound_initial_publication");
-                application = self.applications.lock();
-                if application.source_cut(&input.cwd) != source_cut {
-                    continue;
-                }
-                flight.with_admission(self, || {
-                    if !self
-                        .execution
-                        .configuration_endpoint(session)?
-                        .is_some_and(|current| Arc::ptr_eq(&current, &endpoint))
-                    {
-                        return Err(error(
-                            "Workspace configuration binding changed during capture",
-                        ));
-                    }
-                    capture.map_err(error)
-                })?
-            } else {
-                if self
-                    .configuration_endpoint_for_admission(flight, session)?
-                    .is_some()
+            if application.source_cut(&input.cwd) != source_cut {
+                continue;
+            }
+            let paths = flight.with_admission(self, || {
+                if !self
+                    .execution
+                    .configuration_endpoint(session)?
+                    .is_some_and(|current| Arc::ptr_eq(&current, &endpoint))
                 {
-                    continue;
+                    return Err(error(
+                        "Workspace configuration binding changed during capture",
+                    ));
                 }
-                let capture = application.initial_binding(
-                    &self.configuration,
-                    &input,
-                    &self.credentials,
-                    true,
-                );
-                flight.with_admission(self, || capture.map_err(error))?
-            };
+                application
+                    .initial_registered_binding(&endpoint, &input, &self.credentials, capture, true)
+                    .map_err(error)
+            })?;
             // Session authoring can commit while a Client is reading the
             // Workspace. Publication shares its fence with source ingestion.
             let catalog = self.sessions.catalog.blocking_lock();
@@ -1364,7 +1324,6 @@ impl TerminalGuard {
                             .configuration
                             .expect("composed local Session configuration"),
                     );
-                self.owner.keep_local_session(pending.client);
             }
             // Publication must share the fence check's lock.
             registry

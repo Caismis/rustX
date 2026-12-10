@@ -54,10 +54,13 @@ function readiness(child: ChildProcess, output: 'stdout' | 'stderr', match: (lin
     lines.on('line', line => { const found = match(line); if (found) { clearTimeout(timer); lines.removeAllListeners('line'); lines.on('line', () => {}); resolveReady(found); } });
   });
 }
-function exited(child: ChildProcess): Promise<number | null> {
+function exited(child: ChildProcess, timeoutMs = 10_000): Promise<number | null> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode);
   return new Promise((resolveExit, reject) => {
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Child failed to exit after shutdown.')); }, 10_000);
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`Child ${child.spawnfile} (pid ${child.pid}) failed to exit after shutdown in ${timeoutMs}ms.`));
+    }, timeoutMs);
     child.once('exit', code => { clearTimeout(timer); resolveExit(code); });
   });
 }
@@ -89,7 +92,7 @@ export async function startDogfood(scenario = 'web_console_dogfood', measurement
   process?: (process: { role: 'native' | 'provider_launcher'; pid: number }) => void;
   /** Runs after both original subprocesses exit, before fixture deletion. */
   afterExit?: () => void | Promise<void>;
-}, options: { imageMcp?: boolean; handshakeSeconds?: number; localWorkspacePicker?: boolean; localSessionRoots?: boolean } = {}) {
+}, options: { imageMcp?: boolean; handshakeSeconds?: number; emptyWorkspaceCatalog?: boolean; serverPluginImports?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rustx-web-console-'));
   const settings = join(directory, 'rustx.toml');
   const workspaceA = join(directory, 'A'), workspaceB = join(directory, 'B');
@@ -152,8 +155,8 @@ timezone = "UTC"
     // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
     const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = 600000\n[agent.tools]\nbuiltin = ${scenario === 'web_reading_surface' ? '[]' : '["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_list", "job_status", "job_wait", "job_cancel"]'}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + imageSource);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
-    if (options.localWorkspacePicker) {
-      writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceA, workspaceB])}\n`);
+    if (options.serverPluginImports) {
+      writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);
     }
     // Automatically repairable sources (#464): the App Server repairs the User
     // document at startup and Workspace A before its first Session resolves.
@@ -188,8 +191,7 @@ timezone = "UTC"
     let execution: { sessionId: string; workspace: string } | undefined;
     const startApp = async (listen = 'ws://127.0.0.1:0') => {
       const args = ['app-server', '--config', settings, '--runtime-root', join(directory, 'runtime'), '--listen', listen, '--token-file', tokenFile, '--product-host-token-file', productHostTokenFile];
-      if (options.localWorkspacePicker) args.push('--local-workspace-picker');
-      if (options.localSessionRoots) args.push('--local-session-root', workspaceA, '--local-session-root', workspaceB);
+      if (!options.emptyWorkspaceCatalog) args.push('--local-session-root', workspaceA, '--local-session-root', workspaceB);
       if (execution) args.push('--local-execution-session', execution.sessionId, '--local-execution-workspace', execution.workspace);
       app = spawn(binary, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
       appIdentity = nativeIdentity(app.pid);
@@ -206,22 +208,25 @@ timezone = "UTC"
       if (!response.ok) throw new Error(`Provider barrier failed: ${await response.text()}`);
       return response.json();
     };
-    const hostConfig = { nativeFilesystem: 'shared' as const, transportToken: token, productHostToken, endpoint: new URL(endpoint).href, picker: true, metadataFile: join(directory, 'workspaces.json'), roots: [
-      { id: 'root-a', cwd: workspaceA, displayName: 'Workspace A' }, { id: 'root-b', cwd: workspaceB, displayName: 'Workspace B' },
-    ] };
+    const hostConfig = { nativeFilesystem: 'shared' as const, transportToken: token, productHostToken, endpoint: new URL(endpoint).href, metadataFile: join(directory, 'workspaces.json') };
     const workspaceHost = await startWorkspaceHost(hostConfig);
+    if (!options.emptyWorkspaceCatalog) {
+      const catalog = await workspaceHost.host.listWorkspaces();
+      for (const row of catalog.workspaces) await workspaceHost.host.renameWorkspace(catalog, row.id, `Workspace ${row.displayName}`);
+    }
     const hostConfigFile = join(directory, 'host-config.json');
     writeFileSync(hostConfigFile, JSON.stringify(hostConfig), { mode: 0o600 });
     const startOnSameEndpoint = async () => {
       const restarted = await startApp(endpoint);
       if (new URL(restarted).href !== new URL(endpoint).href) throw new Error('Fixture restart changed the native endpoint.');
     };
-    const restartApp = async () => {
+    const restartApp = async (whileStopped?: () => void) => {
       app!.kill('SIGTERM');
       await exited(app!);
+      whileStopped?.();
       await startOnSameEndpoint();
     };
-    return { automaticTitles: scenario.startsWith('web_session_title_'), hostConfigFile, workspaceHost, workspaceHostUrl: workspaceHost.url, directory, endpoint, token, tokenFile, workspaceA, workspaceB, providerUrl, settings, writeSettings, control,
+    return { automaticTitles: scenario.startsWith('web_session_title_'), hostConfigFile, fixtureHome, workspaceHost, workspaceHostUrl: workspaceHost.url, directory, endpoint, token, tokenFile, workspaceA, workspaceB, providerUrl, settings, writeSettings, control,
       gate: (name: string, timeoutMs = 30_000) => control(`observations/await?kind=gate_reached&name=${name}&timeoutMs=${timeoutMs}`),
       release: (name: string) => control(`gates/${name}/release`, 'POST'),
       diagnostics: () => ({ providerErrors, appErrors, native: nativeDiagnostics(appIdentity) }),
@@ -265,7 +270,8 @@ timezone = "UTC"
           await drainAllWorkspaceHostRoutes();
           await workspaceHost.stop();
           app!.kill('SIGTERM'); provider.stdin.end();
-          const [providerCode] = await Promise.all([exited(provider), exited(app!)]);
+          // Allow the App Server its 30-second drain budget and time to exit.
+          const [providerCode] = await Promise.all([exited(provider), exited(app!, 35_000)]);
           await measurement?.afterExit?.();
           if (check && (!report.ok || providerCode !== 0)) throw new Error(`Provider scenario not satisfied (exit ${providerCode}): ${JSON.stringify(report)}`);
           return report;

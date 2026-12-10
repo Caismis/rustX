@@ -27,14 +27,9 @@ pub(in crate::app_server) fn error(error: std::io::Error) -> RpcError {
     domain(data)
 }
 impl AppServerConnection {
-    /// The shared dispatch gate every file query routed to a Session's
-    /// admitted Execution Client passes: the non-creating endpoint
-    /// lookup (absence is `ExecutionUnavailable`, never a fallback), the
-    /// admitted-workspace authorization against configured environment
-    /// roots checked before *and* after the exchange — a policy change
-    /// mid-exchange never reaches the caller — the detached-blocking
-    /// shape that keeps admission through a dropped waiter, and the
-    /// shared error mapping. Nothing here opens or stats the workspace.
+    /// Each file query holds the Session context and checks its lifetime on
+    /// both sides of the Client exchange. The blocking worker owns admission
+    /// through a dropped RPC waiter.
     async fn execution_file_query(
         &self,
         session_id: crate::local_runtime::session::SessionId,
@@ -54,17 +49,8 @@ impl AppServerConnection {
             let endpoint = manager
                 .execution_endpoint(&session_id)
                 .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
-            // Logical authorization only: the admitted workspace
-            // must sit under a configured root. A configured
-            // subtree grant never widens upward to the whole
-            // workspace, and nothing here opens or stats it.
-            let authorized = || {
-                manager
-                    .process_policy()
-                    .environment_roots
-                    .iter()
-                    .any(|root| endpoint.workspace().starts_with(root))
-            };
+            let lifetime = endpoint.workspace_lifetime();
+            let authorized = || !lifetime.is_cancelled();
             if !authorized() {
                 return Err(domain(ErrorData::EnvironmentUnauthorized));
             }
@@ -97,7 +83,7 @@ impl AppServerConnection {
             Method::CommandExec(params) => {
                 let received = self.commands.start(
                     &params,
-                    self.host.manager().clone(),
+                    self.host.manager(),
                     self.service_events.clone(),
                     owner,
                 )?;
@@ -127,10 +113,10 @@ impl AppServerConnection {
                 let endpoint = manager
                     .execution_endpoint(&session_id)
                     .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
-                let root_grant = manager
-                    .environment
-                    .retirement(endpoint.workspace())
-                    .ok_or_else(|| domain(ErrorData::EnvironmentUnauthorized))?;
+                let root_grant = endpoint.workspace_lifetime();
+                if root_grant.is_cancelled() {
+                    return Err(domain(ErrorData::EnvironmentUnauthorized));
+                }
                 self.watches
                     .watch(
                         watch_id,
@@ -181,6 +167,7 @@ impl AppServerConnection {
                                 is_directory: false,
                                 is_file: true,
                                 is_symlink: false,
+                                mode: 0,
                                 size: range.metadata.size.get(),
                                 revision: range.metadata.revision,
                                 identity: range.metadata.identity,
@@ -351,15 +338,10 @@ impl AppServerConnection {
                 .execution_endpoint(&session_id)
                 .map_err(|_| domain(ErrorData::ExecutionUnavailable))?;
             let authorize = || {
-                if !manager
-                    .process_policy()
-                    .environment_roots
-                    .iter()
-                    .any(|root| endpoint.workspace().starts_with(root))
-                {
+                if endpoint.workspace_lifetime().is_cancelled() {
                     return Err(Error::new(
                         ErrorKind::PermissionDenied,
-                        "environment root unauthorized",
+                        "execution context retired",
                     ));
                 }
                 if closed.is_cancelled() {

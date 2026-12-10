@@ -227,12 +227,25 @@ impl AppServerConnection {
                     .map_err(session_error)?,
             }),
             Method::SessionCreate {
-                settings,
+                mut settings,
                 input_references,
                 dynamic_tools,
                 ..
             } => {
                 let manager = self.host.manager();
+                if self.session_workspace.as_ref() == Some(&settings.cwd) {
+                    settings.cwd = manager
+                        .register_workspace(
+                            settings.cwd,
+                            None,
+                            tokio_util::sync::CancellationToken::new(),
+                        )
+                        .await
+                        .map_err(|error| {
+                            rpc_error(-32602, &error.to_string(), Some(ErrorData::InvalidParams))
+                        })?
+                        .path;
+                }
                 let settings = manager
                     .resolve_session_input_references(settings, input_references)
                     .await

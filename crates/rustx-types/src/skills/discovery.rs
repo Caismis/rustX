@@ -231,8 +231,20 @@ impl Scanner<'_> {
     }
 }
 
+/// A collection exceeded its bounded discovery budget.
+#[derive(Debug)]
+pub struct CollectionLimit(String);
+
+impl std::fmt::Display for CollectionLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CollectionLimit {}
+
 fn invalid_data(message: String) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+    std::io::Error::new(std::io::ErrorKind::InvalidData, CollectionLimit(message))
 }
 
 #[cfg(test)]

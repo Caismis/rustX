@@ -11,6 +11,8 @@ use crate::local_runtime::configuration::{
     observation::digest,
     settings::{SettingsError, SourceTarget},
 };
+use crate::local_runtime::plugin_management::directory;
+use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::local_runtime::settings::{SourceDirectory, revision};
 use crate::package_io::PackageDirectory;
 use crate::runtime::resources::SourceScope;
@@ -109,7 +111,7 @@ fn asset_path(value: &str) -> Option<&Path> {
     .then_some(path)
 }
 
-fn asset(directory: &PackageDirectory, value: &str) -> Option<SkillDisplayIcon> {
+fn asset(value: &str, read_asset: &impl Fn(&Path) -> Option<Vec<u8>>) -> Option<SkillDisplayIcon> {
     let path = asset_path(value)?;
     let media_type = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => SkillIconMediaType::Png,
@@ -118,7 +120,7 @@ fn asset(directory: &PackageDirectory, value: &str) -> Option<SkillDisplayIcon> 
         "svg" => SkillIconMediaType::Svg,
         _ => return None,
     };
-    let bytes = read(directory, path, MAX_ICON_BYTES).ok()??;
+    let bytes = read_asset(path)?;
     media_type.matches(&bytes).then(|| SkillDisplayIcon::Asset {
         media_type,
         data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -250,7 +252,19 @@ pub(super) fn read_display(package: &SkillPackage, collection: &Path) -> Option<
     let root = package_root(package)?;
     let directory = PackageDirectory::open(&root).ok()?;
     let bytes = read(&directory, Path::new(SIDECAR), MAX_METADATA_BYTES).ok()?;
-    let document = document(bytes.as_deref())?;
+    project_display(package, &root, collection, bytes.as_deref(), |path| {
+        read(&directory, path, MAX_ICON_BYTES).ok().flatten()
+    })
+}
+
+fn project_display(
+    package: &SkillPackage,
+    root: &Path,
+    collection: &Path,
+    bytes: Option<&[u8]>,
+    read_asset: impl Fn(&Path) -> Option<Vec<u8>>,
+) -> Option<SkillDisplay> {
+    let document = document(bytes)?;
     let interface = document
         .get(INTERFACE)
         .and_then(serde_yaml_ng::Value::as_mapping);
@@ -278,10 +292,10 @@ pub(super) fn read_display(package: &SkillPackage, collection: &Path) -> Option<
     ]
     .into_iter()
     .flatten()
-    .find_map(|value| asset(&directory, value))
+    .find_map(|value| asset(value, &read_asset))
     .or_else(|| iconify(authored.icon.as_deref()?));
-    let revision = if editable_root(package, &root, collection) {
-        Some(display_revision(package, bytes.as_deref()).ok()?)
+    let revision = if editable_root(package, root, collection) {
+        Some(display_revision(package, bytes).ok()?)
     } else {
         None
     };
@@ -330,6 +344,105 @@ fn candidate(
         return Err(SettingsError::Invalid);
     }
     Ok(bytes)
+}
+
+fn bound_file(
+    endpoint: &LocalExecutionEndpoint,
+    path: &Path,
+    limit: u64,
+) -> io::Result<Option<(Vec<u8>, rustx_execution_protocol::FileStamp)>> {
+    let deadline = directory::deadline();
+    endpoint.read_workspace_source(path, deadline, |connection, relative| {
+        match connection.read_bounded_file(relative, limit, deadline, || Ok(())) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    })
+}
+
+fn bound_root<'a>(package: &'a SkillPackage, collection: &Path) -> Option<&'a Path> {
+    let location = package.offered_source();
+    let root = location.parent()?;
+    (location.file_name()? == SKILL_MARKDOWN_FILE && editable_root(package, root, collection))
+        .then_some(root)
+}
+
+pub(super) fn read_bound_display(
+    package: &SkillPackage,
+    endpoint: &LocalExecutionEndpoint,
+) -> Option<SkillDisplay> {
+    let collection = endpoint
+        .workspace()
+        .join(".agents")
+        .join(crate::skills::SKILLS_ROOT);
+    let root = bound_root(package, &collection)?;
+    let file = bound_file(endpoint, &root.join(SIDECAR), MAX_METADATA_BYTES).ok()?;
+    project_display(
+        package,
+        root,
+        &collection,
+        file.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        |path| {
+            bound_file(endpoint, &root.join(path), MAX_ICON_BYTES)
+                .ok()
+                .flatten()
+                .map(|(bytes, _)| bytes)
+        },
+    )
+}
+
+pub(super) fn write_bound_display(
+    package: &SkillPackage,
+    endpoint: &LocalExecutionEndpoint,
+    expected: &str,
+    mut authored: SkillDisplayWrite,
+    upload: Option<&SkillIconUpload>,
+) -> Result<String, SettingsError> {
+    let collection = endpoint
+        .workspace()
+        .join(".agents")
+        .join(crate::skills::SKILLS_ROOT);
+    let root = bound_root(package, &collection).ok_or(SettingsError::Invalid)?;
+    let sidecar = root.join(SIDECAR);
+    let original =
+        bound_file(endpoint, &sidecar, MAX_METADATA_BYTES).map_err(directory::source_io)?;
+    let original_bytes = original.as_ref().map(|(bytes, _)| bytes.as_slice());
+    let actual = display_revision(package, original_bytes)?;
+    if actual != expected {
+        return Err(SettingsError::Conflict {
+            scope: SourceScope::Workspace,
+            expected: expected.into(),
+            actual,
+        });
+    }
+    let asset = upload.map(SkillIconUpload::decode).transpose()?;
+    if let Some((name, _)) = &asset {
+        authored.icon_small = Some(format!("./assets/{name}"));
+        authored.icon_large = None;
+        authored.icon = None;
+    }
+    let bytes = candidate(original_bytes, authored)?;
+    if let Some((name, bytes)) = asset {
+        let path = root.join("assets").join(name);
+        match endpoint.write_workspace_document(&path, &bytes, None) {
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && bound_file(endpoint, &path, MAX_ICON_BYTES)
+                        .map_err(directory::source_io)?
+                        .is_some_and(|(stored, _)| stored == bytes) => {}
+            Err(error) => return Err(directory::source_io(error)),
+        }
+    }
+    endpoint
+        .write_workspace_document(
+            &sidecar,
+            &bytes,
+            original.as_ref().map(|(_, stamp)| stamp.revision.as_str()),
+        )
+        .map_err(directory::source_io)?;
+    display_revision(package, Some(&bytes))
 }
 
 impl UserConfigManager {

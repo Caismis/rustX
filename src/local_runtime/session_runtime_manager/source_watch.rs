@@ -481,6 +481,7 @@ fn root(path: &Path) -> PathBuf {
 
 /// Each reader's input files as the [`resolution`] entries a loader opening
 /// them traverses.
+#[cfg(test)]
 fn resolved(inputs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
     let mut entries: Vec<_> = inputs
         .into_iter()
@@ -842,27 +843,25 @@ impl SessionRuntimeManager {
     }
 
     fn known_sources(&self) -> KnownSources {
-        let (mut workspaces, inputs) = {
-            let application = self.applications.lock();
-            (
-                application.watched_source_directories(),
-                application.source_inputs(),
-            )
-        };
-        // A replacement, detached or retiring binding still reserves the
-        // Client as the physical Workspace authority.
-        let client_workspaces = self.execution.reserved_workspaces();
-        workspaces.retain(|directory| !client_workspaces.contains(directory));
         KnownSources {
             user: self.user_source_roots(),
-            inputs: resolved(
-                inputs
-                    .into_iter()
-                    .filter(|(workspace, _)| workspaces.contains(workspace))
-                    .collect(),
-            ),
-            workspaces,
+            workspaces: Vec::new(),
+            inputs: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn source_watch_capture_gate(&self) -> std::sync::Arc<super::tests::AsyncGate> {
+        self.registry
+            .0
+            .lock()
+            .unwrap()
+            .source_watch_captured
+            .clone()
+    }
+
+    async fn capture_watch_target(&self, target: &SourceTarget) {
+        self.observe_source_change(target).await;
     }
 
     /// Deliver `event` as the platform watcher of the running source watch
@@ -930,7 +929,7 @@ impl SessionRuntimeManager {
         }
         known.clone_from(&sources.inputs);
         for target in &appeared {
-            self.observe_source_change(target).await;
+            self.capture_watch_target(target).await;
         }
         !appeared.is_empty()
     }
@@ -967,7 +966,7 @@ impl SessionRuntimeManager {
         }
     }
 
-    async fn run_native_source_watch(
+    pub(super) async fn run_native_source_watch(
         &self,
         stop: tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
@@ -1062,19 +1061,10 @@ impl SessionRuntimeManager {
             settle(watcher.as_mut(), &mut active, &sources);
             targets.sort_by_key(|target| target.workspace().is_some());
             for target in targets {
-                self.observe_source_change(&target).await;
+                self.capture_watch_target(&target).await;
             }
             #[cfg(test)]
-            {
-                let gate = self
-                    .registry
-                    .0
-                    .lock()
-                    .expect("registry mutex")
-                    .source_watch_captured
-                    .clone();
-                gate.park().await;
-            }
+            self.source_watch_capture_gate().park().await;
         }
     }
 }

@@ -2,6 +2,22 @@
 
 use super::*;
 
+pub(super) fn unknown_context() -> io::Error {
+    read_error(ReadError::UnknownContext)
+}
+
+fn directory_error(error: DirectoryError) -> io::Error {
+    let kind = match error {
+        DirectoryError::Invalid => io::ErrorKind::InvalidInput,
+        DirectoryError::NotFound => io::ErrorKind::NotFound,
+        DirectoryError::NotADirectory => io::ErrorKind::NotADirectory,
+        DirectoryError::AlreadyExists => io::ErrorKind::AlreadyExists,
+        DirectoryError::PermissionDenied => io::ErrorKind::PermissionDenied,
+        DirectoryError::Unavailable => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, error)
+}
+
 fn valid_installation_name(name: &str) -> bool {
     let path = Path::new(name);
     rustx_execution_protocol::skills::valid_package_path(path)
@@ -27,9 +43,12 @@ pub struct LocalConnection {
     /// and `Drop` never send it twice.
     pub(super) closed: bool,
     pub(super) capabilities: BTreeSet<Capability>,
+    pub(super) paths: Option<MachinePaths>,
     pub(super) user_root: PathBuf,
     pub(super) connection: ConnectionId,
-    pub(super) admission: Admission,
+    pub(super) machine_admission: Option<MachineAdmission>,
+    pub(super) admission: Option<Admission>,
+    pub(super) contexts: std::collections::HashMap<ContextId, Admission>,
 }
 
 /// A verified range reply from the Client.
@@ -148,6 +167,15 @@ pub struct SearchResult {
     pub short_lines: bool,
 }
 
+/// Result of cleaning uploads at the Workspace identity recorded by the Server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUploadCleanup {
+    /// The owned allocation is durably absent.
+    Complete,
+    /// The Client found a different Workspace identity and left it untouched.
+    WorkspaceReplaced,
+}
+
 /// This watch no longer covers its path and retains its native cleanup slot.
 #[derive(Debug)]
 pub struct WatchRetiring;
@@ -182,10 +210,222 @@ enum ExchangeFailure {
 }
 
 impl LocalConnection {
-    /// The admission the peer was sent.
+    /// The Session context selected for scoped operations.
     #[must_use]
-    pub fn admission(&self) -> &Admission {
-        &self.admission
+    pub fn admission(&self) -> Option<&Admission> {
+        self.admission.as_ref()
+    }
+
+    /// The authenticated physical pair's identity.
+    #[must_use]
+    pub fn machine_admission(&self) -> Option<&MachineAdmission> {
+        self.machine_admission.as_ref()
+    }
+
+    /// Client-local startup paths reported by the authenticated machine.
+    #[must_use]
+    pub fn machine_paths(&self) -> Option<&MachinePaths> {
+        self.paths.as_ref()
+    }
+
+    /// Admits a Session and selects it for subsequent scoped operations.
+    /// Re-selecting an already open context never changes its workspace.
+    ///
+    /// # Errors
+    /// Returns the physical workspace error, a closed-context refusal, or an exchange failure.
+    pub fn open_context(
+        &mut self,
+        context: ContextId,
+        workspace: PathBuf,
+        expected: Option<DirectoryIdentity>,
+    ) -> io::Result<&Admission> {
+        self.bind_machine_context(
+            &MachineRequest::OpenContext {
+                context: context.clone(),
+                workspace: workspace.clone(),
+                expected,
+            },
+            context,
+            workspace,
+        )
+    }
+
+    /// Selects a context still retained by the Client after data-lane recovery.
+    ///
+    /// # Errors
+    /// Returns an error if the context is gone, the directory has changed, or the exchange fails.
+    pub fn resume_context(&mut self, context: ContextId, workspace: PathBuf) -> io::Result<()> {
+        self.bind_machine_context(
+            &MachineRequest::ResumeContext {
+                context: context.clone(),
+                workspace: workspace.clone(),
+            },
+            context,
+            workspace,
+        )
+        .map(|_| ())
+    }
+
+    fn bind_machine_context(
+        &mut self,
+        request: &MachineRequest,
+        context: ContextId,
+        workspace: PathBuf,
+    ) -> io::Result<&Admission> {
+        let machine = self
+            .machine_admission
+            .as_ref()
+            .ok_or(io::ErrorKind::Unsupported)?;
+        let admission = machine.session(context.session.clone(), context.generation, workspace);
+        match self.exchange_machine(request)? {
+            ClientReply::ContextOpened => {
+                self.contexts.insert(context, admission.clone());
+                Ok(self.admission.insert(admission))
+            }
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Selects a previously admitted context for subsequent scoped operations.
+    ///
+    /// # Errors
+    /// Returns an error if this pair has no such admitted context.
+    pub fn select_context(&mut self, context: &ContextId) -> io::Result<()> {
+        self.admission = Some(
+            self.contexts
+                .get(context)
+                .cloned()
+                .ok_or_else(unknown_context)?,
+        );
+        Ok(())
+    }
+
+    /// Closes a context and confirms physical settlement independently of the machine pair.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown context, unconfirmed settlement or exchange failure.
+    pub fn close_context(&mut self, context: &ContextId) -> io::Result<()> {
+        self.contexts.remove(context);
+        if self
+            .admission
+            .as_ref()
+            .is_some_and(|admission| ContextId::from(admission) == *context)
+        {
+            self.admission = None;
+        }
+        match self.exchange_machine(&MachineRequest::CloseContext {
+            context: context.clone(),
+        })? {
+            ClientReply::ContextClosed => Ok(()),
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Lists a directory on the authenticated Client without a Session.
+    ///
+    /// # Errors
+    /// Returns a typed directory error or an exchange failure.
+    pub fn list_directory(
+        &mut self,
+        path: &Path,
+        filter: Option<&str>,
+    ) -> io::Result<BrowseDirectory> {
+        match self.exchange_machine(&MachineRequest::ListDirectory {
+            path: path.to_owned(),
+            filter: filter.map(str::to_owned),
+        })? {
+            ClientReply::DirectoryListed(listing)
+                if listing.path.as_os_str() == path.as_os_str()
+                    && self
+                        .paths
+                        .as_ref()
+                        .is_some_and(|paths| listing.home == paths.home)
+                    && listing.entries.len()
+                        <= rustx_execution_protocol::machine::MAX_BROWSE_ENTRIES =>
+            {
+                Ok(listing)
+            }
+            ClientReply::DirectoryError(error) => Err(directory_error(error)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Creates one directory on the authenticated Client without a Session.
+    ///
+    /// # Errors
+    /// Returns a typed directory error or an exchange failure. The operation is never retried.
+    pub fn create_directory(&mut self, parent: &Path, name: &str) -> io::Result<PathBuf> {
+        match self.exchange_machine(&MachineRequest::CreateDirectory {
+            parent: parent.to_owned(),
+            name: name.to_owned(),
+        })? {
+            ClientReply::DirectoryCreated { path }
+                if path.as_os_str() == parent.join(name).as_os_str() =>
+            {
+                Ok(path)
+            }
+            ClientReply::DirectoryError(error) => Err(directory_error(error)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Resolve an absolute Client directory and capture its device and inode.
+    ///
+    /// # Errors
+    /// Returns the physical directory error or a failed machine exchange.
+    pub fn resolve_directory(
+        &mut self,
+        path: &Path,
+    ) -> io::Result<rustx_execution_protocol::machine::ResolvedDirectory> {
+        match self.exchange_machine(&MachineRequest::ResolveDirectory {
+            path: path.to_owned(),
+        })? {
+            ClientReply::DirectoryResolved(directory)
+                if is_normalized_absolute_path(&directory.path) =>
+            {
+                Ok(directory)
+            }
+            ClientReply::DirectoryError(error) => Err(directory_error(error)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Removes an owned Session upload directory from the captured physical Workspace.
+    ///
+    /// # Errors
+    /// Returns an error if the Client cannot settle the cleanup.
+    pub fn remove_session_uploads(
+        &mut self,
+        workspace: rustx_execution_protocol::machine::ResolvedDirectory,
+        session: rustx_execution_protocol::SessionId,
+    ) -> io::Result<SessionUploadCleanup> {
+        if !self.supports(Capability::TreeMutations) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        match self.exchange_machine(&MachineRequest::RemoveSessionUploads { workspace, session })? {
+            ClientReply::TreeMutated => Ok(SessionUploadCleanup::Complete),
+            ClientReply::UploadCleanupWorkspaceReplaced => {
+                Ok(SessionUploadCleanup::WorkspaceReplaced)
+            }
+            ClientReply::TreeOutcomeUnknown => Err(io::Error::other(WriteOutcomeUnknown)),
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    fn exchange_machine(&mut self, request: &MachineRequest) -> io::Result<ClientReply> {
+        if self.machine_admission.is_none() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let encoded = encode_record(request)?;
+        self.gate()?;
+        let deadline = Some(Instant::now() + PAGE_REQUEST_TIMEOUT);
+        self.channel
+            .send(&encoded, deadline)
+            .and_then(|()| self.channel.receive(deadline))
+            .map_err(|error| self.retire(error))
     }
 
     /// The User resource base as seen by this admitted peer.
@@ -287,7 +527,11 @@ impl LocalConnection {
     /// after teardown takes the worker.
     #[must_use]
     pub fn control(&self) -> Option<ControlHandle> {
-        self.control.as_ref().map(|control| control.handle.clone())
+        self.control.as_ref().map(|control| {
+            let mut handle = control.handle.clone();
+            handle.context = self.admission().map(ContextId::from);
+            handle
+        })
     }
 
     /// Marks the stream unusable, disconnects the binding, and shuts the
@@ -382,7 +626,14 @@ impl LocalConnection {
         deadline: Option<Instant>,
     ) -> io::Result<(EncodedRecord, Option<Instant>)> {
         if self.owner.is_some() {
-            return Ok((encode_record(request)?, deadline));
+            let request = match request {
+                ClientRequest::Ping => MachineRequest::Ping,
+                request => MachineRequest::Session {
+                    context: ContextId::from(self.admission().ok_or_else(unknown_context)?),
+                    request: request.clone(),
+                },
+            };
+            return Ok((encode_record(&request)?, deadline));
         }
         let deadline = deadline.unwrap_or_else(|| Instant::now() + PAGE_REQUEST_TIMEOUT);
         let remaining_ms = u32::try_from(
@@ -412,7 +663,13 @@ impl LocalConnection {
             return self
                 .channel
                 .receive(deadline)
-                .map_err(ExchangeFailure::Unknown);
+                .map_err(ExchangeFailure::Unknown)
+                .and_then(|reply| match reply {
+                    ClientReply::Error {
+                        kind: ReadError::UnknownContext,
+                    } => Err(ExchangeFailure::Refused(unknown_context())),
+                    reply => Ok(reply),
+                });
         }
         let reply_deadline = deadline.map(|limit| limit + delegation::DATA_REPLY_BUDGET);
         match self
@@ -1727,10 +1984,11 @@ impl LocalConnection {
         if !self.capabilities.contains(&Capability::WorkspaceChanges) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        if request.key().incarnation != self.admission.server_incarnation
-            || request.key().session != self.admission.session
-            || request.key().instance != self.admission.instance
-            || request.key().generation != self.admission.generation
+        let admission = self.admission().ok_or_else(unknown_context)?;
+        if request.key().incarnation != admission.server_incarnation
+            || request.key().session != admission.session
+            || request.key().instance != admission.instance
+            || request.key().generation != admission.generation
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -2919,6 +3177,7 @@ impl LocalConnection {
                                 original: None,
                                 size: bytes.len() as u64,
                                 connection: self.connection.clone(),
+                                context: self.admission().map(ContextId::from),
                             },
                             deadline,
                             &|| Ok(()),
@@ -2939,6 +3198,7 @@ impl LocalConnection {
                                 original: None,
                                 size: bytes.len() as u64,
                                 connection: self.connection.clone(),
+                                context: self.admission().map(ContextId::from),
                             },
                             deadline,
                             &|| Ok(()),
@@ -2973,6 +3233,7 @@ impl LocalConnection {
             original,
             size,
             connection: self.connection.clone(),
+            context: self.admission().map(ContextId::from),
         })
     }
 
@@ -3018,13 +3279,19 @@ impl LocalConnection {
         admit: &impl Fn() -> io::Result<()>,
         sent: &impl Fn(),
     ) -> io::Result<FileStamp> {
-        if prepared.connection != self.connection {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "prepared mutation belongs to a different connection",
+        self.check_prepared_context(prepared)?;
+        self.commit_write(prepared.ticket, prepared.size, deadline, admit, sent)
+    }
+
+    fn check_prepared_context(&self, prepared: &PreparedMutation) -> io::Result<()> {
+        if prepared.connection != self.connection
+            || prepared.context != self.admission().map(ContextId::from)
+        {
+            return Err(invalid_input(
+                "prepared mutation belongs to a different execution context",
             ));
         }
-        self.commit_write(prepared.ticket, prepared.size, deadline, admit, sent)
+        Ok(())
     }
 
     /// The abort half: removes the ticketed preparation while the binding
@@ -3042,12 +3309,7 @@ impl LocalConnection {
         admit: &impl Fn() -> io::Result<()>,
         sent: &impl Fn(),
     ) -> io::Result<()> {
-        if prepared.connection != self.connection {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "prepared mutation belongs to a different connection",
-            ));
-        }
+        self.check_prepared_context(prepared)?;
         match self.exchange_admitted(
             &ClientRequest::AbortWrite {
                 ticket: prepared.ticket,
@@ -3258,6 +3520,7 @@ impl LocalConnection {
             original: Some(original),
             size: published_size.get(),
             connection: self.connection.clone(),
+            context: self.admission().map(ContextId::from),
         })
     }
 
@@ -3337,6 +3600,7 @@ impl LocalConnection {
 /// byte count the `Written` receipt must match exactly.
 #[derive(Debug, Clone)]
 pub struct PreparedMutation {
+    context: Option<ContextId>,
     /// The Client-issued ticket — never zero, never reused.
     pub ticket: DecimalU64,
     /// The prepared original: `Some` for a replace, `None` for a
@@ -3634,6 +3898,7 @@ impl PhysicalError {
                 "User Skill exceeds a sync or cache bound; exclude it with .ignore"
             }
             ReadError::Unavailable => "physical operation unavailable",
+            ReadError::UnknownContext => "execution context is unknown or closed",
             ReadError::SkillCollectionUnavailable => "official User Skill collection unavailable",
             ReadError::Busy => "physical preparation budget is full",
         }
@@ -3666,6 +3931,7 @@ fn read_error(kind: ReadError) -> io::Error {
         ReadError::SearchBudgetExceeded => io::ErrorKind::QuotaExceeded,
         ReadError::Invalid | ReadError::SearchNeedsDirectory => io::ErrorKind::InvalidInput,
         ReadError::Unavailable | ReadError::SkillCollectionUnavailable => io::ErrorKind::Other,
+        ReadError::UnknownContext => io::ErrorKind::NotConnected,
         ReadError::Busy => io::ErrorKind::ResourceBusy,
     };
     io::Error::new(error_kind, PhysicalError(kind))

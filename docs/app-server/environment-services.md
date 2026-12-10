@@ -17,35 +17,14 @@ stdio retain #532's admission rules. Every authenticated, initialized ordinary
 client has the same API eligibility. JWT role/scope claims confer no extra or
 reduced API access. Upgrade-time expiry does not revoke an established socket.
 
-The native User/Host process policy grants environment roots:
-
-```toml
-[app_server]
-environment_roots = ["/absolute/workspace"]
-```
-
-An empty list grants no environment access. Workspace-authored configuration
-cannot grant these roots. Public source authoring uses the existing User source
-validation, revision/CAS and automatic application owner. Grant removal fences
-new work and cancels commands and watches admitted under the removed root. A
-replacement directory at the same path cannot inherit a live Client binding
-to the old Workspace inode. A configured but
-unopenable root is unavailable. Root grants do not imply an OS sandbox: the
-existing Unix restrictions and the host user's OS permissions remain effective.
-The trusted host still owns user-to-process isolation and deployment policy.
-
-Environment paths, including command cwd, must be absolute UTF-8 paths under a
-configured root. Parent components are rejected. Directory resolution uses
-retained descriptors, no-follow opens and ancestor-edge identity checks. Generic
-file reads/writes/copies refuse symlink traversal; metadata and listings describe
-links without following them, and removal unlinks the link itself. Root removal
-is refused. Both sides of a cross-root copy require their own current grant.
-Requests cannot grant roots by supplying cwd, a Thread or a preview filename.
-
-These are native resource constraints, not client roles or additional tokens.
-Private Product Host plumbing remains separately owned; it does not gate any of
-these public methods. Preview, committed deliveries, uploads and original
-Downloads retain their existing native source identities and publication owners.
+The Server persists workspace registrations by environment and Client directory
+identity. The authenticated Product Host opens one workspace-management WebSocket
+and correlates requests by ID. Cancelling a request leaves the machine pair
+available. `browse-info` obtains the Client's explicit HOME and capabilities.
+Directory listing, mkdir and registration work before any Session is admitted.
+A Session or management context uses the directory registration to address
+Client-owned files. User `environment_roots` governs Server-owned plugin
+imports and plays no part in workspace admission.
 
 ## Commands and PTYs
 
@@ -169,9 +148,9 @@ gated before decoding).
 `fs/readFile`, `fs/getMetadata`, `fs/readDirectory`, `fs/writeFile`,
 `fs/createDirectory`, `fs/remove`, `fs/copy`, and `fs/watch` carry `sessionId`
 and dispatch through that Session's admitted Execution Client. A Session
-without an admitted Client fails `ExecutionUnavailable`. The write commits through a two-phase prepare/commit: the expected revision is verified
-against the retained target at prepare, the environment-root grant and the
-caller's open state are re-checked immediately before the commit frame, and a
+without an admitted Client fails `ExecutionUnavailable`. The write commits through a two-phase prepare/commit. The expected revision is verified
+against the retained target at prepare. The Session context and the
+caller's open state are rechecked immediately before the commit frame. A
 commit whose outcome crossed without an acknowledgement answers
 `OutcomeUnknown` — never a retry and never a false cancellation after a known
 success.
@@ -187,9 +166,8 @@ bound work instead of hydrating an unbounded directory tree.
 `expectedRevision: null` creates an absent file; it cannot overwrite an existing
 file. Replacements require the current native revision. Revision evidence includes
 file identity, length, mode, mtime and ctime with native precision. Native API writes
-serialize through the environment I/O owner. Root grants are retained during
-physical work; short native cancellation/commit gates order each publication
-against revocation without holding the process-policy lock across file I/O. A temporary sibling receives complete
+serialize through the Client's I/O owner. Short cancellation and commit gates
+order each publication against context retirement. A temporary sibling receives complete
 bytes, existing mode and file sync before revision/ancestor validation and atomic
 publication. Create uses a non-replacing link commit; replace uses rename. Directory
 sync follows publication. Pre-commit failure removes the temporary and preserves
@@ -226,7 +204,7 @@ can own eight watches, with 32 slots shared by the host. `fs/unwatch` uses
 the UI connection's existing ownership and sends an independent control
 request for the exact Client watch. A confirmed receipt proves the native
 observer exited. A lost receipt reports `OutcomeUnknown` and fences the
-execution pair. UI disconnect, root retirement, and Server shutdown also
+execution pair. UI disconnect, context retirement, and Server shutdown also
 end owner admission. The exact watch incarnation fences delayed hints
 and any queued retirement notice when an ID is reused. After automatic
 retirement, the Server keeps the slot until the terminal notice settles
@@ -275,14 +253,12 @@ descriptors, or an inventory above 64 KiB fail as `list_failed`; partial catalog
 are never labeled complete. Tool, resource and template descriptions are
 credential-redacted, and business invocation is unavailable through this API.
 `mcp/catalog` and `mcp/probe` accept an `execution_session` for the exact
-Workspace. Until the Workspace is reserved, HTTP diagnostics can read its
-authored document, including when the selected Session has no binding.
-Once reserved, the exact Session's Client verifies the source document
-revision. A reservation during an authored diagnostic invalidates its
-result. Stdio requires an admitted Client and retains that binding through
-physical close. HTTP connects from the Server, including when the definition
-was read through the Client. User-authored HTTP probing works independently
-of Execution Client readiness.
+HTTP diagnostics for a registered Workspace read its authored document through
+the shared Client and verify the source revision around discovery. Stdio runs
+through the selected context and retains that binding through physical close.
+HTTP connects from the Server, including when the definition was read through
+the Client. User-authored HTTP probing works independently of Execution Client
+readiness.
 The native connection owner includes every accepted literal environment/header
 value and every resolved sensitive reference in one private redaction set.
 Authorization and Proxy-Authorization Bearer inputs contribute both the complete

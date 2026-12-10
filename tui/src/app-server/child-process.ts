@@ -50,7 +50,9 @@ export interface AppServerLaunchOptions {
   runtimeRoot?: string | undefined;
   /** Explicit authorization to launch the sibling Execution Client. */
   localExecution?: { workspace: string; sessionId?: string };
-  localSessionRoot?: string;
+  /** Register this launch selection when a new Session first uses it. */
+  sessionWorkspace?: string;
+  localSessionRoots?: readonly string[];
 }
 
 export interface AppServerChildOptions {
@@ -93,8 +95,9 @@ export function appServerArguments(launch: AppServerLaunchOptions): string[] {
       argv.push("--local-execution-session", launch.localExecution.sessionId);
     }
   }
-  if (launch.localSessionRoot !== undefined) {
-    argv.push("--local-session-root", launch.localSessionRoot);
+  if (launch.sessionWorkspace !== undefined) argv.push("--session-workspace", launch.sessionWorkspace);
+  for (const root of launch.localSessionRoots ?? []) {
+    argv.push("--local-session-root", root);
   }
   // This TUI spawned the child and owns its pipes, so it is the stdio owner
   // the native process may delegate committed-delivery access to. The grant

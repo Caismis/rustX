@@ -87,13 +87,41 @@ it('T19 editor assembles exact split bytes and preserves upload ordering; late r
  const result=await readEditor(locator,async(block,offset):Promise<EditorPage>=>{
   reads.push(block);
   if(block===1)return {locator,block_index:block,upload:{session_id:'destination',batch_id:'batch',token:'receipt'},next_block:2};
-  if(block===2)return {locator,block_index:block,chunk:chunk(reference(1),0,new Uint8Array([65])),next_block:null};
+  if(block===2)return {locator,block_index:block,chunk:null,upload:null,next_block:3};
+  if(block===3)return {locator,block_index:block,chunk:chunk(reference(1),0,new Uint8Array([65])),next_block:null};
   return {locator,block_index:block,chunk:chunk(ref,offset,bytes.subarray(offset,Math.min(offset+2,bytes.length))),next_block:1};
  },()=>true);
- assert.deepEqual(result,[{type:'text',text:'🙂水'},{type:'upload',session_id:'destination',batch_id:'batch',token:'receipt'},{type:'text',text:'A'}]);assert.ok(reads.includes(1));
+ assert.deepEqual(result, { content: [{type:'text',text:'🙂水'},{type:'upload',session_id:'destination',batch_id:'batch',token:'receipt'},{type:'text',text:'A'}], unavailableAttachments: 1 });assert.ok(reads.includes(1));
  let release!:(value:EditorPage)=>void,current=true;
  const pending=readEditor(locator,()=>new Promise(resolve=>{release=resolve;}),()=>current).catch(error=>error);
  current=false;release({locator,block_index:0,chunk:chunk(reference(1),0,new Uint8Array([65]))});assert.match(String(await pending),/view was replaced/);
+});
+
+it('restores 33 available upload receipts from a committed fork', async () => {
+  const locator: EditorLocator = {session_id:'destination',node_id:'node',source_session:'source',source_node:'source-node',source_surface_revision:'1'};
+  const receipts = Array.from({ length: 33 }, (_, i) => ({ session_id: locator.session_id, batch_id: 'batch', token: `receipt-${i}` }));
+  const content = await readEditor(locator, async block => ({
+    locator, block_index: block, upload: receipts[block], next_block: block + 1 < receipts.length ? block + 1 : null,
+  }), () => true);
+  assert.deepEqual(content, { content: receipts.map(receipt => ({ type: 'upload', ...receipt })), unavailableAttachments: 0 });
+});
+
+it('applies text block and byte limits only to authored input', async () => {
+  const locator: EditorLocator = {session_id:'destination',node_id:'node',source_session:'source',source_node:'source-node',source_surface_revision:'1'};
+  const letter = chunk(reference(1), 0, Buffer.from('A'));
+  await assert.rejects(readEditor(locator, async block => ({
+    locator, block_index: block, chunk: letter, next_block: block < 32 ? block + 1 : null,
+  }), () => true), /exceeds the input budget/);
+
+  const fullText = reference(786_432);
+  const pageBytes = Buffer.alloc(65_536, 'a');
+  const readWithTail = (tail: EditorPage['chunk']) => readEditor(locator, async (block, offset) => block === 0
+    ? { locator, block_index: block, chunk: chunk(fullText, offset, pageBytes), next_block: 1 }
+    : { locator, block_index: block, chunk: tail, next_block: null }, () => true);
+  const restored = await readWithTail(null);
+  assert.equal(restored.unavailableAttachments, 1);
+  assert.deepEqual(restored.content, [{ type: 'text', text: 'a'.repeat(786_432) }]);
+  await assert.rejects(readWithTail(letter), /exceeds the input budget/);
 });
 
 it('T15 deferred null fields load through exact versioned byte reads rather than losing authoritative values',async()=>{

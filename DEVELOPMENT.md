@@ -63,28 +63,23 @@ these arguments and the native exit status propagates.
 For headless/integration use without pnpm, use `target/debug/rustx app-server`
 with an explicit native transport; see [App Server](docs/app-server-protocol.md).
 
-**Local Execution Client composition** — explicit opt-in, never a default:
+**Local Execution Client composition** starts one sibling on demand:
 
 ```sh
-cargo build --locked -p rustx --bin rustx
-cargo build --locked -p rustx-process-supervisor --bins
-cargo build --locked -p rustx-execution-client --bin rustx-execution-client
+cargo build --workspace --bins --locked
 target/debug/rustx app-server \
   --runtime-root /absolute/path/runtime \
   --listen stdio \
-  --local-execution-session ses_01900000-0000-7000-8000-000000000001 \
-  --local-execution-workspace /authorized/workspace
+  --local-session-root /absolute/workspace
 ```
 
-These flags launch exactly one Client for the named Session. Supplying only
-`--local-execution-workspace` first enrolls a minimal Session under a
-configured environment root. Bare `app-server` discovers and spawns
-nothing. The authorized Workspace path is validated lexically and must match
-the Session's reserved binding byte for byte. The Client executable is the
-`rustx-execution-client` built beside the `rustx` binary. Trusted `HOME`,
-`PATH` and `XDG_DATA_HOME` are inherited for Client runtime discovery.
-The Client receives the binding file and Workspace, starts in `/`, and
-has no access to the App Server protocol pipes.
+`--local-session-root` registers or reuses the selected workspace on each launch.
+Explicit `--local-execution-session` and `--local-execution-workspace` options
+can open or enroll an initial Session on that machine. Bare `app-server`
+without an execution or Product Host composition can serve history and
+Server-owned work without a Client. The sibling `rustx-execution-client` gets
+the private binding file and inherits the trusted process environment for
+runtime discovery. Sessions open independent contexts on the pair.
 
 Linux local composition requires `/usr/bin/bwrap` and a host policy that
 allows its user and PID namespace setup. On Ubuntu, load the distribution's
@@ -100,24 +95,24 @@ Client:
 rustx app-server \
   --runtime-root /absolute/path/runtime \
   --listen stdio \
-  --execution-session ses_01900000-0000-7000-8000-000000000001 \
   --execution-ws-listen 127.0.0.1:0 \
   --execution-bootstrap-out /private/dir/bootstrap
 # A wildcard --execution-ws-listen (0.0.0.0:0 or [::]:0) requires
 # --execution-advertise-ip <IP>: the address Clients dial and the
 # certificate IP SAN.
-# Optionally add --execution-public-url wss://IP:PORT/execution/v10 when a
+# Optionally add --execution-public-url wss://IP:PORT/execution/v11 when a
 # trusted ingress terminates TLS and forwards to the listener.
 
 # On the Client host, out of band:
 rustx-execution-client --binding-file /private/dir/bootstrap \
-  --workspace /independently/trusted/workspace \
   [--tls-ca-file /private/dir/ca.pem]
 ```
 
-The three `--execution-*` flags conflict with `--local-execution-*` and
-never launch a Client; the workspace is resolved only from the Session's
-trusted catalog. `--execution-ws-listen` accepts any numeric `IP:PORT`.
+The remote listener and bootstrap options select an operator-started Client.
+To use it from the installed or development Web carrier, forward those options
+to `rustx web` or `pnpm --dir dev web --`. Register its directories through the
+picker after the Client connects. `--execution-ws-listen` accepts numeric
+`IP:PORT`.
 A direct binding advertises the listen IP by default, or
 `--execution-advertise-ip` for a wildcard listener, and publishes a `wss`
 URL and its own certificate in the `0600` bundle. The Client uses that
@@ -125,7 +120,7 @@ certificate as its only trust anchor. With `--execution-public-url`, the
 operator provides and secures the ingress and its cleartext hop to the
 listener; `--execution-advertise-ip` conflicts with it. The Client may use
 `--tls-ca-file` for that ingress. It validates the numeric IP and the
-exact `/execution/v10` path and completes TLS before sending a credential.
+exact `/execution/v11` path and completes TLS before sending a credential.
 
 
 **TUI** — existing TUI composition root and `AppServerHost.spawnLocal`:
@@ -153,10 +148,11 @@ pnpm --dir dev web -- \
   --workspace /absolute/path/another-workspace
 ```
 
-At least one explicit absolute Workspace root is required. By default, the Web
-launcher passes each canonical root to the App Server for local Session execution.
-New and resumed Sessions in those Workspaces use the sibling `rustx-execution-client`
-for filesystem and shell tools. An explicit native execution binding selects its own scope.
+The optional `--workspace` paths register initial directories through the
+local Client. Without them, open **Add Workspace** in the sidebar and choose
+from the Client filesystem. New and resumed Sessions use separate execution
+contexts on the sibling `rustx-execution-client` for their filesystem and shell
+tools.
 The launcher starts the
 real App Server on `ws://127.0.0.1:7218`, waits for its bound-listener announcement,
 and starts the normal Vite carrier on `http://127.0.0.1:7217` with one ephemeral
@@ -201,7 +197,7 @@ reconnect reuses them and reload obtains them again from authenticated bootstrap
 For the minimal local launch, use:
 
 ```sh
-pnpm --dir dev web -- --workspace /absolute/path/to/project
+pnpm --dir dev web
 ```
 
 Externally managed App Servers use **Settings → Connection → Remote App Server**.
@@ -209,24 +205,19 @@ Select Remote explicitly and enter its endpoint and transport token there. Faile
 local startup never chooses Remote; failed Remote never chooses Local. Remote
 attachment grants no Product Host filesystem authority. See [connection security](web-console/CONNECTION.md).
 
-The Product Host owns Workspace navigation and registration. **Add Workspace**
-in the sidebar or Composer lists only operator-configured roots. To browse
-descendants, give the App Server corresponding `app_server.environment_roots`.
-The launcher enables the private, loopback-only Workspace picker over the
-Product Host credential. Each query admits a minimal Session on the sibling
-Execution Client. It verifies the Client directory revision before registering
-a folder and settles the Client before responding. Closing the dialog cancels
-the query. Browsing opens no Agent, provider or Managed Python runtime.
+**Add Workspace** opens at the target Client's HOME. The Product Host carries
+requests on its authenticated workspace-management connection, and the Server
+registers the selected directory and Client-reported identity. Closing the
+dialog cancels its requests while the shared machine connection stays active.
+Browse performs ordinary directory I/O. Workspace settings and MCP or Skill
+catalogs use the registered directory on the same Client before any Session
+exists.
 
-Dev Host registrations, names, order and the manually selected Workspace persist
-in `$XDG_STATE_HOME/rustx/web/<profile>/workspaces.json` (defaulting to
-`~/.local/state`). The profile hashes the canonical Workspace root set and opaque
-forwarded native arguments; location handles hash canonical root paths. Restarting
-with the same launch profile preserves registration identity even when native/Web
-ports or CLI root order change. The browser remembers an accepted selection
-immediately, while the Host persists it independently of the browser origin and
-before any message is sent. Folder registrations also retain the selected
-directory's filesystem identity across Host restarts.
+The Server persists workspace registrations under its runtime root. Product
+Host state in `$XDG_STATE_HOME/rustx/web/<profile>/workspaces.json` (defaulting
+to `~/.local/state`) contains display and selection preferences for those IDs.
+Session creation and pending settings writes retain their selected Workspace
+identity even when the browser changes selection.
 
 ## Ownership and shutdown
 

@@ -61,7 +61,7 @@ pub(crate) struct SessionDeletePreview {
     pub name: Option<String>,
     pub target_revision: String,
     pub scopes: Vec<DeletionScope>,
-    pub upload_workspaces: Vec<PathBuf>,
+    pub upload_workspaces: Vec<super::uploads::UploadWorkspace>,
 }
 /// Pre-commit safety rejection. No force path exists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +109,8 @@ pub(crate) struct DeletionRecord {
     pub session_id: SessionId,
     pub target_revision: String,
     pub scopes: Vec<DeletionScope>,
-    pub upload_workspaces: Vec<PathBuf>,
+    #[serde(deserialize_with = "super::catalog_file::deletion_workspaces")]
+    pub upload_workspaces: Vec<super::uploads::UploadWorkspace>,
 }
 /// An owned cleanup capability. It never borrows a catalog or root snapshot.
 #[derive(Debug)]
@@ -142,6 +143,11 @@ impl CleanupWork {
         #[cfg(test)]
         if let Some(gate) = &self.cleanup_gate {
             gate.enter();
+        }
+        if !self.record.upload_workspaces.is_empty() {
+            return Err(std::io::Error::other(
+                "upload cleanup requires the machine Client",
+            ));
         }
         self.run_private_allocations()
     }
@@ -222,9 +228,6 @@ impl CleanupWork {
         }
         if session.exists() {
             File::open(session)?.sync_all()?;
-        }
-        for workspace in &self.record.upload_workspaces {
-            super::uploads::cleanup(workspace, &self.record.session_id)?;
         }
         Ok(())
     }
@@ -620,15 +623,11 @@ pub(super) fn validate_records(document: &CatalogDocument) -> Result<(), Session
     let mut nodes = BTreeSet::new();
     for (id, record) in &document.deletions {
         validate_id(id.as_str(), "deleted session")?;
-        if record.upload_workspaces.iter().any(|path| {
-            !path.is_absolute()
-                || path.components().any(|c| {
-                    !matches!(
-                        c,
-                        std::path::Component::RootDir | std::path::Component::Normal(_)
-                    )
-                })
-        }) {
+        if record
+            .upload_workspaces
+            .iter()
+            .any(|root| super::uploads::validate_workspace(&root.path).is_err())
+        {
             return Err(invalid());
         }
         if *id != record.session_id
