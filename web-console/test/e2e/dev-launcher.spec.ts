@@ -186,7 +186,12 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     const staleProof = await page.evaluate(key => sessionStorage.getItem(key), BROWSER_SESSION_STORAGE);
     expect(staleProof).toBeTruthy();
-    await page.evaluate(([key, endpoint]) => localStorage.setItem(key, JSON.stringify({ endpoint, openViews: ['stale-session'], route: { kind: 'session', sessionId: 'stale-session' } })), ['rustx-console-view-v3', endpoint]);
+    const staleSession = 'ses_018f0000-0000-7000-8000-000000000001';
+    await page.evaluate(({ endpoint, staleSession }) => localStorage.setItem('rustx-console-view-v3', JSON.stringify({
+      endpoint, openViews: [staleSession], route: { kind: 'session', sessionId: staleSession },
+    })), { endpoint, staleSession });
+    // Leave the tab's storage in place while taking its Vite client offline.
+    await page.goto('about:blank');
     expect(await a.launcher.settle(130)).toBe(130);
     a = undefined;
 
@@ -194,13 +199,7 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     expect(new URL(b.ready.url).origin).toBe(origin);
     expect(b.ready.endpoint).toBe(endpoint);
     expect((await page.request.get(`${origin}/__rustx/bootstrap`, { headers: { [BROWSER_SESSION_HEADER]: staleProof! } })).status()).toBe(401);
-    // The reconnecting document can supersede the explicit reload. Assert
-    // the resulting authentication screen once either navigation commits.
-    try {
-      await page.reload({ waitUntil: 'commit' });
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes('net::ERR_ABORTED')) throw error;
-    }
+    await page.goto(origin);
     await expect(page.getByText('Reopen the startup URL printed by the launcher.')).toBeVisible();
     await expect(page.getByText('SyntaxError')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Reconnect now' })).toBeVisible();
@@ -211,7 +210,7 @@ capabilities = { input_modalities = ["text"], output_modalities = ["text"] }
     await expect(page.getByRole('button', { name: 'Select Workspace second workspace' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Select Workspace first workspace' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Choose Workspace' })).toContainText('second workspace');
-    await expect(page.getByText('stale-session')).toHaveCount(0);
+    await expect(page.getByText(staleSession)).toHaveCount(0);
     await chooseWorkspace(page, 'second workspace');
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     expect(errors).toEqual([]);
