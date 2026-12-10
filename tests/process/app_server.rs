@@ -2587,41 +2587,48 @@ async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
         assert_eq!(diagnostics(&client).await.loaded, 0);
-        let browse = || Method::FsReadDirectory {
-            session_id: id.clone(),
-            path: workspace.display().to_string(),
-            offset: 0,
-            limit: 16,
-            expected_revision: None,
-        };
-        await_admission(&client, &id, &workspace.join("marker")).await;
-        assert!(matches!(
-            result(&client, browse()).await,
-            MethodResult::DirectoryPage { page }
-                if page.entries.iter().any(|entry| entry.file_name == "selectable" && entry.metadata.is_directory)
-        ));
-        let browse_path = |path: &Path| Method::FsReadDirectory {
+        let browse = |path: &Path| Method::FsReadDirectory {
             session_id: id.clone(),
             path: path.display().to_string(),
             offset: 0,
             limit: 16,
             expected_revision: None,
         };
+        let observe_directory = |path: &Path| {
+            let request = browse(path);
+            let client = &client;
+            async move {
+                loop {
+                    match rpc(client, 43, request.clone()).await {
+                        Response::Success(response) => return Ok(response.result),
+                        Response::Failure(failure)
+                            if failure.error.data == Some(ErrorData::EnvironmentCapacityOrConflict) =>
+                        {
+                            // A configuration watch can briefly own the shared data lane.
+                            tokio::task::yield_now().await;
+                        }
+                        Response::Failure(failure) => return Err(failure),
+                    }
+                }
+            }
+        };
+        await_admission(&client, &id, &workspace.join("marker")).await;
         assert!(matches!(
-            result(&client, browse_path(&choice)).await,
-            MethodResult::DirectoryPage { page }
+            observe_directory(&workspace).await,
+            Ok(MethodResult::DirectoryPage { page })
+                if page.entries.iter().any(|entry| entry.file_name == "selectable" && entry.metadata.is_directory)
+        ));
+        assert!(matches!(
+            observe_directory(&choice).await,
+            Ok(MethodResult::DirectoryPage { page })
                 if page.next_offset.is_none() && page.entries.len() == 1
                     && page.entries[0].file_name == "keep.txt"
         ));
-        let Response::Failure(outside) =
-            rpc(&client, 43, browse_path(&f.root.path().join("b"))).await
-        else {
+        let Err(outside) = observe_directory(&f.root.path().join("b")).await else {
             panic!("an absolute path outside the authorized root was accepted");
         };
         assert_eq!(outside.error.data, Some(ErrorData::EnvironmentUnauthorized));
-        let Response::Failure(linked) =
-            rpc(&client, 43, browse_path(&workspace.join("outside"))).await
-        else {
+        let Err(linked) = observe_directory(&workspace.join("outside")).await else {
             panic!("a directory symlink escaped the authorized root");
         };
         // openat with NOFOLLOW can report ELOOP or ENOTDIR, depending on the OS.
@@ -2647,7 +2654,7 @@ async fn execution_enrollment_waits_for_client_and_session_deletion_keeps_it() {
                 if session_id == id
         ));
         assert_eq!(std::fs::read(choice.join("keep.txt")).unwrap(), b"keep after cancelling selection");
-        assert!(matches!(rpc(&client, 45, browse()).await, Response::Failure(_)));
+        assert!(matches!(rpc(&client, 45, browse(&workspace)).await, Response::Failure(_)));
         assert!(matches!(
             rpc(&client, 46, Method::SessionRead { session_id: id }).await,
             Response::Failure(_)
