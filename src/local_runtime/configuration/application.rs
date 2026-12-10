@@ -162,12 +162,6 @@ pub(crate) struct CapturedApplication {
     pub(crate) process: super::super::app_server_policy::AppServerPolicy,
     pub(crate) revision: String,
     pub(crate) context: Result<super::ProspectiveSessionConfig, String>,
-    /// Every file the capture read or tried to read, whether or not
-    /// `context` succeeded: a newly selected instruction file that is not yet
-    /// valid stays an input, so a fix to it alone is observed. Diagnostics
-    /// keep naming the authored file at fault.
-    #[cfg(test)]
-    pub(crate) read: Vec<std::path::PathBuf>,
 }
 
 /// Physical reads from one bound capture, including reads that preceded a
@@ -585,42 +579,8 @@ impl ApplicationState {
         }
     }
 
-    /// Initial resolution happens only for an uninitialized source scope. Once
-    /// established, authored input cannot bypass successful native publication.
-    /// A new Session's selection must resolve. A `persisted` Session's
-    /// selection is its own earlier choice: when the catalog no longer admits
-    /// it, the Session still binds and loads, reporting it unavailable.
-    #[cfg(test)]
-    pub(crate) fn initial_binding(
-        &mut self,
-        configuration: &super::UserConfigManager,
-        input: &super::SessionConfigInput,
-        credentials: &crate::credentials::CredentialSnapshot,
-        persisted: bool,
-    ) -> Result<super::AdmittedSessionConfig, String> {
-        let key = super::capture::canonical_directory(&input.cwd)?;
-        if !input.authoring.is_empty() {
-            let mut canonical_input = input.clone();
-            canonical_input.cwd = key;
-            let capture = configuration
-                .capture_session_application(&canonical_input, credentials, None)?
-                .context?;
-            Self::validate_default(&capture, credentials)?;
-            return Self::admit_initial(capture, &canonical_input, credentials, persisted);
-        }
-        let capture = match self.creation_capture(configuration, &key, credentials)? {
-            std::borrow::Cow::Borrowed(capture) => capture.clone(),
-            std::borrow::Cow::Owned(capture) => {
-                self.available.insert(key.clone(), capture.clone());
-                capture
-            }
-        };
-        Self::admit_initial(capture, input, credentials, persisted)
-    }
-
-    /// A Client-bound document has Session authority; two Clients can serve
-    /// different authored bytes at the same logical path. This capture never
-    /// borrows or populates the directory's Session-creation cache.
+    /// Capture Session-authored inputs without consulting or populating the
+    /// Workspace's Session creation cache.
     pub(crate) fn initial_bound_session(
         configuration: &super::UserConfigManager,
         input: &super::SessionConfigInput,
@@ -722,80 +682,6 @@ impl ApplicationState {
         );
         Self::validate_selection(&capture, credentials, persisted)?;
         capture.admit(|| credentials.clone())
-    }
-
-    /// The capture a Session created in the canonical directory `key` binds:
-    /// its published source, or on first use a freshly resolved and validated
-    /// one. Nothing is published here; `initial_binding` owns that step.
-    #[cfg(test)]
-    fn creation_capture(
-        &self,
-        configuration: &super::UserConfigManager,
-        key: &std::path::Path,
-        credentials: &crate::credentials::CredentialSnapshot,
-    ) -> Result<std::borrow::Cow<'_, super::ProspectiveSessionConfig>, String> {
-        if let Some(capture) = self.available.get(key) {
-            // A first usable model can bootstrap creation after an empty
-            // catalog. Preserve the Workspace's last published resources.
-            if capture.config.agent.model.is_none()
-                && let Some(desired) = self
-                    .desired_sources
-                    .get(key)
-                    .and_then(|input| input.as_ref().ok())
-                    .and_then(|input| input.context.as_ref().ok())
-                && desired.config.agent.model.is_some()
-                && let Some(candidate) =
-                    Self::creation_catalog_candidate(capture, desired, credentials, false)
-            {
-                return Ok(std::borrow::Cow::Owned(candidate));
-            }
-            return Ok(std::borrow::Cow::Borrowed(capture));
-        }
-        let capture = configuration
-            .capture_application(
-                &super::SessionConfigInput::new(key.to_path_buf()),
-                Some(credentials),
-            )?
-            .context?;
-        Self::validate_default(&capture, credentials)?;
-        capture.validate_resource_authority()?;
-        Ok(std::borrow::Cow::Owned(capture))
-    }
-
-    /// The exact catalog `session/models` serves for a Session created in
-    /// `cwd` now. Read-only: it neither publishes a capture nor creates a
-    /// Session, and it fails where Session creation would fail.
-    #[cfg(test)]
-    pub(crate) fn session_creation_models(
-        &self,
-        configuration: &super::UserConfigManager,
-        cwd: &std::path::Path,
-        credentials: &crate::credentials::CredentialSnapshot,
-    ) -> Result<
-        (
-            crate::model::catalog::ModelCatalogView,
-            crate::model::session::SessionModelConfig,
-        ),
-        String,
-    > {
-        let key = super::capture::canonical_directory(cwd)?;
-        let capture = self.creation_capture(configuration, &key, credentials)?;
-        let default = capture
-            .config
-            .agent
-            .model
-            .clone()
-            .ok_or(NO_CONVERSATION_MODEL)?;
-        let catalog = capture
-            .models
-            .resolve(credentials)
-            .map_err(|error| error.to_string())?;
-        Ok((
-            crate::model::invocation::ModelBindingRegistry::new(catalog)
-                .map_err(|error| error.to_string())?
-                .catalog_view(),
-            default,
-        ))
     }
 
     /// Join the captured desired source without rereading authored files. The
@@ -986,22 +872,6 @@ impl ApplicationState {
             .unwrap_or(ConfigurationChangeReason::Source)
     }
 
-    /// Ingestion is part of the source transaction. The worker receives these
-    /// exact bytes; it never completes a candidate by reading newer files.
-    #[cfg(test)]
-    pub(crate) fn capture(
-        &mut self,
-        scope: String,
-        source: &std::path::Path,
-        input: Result<CapturedApplication, String>,
-    ) -> ApplicationIdentity {
-        self.record_source(source, &input);
-        self.bound_observations.remove(&scope);
-        self.scope_sources
-            .insert(scope.clone(), source.to_path_buf());
-        self.capture_session_source(scope, source, input)
-    }
-
     /// A bound Session never publishes its Client's view into the
     /// path-keyed authoring cache or reloads from that cache.
     pub(crate) fn capture_bound_source(
@@ -1150,19 +1020,6 @@ impl ApplicationState {
             .clear();
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_source(
-        &mut self,
-        source: &std::path::Path,
-        input: &Result<CapturedApplication, String>,
-    ) {
-        self.desired_sources
-            .insert(source.to_path_buf(), input.clone());
-        if let Ok(input) = input {
-            self.desired_process = Some(input.process.clone());
-        }
-    }
-
     /// A typed model-catalog edit reaches new Sessions at the source commit,
     /// even when no Session worker exists. Other units keep their previous
     /// creation authority. Existing Sessions still apply the ordinary capture.
@@ -1210,37 +1067,6 @@ impl ApplicationState {
         Self::validate_default(&candidate, credentials).ok()?;
         candidate.validate_resource_authority().ok()?;
         Some(candidate)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn source_inputs(&self) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
-        let captured = self.available.iter().map(|(directory, config)| {
-            (
-                directory,
-                config.source_revisions.keys().collect::<Vec<_>>(),
-            )
-        });
-        let desired = self
-            .desired_sources
-            .iter()
-            .filter_map(|(directory, capture)| {
-                let capture = capture.as_ref().ok()?;
-                let mut files: Vec<_> = capture.read.iter().collect();
-                if let Ok(config) = &capture.context {
-                    files.extend(config.source_revisions.keys());
-                }
-                Some((directory, files))
-            });
-        captured
-            .chain(desired)
-            .flat_map(|(directory, files)| {
-                files
-                    .into_iter()
-                    .map(|file| (directory.clone(), file.clone()))
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
     }
 
     #[cfg(test)]
@@ -1455,7 +1281,7 @@ mod tests {
         // A Session scope: the key is the Session identity, the owners are the
         // User document plus the Workspace document at its capture directory.
         let session = "ses_00000000-0000-7000-8000-000000000001";
-        state.capture(
+        state.capture_bound_source(
             session.into(),
             std::path::Path::new("/workspace/A"),
             Err("capture failed".into()),
@@ -1499,7 +1325,7 @@ mod tests {
     #[test]
     fn t08_failed_capture_has_no_manufactured_input_revision() {
         let mut state = ApplicationState::default();
-        let identity = state.capture(
+        let identity = state.capture_bound_source(
             "s".into(),
             std::path::Path::new("/workspace"),
             Err("input changed during capture".into()),

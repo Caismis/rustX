@@ -485,9 +485,27 @@ impl Fixture {
         machine
     }
 
+    pub(super) async fn reopen_session_context(
+        &self,
+        session: &SessionId,
+    ) -> Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint> {
+        let endpoint = self
+            .manager
+            .execution
+            .close_session_admission(session)
+            .unwrap();
+        endpoint.settle().await.unwrap();
+        self.manager.execution.retire(session);
+        self.manager
+            .bind_existing_session_workspace(session)
+            .await
+            .unwrap()
+    }
+
     pub(super) async fn admit_execution_pair(
         endpoint: &Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint>,
     ) {
+        let endpoint = endpoint.machine_pair_owner();
         let rustx::local_runtime::session_runtime_manager::ExecutionListener::Unix(std_listener) =
             endpoint.listener()
         else {

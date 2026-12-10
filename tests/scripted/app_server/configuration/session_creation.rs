@@ -296,11 +296,26 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
         // altering the authored preference or creating a Session on a read.
         let removed = fixture.workspaces[0].parent().unwrap().join("removed");
         std::fs::create_dir(&removed).unwrap();
-        std::fs::write(
-            removed.join("rustx.toml"),
-            "[agent.model]\nmodel = \"local/missing\"\n",
-        )
-        .unwrap();
+        let mut missing_credentials = document["providers"]["local"].clone();
+        missing_credentials["api_key"] = "$UNSET_FIXTURE_KEY".into();
+        let mut unselectable = document["models"]["local/a"].clone();
+        unselectable["provider"] = "unconfigured".into();
+        unselectable["id"] = "unselectable".into();
+        let fallback_layer = toml::Table::from_iter([
+            (
+                "agent".into(),
+                toml::from_str("[model]\nmodel = 'local/missing'\n[model.auxiliary]\nmode = 'explicit'\nmodel = 'local/b'\n").unwrap(),
+            ),
+            (
+                "providers".into(),
+                toml::Value::Table(toml::Table::from_iter([("unconfigured".into(), missing_credentials)])),
+            ),
+            (
+                "models".into(),
+                toml::Value::Table(toml::Table::from_iter([("local/0-unselectable".into(), unselectable)])),
+            ),
+        ]);
+        std::fs::write(removed.join("rustx.toml"), toml::to_string(&fallback_layer).unwrap()).unwrap();
         fixture
             .manager
             .register_workspace(
@@ -312,14 +327,27 @@ async fn issue402_workspace_session_models_are_the_created_session_catalog() {
             .unwrap();
         let fallback = fixture
             .manager
-            .source_settings(&SourceTarget::Workspace { directory: removed })
+            .source_settings(&SourceTarget::Workspace { directory: removed.clone() })
             .await
             .unwrap();
-        assert!(
-            matches!(fallback.session_models, Some(SessionModelsView::Available {
-            default_model, ..
-        }) if default_model.model.as_str() == "local/a")
-        );
+        let Some(SessionModelsView::Available { default_model, .. }) = fallback.session_models else {
+            panic!("missing primary should fall back to an available model");
+        };
+        assert_eq!(default_model.model.as_str(), "local/a");
+        assert!(matches!(
+            &default_model.auxiliary,
+            crate::model::session::AuxiliaryModelPolicy::Explicit { model, .. }
+                if model.as_str() == "local/b"
+        ));
+        let error = fixture.manager.create_session(SessionPersistentState {
+            cwd: removed,
+            model: Some(crate::model::session::SessionModelConfig::of(
+                crate::model::catalog::ModelRef::parse("local/0-unselectable").unwrap(),
+            )),
+            session_config: None,
+            session_resources: None,
+        }).await.unwrap_err();
+        assert!(error.to_string().contains("UNSET_FIXTURE_KEY"), "{error}");
 
         // An invalid preset for an existing model is still a configuration
         // failure. A read creates no Session where native cannot bind one.
@@ -673,6 +701,18 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                 "all hidden is unavailable, never a hidden default"
             );
 
+            let agents = directory.join(".agents/agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(
+                agents.join("reviewer.toml"),
+                "instructions = 'Review'\n[model]\nmodel = 'local/a'\nprofile = 'missing'\n",
+            )
+            .unwrap();
+            std::fs::write(
+                directory.join("rustx.toml"),
+                "[agent]\nagents = ['reviewer']\n",
+            )
+            .unwrap();
             write(&fixture, 0, toggle(false)).await;
             let restored = fixture.manager.source_settings(&target).await.unwrap();
             let Some(SessionModelsView::Available {
@@ -688,6 +728,16 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(source["agent"]["model"]["model"].as_str(), Some("local/a"));
             let restored = create().await.unwrap().session.id;
+            {
+                let bindings = fixture
+                    .manager
+                    .sessions
+                    .configuration_bindings
+                    .lock()
+                    .unwrap();
+                assert!(bindings[&restored].config.agent.agents.is_empty());
+                assert!(bindings[&restored].subagents.is_empty());
+            }
             fixture.manager.load(&restored, None).await.unwrap();
             assert_eq!(
                 fixture
@@ -1014,24 +1064,26 @@ async fn issue422_creation_binding_precedes_multi_client_visibility() {
             f.manager.reconcile_configuration(&source).await.unwrap();
             source_settled(&f, &source).await;
             settled(&f, 0).await;
-            // A fresh creation capture really would select B, not merely a changed file.
+            // Inspect the current creation binding through its Workspace observation
+            // while the earlier creator is still parked.
+            let workspace = f
+                .manager
+                .registered_workspace(&f.workspaces[0])
+                .unwrap()
+                .unwrap();
+            let observation = f.manager.workspace_observation(workspace.id).await.unwrap();
+            let endpoint = observation.endpoint().unwrap();
             let fresh = f
                 .manager
                 .applications
                 .lock()
-                .initial_binding(
-                    &f.manager.configuration,
-                    &SessionConfigInput {
-                        authoring:
-                            crate::local_runtime::session_inputs::SessionAuthoredInputs::default(),
-                        cwd: f.workspaces[0].clone(),
-                        model: None,
-                    },
-                    &f.manager.credentials,
-                    false,
-                )
-                .unwrap();
-            assert_eq!(fresh.session_model().model.to_string(), "local/b");
+                .registered_creation_source(&endpoint)
+                .unwrap()
+                .clone();
+            assert_eq!(
+                fresh.config.agent.model.as_ref().unwrap().model.as_str(),
+                "local/b"
+            );
             assert_eq!(guidance(&fresh.project_context_files), "configuration B");
             if uncertain {
                 f.manager
@@ -2531,8 +2583,10 @@ async fn client_source_watch_reloads_guidance_and_skill_metadata_after_registrat
         write_marker(&marker, "Current after detach");
         select("../skills-a");
         Fixture::admit_execution_pair(&endpoint).await;
-        assert_eq!(endpoint.admission(), Some(&admission));
-        assert!(!endpoint.control().unwrap().same_pair(&retired_lane));
+        assert!(endpoint.control().is_none());
+        let reopened = fixture.reopen_session_context(&id).await;
+        assert_ne!(reopened.admission(), Some(&admission));
+        assert!(!reopened.control().unwrap().same_pair(&retired_lane));
         rebound.await.unwrap();
         loop {
             let resources = runtime.runtime_resources();
@@ -2926,7 +2980,7 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
         // its verification gate. Waiting on the stale request first can
         // leave the recovery Hello unread for its full transport deadline.
         Fixture::admit_execution_pair(&endpoint).await;
-        assert!(!endpoint.control().unwrap().same_pair(&lane));
+        assert!(endpoint.control().is_none());
         captured.release();
         let Response::Failure(failure) = stale.await.unwrap() else {
             panic!("lost pair accepted");
@@ -2937,6 +2991,8 @@ async fn bound_session_settings_settle_across_catalog_faults_and_drain() {
             (revision, original)
         );
         assert_eq!(observe(), before);
+        let reopened = fixture.reopen_session_context(id).await;
+        assert!(!reopened.control().unwrap().same_pair(&lane));
 
         let disk = Arc::new(Gate::default());
         let _release = disk.arm_scoped();

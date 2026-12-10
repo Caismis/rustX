@@ -180,6 +180,9 @@ pub struct SessionController {
     pub(crate) upload_commit_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     #[cfg(test)]
+    pub(crate) upload_verify_gate:
+        Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
+    #[cfg(test)]
     pub(crate) copy_upload_gate:
         Arc<std::sync::Mutex<Option<Arc<crate::runtime::conversation_runtime::Gate>>>>,
     #[cfg(test)]
@@ -262,6 +265,8 @@ impl SessionController {
             summary_invalidations,
             #[cfg(test)]
             upload_commit_gate: Arc::default(),
+            #[cfg(test)]
+            upload_verify_gate: Arc::default(),
             #[cfg(test)]
             copy_upload_gate: Arc::default(),
             #[cfg(test)]

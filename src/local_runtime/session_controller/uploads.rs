@@ -136,7 +136,7 @@ impl SessionController {
         .await;
         #[cfg(test)]
         {
-            let gate = self.upload_commit_gate.lock().unwrap().clone();
+            let gate = self.upload_verify_gate.lock().unwrap().clone();
             if let Some(gate) = gate {
                 tokio::task::spawn_blocking(move || gate.enter())
                     .await
@@ -159,6 +159,15 @@ impl SessionController {
             return Err(fail(error));
         }
 
+        #[cfg(test)]
+        {
+            let gate = self.upload_commit_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                tokio::task::spawn_blocking(move || gate.enter())
+                    .await
+                    .unwrap();
+            }
+        }
         registry
             .allocations
             .get_mut(&batch)

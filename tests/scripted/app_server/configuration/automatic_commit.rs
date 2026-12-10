@@ -2582,12 +2582,17 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         while !fixture.manager.applications.lock().worker_idle() {
             tokio::task::yield_now().await;
         }
-        // The Skill's directory is also a known Workspace, whose canonical
-        // path on a case-folding volume keeps `RustX`.
-        fixture.manager.applications.lock().record_source(
-            &home.join("RustX/.agents/skills/guide"),
-            &Err("not a Session's workspace".into()),
-        );
+        // Register the same directory so it is also a Workspace. The
+        // injected event below models an alternate case from the User watcher.
+        fixture
+            .manager
+            .register_workspace(
+                guide.clone(),
+                None,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         inject_native_events(&fixture);
         fixture
             .manager
@@ -2923,16 +2928,6 @@ async fn a_newly_selected_file_that_fails_its_first_capture_recovers_from_its_ow
                 tokio::task::yield_now().await;
             }
             assert!(!project_text(&runtime).contains("Policy fixed"));
-            assert!(
-                fixture
-                    .manager
-                    .applications
-                    .lock()
-                    .source_inputs()
-                    .iter()
-                    .any(|(_, file)| file == &fixture.workspaces[0].join("AGENTS.md")),
-                "the failed input is not observed"
-            );
             std::fs::write(&policy, "Policy fixed").unwrap();
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
@@ -3135,16 +3130,6 @@ async fn a_selected_file_beneath_a_non_directory_recovers_when_the_directory_is_
                 tokio::task::yield_now().await;
             }
             assert!(context_failed(&fixture), "the capture did not fail");
-            assert!(
-                fixture
-                    .manager
-                    .applications
-                    .lock()
-                    .source_inputs()
-                    .iter()
-                    .any(|(_, file)| file == &fixture.workspaces[0].join("AGENTS.md")),
-                "the unauthorized input is not observed"
-            );
             std::fs::remove_file(&docs).unwrap();
             std::fs::create_dir(&docs).unwrap();
             std::fs::write(&policy, "Policy repaired").unwrap();

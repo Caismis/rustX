@@ -744,7 +744,7 @@ async fn ancestor_swap_before_readiness_fails_closed_and_remains_owned() {
     let session = create_session(&manager, workspace.path()).await;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
-    *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
+    *controller.upload_verify_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
     let id = session.id.clone();
     let upload = tokio::spawn(async move {
@@ -1617,7 +1617,7 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
     let id = create_session(&manager, workspace.path()).await.id;
     let gate = Arc::new(Gate::default());
     let release = gate.arm_scoped();
-    *controller.upload_commit_gate.lock().unwrap() = Some(gate.clone());
+    *controller.upload_verify_gate.lock().unwrap() = Some(gate.clone());
     let worker = controller.clone();
     let addressed = id.clone();
     let operation = "b".repeat(32);
@@ -1647,7 +1647,7 @@ async fn post_materialization_verification_failure_is_durable_failed_and_retryab
     std::fs::create_dir(&path).unwrap();
     drop(release);
     assert!(upload.await.unwrap().is_err());
-    *controller.upload_commit_gate.lock().unwrap() = None;
+    *controller.upload_verify_gate.lock().unwrap() = None;
     assert_eq!(
         controller.upload_status(&id, &operation).await.unwrap(),
         UploadOutcome::Failed

@@ -179,7 +179,7 @@ impl SyncFlight {
         }
         check_sync_budget(&self.signal, self.deadline)?;
         state.pair = Some(FlightPair {
-            endpoint: std::sync::Arc::downgrade(endpoint),
+            endpoint: std::sync::Arc::downgrade(endpoint.machine_pair_owner()),
             connection: connection.connection_id().clone(),
         });
         Ok(())
@@ -1444,7 +1444,7 @@ impl LocalExecutionEndpoint {
         let lease = std::sync::Arc::new(UserSkillLease::new(self.clone()));
         let unproved_websocket = root_proof.is_none()
             && matches!(
-                &self.authority,
+                &self.machine_pair_owner().authority,
                 super::EndpointAuthority::Reserved(reserved)
                     if matches!(&reserved.listener, super::ExecutionListener::WebSocket(_))
             );

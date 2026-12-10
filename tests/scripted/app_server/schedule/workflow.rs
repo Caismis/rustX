@@ -595,8 +595,8 @@ async fn scheduled_native_effect(kind: ScheduledEffectKind) {
         match (kind,&view.effects[0].owner) {(ScheduledEffectKind::Tool,ScheduledEffectOwner::Tool{..})|(ScheduledEffectKind::Model,ScheduledEffectOwner::Model{..})|(ScheduledEffectKind::Agent,ScheduledEffectOwner::Agent{..})=>{},_=>panic!("missing exact native effect owner")}
         match kind {ScheduledEffectKind::Tool=>assert!(view.result.unwrap()["value"].as_str().unwrap().contains("RESIDENCY_SESSION")),ScheduledEffectKind::Model=>assert_eq!(view.result,Some(serde_json::json!({"value":"done"}))),ScheduledEffectKind::Agent=>assert_eq!(view.result,Some(serde_json::json!({}))),ScheduledEffectKind::Review=>unreachable!()}
         assert!(events(&runtime).iter().all(|event|!matches!(event,RuntimeEvent::AttemptStarted{..})));
-        if let Some(execution)=execution.as_mut() {execution.kill().await.unwrap();}
         f.close().await;
+        if let Some(execution)=execution.as_mut() {assert!(execution.wait().await.unwrap().success());}
     }).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

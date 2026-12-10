@@ -392,6 +392,11 @@ impl ColdClient {
         assert!(!client_home.path().join("rustx").exists());
         let bootstrap = tempfile::tempdir().unwrap();
         std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        fixture
+            .manager
+            .settle_fixture_local_machine()
+            .await
+            .unwrap();
         let published = fixture
             .manager
             .reserve_remote_workspace_machine(

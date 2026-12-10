@@ -469,6 +469,13 @@ impl LocalExecutionEndpoint {
         }
     }
 
+    pub(crate) fn machine_pair_owner(self: &Arc<Self>) -> &Arc<Self> {
+        match &self.authority {
+            EndpointAuthority::Context { machine, .. } => machine,
+            _ => self,
+        }
+    }
+
     fn reservation(&self) -> &ReservedExecutionEndpoint {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation,
@@ -1588,10 +1595,12 @@ impl LocalExecutionEndpoint {
                 machine,
                 lane: admitted,
                 ..
-            } => admitted
-                .same_pair(lane)
-                .then(|| machine.with_live_control_lane(lane, publish))
-                .flatten(),
+            } => {
+                let settlement = self.settlement.lock().expect("execution settlement");
+                (matches!(settlement.phase, Settlement::Open) && admitted.same_pair(lane))
+                    .then(|| machine.with_live_control_lane(lane, publish))
+                    .flatten()
+            }
             EndpointAuthority::Delegated { control, .. } => {
                 (control.same_pair(lane) && control.is_live()).then(publish)
             }
@@ -1876,7 +1885,7 @@ impl LocalExecutionEndpoint {
         {
             // Terminal context cleanup can hold the shared lane while awaiting
             // CloseContext. Callers with closed admission can join it directly.
-            if !self.dispatch_open() {
+            if self.lifetime.is_cancelled() || !self.dispatch_open() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotConnected,
                     "Session execution unavailable: execution context is closed",
@@ -2656,8 +2665,9 @@ impl LocalExecutionEndpoint {
     }
 
     #[cfg(test)]
-    pub(crate) fn detach_live_pair_for_test(&self) {
-        let id = self
+    pub(crate) fn detach_live_pair_for_test(self: &Arc<Self>) {
+        let machine = self.machine_pair_owner();
+        let id = machine
             .connection
             .lock()
             .expect("execution connection")
@@ -2665,7 +2675,7 @@ impl LocalExecutionEndpoint {
             .expect("live data lane")
             .connection_id()
             .clone();
-        self.reservation().binding.disconnect(&id);
+        machine.reservation().binding.disconnect(&id);
     }
 }
 

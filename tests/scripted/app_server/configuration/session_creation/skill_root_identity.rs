@@ -919,7 +919,10 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
         assert_eq!(client.id(), pid);
         // Replaying the old timeout capability cannot affect the new pair.
         stale_timeout();
-        let current = endpoint.clone();
+        assert!(endpoint.control().is_none());
+        let current = fixture
+            .reopen_session_context(&fixture.sessions[0].id)
+            .await;
         tokio::task::spawn_blocking(move || {
             current.user_skills_inquiry(
                 &rustx_execution_protocol::skills::Request::RootIdentity,

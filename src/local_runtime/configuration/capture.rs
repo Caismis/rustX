@@ -293,8 +293,8 @@ impl UserConfigManager {
         let policy_effective = layers.merged.clone();
         let process = layers.merged.app_server.clone().unwrap_or_default();
         process.validate()?;
-        let (context, read) = rustx_bounded_file::recording_reads(|| {
-            self.resolve_captured_layers(
+        let context = self
+            .resolve_captured_layers(
                 layers,
                 true,
                 credentials,
@@ -317,10 +317,7 @@ impl UserConfigManager {
                     observed,
                 )
             })
-            .map_err(|error| error.diagnostic.reason)
-        });
-        #[cfg(not(test))]
-        drop(read);
+            .map_err(|error| error.diagnostic.reason);
         self.verify_documents(&documents, &revisions)
             .map_err(|error| error.to_string())?;
         let revision = context.as_ref().map_or_else(
@@ -338,8 +335,6 @@ impl UserConfigManager {
             process,
             revision,
             context,
-            #[cfg(test)]
-            read: read.into_iter().collect(),
         })
     }
 

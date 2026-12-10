@@ -544,6 +544,11 @@ async fn linked_attachments_are_native_when_shared_and_explicitly_rejected_on_co
 }
 
 async fn start_wss_client(fixture: &Fixture, bootstrap: &Path) -> tokio::process::Child {
+    fixture
+        .manager
+        .settle_fixture_local_machine()
+        .await
+        .unwrap();
     let endpoint = fixture
         .manager
         .reserve_remote_workspace_machine(

@@ -282,7 +282,12 @@ impl ExecutionFixture {
         self.temporary.path().join("home").join(MANAGED_STORE)
     }
 
-    #[allow(dead_code)] // used by the native Managed Python boundary suites
+    #[allow(dead_code)] // The in-crate compaction suite creates native uploads.
+    pub(crate) fn session_controller(&self) -> SessionController {
+        self.manager.session_controller()
+    }
+
+    #[allow(dead_code)] // Used by the native Managed Python and upload boundary suites.
     pub async fn settle(mut self) {
         let host = rustx::app_server::host::AppServerHost::new(
             self.manager.clone(),
