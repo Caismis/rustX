@@ -312,7 +312,7 @@ Other store files:
 - `crates/execution-server/src/tests.rs:706` `previous_wire_revision_cannot_admit_either_lane` (data + control lane `Reject::UnsupportedVersion`)
 - `crates/execution-server/src/tests.rs:83` `wrong_hello_fields_never_consume_a_reservation` (includes unsupported version)
 - `crates/execution-client/tests/bootstrap.rs:1371` `a_foreign_protocol_version_never_connects`
-- `crates/execution-client/tests/websocket.rs:958` `websocket_session_version_and_generation_mismatches_stay_reserved` (tampered `bootstrap.version = 1` never reaches listener)
+- `crates/execution-client/tests/websocket.rs:992` `websocket_environment_version_and_generation_mismatches_stay_reserved` (tampered `bootstrap.version = 1` never reaches listener)
 - `crates/execution-transport/src/tests.rs:28` `endpoint_validation_rejects_everything_insecure_or_ambiguous` and `:286` `websocket_server_rejects_wrong_path_and_origin` (v9/v1/extra path rejected)
 
 ### G. Subagent IPC (3)

@@ -183,12 +183,11 @@ workspace. For the Server-owned authoring path, the recovery check observes
 the original claim without consuming a receipt.
 
 The same admission applies to the MCP diagnostics. The
-`workspace_mcp_management_requires_its_binding_only_after_reservation`
-regression queries both public RPCs against a real HTTP peer, rejects a
-Session from another Workspace, and parks a third list request while the
-Workspace is reserved. Releasing the peer's response cannot make the old
-authored result current. Subsequent queries leave the exact list count at
-three and the business invocation count at zero.
+`workspace_mcp_management_follows_registration_lifetime` regression queries
+both public RPCs against a real HTTP peer, rejects a Session from another
+Workspace, and holds a response across unregistration. The response cannot
+make the removed Workspace current, and the peer receives no business
+invocations.
 
 An explicit Doctor plan verifies the authored Workspace directory identity
 before opening a Client or probing a source. A same-path replacement fails
