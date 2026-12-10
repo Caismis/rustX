@@ -790,10 +790,8 @@ async fn plug641_review_force_refresh_advances_an_existing_workspace_pin() {
         applied(&fixture, 0).await;
         assert_eq!(row(&list(&connection, &session).await, "demo")["application"]["adopted_ref"], *reloaded);
         assert!(path.is_dir());
-        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
-            .unwrap().settle().await.unwrap();
-        assert!(client.wait().await.unwrap().success());
         fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
     })).await;
 }
 
@@ -812,9 +810,9 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
                 std::fs::write(manifest, data.to_string()).unwrap();
             }
             binding(&connection, &user, "demo", json!({"enabled":true})).await;
+            let mut client = fixture.start_execution(0).await;
             let mut sessions = Vec::new();
             for index in 0..2 {
-                let client = fixture.start_execution(index).await;
                 fixture.load(index).await.unwrap().unwrap();
                 let target = session_target(&fixture, index);
                 let initial = list(&connection, &target).await;
@@ -824,7 +822,7 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
                 assert!(edit.get("error").is_none(), "{edit}");
                 applied(&fixture, index).await;
                 let pinned = list(&connection, &target).await;
-                sessions.push((target, client, pinned));
+                sessions.push((target, pinned));
             }
             let registration = crate::tools::mcp::plugin_registration("demo", "fixture");
             let asset = |index: usize| {
@@ -837,14 +835,14 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
             assert_eq!(asset(0), b"complete package");
             assert_eq!(asset(1), b"complete package");
             std::fs::write(source.join("asset.txt"), b"reloaded package").unwrap();
-            let (first, _, before) = &sessions[0];
+            let (first, before) = &sessions[0];
             let reload = result(&connection, "plugin/refresh", json!({
                 "target": first, "binding":"demo", "expected_revision":row(before, "demo")["refresh_revision"],
                 "force":version.is_some()
             })).await;
             assert_eq!(reload["result"]["changed"], true);
             let mut generation = None;
-            for (index, (target, mut client, before)) in sessions.into_iter().enumerate() {
+            for (index, (target, before)) in sessions.into_iter().enumerate() {
                 applied(&fixture, index).await;
                 let after = list(&connection, &target).await;
                 let entry = row(&after, "demo");
@@ -856,11 +854,9 @@ async fn plug641_review_reload_reaches_two_bound_session_pins() {
                 assert_eq!(generation.get_or_insert_with(|| refreshed.to_owned()).as_str(), refreshed);
                 assert_eq!(entry["application"]["adopted_ref"], entry["effective_ref"]);
                 assert_eq!(asset(index), b"reloaded package");
-                fixture.manager.execution.close_session_admission(&fixture.sessions[index].id)
-                    .unwrap().settle().await.unwrap();
-                assert!(client.wait().await.unwrap().success());
             }
             fixture.close().await;
+            assert!(client.wait().await.unwrap().success());
         }
     }))
     .await;
@@ -950,10 +946,8 @@ async fn plug641_review_inventory_explains_missing_client_dependencies() {
             let diagnostic = item["preparation_diagnostic"].as_str().unwrap();
             assert!(diagnostic.contains("Execution Client") && diagnostic.contains(command), "{diagnostic}");
         }
-        fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
-            .unwrap().settle().await.unwrap();
-        assert!(client.wait().await.unwrap().success());
         fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
     })).await;
 }
 
@@ -1000,9 +994,9 @@ async fn plug641_p4_saved_pending_applied_and_partial_failure_have_distinct_fact
         assert_eq!(row(&after, "demo")["application"]["state"], "applied");
         fixture.manager.execution.close_session_admission(&fixture.sessions[0].id)
             .unwrap().settle().await.unwrap();
-        assert!(client.wait().await.unwrap().success());
         let disconnected = list(&connection, &session).await;
         assert_eq!(row(&disconnected, "demo")["application"]["state"], "unknown");
         fixture.close().await;
+        assert!(client.wait().await.unwrap().success());
     })).await;
 }

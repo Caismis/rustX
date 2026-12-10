@@ -39,7 +39,7 @@ async fn workspace_upload_receipt_admission_and_model_projection_use_one_owner()
         // Replay must not consult current ownership metadata, even if it changes.
         let controller = f.manager.session_controller();
         let mut registry = controller.catalog.lock().await.upload_registry(&target.session_id).unwrap();
-        registry.allocations.get_mut(&files[0].file.batch_id).unwrap().workspace = f.workspaces[1].clone();
+        registry.allocations.get_mut(&files[0].file.batch_id).unwrap().workspace.path = f.workspaces[1].clone();
         controller.catalog.lock().await.commit_uploads(&target.session_id, registry).unwrap();
         let reconstructed = snapshots[0].reconstruct_from_canonical(&history).unwrap();
         let frozen = serde_json::to_string(&reconstructed.messages).unwrap();

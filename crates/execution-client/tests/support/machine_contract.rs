@@ -11,6 +11,49 @@ use rustx_execution_protocol::{
 use rustx_execution_server::LocalConnection;
 use std::os::unix::fs::MetadataExt as _;
 
+#[test]
+fn resuming_a_context_requires_retained_identity_and_never_opens_a_missing_context() {
+    let rig = rig();
+    let workspace = rig.workspace_path.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let (mut old, _wire, mut child) = pair(&rig);
+    let id = context_id();
+    let proof = old.resolve_directory(&workspace).unwrap();
+    let denied = old
+        .resume_context(id.clone(), workspace.clone())
+        .unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::NotConnected);
+    old.open_context(id.clone(), workspace.clone(), Some(proof.identity))
+        .unwrap();
+
+    rig.binding.disconnect(old.connection_id());
+    let data = accept(&rig, &mut child);
+    assert!(matches!(
+        rig.binding.accept_local(data).unwrap(),
+        rustx_execution_server::ChannelAccept::Pending
+    ));
+    let control = accept(&rig, &mut child);
+    let mut recovered = admit_machine_control(&rig, control);
+    assert_ne!(old.connection_id(), recovered.connection_id());
+    drop(old);
+    assert!(recovered.select_context(&id).is_err());
+    recovered
+        .resume_context(id.clone(), workspace.clone())
+        .unwrap();
+
+    fs::rename(&workspace, workspace.with_extension("moved")).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    assert!(
+        recovered
+            .resume_context(id.clone(), workspace.clone())
+            .is_err()
+    );
+    recovered.close_context(&id).unwrap();
+    assert!(recovered.resume_context(id, workspace).is_err());
+    drop(recovered);
+    expect_success(&mut child);
+}
+
 fn pair(rig: &Rig) -> (LocalConnection, UnixStream, Child) {
     let mut child = spawn_client(rig);
     let data = accept(rig, &mut child);

@@ -230,21 +230,45 @@ impl LocalConnection {
         workspace: PathBuf,
         expected: Option<DirectoryIdentity>,
     ) -> io::Result<&Admission> {
+        self.bind_machine_context(
+            &MachineRequest::OpenContext {
+                context: context.clone(),
+                workspace: workspace.clone(),
+                expected,
+            },
+            context,
+            workspace,
+        )
+    }
+
+    /// Selects a context still retained by the Client after data-lane recovery.
+    ///
+    /// # Errors
+    /// Returns an error if the context is gone, the directory has changed, or the exchange fails.
+    pub fn resume_context(&mut self, context: ContextId, workspace: PathBuf) -> io::Result<()> {
+        self.bind_machine_context(
+            &MachineRequest::ResumeContext {
+                context: context.clone(),
+                workspace: workspace.clone(),
+            },
+            context,
+            workspace,
+        )
+        .map(|_| ())
+    }
+
+    fn bind_machine_context(
+        &mut self,
+        request: &MachineRequest,
+        context: ContextId,
+        workspace: PathBuf,
+    ) -> io::Result<&Admission> {
         let machine = self
             .machine_admission
             .as_ref()
             .ok_or(io::ErrorKind::Unsupported)?;
-        let admission = machine.session(
-            context.session.clone(),
-            context.generation,
-            workspace.clone(),
-        );
-        let request = MachineRequest::OpenContext {
-            context: context.clone(),
-            workspace,
-            expected,
-        };
-        match self.exchange_machine(&request)? {
+        let admission = machine.session(context.session.clone(), context.generation, workspace);
+        match self.exchange_machine(request)? {
             ClientReply::ContextOpened => {
                 self.contexts.insert(context, admission.clone());
                 Ok(self.admission.insert(admission))
@@ -355,6 +379,26 @@ impl LocalConnection {
                 Ok(directory)
             }
             ClientReply::DirectoryError(error) => Err(directory_error(error)),
+            _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
+        }
+    }
+
+    /// Removes an owned Session upload directory from the captured physical Workspace.
+    ///
+    /// # Errors
+    /// Returns an error if the identity changed or the Client cannot confirm removal.
+    pub fn remove_session_uploads(
+        &mut self,
+        workspace: rustx_execution_protocol::machine::ResolvedDirectory,
+        session: rustx_execution_protocol::SessionId,
+    ) -> io::Result<()> {
+        if !self.supports(Capability::TreeMutations) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        match self.exchange_machine(&MachineRequest::RemoveSessionUploads { workspace, session })? {
+            ClientReply::TreeMutated => Ok(()),
+            ClientReply::TreeOutcomeUnknown => Err(io::Error::other(WriteOutcomeUnknown)),
+            ClientReply::Error { kind } => Err(read_error(kind)),
             _ => Err(self.retire(io::ErrorKind::InvalidData.into())),
         }
     }

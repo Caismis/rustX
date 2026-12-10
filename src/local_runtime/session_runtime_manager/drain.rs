@@ -149,8 +149,13 @@ impl SessionRuntimeManager {
     /// # Panics
     /// Panics if an internal ownership mutex is poisoned.
     pub async fn run_idle_reaper(&self, stop: tokio_util::sync::CancellationToken) {
+        let controller = self.session_controller();
         loop {
             self.reap_idle();
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = controller.recover_upload_preparations() => {},
+            }
             let deadline = self.clock.now_millis().saturating_add(1000);
             let waiting = self.clock.wait_until_millis(deadline);
             #[cfg(test)]

@@ -1658,13 +1658,12 @@ unset RUSTX_CLIENT_DOMAIN_STAGING
 exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$HOME" --dev /dev -- "$bin/client-real" "$@"
 "#).unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut clients = Vec::new();
         let catalog_path = |index: usize| {
             let runtime = fixture.manager.configuration_runtime(&fixture.sessions[index].id).unwrap();
             let resources = runtime.runtime_resources();
             std::path::PathBuf::from(&resources.capability().skills().catalog_entries().iter().find(|entry| entry.name == "global").unwrap().location)
         };
-        clients.push(fixture.start_execution_via(0, Some(&launcher)).await);
+        let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         assert!(runtime.runtime_resources().capability().skills().diagnostics().iter().any(|diagnostic| matches!(
@@ -1679,19 +1678,16 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$
         let first_asset = first_physical.parent().unwrap().join("scripts/run");
         assert_eq!(std::fs::read_to_string(&first_asset).unwrap(), "first attachment");
         std::fs::write(package.join("scripts/run"), "changed attachment").unwrap();
-        clients.push(fixture.start_execution_via(1, Some(&launcher)).await);
         fixture.load(1).await.unwrap().unwrap();
         assert_eq!(catalog_path(1), first);
         assert_eq!(std::fs::read_to_string(&first_asset).unwrap(), "first attachment");
         std::fs::remove_file(&first_physical).unwrap();
-        clients.push(fixture.start_execution_via(2, Some(&launcher)).await);
         fixture.load(2).await.unwrap().unwrap();
         let repaired = catalog_path(2);
         assert_ne!(repaired, first);
         let repaired_physical = physical.path().join(repaired.strip_prefix(&home).unwrap());
         assert_eq!(std::fs::read_to_string(repaired_physical.parent().unwrap().join("scripts/run")).unwrap(), "changed attachment");
         std::fs::write(&marker, "---\nname: global\ndescription: Global Skill\n---\nsecond\n").unwrap();
-        clients.push(fixture.start_execution_via(3, Some(&launcher)).await);
         fixture.load(3).await.unwrap().unwrap();
         let second = catalog_path(3);
         assert_ne!(second, repaired);
@@ -1699,7 +1695,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --bind "$bin/client-home" "$
         assert!(std::fs::read_to_string(second_physical).unwrap().contains("second"));
         assert_eq!(std::fs::read_to_string(&first_asset).unwrap(), "first attachment");
         fixture.close().await;
-        for client in &mut clients { let _ = client.kill().await; }
+        assert!(client.wait().await.unwrap().success());
         assert!(marker.is_file());
     })).await;
 }
@@ -3884,17 +3880,13 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let fixture = Fixture::with_session_count(None, 1).await;
         let (healthy, incomplete) = python_fallback_packages(&fixture.workspaces[0]);
 
-        let endpoint = fixture
-            .manager
-            .reserve_local_execution(&fixture.sessions[0].id)
-            .await
-            .unwrap();
+        let machine = fixture.reserve_execution_machine().await;
         let scratch = tempfile::tempdir().unwrap();
         std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let proxy_path = scratch.path().canonicalize().unwrap().join("proxy.sock");
         let proxy = std::os::unix::net::UnixListener::bind(&proxy_path).unwrap();
         let mut bootstrap: Bootstrap =
-            read_record(&mut std::fs::File::open(endpoint.bootstrap_path()).unwrap()).unwrap();
+            read_record(&mut std::fs::File::open(machine.bootstrap_path()).unwrap()).unwrap();
         let BootstrapEndpoint::Unix {
             socket_path: server_socket,
         } = bootstrap.endpoint
@@ -3931,7 +3923,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             .unwrap();
 
         let crate::local_runtime::session_runtime_manager::ExecutionListener::Unix(server_listener) =
-            endpoint.listener()
+            machine.listener()
         else {
             panic!("Unix listener");
         };
@@ -3942,7 +3934,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let (injected, mut injected_wire) = tokio::sync::oneshot::channel();
         let (fail_next_read, requested_failure) = std::sync::mpsc::channel();
         let (observed_read, mut read_observation) = tokio::sync::mpsc::unbounded_channel();
-        let endpoint_ref = endpoint.clone();
+        let endpoint_ref = machine.clone();
         let (live_tx, live_rx) = tokio::sync::oneshot::channel();
         let proxy_join = std::thread::spawn(move || {
             let (mut data_peer, _) = proxy.accept().unwrap();
@@ -3968,12 +3960,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
             write_record(&mut ctrl_peer, &reply).unwrap();
             use rustx_execution_protocol::machine::MachineRequest;
-            let open = read_record::<MachineRequest>(&mut data_server).unwrap();
-            assert!(matches!(open, MachineRequest::OpenContext { .. }));
-            write_record(&mut data_peer, &open).unwrap();
-            let opened = read_record::<ClientReply>(&mut data_peer).unwrap();
-            assert_eq!(opened, ClientReply::ContextOpened);
-            write_record(&mut data_server, &opened).unwrap();
             admit_ctrl.join().unwrap().unwrap();
             let _ = live_tx.send(());
 
@@ -3986,7 +3972,12 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
                     let req = match &wire {
                         MachineRequest::Session { request, .. } => request.clone(),
                         MachineRequest::Ping => ClientRequest::Ping,
-                        other => panic!("unexpected machine request: {other:?}"),
+                        _ => {
+                            write_record(&mut data_peer, &wire).unwrap();
+                            let reply = read_record::<ClientReply>(&mut data_peer).unwrap();
+                            write_record(&mut data_server, &reply).unwrap();
+                            continue;
+                        }
                     };
                     if let ClientRequest::PythonSource(PythonSourceRequest::Capture {
                         name, key, ..
@@ -4060,6 +4051,7 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             let _ = ctrl_c2s.join();
         });
         live_rx.await.unwrap();
+        let endpoint = fixture.manager.bind_existing_session_workspace(&fixture.sessions[0].id).await.unwrap();
 
         fixture.load(0).await.unwrap().unwrap();
         let id = &fixture.sessions[0].id;

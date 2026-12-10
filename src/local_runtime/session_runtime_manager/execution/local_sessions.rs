@@ -1,6 +1,6 @@
 //! Session admission and provisional context settlement on the shared Client.
 
-use super::{Claim, ExecutionTransport, LocalExecutionEndpoint, Slot};
+use super::{Claim, LocalExecutionEndpoint, Slot};
 use crate::local_runtime::{
     configuration::{AdmittedSessionConfig, SessionConfigInput},
     session::{SessionError, SessionId},
@@ -75,8 +75,7 @@ impl SessionRuntimeManager {
             if registry.draining {
                 return Err(creation_error("local Session admission closed"));
             }
-            self.execution
-                .claim(&session, input.cwd.clone(), ExecutionTransport::Unix)
+            self.execution.claim(&session, input.cwd.clone())
         }
         .map_err(creation_error)?;
         let Claim::Create(claim) = claim else {
@@ -155,9 +154,7 @@ impl SessionRuntimeManager {
             .local_admission
             .starting
             .store(true, std::sync::atomic::Ordering::Release);
-        let claim = self
-            .claim_persisted_execution(session, ExecutionTransport::Unix, None, Some(cwd))
-            .await?;
+        let claim = self.claim_persisted_execution(session, Some(cwd)).await?;
         let Claim::Create(claim) = claim else {
             return Ok(());
         };
@@ -211,12 +208,7 @@ impl SessionRuntimeManager {
         registration: crate::local_runtime::environment::workspaces::WorkspaceRegistration,
     ) -> Result<(), RuntimeManagerError> {
         let claim = self
-            .claim_persisted_execution(
-                &session,
-                ExecutionTransport::Unix,
-                None,
-                Some(&registration.path),
-            )
+            .claim_persisted_execution(&session, Some(&registration.path))
             .await?;
         match claim {
             Claim::Create(claim) => {

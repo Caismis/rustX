@@ -425,10 +425,8 @@ impl Fixture {
         let id = self.sessions[index].id.clone();
         tokio::spawn(async move { manager.load(&id, None).await })
     }
-    /// Launches the real staged Execution Client sibling for the Session at
-    /// `index` and admits it on the Session's reserved endpoint — the same
-    /// composition the App Server performs, with the trusted executable
-    /// resolved only as this test harness's sibling.
+    /// Launches the real staged Client, admits the shared machine, and
+    /// opens the registered Workspace context for Session `index`.
     ///
     /// The child is caller-owned: `kill_on_drop` applies, and callers stop
     /// and reap it explicitly. Panics when the preparation stage did not
@@ -445,11 +443,7 @@ impl Fixture {
         index: usize,
         launcher: Option<&std::path::Path>,
     ) -> tokio::process::Child {
-        let endpoint = self
-            .manager
-            .reserve_local_execution(&self.sessions[index].id)
-            .await
-            .unwrap();
+        let endpoint = self.reserve_execution_machine().await;
         let binary = std::env::current_exe()
             .unwrap()
             .with_file_name("rustx-execution-client");
@@ -473,7 +467,22 @@ impl Fixture {
             .spawn()
             .unwrap();
         Self::admit_execution_pair(&endpoint).await;
+        self.manager
+            .bind_existing_session_workspace(&self.sessions[index].id)
+            .await
+            .unwrap();
         child
+    }
+
+    pub(super) async fn reserve_execution_machine(
+        &self,
+    ) -> Arc<crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint> {
+        self.manager.settle_fixture_local_machine().await.unwrap();
+        let machine = self.manager.reserve_unix_workspace_machine().await.unwrap();
+        self.manager
+            .use_remote_workspace_machine(machine.clone())
+            .unwrap();
+        machine
     }
 
     pub(super) async fn admit_execution_pair(

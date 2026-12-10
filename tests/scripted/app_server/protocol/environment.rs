@@ -824,8 +824,12 @@ pub(crate) async fn filesystem_scenario() {
     );
     assert!(!unbound.exists());
     let mut execution = fixture.start_execution(0).await;
-    let mut execution_b = fixture.start_execution(1).await;
     let session_b = fixture.sessions[1].id.clone();
+    fixture
+        .manager
+        .bind_existing_session_workspace(&session_b)
+        .await
+        .unwrap();
     let path = fixture.workspaces[0].join("document").display().to_string();
     let MethodResult::FileMetadata { metadata } = call(
         &connection,
@@ -1102,7 +1106,6 @@ pub(crate) async fn filesystem_scenario() {
         MethodResult::FileMetadata { .. }
     ));
     execution.kill().await.unwrap();
-    execution_b.kill().await.unwrap();
     connection.close();
 }
 

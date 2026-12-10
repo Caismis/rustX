@@ -843,51 +843,11 @@ impl SessionRuntimeManager {
     }
 
     fn known_sources(&self) -> KnownSources {
-        #[cfg(test)]
-        if self.uses_injected_source_events() {
-            let bindings = self.bound_source_bindings();
-            let mut workspaces = bindings
-                .iter()
-                .map(|(_, endpoint)| endpoint.workspace().to_owned())
-                .collect::<Vec<_>>();
-            workspaces.sort_unstable();
-            workspaces.dedup();
-            let application = self.applications.lock();
-            let mut inputs = application.source_inputs();
-            for (session, endpoint) in bindings {
-                if let Some(lane) = endpoint.control()
-                    && let Some(reads) = application.bound_source_reads(session.as_str(), &lane)
-                {
-                    inputs.extend(
-                        reads
-                            .instructions
-                            .iter()
-                            .map(|file| (endpoint.workspace().to_owned(), file.clone())),
-                    );
-                }
-            }
-            drop(application);
-            return KnownSources {
-                user: self.user_source_roots(),
-                inputs: resolved(
-                    inputs
-                        .into_iter()
-                        .filter(|(path, _)| workspaces.contains(path))
-                        .collect(),
-                ),
-                workspaces,
-            };
-        }
         KnownSources {
             user: self.user_source_roots(),
             workspaces: Vec::new(),
             inputs: Vec::new(),
         }
-    }
-
-    #[cfg(test)]
-    fn uses_injected_source_events(&self) -> bool {
-        !self.registry.0.lock().unwrap().source_watch_platform
     }
 
     #[cfg(test)]
@@ -901,25 +861,6 @@ impl SessionRuntimeManager {
     }
 
     async fn capture_watch_target(&self, target: &SourceTarget) {
-        #[cfg(test)]
-        if let Some(path) = target.workspace() {
-            // The injected watcher models the Client notifications. Physical
-            // source reads still go through the bound Client capture.
-            let owner = self.clone();
-            let path = path.to_owned();
-            tokio::task::spawn_blocking(move || {
-                for (session, endpoint) in owner.bound_source_bindings() {
-                    if endpoint.workspace() == path
-                        && let Some(lane) = endpoint.control()
-                    {
-                        owner.observe_bound_source(&session, &endpoint, lane, true);
-                    }
-                }
-            })
-            .await
-            .expect("injected Client notification capture");
-            return;
-        }
         self.observe_source_change(target).await;
     }
 
@@ -1009,10 +950,6 @@ impl SessionRuntimeManager {
         stop: tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
         let native = self.run_native_source_watch(stop.clone());
-        #[cfg(test)]
-        if self.uses_injected_source_events() {
-            return native.await;
-        }
         let bound = self.run_bound_source_watch(stop.clone());
         let mut native = std::pin::pin!(native);
         let mut bound = std::pin::pin!(bound);

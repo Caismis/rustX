@@ -39,14 +39,45 @@ pub(super) fn mutate(
     arbitration: &Arbitration,
     request: &TreeMutation,
 ) -> ClientReply {
+    with_mutation(arbitration, |authority| execute(root, authority, request))
+}
+
+pub(super) fn remove_session_uploads(
+    root: &PackageDirectory,
+    arbitration: &Arbitration,
+    session: &str,
+) -> ClientReply {
+    with_mutation(arbitration, |authority| {
+        let directory = match root
+            .child(OsStr::new(".agents"))
+            .and_then(|agents| agents.child(OsStr::new("uploads")))
+        {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        let mut remaining = TREE_ENTRIES;
+        remove(
+            &directory,
+            OsStr::new(session),
+            true,
+            0,
+            &mut remaining,
+            true,
+            authority,
+            true,
+        )
+    })
+}
+
+fn with_mutation(
+    arbitration: &Arbitration,
+    execute: impl FnOnce(&Authority<'_>) -> io::Result<()>,
+) -> ClientReply {
     let authority = Authority {
         arbitration,
         changed: Cell::new(false),
     };
-    match authority
-        .check()
-        .and_then(|()| execute(root, &authority, request))
-    {
+    match authority.check().and_then(|()| execute(&authority)) {
         Ok(()) => ClientReply::TreeMutated,
         Err(_) if authority.changed.get() => ClientReply::TreeOutcomeUnknown,
         Err(error) => ClientReply::Error {
@@ -110,6 +141,7 @@ fn execute(
                 &mut remaining,
                 *force,
                 authority,
+                false,
             )
         }
         TreeMutation::RemoveFile {
@@ -372,6 +404,7 @@ fn take_entry(depth: usize, remaining: &mut usize) -> io::Result<()> {
     *remaining -= 1;
     Ok(())
 }
+#[allow(clippy::too_many_arguments)] // The root-only directory check must precede unlink.
 fn remove(
     parent: &PackageDirectory,
     leaf: &std::ffi::OsStr,
@@ -380,6 +413,7 @@ fn remove(
     remaining: &mut usize,
     force: bool,
     authority: &Authority<'_>,
+    require_directory: bool,
 ) -> io::Result<()> {
     authority.check()?;
     take_entry(depth, remaining)?;
@@ -412,6 +446,7 @@ fn remove(
                     remaining,
                     force,
                     authority,
+                    false,
                 )?;
             }
         }
@@ -429,7 +464,7 @@ fn remove(
             rustix::fs::unlinkat(parent.descriptor(), leaf, AtFlags::REMOVEDIR)?;
             Ok(())
         })?;
-    } else if before.is_file || before.is_symlink {
+    } else if !require_directory && (before.is_file || before.is_symlink) {
         parent.verify()?;
         if before
             != FileMetadata::stat(&nix::sys::stat::fstatat(

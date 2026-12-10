@@ -242,7 +242,7 @@ impl SessionController {
             None => SessionCatalog::empty(&controller)?,
         };
         catalog.retain_lifecycle(controller);
-        catalog.recover_upload_preparations()?;
+        catalog.recover_empty_upload_preparations()?;
         // Recover derived activity after a process exit, before serving catalog pages.
         // This inspects durable messages without composing or selecting runtimes.
         for id in catalog.persisted_session_ids() {

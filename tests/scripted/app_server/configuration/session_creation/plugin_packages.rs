@@ -123,19 +123,6 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --bind /tmp /tmp 
     fixture.start_execution_via(0, Some(&launcher)).await
 }
 
-async fn stop_client(fixture: &Fixture, index: usize, client: &mut tokio::process::Child) {
-    // The fixture launches its Clients independently of conversation residency.
-    fixture
-        .manager
-        .execution
-        .close_session_admission(&fixture.sessions[index].id)
-        .unwrap()
-        .settle()
-        .await
-        .unwrap();
-    assert!(client.wait().await.unwrap().success());
-}
-
 fn endpoint(fixture: &Fixture) -> Arc<LocalExecutionEndpoint> {
     fixture
         .manager
@@ -329,7 +316,7 @@ async fn plug641_p3_new_client_gets_one_full_copy_and_hot_retain_reads_zero_asse
         assert_eq!(endpoint.plugin_io.asset_opens.load(Relaxed), 4);
         assert_eq!(endpoint.plugin_io.marker_reads.load(Relaxed), 2);
         fixture.close().await;
-        stop_client(&fixture, 0, &mut client).await;
+        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }
@@ -350,7 +337,7 @@ async fn plug641_p3_workspace_copy_uses_no_wire_asset_chunks() {
         assert_eq!(endpoint.plugin_io.asset_opens.load(Relaxed), 0);
         assert_eq!(endpoint.plugin_io.marker_reads.load(Relaxed), 2);
         fixture.close().await;
-        stop_client(&fixture, 0, &mut client).await;
+        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }
@@ -424,7 +411,7 @@ async fn plug641_p3_version_and_force_move_directory_and_adopted_binding() {
         );
         drop(old_lease);
         fixture.close().await;
-        stop_client(&fixture, 0, &mut client).await;
+        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }
@@ -494,7 +481,7 @@ async fn plug641_p3_concurrent_bind_joins_flight_and_reuses_lease() {
             std::io::ErrorKind::NotFound
         );
         fixture.close().await;
-        stop_client(&fixture, 0, &mut client).await;
+        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }
@@ -507,7 +494,11 @@ async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
         let fixture = Fixture::with_session_count(None, 2).await;
         let agents = configure(&fixture, true);
         let source = package(&agents, Some("1"), "retained");
-        let mut first_client = fixture.start_execution(0).await;
+        fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
         let capture = || {
             fixture
                 .manager
@@ -526,12 +517,16 @@ async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
             .unwrap();
         let old_root = old.root.clone();
         drop(old);
-        first_client.kill().await.unwrap();
+        fixture
+            .manager
+            .settle_fixture_local_machine()
+            .await
+            .unwrap();
         package(&agents, Some("2"), "live replacement");
-        let mut second_client = fixture.start_execution(1).await;
         let second_endpoint = fixture
             .manager
-            .execution_endpoint(&fixture.sessions[1].id)
+            .bind_existing_session_workspace(&fixture.sessions[1].id)
+            .await
             .unwrap();
         let mut catalogs = capture();
         let binding = reference.source.binding.clone();
@@ -584,7 +579,6 @@ async fn plug641_p3_restart_restores_exact_pin_or_reports_missing() {
         }
         assert_eq!(second_endpoint.plugin_io.transferred_bytes.load(Relaxed), 0);
         fixture.close().await;
-        stop_client(&fixture, 1, &mut second_client).await;
     }))
     .await;
 }
@@ -595,8 +589,11 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
         let fixture = Fixture::with_session_count(None, 2).await;
         let agents = configure(&fixture, true);
         let source = package(&agents, None, "initial");
-        let mut first_client = fixture.start_execution(0).await;
-        let first_endpoint = endpoint(&fixture);
+        let first_endpoint = fixture
+            .manager
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
+            .unwrap();
         let capture = |endpoint: &LocalExecutionEndpoint| {
             let catalogs = fixture.manager.configuration.capture_plugins(
                 None,
@@ -619,10 +616,15 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
             .unwrap()
             .unwrap();
         assert!(Arc::ptr_eq(&first, &warm));
-        let mut second_client = fixture.start_execution(1).await;
+        fixture
+            .manager
+            .settle_fixture_local_machine()
+            .await
+            .unwrap();
         let second_endpoint = fixture
             .manager
-            .execution_endpoint(&fixture.sessions[1].id)
+            .bind_existing_session_workspace(&fixture.sessions[1].id)
+            .await
             .unwrap();
         let second = copy(second_endpoint.clone(), capture(&second_endpoint), true)
             .await
@@ -633,25 +635,24 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
             std::fs::read(second.root.join("bin/sibling.txt")).unwrap(),
             b"new Client"
         );
-        force_local_plugin_refresh(&agents, &capture(&first_endpoint).0, None).unwrap();
-        let forced = copy(first_endpoint.clone(), capture(&first_endpoint), true)
+        package(&agents, None, "forced refresh");
+        force_local_plugin_refresh(&agents, &capture(&second_endpoint).0, None).unwrap();
+        let forced = copy(second_endpoint.clone(), capture(&second_endpoint), true)
             .await
             .unwrap()
             .unwrap();
-        assert_ne!(forced.root, first.root);
+        assert_ne!(forced.root, second.root);
         assert_eq!(
             std::fs::read(forced.root.join("bin/sibling.txt")).unwrap(),
-            b"new Client"
+            b"forced refresh"
         );
-        let repeated = copy(first_endpoint.clone(), capture(&first_endpoint), false)
+        let repeated = copy(second_endpoint.clone(), capture(&second_endpoint), false)
             .await
             .unwrap()
             .unwrap();
         assert!(Arc::ptr_eq(&forced, &repeated));
-        assert_eq!(first_endpoint.plugin_io.asset_opens.load(Relaxed), 8);
+        assert_eq!(second_endpoint.plugin_io.asset_opens.load(Relaxed), 8);
         fixture.close().await;
-        stop_client(&fixture, 0, &mut first_client).await;
-        stop_client(&fixture, 1, &mut second_client).await;
     }))
     .await;
 }
@@ -688,7 +689,7 @@ async fn plug641_p3_uncertain_disconnect_never_replays_call() {
             "dispatched\ndispatched\n"
         );
         fixture.close().await;
-        stop_client(&fixture, 0, &mut client).await;
+        assert!(client.wait().await.unwrap().success());
     }))
     .await;
 }

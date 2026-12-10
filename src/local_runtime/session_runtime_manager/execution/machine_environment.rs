@@ -59,11 +59,10 @@ pub(crate) struct WorkspaceBrowseInfo {
 
 impl MachineEnvironment {
     fn id(&self) -> EnvironmentId {
-        EnvironmentId::new(if self.remote.get().is_some() {
-            "remote"
-        } else {
-            "local"
-        })
+        self.remote.get().map_or_else(
+            || EnvironmentId::new("local"),
+            |machine| machine.reservation().context.environment.clone(),
+        )
     }
 
     fn with_workspaces<T>(
@@ -92,6 +91,23 @@ impl MachineEnvironment {
 }
 
 impl LocalExecutionEndpoint {
+    pub(crate) fn upload_workspace(
+        &self,
+    ) -> io::Result<crate::local_runtime::session::uploads::UploadWorkspace> {
+        let EndpointAuthority::Context {
+            workspace_identity, ..
+        } = self.authority
+        else {
+            return Err(io::ErrorKind::NotConnected.into());
+        };
+        let admission = self.admission().ok_or(io::ErrorKind::NotConnected)?;
+        Ok(crate::local_runtime::session::uploads::UploadWorkspace {
+            environment_id: admission.environment.clone(),
+            path: self.workspace().to_path_buf(),
+            identity: workspace_identity,
+        })
+    }
+
     pub(super) fn open_machine_context(
         self: &Arc<Self>,
         id: &ContextId,
@@ -113,6 +129,7 @@ impl LocalExecutionEndpoint {
                         id: id.clone(),
                         lane,
                         workspace_id: registration.id,
+                        workspace_identity: identity,
                         endpoint: endpoint.clone(),
                     },
                 );
@@ -238,6 +255,16 @@ impl SessionRuntimeManager {
         Ok(endpoint)
     }
 
+    /// Cleanly stop the fixture's owned Client before installing a test carrier
+    /// or admitting a replacement against the same registrations.
+    #[cfg(test)]
+    pub(crate) async fn settle_fixture_local_machine(&self) -> io::Result<()> {
+        if let Some(machine) = self.execution.machine.local.lock().await.take() {
+            machine.settle().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn shutdown_workspace_machine(&self) -> Result<(), String> {
         let environment = &self.execution.machine;
         environment.stop.cancel();
@@ -292,8 +319,6 @@ impl SessionRuntimeManager {
                 &rustx_execution_protocol::SessionId::new(REMOTE_RECOVERY_KEY),
             )?;
             LocalExecutionEndpoint::new_websocket(
-                None,
-                PathBuf::from("/"),
                 listen,
                 advertise,
                 bootstrap,
@@ -327,6 +352,26 @@ impl SessionRuntimeManager {
             .set(endpoint)
             .map_err(|_| "remote execution environment is already configured".to_string())?;
         Ok(())
+    }
+
+    pub(crate) async fn cleanup_session_uploads(
+        &self,
+        session: &SessionId,
+        workspace: &crate::local_runtime::session::uploads::UploadWorkspace,
+    ) -> io::Result<()> {
+        if workspace.environment_id != self.execution.machine.id() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the upload's execution environment is unavailable",
+            ));
+        }
+        let session = rustx_execution_protocol::SessionId::new(session.as_str());
+        let workspace = rustx_execution_protocol::machine::ResolvedDirectory {
+            path: workspace.path.clone(),
+            identity: workspace.identity,
+        };
+        self.machine_file(move |connection| connection.remove_session_uploads(workspace, session))
+            .await
     }
 
     pub(crate) async fn workspace_browse_info(

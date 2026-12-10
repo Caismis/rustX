@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustx_confined_fs::PackageDirectory;
 use rustx_execution_protocol::machine::{
-    ContextId, DirectoryIdentity, MachineAdmission, MachinePaths, MachineRequest,
+    ContextId, DirectoryIdentity, MachineAdmission, MachinePaths, MachineRequest, ResolvedDirectory,
 };
 use rustx_execution_protocol::transport::{EncodedRecord, encode_record};
 use rustx_execution_protocol::{
@@ -266,6 +266,25 @@ impl Machine {
         }
     }
 
+    fn resume(
+        &self,
+        id: &ContextId,
+        workspace: &std::path::Path,
+        expected: Option<DirectoryIdentity>,
+    ) -> Result<(), ReadError> {
+        let context = self.contexts.get(id).ok_or(ReadError::UnknownContext)?;
+        if context.control.closing.load(Ordering::Acquire) {
+            return Err(ReadError::UnknownContext);
+        }
+        let operations = &context.control.operations;
+        if operations.workspace().as_os_str() != workspace.as_os_str() {
+            return Err(ReadError::Conflict);
+        }
+        let root = operations.workspace_root();
+        root.verify().map_err(|error| read_error(&error))?;
+        check_identity(root, expected)
+    }
+
     fn open(
         &mut self,
         id: ContextId,
@@ -273,17 +292,8 @@ impl Machine {
         expected: Option<DirectoryIdentity>,
         arbitration: &mutation::Arbitration,
     ) -> Result<(), ReadError> {
-        if let Some(context) = self.contexts.get(&id) {
-            if context.control.closing.load(Ordering::Acquire) {
-                return Err(ReadError::UnknownContext);
-            }
-            let operations = &context.control.operations;
-            if operations.workspace().as_os_str() != workspace.as_os_str() {
-                return Err(ReadError::Conflict);
-            }
-            let root = operations.workspace_root();
-            root.verify().map_err(|error| read_error(&error))?;
-            return check_identity(root, expected);
+        if self.contexts.contains_key(&id) {
+            return self.resume(&id, &workspace, expected);
         }
         if self
             .latest_generation
@@ -425,6 +435,12 @@ impl Machine {
             } => self
                 .open(context, workspace, expected, arbitration)
                 .map_or_else(context_error, |()| ClientReply::ContextOpened),
+            MachineRequest::ResumeContext { context, workspace } => self
+                .resume(&context, &workspace, None)
+                .map_or_else(context_error, |()| ClientReply::ContextOpened),
+            MachineRequest::RemoveSessionUploads { workspace, session } => {
+                remove_session_uploads(&workspace, &session, arbitration)
+            }
             MachineRequest::CloseContext { context } => self
                 .close(&context, Instant::now() + CLIENT_TEARDOWN_BUDGET)
                 .map_or_else(context_error, |()| ClientReply::ContextClosed),
@@ -450,6 +466,29 @@ impl Machine {
         };
         encode_record(&reply)
     }
+}
+
+fn remove_session_uploads(
+    workspace: &ResolvedDirectory,
+    session: &SessionId,
+    arbitration: &mutation::Arbitration,
+) -> ClientReply {
+    let id = session.as_str();
+    if id.is_empty()
+        || matches!(id, "." | "..")
+        || id.contains(|c: char| matches!(c, '/' | '\\') || c.is_control())
+        || !browse::absolute(&workspace.path)
+    {
+        return context_error(ReadError::Invalid);
+    }
+    let root = match PackageDirectory::open(&workspace.path) {
+        Ok(root) => root,
+        Err(error) => return context_error(read_error(&error)),
+    };
+    if let Err(error) = check_identity(&root, Some(workspace.identity)) {
+        return context_error(error);
+    }
+    super::tree::remove_session_uploads(&root, arbitration, id)
 }
 
 fn check_identity(

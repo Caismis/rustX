@@ -87,7 +87,7 @@ impl From<&ProcessOperationKey> for ContextId {
 }
 
 /// The retained identity of a registered directory in the Client's filesystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectoryIdentity {
     /// Device number.
@@ -144,6 +144,20 @@ pub enum MachineRequest {
         workspace: PathBuf,
         /// Registration identity, when the Server has one.
         expected: Option<DirectoryIdentity>,
+    },
+    /// Select an existing context after the Server reestablishes a data lane.
+    ResumeContext {
+        /// Retained context to select.
+        context: ContextId,
+        /// Absolute physical directory recorded on the Server.
+        workspace: PathBuf,
+    },
+    /// Remove a Session's private upload directory at a previously verified Workspace.
+    RemoveSessionUploads {
+        /// Physical directory and captured identity from the durable upload claim.
+        workspace: ResolvedDirectory,
+        /// Owner of the identity-derived upload directory.
+        session: SessionId,
     },
     /// Close a Session context and settle its resources.
     CloseContext {

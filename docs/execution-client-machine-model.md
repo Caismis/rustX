@@ -25,7 +25,7 @@ Each directory browse scans once and counts all matching hidden folders. The Cli
 
 Conditional writes accept payloads up to 16 MiB for Workspace resource writes. The Client retains planned payloads in memory until the commit grant. Each context can reserve up to 16 MiB and the machine pair can reserve up to 64 MiB across all contexts, so one full-size ticket leaves capacity for three others.
 
-The Server keeps upload correlation and receipts in the Session catalog. The Session context materializes the files under the Client workspace’s `.agents/uploads` directory before the Server marks an upload ready. A fork copies referenced files through the source Session context, assigns new receipts, and publishes the destination after its files settle. Deletion and interrupted fork cleanup use the registered Client workspace.
+The Server keeps upload correlation and receipts in the Session catalog. The Session context materializes the files under the Client workspace’s `.agents/uploads` directory before the Server marks an upload ready. A fork copies referenced files through the source Session context, assigns new receipts, and publishes the destination after its files settle. Deletion and interrupted fork cleanup use the environment and physical directory identity captured with the upload claim. The Client can settle this cleanup after unregistration. The Server retries interrupted forks on startup and after the Client becomes reachable.
 
 ## Observation method
 

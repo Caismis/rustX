@@ -360,7 +360,7 @@ struct RetiredIdentities {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 struct CatalogDocument {
     retired: RetiredIdentities,
-    upload_preparations: BTreeMap<SessionId, Vec<PathBuf>>,
+    upload_preparations: BTreeMap<SessionId, Vec<uploads::UploadWorkspace>>,
     generation: u64,
     deletions: BTreeMap<SessionId, deletion::DeletionRecord>,
     next_session_ordinal: u64,

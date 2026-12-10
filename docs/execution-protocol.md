@@ -19,9 +19,12 @@ the machine pair and carries its credentials. The WebSocket route is
 `/execution/v11`. Both Unix handshake lanes explicitly reject older revisions.
 
 The Server opens a Session context on the pair using a Session ID, generation,
-and physical workspace path. It can also supply the directory identity from
-workspace registration. Scoped requests carry the context ID. The context owns
-processes, stdin and output, mutation tickets, watches, and MCP and Python state.
+and physical Workspace path. For a registered Workspace, it sends the captured
+directory identity and the Client verifies it. After data-lane recovery,
+`ResumeContext` reselects an existing context and verifies its retained
+directory. An unknown context is rejected. Scoped requests carry the context
+ID. The context owns processes, stdin and output, mutation tickets, watches,
+and MCP and Python state.
 The same pair can host multiple contexts. Closing a context cancels and settles
 its resources. The control lane continues to carry process and mutation
 cancellation independently of data delivery.
@@ -48,7 +51,11 @@ and accepts later chunks at the file's exact current length. The Client syncs
 files and directory entries before the Server can publish ready receipts.
 Forks stream revision-checked ranges from the source context to separate
 allocations for the destination Session. Upload streaming does not reserve
-conditional-write payload memory.
+conditional-write payload memory. Deletion and interrupted fork cleanup use
+`RemoveSessionUploads` on the recorded environment, with the captured directory
+identity. This cleanup can complete while registration removal is pending or
+after the registration is gone. The App Server retries interrupted fork
+cleanup from startup and keeps the claim until the Client confirms removal.
 
 This ADR grounds its decisions in the verified server/client separation
 plan `rustx-server-client-development-plan-v1.3-2026-11-16.md`

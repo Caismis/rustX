@@ -8,44 +8,32 @@ impl SessionController {
     pub(super) async fn upload_endpoint(
         &self,
         id: &SessionId,
-    ) -> Result<Option<Arc<LocalExecutionEndpoint>>, SessionError> {
-        if let Some(manager) = &self.execution {
-            return manager
-                .session_file_endpoint(id)
-                .await
-                .map(Some)
-                .map_err(|error| SessionError::Catalog {
-                    detail: error.to_string(),
-                });
-        }
-        #[cfg(test)]
-        return Ok(None);
-        #[cfg(not(test))]
-        Err(SessionError::Catalog {
-            detail: "Session execution context is unavailable".into(),
-        })
+    ) -> Result<Arc<LocalExecutionEndpoint>, SessionError> {
+        let manager = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| SessionError::Catalog {
+                detail: "Session execution context is unavailable".into(),
+            })?;
+        manager
+            .session_file_endpoint(id)
+            .await
+            .map_err(|error| SessionError::Catalog {
+                detail: error.to_string(),
+            })
     }
+
     pub(super) async fn cleanup_upload_roots(
         &self,
         id: &SessionId,
-        roots: &[std::path::PathBuf],
+        roots: &[super::super::session::uploads::UploadWorkspace],
     ) -> std::io::Result<()> {
-        use super::super::session::uploads::cleanup_on_client;
         for workspace in roots {
-            if let Some(manager) = &self.execution {
-                let registration = manager.require_registered_workspace(workspace)?;
-                let scope = manager.workspace_observation(registration.id).await?;
-                let endpoint = scope.endpoint()?;
-                let id = id.clone();
-                tokio::task::spawn_blocking(move || cleanup_on_client(&endpoint, &id))
-                    .await
-                    .map_err(std::io::Error::other)??;
-            } else {
-                #[cfg(test)]
-                super::super::session::uploads::cleanup(workspace, id)?;
-                #[cfg(not(test))]
-                return Err(std::io::ErrorKind::NotConnected.into());
-            }
+            let manager = self
+                .execution
+                .as_ref()
+                .ok_or(std::io::ErrorKind::NotConnected)?;
+            manager.cleanup_session_uploads(id, workspace).await?;
         }
         Ok(())
     }
@@ -115,17 +103,8 @@ impl SessionController {
             detail: e.to_string(),
         };
         let endpoint = self.upload_endpoint(id).await?;
-        let workspace = if let Some(endpoint) = &endpoint {
-            endpoint.workspace().to_path_buf()
-        } else {
-            #[cfg(test)]
-            {
-                access.settings.cwd.canonicalize().map_err(fail)?
-            }
-            #[cfg(not(test))]
-            unreachable!("upload requires a Client")
-        };
-        if workspace != access.settings.cwd || workspace.to_str().is_none() {
+        let workspace = endpoint.upload_workspace().map_err(fail)?;
+        if workspace.path != access.settings.cwd || workspace.path.to_str().is_none() {
             return Err(SessionError::Catalog {
                 detail: "upload context must match the Session's UTF-8 Workspace".into(),
             });
@@ -164,14 +143,17 @@ impl SessionController {
                     .unwrap();
             }
         }
-        #[cfg(test)]
-        let materialization = materialization.and_then(|()| {
-            if endpoint.is_some() {
-                Ok(())
-            } else {
-                registry.verify_materialized(id, &batch)
+        let materialization = match materialization {
+            Ok(stamps) => {
+                let endpoint = endpoint.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::super::session::uploads::verify_stamps(&endpoint, stamps)
+                })
+                .await
+                .unwrap_or_else(|error| Err(std::io::Error::other(error)))
             }
-        });
+            Err(error) => Err(error),
+        };
         if let Err(error) = materialization {
             self.settle_upload_failed(id, registry, &batch).await?;
             return Err(fail(error));
@@ -197,24 +179,20 @@ impl SessionController {
         registry.receipts(id, &batch).map_err(fail)
     }
     async fn materialize_upload(
-        endpoint: Option<Arc<LocalExecutionEndpoint>>,
+        endpoint: Arc<LocalExecutionEndpoint>,
         registry: super::super::session::uploads::UploadRegistry,
         id: SessionId,
         batch: String,
         files: Vec<super::super::session::uploads::UploadFile>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<super::super::session::uploads::UploadStamps> {
         #[cfg(test)]
         let checkpoint = super::super::session::uploads::tests::capture_checkpoint();
         tokio::task::spawn_blocking(move || {
-            if let Some(endpoint) = endpoint {
-                return registry.materialize_on_client(&endpoint, &id, &batch, files);
-            }
+            let materialize = || registry.materialize_on_client(&endpoint, &id, &batch, files);
             #[cfg(test)]
-            return super::super::session::uploads::tests::with_checkpoint(checkpoint, || {
-                registry.materialize(&id, &batch, &files)
-            });
+            return super::super::session::uploads::tests::with_checkpoint(checkpoint, materialize);
             #[cfg(not(test))]
-            unreachable!("upload requires a Client")
+            materialize()
         })
         .await
         .map_err(std::io::Error::other)?

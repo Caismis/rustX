@@ -1595,14 +1595,17 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             },
         )
         .unwrap();
-        let parent_endpoint = manager.reserve_local_execution(&session).await.unwrap();
+        let parent_machine = manager.reserve_unix_workspace_machine().await.unwrap();
+        manager
+            .use_remote_workspace_machine(parent_machine.clone())
+            .unwrap();
 
         let scratch = tempfile::tempdir().unwrap();
         std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let proxy_path = scratch.path().canonicalize().unwrap().join("proxy.sock");
         let proxy = std::os::unix::net::UnixListener::bind(&proxy_path).unwrap();
         let mut bootstrap: Bootstrap =
-            read_record(&mut std::fs::File::open(parent_endpoint.bootstrap_path()).unwrap())
+            read_record(&mut std::fs::File::open(parent_machine.bootstrap_path()).unwrap())
                 .unwrap();
         let BootstrapEndpoint::Unix {
             socket_path: server_socket,
@@ -1635,14 +1638,14 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             .spawn()
             .unwrap();
 
-        let super::super::ExecutionListener::Unix(server_listener) = parent_endpoint.listener()
+        let super::super::ExecutionListener::Unix(server_listener) = parent_machine.listener()
         else {
             panic!("Unix listener");
         };
         let server_listener = server_listener.try_clone().unwrap();
         let open_count = Arc::new(AtomicUsize::new(0));
         let open_count_wire = open_count.clone();
-        let endpoint_ref = parent_endpoint.clone();
+        let endpoint_ref = parent_machine.clone();
         let (live_tx, live_rx) = tokio::sync::oneshot::channel();
         let proxy_join = std::thread::spawn(move || {
             let (mut data_peer, _) = proxy.accept().unwrap();
@@ -1671,12 +1674,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
             write_record(&mut ctrl_peer, &reply).unwrap();
             use rustx_execution_protocol::machine::MachineRequest;
-            let open = read_record::<MachineRequest>(&mut data_server).unwrap();
-            assert!(matches!(open, MachineRequest::OpenContext { .. }));
-            write_record(&mut data_peer, &open).unwrap();
-            let opened = read_record::<ClientReply>(&mut data_peer).unwrap();
-            assert_eq!(opened, ClientReply::ContextOpened);
-            write_record(&mut data_server, &opened).unwrap();
             assert!(matches!(
                 admit_ctrl.join().unwrap().unwrap(),
                 super::super::EndpointAdmission::Live
@@ -1688,11 +1685,10 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             let request_fwd = std::thread::spawn(move || {
                 while let Ok(wire) = read_record::<MachineRequest>(&mut data_server) {
                     let req = match &wire {
-                        MachineRequest::Session { request, .. } => request.clone(),
-                        MachineRequest::Ping => ClientRequest::Ping,
-                        other => panic!("unexpected machine request: {other:?}"),
+                        MachineRequest::Session { request, .. } => Some(request),
+                        _ => None,
                     };
-                    if matches!(req, ClientRequest::Mcp(McpRequest::Open { .. })) {
+                    if matches!(req, Some(ClientRequest::Mcp(McpRequest::Open { .. }))) {
                         open_count_wire.fetch_add(1, Ordering::SeqCst);
                     }
                     if write_record(&mut data_peer, &wire).is_err() {
@@ -1780,6 +1776,10 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         tokio::time::timeout(LOCAL_HANDSHAKE_TIMEOUT, live_rx)
             .await
             .unwrap()
+            .unwrap();
+        let parent_endpoint = manager
+            .bind_existing_session_workspace(&session)
+            .await
             .unwrap();
         let mut relay =
             ChildExecutionRelay::create(&parent_scope, &root, &conversation, &[], None).unwrap();
@@ -1939,7 +1939,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         recovered_runtime.close().await.unwrap();
         cleanup.after_child_reaped().await.unwrap();
         tokio::task::spawn_blocking(move || {
-            parent_endpoint.fence_connection_by(Instant::now() + LOCAL_HANDSHAKE_TIMEOUT)
+            parent_machine.fence_connection_by(Instant::now() + LOCAL_HANDSHAKE_TIMEOUT)
         })
         .await
         .unwrap()

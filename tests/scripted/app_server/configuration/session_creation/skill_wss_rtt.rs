@@ -394,8 +394,7 @@ impl ColdClient {
         std::fs::set_permissions(bootstrap.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let published = fixture
             .manager
-            .reserve_websocket_execution(
-                &fixture.sessions[0].id,
+            .reserve_remote_workspace_machine(
                 "127.0.0.1:0".parse().unwrap(),
                 "127.0.0.1".parse().unwrap(),
                 bootstrap.path().join("original"),
@@ -442,10 +441,15 @@ impl ColdClient {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-        admit_wss_pair(published.clone()).await;
+        fixture
+            .manager
+            .use_remote_workspace_machine(published.clone())
+            .unwrap();
+        admit_wss_pair(published).await;
         let endpoint = fixture
             .manager
-            .execution_endpoint(&fixture.sessions[0].id)
+            .bind_existing_session_workspace(&fixture.sessions[0].id)
+            .await
             .unwrap();
         Self {
             home: client_home,

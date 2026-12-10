@@ -271,7 +271,7 @@ impl SessionController {
         side: super::super::session::LineageSide,
     ) -> Result<SessionTransitionResult, SessionError> {
         if !tree {
-            self.retry_upload_preparations(&settings.cwd).await;
+            self.retry_upload_preparations().await;
         }
         let snapshot = self.catalog.lock().await.clone();
         let revision = source.surface_revision;
@@ -378,17 +378,8 @@ impl SessionController {
                     .collect::<Vec<_>>();
                 if !references.is_empty() {
                     let endpoint = self.upload_endpoint(id).await?;
-                    let workspace = if let Some(endpoint) = &endpoint {
-                        endpoint.workspace().to_path_buf()
-                    } else {
-                        #[cfg(test)]
-                        {
-                            prepared.state.cwd.canonicalize().map_err(upload_error)?
-                        }
-                        #[cfg(not(test))]
-                        unreachable!("upload copy requires a Client")
-                    };
-                    if workspace != prepared.state.cwd {
+                    let workspace = endpoint.upload_workspace().map_err(upload_error)?;
+                    if workspace.path != prepared.state.cwd {
                         return Err(upload_error(std::io::Error::other(
                             "upload copy context has another Workspace",
                         )));
@@ -396,29 +387,18 @@ impl SessionController {
                     self.catalog
                         .lock()
                         .await
-                        .claim_upload_workspace(&prepared.session_id, &workspace)?;
+                        .claim_upload_workspace(&prepared.session_id, workspace)?;
                     let registry = snapshot.upload_registry(id)?;
                     let source = id.clone();
                     let destination = prepared.session_id.clone();
                     let copy_endpoint = endpoint.clone();
-                    prepared.uploads = tokio::task::spawn_blocking(move || {
-                        if let Some(endpoint) = copy_endpoint {
-                            return registry.copy_required_on_client(
-                                &endpoint,
-                                &source,
-                                &destination,
-                                &references,
-                            );
-                        }
-                        #[cfg(test)]
-                        return registry.copy_required(
+                    let (registry, stamps) = tokio::task::spawn_blocking(move || {
+                        registry.copy_required_on_client(
+                            &copy_endpoint,
                             &source,
                             &destination,
-                            &workspace,
                             &references,
-                        );
-                        #[cfg(not(test))]
-                        unreachable!("upload copy requires a Client")
+                        )
                     })
                     .await
                     .map_err(|error| upload_error(std::io::Error::other(error)))?
@@ -432,17 +412,13 @@ impl SessionController {
                                 .unwrap();
                         }
                     }
-                    if let Some(endpoint) = endpoint {
-                        if endpoint.control().is_none() {
-                            return Err(upload_error(std::io::ErrorKind::NotConnected.into()));
-                        }
-                    } else {
-                        #[cfg(test)]
-                        prepared
-                            .uploads
-                            .verify_all_materialized(&prepared.session_id)
-                            .map_err(upload_error)?;
-                    }
+                    tokio::task::spawn_blocking(move || {
+                        super::super::session::uploads::verify_stamps(&endpoint, stamps)
+                    })
+                    .await
+                    .map_err(|error| upload_error(std::io::Error::other(error)))?
+                    .map_err(upload_error)?;
+                    prepared.uploads = registry;
                 }
                 prepared.uploads.clone()
             };
@@ -530,18 +506,25 @@ impl SessionController {
         self.catalog.lock().await.finish_upload_preparation(id)
     }
 
-    pub(super) async fn retry_upload_preparations(&self, workspace: &std::path::Path) {
-        if self.execution.is_none() {
+    pub(crate) async fn recover_upload_preparations(&self) {
+        // A live fork owns this mutex across the entire private preparation.
+        let Ok(_preparation) = self.preparation.try_lock() else {
             return;
-        }
-        let snapshot = self.catalog.lock().await.clone();
+        };
+        self.retry_upload_preparations().await;
+    }
+
+    async fn retry_upload_preparations(&self) {
+        let snapshot = {
+            let catalog = self.catalog.lock().await;
+            if catalog.pending_upload_preparations().is_empty() {
+                return;
+            }
+            catalog.clone()
+        };
         for id in snapshot.pending_upload_preparations() {
-            if snapshot
-                .upload_preparation_roots(&id)
-                .is_ok_and(|roots| roots.contains(&workspace.to_path_buf()))
-                && let Err(error) = self.clean_upload_preparation(&snapshot, &id).await
-            {
-                tracing::warn!(session = %id, %error, "fork upload cleanup is still pending");
+            if let Err(error) = self.clean_upload_preparation(&snapshot, &id).await {
+                tracing::debug!(session = %id, %error, "fork upload cleanup is still pending");
             }
         }
     }
