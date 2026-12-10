@@ -714,17 +714,18 @@ impl<'a> AgentExecution<'a> {
                     );
                     return None;
                 }
-                if finish_reason == crate::model::finish::ModelFinishReason::Length {
-                    self.reject_workflow_output_turn(
-                        "workflow_output was not committed: the response hit the output token limit, so its value may be truncated. Call workflow_output again with the complete value.",
-                        true,
-                    );
-                    return None;
-                }
-                if let Some(error) = &protocol_calls[0].arguments_error {
-                    let feedback = format!("workflow_output was not committed: {error}");
+                let malformed = if finish_reason == crate::model::finish::ModelFinishReason::Length
+                {
+                    Some("workflow_output was not committed: the response hit the output token limit, so its value may be truncated. Call workflow_output again with the complete value.".to_owned())
+                } else {
+                    protocol_calls[0]
+                        .arguments_error
+                        .as_ref()
+                        .map(|error| format!("workflow_output was not committed: {error}"))
+                };
+                if let Some(feedback) = malformed {
                     self.reject_workflow_output_turn(&feedback, true);
-                    return None;
+                    return self.count_malformed_tool_batch();
                 }
                 if self.cancellation.is_cancelled() {
                     let reason = self.cancellation.reason();
@@ -932,17 +933,8 @@ impl<'a> AgentExecution<'a> {
                 failure: AttemptFailure::Runtime { error },
             });
         }
-        if malformed_batch {
-            self.malformed_tool_batches += 1;
-            if self.malformed_tool_batches >= super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES {
-                return Some(Terminal::Failed {
-                    failure: AttemptFailure::Runtime {
-                        error: RuntimeError::MalformedToolCallLimit {
-                            batches: self.malformed_tool_batches,
-                        },
-                    },
-                });
-            }
+        if malformed_batch && let Some(terminal) = self.count_malformed_tool_batch() {
+            return Some(terminal);
         }
         // Safe boundary after a structurally complete tool turn: every
         // foreground call of the turn executed and every ToolMessage was
@@ -950,6 +942,22 @@ impl<'a> AgentExecution<'a> {
         // an inbound batch to the continuation; the drain never splits the
         // tool-result batch.
         self.safe_boundary_drain(false).err()
+    }
+
+    /// Counts one settled malformed tool batch and returns the terminal once
+    /// [`super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`] consecutive batches
+    /// could not run.
+    fn count_malformed_tool_batch(&mut self) -> Option<Terminal> {
+        self.malformed_tool_batches += 1;
+        (self.malformed_tool_batches >= super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES).then_some(
+            Terminal::Failed {
+                failure: AttemptFailure::Runtime {
+                    error: RuntimeError::MalformedToolCallLimit {
+                        batches: self.malformed_tool_batches,
+                    },
+                },
+            },
+        )
     }
 
     /// Retains bounded request-time feedback for a Workflow Agent protocol

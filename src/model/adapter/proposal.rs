@@ -124,6 +124,17 @@ pub(crate) fn accept_tool_call(
     Ok(accept_tool_call_arguments(&start, arguments))
 }
 
+/// The argument text a replay sends for a call whose model text was
+/// `text`: the text itself when it is one JSON object, otherwise the `{}`
+/// placeholder the canonical call holds.
+pub(crate) fn replay_arguments(text: &str) -> &str {
+    if text.trim().is_empty() || parse_tool_call_arguments(text).1.is_some() {
+        "{}"
+    } else {
+        text
+    }
+}
+
 fn parse_tool_call_arguments(text: &str) -> (serde_json::Value, Option<String>) {
     let placeholder = || serde_json::Value::Object(serde_json::Map::new());
     if text.trim().is_empty() {

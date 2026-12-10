@@ -12,12 +12,15 @@
 use super::super::{common, support};
 
 use std::path::Path;
+use std::sync::Arc;
 
 use common::replay_execution_states;
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest, ExecutionState};
+use rustx::durable::{CanonicalStore, ProjectionStore, SqliteConversationStore};
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use rustx::message::types::{
-    AssistantContentBlock, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    AssistantContentBlock, ContentBlockIndex, MessageBlock, UserContentBlock, UserMessageBlock,
+    UserSource,
 };
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
@@ -31,7 +34,7 @@ use rustx::runtime::identity::{
 use rustx::runtime::inbound::MailboxError;
 use rustx::runtime::types::{CancellationReason, RuntimeError};
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::ToolExecutionStatus;
+use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, failed_result, model_release,
     success_result, tool_call_events,
@@ -950,6 +953,236 @@ async fn unknown_tool_settles_in_band_and_the_model_continues() {
     assert_eq!(
         assistant_texts(&result),
         vec![String::new(), "recovered".to_owned()]
+    );
+}
+
+/// A malformed call's provider text must not become lineage authority. The
+/// fork keeps the canonical `{}` placeholder and its recorded error, while a
+/// valid sibling call keeps the exact raw JSON needed for provider replay.
+#[tokio::test]
+async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
+    let conversation = "conv_36524fd8-f674-7fc2-8125-06d01fee0e18";
+    let store = Arc::new(
+        SqliteConversationStore::in_memory(ConversationId::new(conversation))
+            .expect("in-memory source store"),
+    );
+    let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
+    let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
+
+    let bad_raw = "{\"path\":\"broken.txt\"";
+    let bad_start = ToolCallStart {
+        id: ToolCallId::new("call-bad-fork"),
+        tool_id: ToolId::new("tool-write"),
+        name: "write_file".to_owned(),
+    };
+    let bad = rustx::model::adapter::proposal::accept_tool_call_arguments(&bad_start, bad_raw);
+    assert!(bad.arguments_error.is_some());
+
+    let valid_arguments = common::tool_call_envelope(serde_json::json!({"path": "valid.txt"}));
+    let valid_raw = serde_json::to_string(&valid_arguments).expect("valid arguments serialize");
+    let valid_start = ToolCallStart {
+        id: ToolCallId::new("call-valid-fork"),
+        tool_id: ToolId::new("tool-write"),
+        name: "write_file".to_owned(),
+    };
+    let valid = ToolCall {
+        id: valid_start.id.clone(),
+        tool_id: valid_start.tool_id.clone(),
+        name: valid_start.name.clone(),
+        arguments: valid_arguments.clone(),
+        arguments_error: None,
+    };
+
+    let bad_split = bad_raw.len() / 2;
+    let valid_split = valid_raw.len() / 2;
+    let model = fake(vec![
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(ModelEvent::ToolCallStarted {
+                block_index: ContentBlockIndex::new(0),
+                call: bad_start,
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(0),
+                call_id: bad.id.clone(),
+                arguments_delta: bad_raw[..bad_split].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(0),
+                call_id: bad.id.clone(),
+                arguments_delta: bad_raw[bad_split..].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallCompleted {
+                block_index: ContentBlockIndex::new(0),
+                call: bad.clone(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallStarted {
+                block_index: ContentBlockIndex::new(1),
+                call: valid_start,
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(1),
+                call_id: valid.id.clone(),
+                arguments_delta: valid_raw[..valid_split].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(1),
+                call_id: valid.id.clone(),
+                arguments_delta: valid_raw[valid_split..].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallCompleted {
+                block_index: ContentBlockIndex::new(1),
+                call: valid.clone(),
+            }),
+            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
+        ],
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(text(0, "recovered")),
+            FakeStep::Emit(done(ModelFinishReason::Stop)),
+        ],
+    ]);
+
+    let tool = FakeTool::new(
+        common::tool("write_file", "tool-write"),
+        success_result("ok"),
+    );
+    let mut calls_seen = tool.calls();
+    let mut tools = ToolRegistry::new();
+    tool.register(&mut tools);
+    let capability = common::capability_lease(tools, &tool_runtime).await;
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let result = AgentExecution::new(
+        request("attempt-fork", &model),
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        runtime(&model),
+        &tool_runtime,
+        rustx::agent::AttemptLifecycle::inert(),
+    )
+    .expect("conversation identity matches the tool runtime")
+    .run()
+    .await;
+
+    let audit = common::durable_agent_result(result, store.as_ref());
+    assert_outcome(
+        &audit,
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
+        },
+    );
+    assert_eq!(
+        calls_seen.borrow_and_update().len(),
+        1,
+        "the valid sibling still executes"
+    );
+
+    let frozen = store
+        .read_lineage_cut(store.load_head().expect("source head").revision)
+        .expect("lineage cut");
+    let assistant = frozen
+        .canonical
+        .iter()
+        .find_map(|message| match message {
+            MessageBlock::Assistant(assistant)
+                if assistant
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, AssistantContentBlock::ToolCall(_))) =>
+            {
+                Some(assistant)
+            }
+            _ => None,
+        })
+        .expect("the accepted tool turn");
+    let calls = assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            AssistantContentBlock::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].arguments, serde_json::json!({}));
+    assert!(calls[0].arguments_error.is_some());
+    assert_eq!(calls[1].arguments, valid_arguments);
+
+    assert_eq!(
+        frozen.raw_tool_arguments.len(),
+        1,
+        "only the valid call retains provider raw text"
+    );
+    assert_eq!(frozen.raw_tool_arguments[0].block_index.get(), 1);
+    assert_eq!(
+        frozen.raw_tool_arguments[0].bytes.as_slice(),
+        valid_raw.as_bytes()
+    );
+
+    let destination_id = ConversationId::generate();
+    let seed = rustx::durable::lineage_remap::remap_seed(
+        &destination_id,
+        &frozen.canonical,
+        &frozen.surface_history,
+        &frozen.completed_responses,
+        &frozen.turns,
+        &frozen.raw_tool_arguments,
+    )
+    .expect("a malformed call must not poison lineage raw arguments");
+    assert_eq!(seed.raw_tool_arguments().len(), 1);
+    assert_eq!(
+        seed.raw_tool_arguments()[0].bytes.as_slice(),
+        valid_raw.as_bytes()
+    );
+
+    let destination = SqliteConversationStore::in_memory(destination_id).expect("fork store");
+    destination
+        .initialize_lineage(&seed)
+        .expect("fork accepts the lineage");
+    let forked = destination.load_canonical().expect("forked canonical");
+    let forked_assistant = forked
+        .iter()
+        .find_map(|message| match message {
+            MessageBlock::Assistant(assistant)
+                if assistant
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, AssistantContentBlock::ToolCall(_))) =>
+            {
+                Some(assistant)
+            }
+            _ => None,
+        })
+        .expect("forked tool turn");
+    let forked_calls = forked_assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            AssistantContentBlock::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let forked_bad = forked_calls
+        .iter()
+        .find(|call| call.id == ToolCallId::new("call-bad-fork"))
+        .expect("forked malformed call");
+    assert_eq!(forked_bad.arguments, serde_json::json!({}));
+    assert_eq!(forked_bad.arguments_error, bad.arguments_error);
+    let forked_valid = forked_calls
+        .iter()
+        .find(|call| call.id == ToolCallId::new("call-valid-fork"))
+        .expect("forked valid call");
+    assert_eq!(forked_valid.arguments, valid_arguments);
+    assert_eq!(forked_valid.arguments_error, None);
+    let forked_cut = destination
+        .read_lineage_cut(destination.load_head().expect("fork head").revision)
+        .expect("forked lineage cut");
+    assert_eq!(forked_cut.raw_tool_arguments.len(), 1);
+    assert_eq!(forked_cut.raw_tool_arguments[0].block_index.get(), 1);
+    assert_eq!(
+        forked_cut.raw_tool_arguments[0].bytes.as_slice(),
+        valid_raw.as_bytes()
     );
 }
 

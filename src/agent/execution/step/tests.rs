@@ -358,6 +358,91 @@ async fn workflow_output_rejections_are_atomic_and_correctable() {
     );
 }
 
+/// Malformed `workflow_output` turns share the ordinary consecutive
+/// malformed-batch bound. Three in a row terminate the child Agent instead of
+/// feeding corrections forever, and each correction rides the request tail.
+#[tokio::test]
+async fn malformed_workflow_output_turns_are_bounded() {
+    let mut malformed = [
+        workflow_call(
+            "workflow-malformed-0",
+            "workflow_output",
+            serde_json::json!({}),
+        ),
+        workflow_call(
+            "workflow-malformed-1",
+            "workflow_output",
+            serde_json::json!({}),
+        ),
+        workflow_call(
+            "workflow-malformed-2",
+            "workflow_output",
+            serde_json::json!({}),
+        ),
+    ];
+    for (index, call) in malformed.iter_mut().enumerate() {
+        call.arguments_error = Some(format!("EOF while parsing object in call {index}"));
+    }
+    let committed = workflow_call(
+        "workflow-must-not-commit",
+        "workflow_output",
+        serde_json::json!({"passed": true, "summary": "must not commit"}),
+    );
+    let (result, latch, store, adapter) = run_workflow_output_script(vec![
+        workflow_output_turn(&[malformed[0].clone()], None),
+        workflow_output_turn(&[malformed[1].clone()], None),
+        workflow_output_turn(&[malformed[2].clone()], None),
+        workflow_output_turn(&[committed], None),
+    ])
+    .await;
+
+    assert!(
+        matches!(
+            result.outcome,
+            AttemptOutcome::Failed {
+                error: crate::events::types::AttemptFailure::Runtime {
+                    error: crate::runtime::types::RuntimeError::MalformedToolCallLimit {
+                        batches: 3
+                    }
+                }
+            }
+        ),
+        "unexpected Workflow Agent outcome: {:?}",
+        result.outcome
+    );
+    assert_eq!(adapter.request_count(), 3);
+    assert_eq!(latch.committed_value(), None);
+    assert!(
+        store
+            .load_canonical()
+            .expect("canonical history")
+            .is_empty(),
+        "no malformed or post-limit Workflow output is committed"
+    );
+
+    let requests = adapter.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.effective_system_prompt == requests[0].effective_system_prompt),
+        "Workflow feedback stays request-only"
+    );
+    assert_eq!(runtime_feedback(&requests[0]), None);
+    for request in &requests[1..] {
+        assert!(
+            runtime_feedback(request)
+                .expect("the Workflow correction is the request-only tail")
+                .contains("[runtime Workflow output feedback]")
+        );
+    }
+    let events = event_history(store.as_ref());
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        RuntimeEvent::AssistantMessageCommitted { .. } | RuntimeEvent::AttemptCompleted { .. }
+    )));
+}
+
 /// The exact expected trace: one completed tool turn, then the generic
 /// pre-next-turn cancellation checkpoint settles the attempt cancelled
 /// before any second model turn.
