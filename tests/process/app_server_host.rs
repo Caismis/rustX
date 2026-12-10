@@ -54,12 +54,15 @@ async fn start(root: &Path) -> (Child, String, tokio::task::JoinHandle<()>) {
 }
 
 async fn launch(mut command: Command) -> (Child, String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncBufReadExt as _;
+
     let mut child = command.spawn().unwrap();
-    let (endpoint, mut stderr) = websocket_startup(&mut child).await;
+    let (endpoint, stderr) = websocket_startup(&mut child).await;
     let diagnostics = tokio::spawn(async move {
-        tokio::io::copy(&mut stderr, &mut tokio::io::sink())
-            .await
-            .unwrap();
+        let mut lines = stderr.lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            eprintln!("{line}");
+        }
     });
     (child, endpoint, diagnostics)
 }
