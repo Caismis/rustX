@@ -54,6 +54,7 @@ fn workflow_output_schema() -> serde_json::Value {
 /// be inspected without timing-based synchronization.
 async fn run_workflow_output_script(
     scripts: Vec<Vec<ModelEvent>>,
+    tools: ToolRegistry,
 ) -> (
     AgentExecutionResult,
     Arc<crate::runtime::workflow::WorkflowOutputLatch>,
@@ -71,9 +72,7 @@ async fn run_workflow_output_script(
         "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
         Some(store.clone()),
     );
-    let lease = capability_lease(ToolRegistry::new(), &tool_runtime)
-        .await
-        .into_lease();
+    let lease = capability_lease(tools, &tool_runtime).await.into_lease();
     let latch = Arc::new(
         crate::runtime::workflow::WorkflowOutputLatch::new(workflow_output_schema())
             .expect("workflow output schema"),
@@ -218,10 +217,13 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
             "summary": "corrected output"
         }),
     );
-    let (result, latch, store, adapter) = run_workflow_output_script(vec![
-        workflow_output_turn(&[], Some("ordinary final")),
-        workflow_output_turn(&[valid], None),
-    ])
+    let (result, latch, store, adapter) = run_workflow_output_script(
+        vec![
+            workflow_output_turn(&[], Some("ordinary final")),
+            workflow_output_turn(&[valid], None),
+        ],
+        ToolRegistry::new(),
+    )
     .await;
 
     assert!(
@@ -304,12 +306,15 @@ async fn workflow_output_rejections_are_atomic_and_correctable() {
         "workflow_output",
         serde_json::json!({"passed": false, "summary": "duplicate"}),
     );
-    let (result, latch, store, adapter) = run_workflow_output_script(vec![
-        workflow_output_turn(&[invalid], None),
-        workflow_output_turn(&[ordinary, terminal.clone()], None),
-        workflow_output_turn(&[terminal.clone(), duplicate], None),
-        workflow_output_turn(&[terminal], None),
-    ])
+    let (result, latch, store, adapter) = run_workflow_output_script(
+        vec![
+            workflow_output_turn(&[invalid], None),
+            workflow_output_turn(&[ordinary, terminal.clone()], None),
+            workflow_output_turn(&[terminal.clone(), duplicate], None),
+            workflow_output_turn(&[terminal], None),
+        ],
+        ToolRegistry::new(),
+    )
     .await;
 
     assert!(
@@ -385,8 +390,11 @@ async fn length_truncated_mixed_workflow_turns_count_toward_the_limit() {
         *finish_reason = ModelFinishReason::Length;
         events
     };
-    let (result, latch, _store, adapter) =
-        run_workflow_output_script(vec![mixed(0), mixed(1), mixed(2), mixed(3)]).await;
+    let (result, latch, _store, adapter) = run_workflow_output_script(
+        vec![mixed(0), mixed(1), mixed(2), mixed(3)],
+        ToolRegistry::new(),
+    )
+    .await;
 
     assert!(
         matches!(
@@ -407,6 +415,111 @@ async fn length_truncated_mixed_workflow_turns_count_toward_the_limit() {
 }
 
 #[tokio::test]
+async fn mixed_workflow_turns_with_only_unrunnable_calls_count_toward_the_limit() {
+    let mixed = |index: usize| {
+        let mut output = workflow_call(
+            &format!("workflow-output-{index}"),
+            "workflow_output",
+            serde_json::json!({}),
+        );
+        output.arguments_error = Some("EOF while parsing an object".into());
+        let mut undeclared = workflow_call(
+            &format!("workflow-undeclared-{index}"),
+            "no_such_tool",
+            serde_json::json!({}),
+        );
+        undeclared.tool_id = ToolId::new(crate::tools::types::UNDECLARED_TOOL_ID);
+        workflow_output_turn(&[output, undeclared], None)
+    };
+    let (result, latch, store, adapter) = run_workflow_output_script(
+        vec![mixed(0), mixed(1), mixed(2), mixed(3)],
+        ToolRegistry::new(),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            result.outcome,
+            AttemptOutcome::Failed {
+                error: crate::events::types::AttemptFailure::Runtime {
+                    error: crate::runtime::types::RuntimeError::MalformedToolCallLimit {
+                        batches: 3
+                    }
+                }
+            }
+        ),
+        "mixed turns of unrunnable calls are malformed batches: {:?}",
+        result.outcome
+    );
+    assert_eq!(adapter.request_count(), 3);
+    assert_eq!(latch.committed_value(), None);
+    assert!(event_history(store.as_ref()).iter().all(|event| !matches!(
+        event,
+        RuntimeEvent::ToolCallRequested { .. }
+            | RuntimeEvent::ToolExecutionStarted { .. }
+            | RuntimeEvent::AssistantMessageCommitted { .. }
+    )));
+}
+
+#[tokio::test]
+async fn a_mixed_workflow_turn_with_a_declared_call_resets_the_malformed_streak() {
+    let malformed_output = |index: usize| {
+        let mut output = workflow_call(
+            &format!("workflow-output-{index}"),
+            "workflow_output",
+            serde_json::json!({}),
+        );
+        output.arguments_error = Some("EOF while parsing an object".into());
+        workflow_output_turn(&[output], None)
+    };
+    let declared = ToolCall {
+        id: ToolCallId::new("workflow-declared"),
+        tool_id: ToolId::new("tool-check"),
+        name: "check".into(),
+        arguments: serde_json::json!({}),
+        arguments_error: None,
+    };
+    let mut bad_output = workflow_call(
+        "workflow-mixed-output",
+        "workflow_output",
+        serde_json::json!({}),
+    );
+    bad_output.arguments_error = Some("EOF while parsing an object".into());
+    let committed = workflow_call(
+        "workflow-committed",
+        "workflow_output",
+        serde_json::json!({"passed": true, "summary": "done"}),
+    );
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(
+            super::super::test_fixtures::InstantTool::definition("tool-check", "check"),
+            Arc::new(super::super::test_fixtures::InstantTool),
+        )
+        .expect("register the declared tool");
+    let (result, latch, _store, adapter) = run_workflow_output_script(
+        vec![
+            malformed_output(0),
+            malformed_output(1),
+            workflow_output_turn(&[bad_output, declared], None),
+            malformed_output(2),
+            malformed_output(3),
+            workflow_output_turn(&[committed], None),
+        ],
+        tools,
+    )
+    .await;
+
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "a declared well-formed call breaks the malformed streak: {:?}",
+        result.outcome
+    );
+    assert_eq!(adapter.request_count(), 6);
+    assert!(latch.committed_value().is_some());
+}
+
+#[tokio::test]
 async fn a_well_formed_workflow_output_resets_the_malformed_streak() {
     let malformed = |id: &str| {
         let mut call = workflow_call(id, "workflow_output", serde_json::json!({}));
@@ -423,13 +536,16 @@ async fn a_well_formed_workflow_output_resets_the_malformed_streak() {
         "workflow_output",
         serde_json::json!({"passed": true, "summary": "done"}),
     );
-    let (result, latch, _store, adapter) = run_workflow_output_script(vec![
-        workflow_output_turn(&[malformed("workflow-malformed-0")], None),
-        workflow_output_turn(&[schema_invalid], None),
-        workflow_output_turn(&[malformed("workflow-malformed-1")], None),
-        workflow_output_turn(&[malformed("workflow-malformed-2")], None),
-        workflow_output_turn(&[committed], None),
-    ])
+    let (result, latch, _store, adapter) = run_workflow_output_script(
+        vec![
+            workflow_output_turn(&[malformed("workflow-malformed-0")], None),
+            workflow_output_turn(&[schema_invalid], None),
+            workflow_output_turn(&[malformed("workflow-malformed-1")], None),
+            workflow_output_turn(&[malformed("workflow-malformed-2")], None),
+            workflow_output_turn(&[committed], None),
+        ],
+        ToolRegistry::new(),
+    )
     .await;
 
     assert!(
@@ -468,12 +584,15 @@ async fn malformed_workflow_output_turns_are_bounded() {
         "workflow_output",
         serde_json::json!({"passed": true, "summary": "must not commit"}),
     );
-    let (result, latch, store, adapter) = run_workflow_output_script(vec![
-        workflow_output_turn(&[malformed[0].clone()], None),
-        workflow_output_turn(&[malformed[1].clone()], None),
-        workflow_output_turn(&[malformed[2].clone()], None),
-        workflow_output_turn(&[committed], None),
-    ])
+    let (result, latch, store, adapter) = run_workflow_output_script(
+        vec![
+            workflow_output_turn(&[malformed[0].clone()], None),
+            workflow_output_turn(&[malformed[1].clone()], None),
+            workflow_output_turn(&[malformed[2].clone()], None),
+            workflow_output_turn(&[committed], None),
+        ],
+        ToolRegistry::new(),
+    )
     .await;
 
     assert!(

@@ -714,11 +714,16 @@ impl<'a> AgentExecution<'a> {
                 }
                 let truncated = finish_reason == crate::model::finish::ModelFinishReason::Length;
                 if protocol_calls.len() != 1 || turn_assembly.tool_calls.len() != 1 {
+                    let malformed_batch = truncated
+                        || turn_assembly
+                            .tool_calls
+                            .iter()
+                            .all(|call| self.is_malformed_call(call));
                     self.reject_workflow_output_turn(
                         "workflow_output must be the sole tool-shaped call in an Assistant turn",
                         true,
                     );
-                    if truncated {
+                    if malformed_batch {
                         return self.count_malformed_tool_batch();
                     }
                     self.malformed_tool_batches = 0;
@@ -798,10 +803,7 @@ impl<'a> AgentExecution<'a> {
                     .tool_calls
                     .iter()
                     .zip(&preflight)
-                    .all(|(call, outcome)| {
-                        call.arguments_error.is_some()
-                            || matches!(outcome, crate::tools::PreflightOutcome::Undeclared { .. })
-                    }));
+                    .all(|(call, outcome)| malformed_call(call, outcome)));
         if !malformed_batch {
             self.malformed_tool_batches = 0;
         }
@@ -948,6 +950,19 @@ impl<'a> AgentExecution<'a> {
         // an inbound batch to the continuation; the drain never splits the
         // tool-result batch.
         self.safe_boundary_drain(false).err()
+    }
+
+    /// Whether one call of a Workflow turn could not run in any batch: its
+    /// argument text was unusable, or it names no declared tool. The reserved
+    /// `workflow_output` call is declared by the Workflow owner, not the
+    /// registry, so only its argument text decides.
+    fn is_malformed_call(&self, call: &crate::tools::types::ToolCall) -> bool {
+        call.arguments_error.is_some()
+            || (call.name != crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME
+                && self
+                    .tool_registry()
+                    .preflight(call)
+                    .is_ok_and(|outcome| malformed_call(call, &outcome)))
     }
 
     /// Counts one settled malformed tool batch and returns the terminal once
@@ -1163,6 +1178,17 @@ impl<'a> AgentExecution<'a> {
             })?;
         Ok(self.install_adopted_boundary(adopted))
     }
+}
+
+/// Whether one preflighted call could not run: its argument text was
+/// unusable, or it names no declared tool. A batch made only of such calls
+/// counts toward [`super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`].
+fn malformed_call(
+    call: &crate::tools::types::ToolCall,
+    outcome: &crate::tools::PreflightOutcome,
+) -> bool {
+    call.arguments_error.is_some()
+        || matches!(outcome, crate::tools::PreflightOutcome::Undeclared { .. })
 }
 
 #[cfg(test)]
