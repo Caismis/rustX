@@ -174,6 +174,7 @@ async fn a_rejected_call_leaves_the_list_untouched() {
                 "subject": "Ship",
                 "priority": "high",
             })),
+            arguments_error: None,
         })
         .expect("identity resolves");
     let rustx::tools::executor::PreflightOutcome::Rejected { error, .. } = outcome else {
@@ -463,6 +464,7 @@ async fn a_new_tool_runtime_rebuilds_the_list_from_conversation_history() {
                         ),
                         name: "todo".into(),
                         arguments: common::tool_call_envelope(serde_json::json!({})),
+                        arguments_error: None,
                     },
                 )],
             },

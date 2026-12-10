@@ -145,6 +145,7 @@ fn assistant_with_calls(id: &str, calls: &[&str]) -> MessageBlock {
                     tool_id: ToolId::new("tool-a"),
                     name: "alpha".to_owned(),
                     arguments: serde_json::json!({}),
+                    arguments_error: None,
                 })
             })
             .collect(),

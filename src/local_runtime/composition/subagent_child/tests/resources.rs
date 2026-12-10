@@ -59,6 +59,7 @@ fn assert_resource_helpers_require_approval(snapshot: &crate::capabilities::Capa
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
                 arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+                arguments_error: None,
             })
             .unwrap()
         else {

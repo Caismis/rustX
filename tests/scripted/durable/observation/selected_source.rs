@@ -210,6 +210,7 @@ pub(super) fn selected_delivery_fixture(
         tool_id: ToolId::new("selected-file-tool"),
         name: "present".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     store
         .initialize(&[MessageBlock::Assistant(AssistantMessageBlock {

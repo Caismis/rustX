@@ -24,8 +24,7 @@
 //! scripted stream or an explicit synchronization channel.
 
 use super::super::{common, support};
-use support::audit::assistant_texts;
-use support::audit::reconstructed_request_text;
+use support::audit::{assistant_texts, reconstructed_request_text, runtime_feedback};
 use support::context_runtime as runtime;
 
 use std::sync::Arc;
@@ -61,7 +60,7 @@ const CONVERSATION: &str = "conv_5cdad274-a06f-7a35-8b6c-e0beb9470e1f";
 const LOOP_UNIT: &str = "LOOPMARK ";
 
 /// The corrective-context marker of a semantic corrective generation, as it
-/// appears in a request's exact Effective System Prompt.
+/// appears in a request's request-only tail.
 const CORRECTIVE_MARKER: &str = "[runtime generation feedback]";
 
 // ---------------------------------------------------------------------------
@@ -357,22 +356,32 @@ fn canonical_text(audit: &common::DurableExecutionAudit) -> String {
         .collect()
 }
 
-fn request_prompts(model: &Arc<FakeModel>) -> Vec<String> {
+/// Which actual requests carried a corrective hint, by ordinal.
+fn corrective_requests(model: &Arc<FakeModel>) -> Vec<usize> {
     model
         .requests()
         .iter()
-        .map(|request| request.effective_system_prompt.clone())
+        .enumerate()
+        .filter(|(_, request)| {
+            runtime_feedback(request).is_some_and(|text| text.contains(CORRECTIVE_MARKER))
+        })
+        .map(|(ordinal, _)| ordinal)
         .collect()
 }
 
-/// Which actual requests carried a corrective hint, by ordinal.
-fn corrective_requests(model: &Arc<FakeModel>) -> Vec<usize> {
-    request_prompts(model)
-        .iter()
-        .enumerate()
-        .filter(|(_, prompt)| prompt.contains(CORRECTIVE_MARKER))
-        .map(|(ordinal, _)| ordinal)
-        .collect()
+/// Runtime feedback is request-only: it never changes the cacheable prompt.
+fn assert_prompt_stable(model: &Arc<FakeModel>) {
+    let requests = model.requests();
+    let first = &requests
+        .first()
+        .expect("at least one actual request")
+        .effective_system_prompt;
+    for (ordinal, request) in requests.iter().enumerate() {
+        assert_eq!(
+            &request.effective_system_prompt, first,
+            "request {ordinal} changed the Effective System Prompt"
+        );
+    }
 }
 
 /// The typed generation facts of every durable `ModelRequestFailed`, in order.
@@ -508,9 +517,11 @@ async fn a_degenerate_generation_is_discarded_and_regenerated_once() {
     assert_bounded_diagnostic(&failures[0].1);
 
     // The corrective hint belongs to exactly the corrective generation.
+    assert_prompt_stable(&model);
     assert_eq!(corrective_requests(&model), vec![1]);
+    let feedback = runtime_feedback(&model.requests()[1]).expect("the corrective hint is the tail");
     assert!(
-        !request_prompts(&model)[1].contains(LOOP_UNIT),
+        !feedback.contains(LOOP_UNIT),
         "the correction states the failure class, never the discarded output"
     );
 }
@@ -825,6 +836,7 @@ async fn malformed_and_degeneration_share_one_semantic_budget() {
             2,
             "{label}: the two classes share one corrective generation"
         );
+        assert_prompt_stable(&model);
         assert_eq!(
             corrective_requests(&model),
             vec![1],
@@ -870,6 +882,7 @@ async fn a_transient_retry_does_not_create_a_second_corrective_generation() {
         3,
         "three actual requests realize two semantic generations"
     );
+    assert_prompt_stable(&model);
     assert_eq!(
         corrective_requests(&model),
         vec![1, 2],
@@ -940,7 +953,8 @@ async fn the_corrective_hint_does_not_survive_its_generation() {
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let audit = run_with(&model, &cancellation, Setup::new().with_tools(tools)).await;
 
-    assert_eq!(request_prompts(&model).len(), 3);
+    assert_eq!(model.requests().len(), 3);
+    assert_prompt_stable(&model);
     assert_eq!(
         corrective_requests(&model),
         vec![1],
@@ -985,6 +999,7 @@ async fn a_timeout_does_not_consume_the_semantic_corrective_budget() {
         3,
         "one transport retry plus one semantic corrective generation"
     );
+    assert_prompt_stable(&model);
     assert_eq!(
         corrective_requests(&model),
         vec![2],

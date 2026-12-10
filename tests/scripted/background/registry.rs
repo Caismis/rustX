@@ -1149,6 +1149,7 @@ fn job_control_is_never_background_dispatchable() {
         arguments: common::tool_call_envelope(
             serde_json::json!({"run_in_background": true, "job_id": "exec_00000000-0000-7000-8000-000000000001"}),
         ),
+        arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
     assert!(

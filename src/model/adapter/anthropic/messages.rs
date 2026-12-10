@@ -19,6 +19,7 @@ use reqwest::header::HeaderValue;
 
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
+use crate::model::adapter::gateway_headers::{GatewaySessionId, apply_gateway_headers};
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
@@ -113,7 +114,11 @@ impl ModelAdapter for AnthropicMessagesAdapter {
         cancellation: CancellationSignal,
     ) -> ModelStream {
         let PreparedModelRequest {
-            input, body, tools, ..
+            input,
+            body,
+            tools,
+            gateway_session_id,
+            ..
         } = request;
         if input.protocol() != self.protocol() {
             return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
@@ -124,6 +129,7 @@ impl ModelAdapter for AnthropicMessagesAdapter {
             anthropic_version: self.anthropic_version.clone(),
             http_client: self.http_client.clone(),
             response_byte_limit: input.response_byte_limit,
+            gateway_session_id,
             wire_request: body,
             normalizer: AnthropicStreamNormalizer::new(tools)
                 .with_native_format(NativeFormat::from_request(&input)),
@@ -142,6 +148,7 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
             anthropic_version,
             http_client,
             response_byte_limit,
+            gateway_session_id,
             wire_request,
             normalizer,
             cancellation,
@@ -167,6 +174,7 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
                     anthropic_version,
                     http_client,
                     response_byte_limit,
+                    gateway_session_id,
                     wire_request,
                     normalizer,
                     cancellation,
@@ -179,6 +187,7 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
             anthropic_version,
             http_client,
             response_byte_limit,
+            gateway_session_id,
             wire_request,
             mut normalizer,
             cancellation,
@@ -190,6 +199,7 @@ async fn anthropic_phase_next(phase: AnthropicPhase) -> Option<(ModelStreamItem,
                 &http_client,
                 wire_request,
                 response_byte_limit,
+                gateway_session_id,
                 normalizer.native_format,
                 cancellation.clone(),
             )
@@ -260,10 +270,11 @@ async fn open_stream(
     http_client: &reqwest::Client,
     wire_request: bytes::Bytes,
     response_byte_limit: Option<usize>,
+    gateway_session_id: Option<GatewaySessionId>,
     native_format: NativeFormat,
     cancellation: CancellationSignal,
 ) -> OpeningOutcome {
-    let send = http_client
+    let request = http_client
         .post(url)
         .header(
             reqwest::header::CONTENT_TYPE,
@@ -271,7 +282,8 @@ async fn open_stream(
         )
         .header("x-api-key", api_key)
         .bearer_auth(api_key)
-        .header("anthropic-version", anthropic_version)
+        .header("anthropic-version", anthropic_version);
+    let send = apply_gateway_headers(request, gateway_session_id.as_ref())
         .body(wire_request)
         .send();
     let response = tokio::select! {
@@ -407,6 +419,7 @@ enum AnthropicPhase {
         anthropic_version: String,
         http_client: reqwest::Client,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
         wire_request: bytes::Bytes,
         normalizer: AnthropicStreamNormalizer,
         cancellation: CancellationSignal,
@@ -417,6 +430,7 @@ enum AnthropicPhase {
         anthropic_version: String,
         http_client: reqwest::Client,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
         wire_request: bytes::Bytes,
         normalizer: AnthropicStreamNormalizer,
         cancellation: CancellationSignal,
@@ -1041,7 +1055,8 @@ impl AnthropicStreamNormalizer {
                 }
                 // The ToolCall acceptance linearization point: the complete
                 // JSON is parsed exactly once, at block stop, and is never
-                // repaired. The canonical ToolCall exists only from here.
+                // repaired. Unusable text becomes the `{}` placeholder with
+                // an arguments error.
                 let call = accept_tool_call_arguments(
                     &ToolCallStart {
                         id: call_id.clone(),
@@ -1049,7 +1064,7 @@ impl AnthropicStreamNormalizer {
                         name: name.clone(),
                     },
                     argument_buffer,
-                )?;
+                );
                 *completed = true;
                 Ok(vec![ModelEvent::ToolCallCompleted {
                     block_index: *canonical_index,

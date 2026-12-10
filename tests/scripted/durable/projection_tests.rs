@@ -3644,6 +3644,7 @@ fn auxiliary_history_excludes_the_incomplete_tool_batch_at_the_exact_cached_or_c
                         tool_id: ToolId::new("tool"),
                         name: "tool".into(),
                         arguments: serde_json::json!({}),
+                        arguments_error: None,
                     })
                 })
                 .collect(),
@@ -3917,6 +3918,7 @@ fn recovery_result_ownership_uses_exact_primary_evidence_at_the_fact_cut() {
         tool_id: ToolId::new("owner-tool"),
         name: "owner-tool".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -4149,6 +4151,7 @@ fn recovery_leases_an_oversized_unsettled_assistant_without_compaction_policy() 
                 tool_id: ToolId::new("oversized-tool"),
                 name: "oversized-tool".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             }),
         ],
     });

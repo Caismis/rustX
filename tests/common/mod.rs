@@ -1345,6 +1345,7 @@ pub async fn run_tool_with_cancellation(
         tool_id: definition.id,
         name: name.to_owned(),
         arguments: tool_call_envelope(arguments),
+        arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
     let PreflightOutcome::Ready(prepared) = outcome else {

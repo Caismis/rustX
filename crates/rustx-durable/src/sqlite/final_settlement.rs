@@ -175,7 +175,21 @@ impl SqliteConversationStore {
         }
         ensure_surface_head(transaction)?;
 
-        let arguments = content::publication_arguments(transaction, stream_id, final_frames)?;
+        let mut arguments = content::publication_arguments(transaction, stream_id, final_frames)?;
+        // Raw text is retained only as the exact original JSON of the canonical
+        // arguments. A call whose text was unusable holds the `{}` placeholder
+        // and keeps its received fragment in `arguments_error` instead.
+        if let MessageBlock::Assistant(assistant) = message {
+            arguments.retain(|block, raw| {
+                matches!(
+                    assistant.content.get(*block as usize),
+                    Some(rustx_types::message::types::AssistantContentBlock::ToolCall(call))
+                        if call.arguments_error.is_none()
+                            && serde_json::from_str::<serde_json::Value>(raw).ok().as_ref()
+                                == Some(&call.arguments)
+                )
+            });
+        }
         let (transcript_cursor, persisted) =
             validation.append_with(transaction, message, None, true, |entry| {
                 #[cfg(any(test, feature = "test-hooks"))]

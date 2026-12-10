@@ -82,6 +82,7 @@ impl TodoPlane {
             tool_id: definition.id,
             name: "todo".to_owned(),
             arguments: common::tool_call_envelope(arguments),
+            arguments_error: None,
         };
         let PreflightOutcome::Ready(prepared) =
             self.fixture.registry.preflight(&call).expect("preflight")

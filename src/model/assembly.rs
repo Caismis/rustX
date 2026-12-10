@@ -110,6 +110,12 @@ impl ModelEventAssembler {
         Self::default()
     }
 
+    /// Whether the stream has started at least one tool call.
+    #[must_use]
+    pub fn has_tool_calls(&self) -> bool {
+        !self.tool_calls.is_empty()
+    }
+
     /// Accepts one model event, validating the canonical stream contract.
     ///
     /// # Errors
@@ -359,7 +365,13 @@ impl ModelEventAssembler {
                 "model stream terminated with ToolCalls but produced no complete canonical tool call",
             ));
         }
-        if finish_reason != ModelFinishReason::ToolCalls && has_tool_calls {
+        // A turn cut off at the output limit keeps its complete calls; the
+        // Agent Loop settles each of them as a failed result unexecuted.
+        if !matches!(
+            finish_reason,
+            ModelFinishReason::ToolCalls | ModelFinishReason::Length
+        ) && has_tool_calls
+        {
             return Err(violation(&format!(
                 "model stream produced complete canonical tool calls but terminated with {finish_reason:?}"
             )));
@@ -431,6 +443,7 @@ impl ModelEventAssembler {
                 tool_id: call.tool_id.clone(),
                 name: call.name.clone(),
                 arguments: serde_json::Value::Object(serde_json::Map::new()),
+                arguments_error: None,
             })));
         self.tool_calls.insert(
             call.id.clone(),
@@ -630,6 +643,7 @@ mod tests {
                 tool_id: ToolId::new("tool-a"),
                 name: "alpha".to_owned(),
                 arguments,
+                arguments_error: None,
             },
         }
     }

@@ -111,7 +111,8 @@ impl Serialize for SemanticView<'_> {
                 object.serialize_entry("role", &role)?;
                 match context {
                     super::input::RequestOnlyModelContext::AuxiliaryQuestion { text }
-                    | super::input::RequestOnlyModelContext::AuxiliaryAnswer { text } => {
+                    | super::input::RequestOnlyModelContext::AuxiliaryAnswer { text }
+                    | super::input::RequestOnlyModelContext::RuntimeFeedback { text } => {
                         object.serialize_entry("text", text)?;
                     }
                     super::input::RequestOnlyModelContext::UnresolvedOutputCarryover(carryover) => {
@@ -394,6 +395,7 @@ pub fn fingerprint_metadata(fields: &impl Serialize) -> String {
 mod tests {
     use super::{ModelProtocol, ModelUsage, UsageDetails};
     #[test]
+    #[allow(clippy::too_many_lines)] // One fixture covering every content representation.
     fn borrowed_fingerprint_bytes_match_the_original_value_representation() {
         use crate::message::content::{FileReference, ImageReference, TextBlock, UploadedFileRef};
         use crate::message::types::{AssistantContentBlock, ReasoningBlock, UserContentBlock};
@@ -444,6 +446,7 @@ mod tests {
                 tool_id: ToolId::new("tool-id"),
                 name: "tool".into(),
                 arguments: json!({"z": 9_007_199_254_740_993_u64, "a": [true, 1e-12]}),
+                arguments_error: Some("EOF while parsing\n\nReceived arguments:\n{".into()),
             }),
             AssistantContentBlock::Image(image.clone()),
         ];

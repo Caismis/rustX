@@ -17,6 +17,7 @@ use serde::Serialize;
 use crate::message::types::AssistantContentBlock;
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
+use crate::model::adapter::gateway_headers::GatewaySessionId;
 use crate::model::adapter::openai::client::OpenAiTransport;
 use crate::model::adapter::openai::config::OpenAiAdapterConfig;
 use crate::model::adapter::openai::mapping::{
@@ -85,7 +86,11 @@ impl ModelAdapter for OpenAiResponsesAdapter {
         cancellation: CancellationSignal,
     ) -> ModelStream {
         let PreparedModelRequest {
-            input, body, tools, ..
+            input,
+            body,
+            tools,
+            gateway_session_id,
+            ..
         } = request;
         if input.protocol() != self.protocol() {
             return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
@@ -110,6 +115,7 @@ impl ModelAdapter for OpenAiResponsesAdapter {
                 client: self.client.clone(),
                 request: body,
                 response_byte_limit: input.response_byte_limit,
+                gateway_session_id,
                 normalizer,
                 cancellation,
             },
@@ -124,6 +130,7 @@ async fn responses_phase_next(phase: ResponsesPhase) -> Option<(ModelStreamItem,
             client,
             request,
             response_byte_limit,
+            gateway_session_id,
             normalizer,
             cancellation,
         } => {
@@ -144,6 +151,7 @@ async fn responses_phase_next(phase: ResponsesPhase) -> Option<(ModelStreamItem,
                     client,
                     request,
                     response_byte_limit,
+                    gateway_session_id,
                     normalizer,
                     cancellation,
                 },
@@ -153,11 +161,12 @@ async fn responses_phase_next(phase: ResponsesPhase) -> Option<(ModelStreamItem,
             client,
             request,
             response_byte_limit,
+            gateway_session_id,
             mut normalizer,
             cancellation,
         } => {
             let outcome = tokio::select! {
-                outcome = client.stream("/responses", request, response_byte_limit) => outcome,
+                outcome = client.stream("/responses", request, response_byte_limit, gateway_session_id) => outcome,
                 () = cancellation.cancelled() => {
                     return Some((
                         ModelStreamItem::Event(ModelEvent::Failed {
@@ -279,6 +288,7 @@ enum ResponsesPhase {
         client: OpenAiTransport,
         request: bytes::Bytes,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
         normalizer: ResponsesNormalizer,
         cancellation: CancellationSignal,
     },
@@ -286,6 +296,7 @@ enum ResponsesPhase {
         client: OpenAiTransport,
         request: bytes::Bytes,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
         normalizer: ResponsesNormalizer,
         cancellation: CancellationSignal,
     },
@@ -1135,11 +1146,23 @@ impl ResponsesNormalizer {
                 previous_response_id: response_id.to_owned(),
             },
             ResponsesStorageMode::Stateless => {
-                let items = response
+                let mut items = response
                     .get("output")
                     .and_then(serde_json::Value::as_array)
                     .cloned()
                     .unwrap_or_default();
+                // Replay must send what canonical history holds: a call whose
+                // argument text was unusable replays the `{}` placeholder.
+                for item in &mut items {
+                    if item["type"] == "function_call"
+                        && let Some(text) = item["arguments"].as_str()
+                    {
+                        let replay = crate::model::adapter::proposal::replay_arguments(text);
+                        if replay != text {
+                            item["arguments"] = serde_json::Value::String(replay.to_owned());
+                        }
+                    }
+                }
                 OpenAiResponsesContinuation::Stateless {
                     items: items.into(),
                 }

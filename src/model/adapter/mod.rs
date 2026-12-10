@@ -21,6 +21,7 @@ pub mod anthropic;
 pub use rustx_types::model::adapter::block_index;
 pub(crate) mod cache;
 pub(crate) mod correlation;
+pub(crate) mod gateway_headers;
 pub mod openai;
 #[cfg(feature = "issue-387-profile")]
 #[cfg(feature = "issue-387-profile")]

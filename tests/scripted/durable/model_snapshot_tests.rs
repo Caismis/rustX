@@ -183,6 +183,7 @@ mod tests {
                                     tool_id: ToolId::new("tool"),
                                     name: "tool".into(),
                                     arguments: serde_json::json!({}),
+                                    arguments_error: None,
                                 }));
                             }
                             let assistant = MessageBlock::Assistant(AssistantMessageBlock {

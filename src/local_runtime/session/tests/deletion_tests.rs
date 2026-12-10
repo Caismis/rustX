@@ -636,6 +636,7 @@ fn deletion_revision_ignores_unrelated_metadata_and_irrelevant_execution_history
                 tool_id: ToolId::new("tool-test"),
                 name: "test_tool".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             })],
         }))
         .unwrap();

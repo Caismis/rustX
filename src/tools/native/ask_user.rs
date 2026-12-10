@@ -467,6 +467,7 @@ mod tests {
                 tool_id: ToolId::new("tool-ask-user"),
                 name: ASK_USER_NAME.to_owned(),
                 arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+                arguments_error: None,
             }),
             Ok(PreflightOutcome::Ready(_))
         )
@@ -883,6 +884,7 @@ mod tests {
                 tool_id: ToolId::new("tool-ask-user"),
                 name: ASK_USER_NAME.to_owned(),
                 arguments,
+                arguments_error: None,
             })
             .unwrap();
         let PreflightOutcome::Rejected { error, .. } = outcome else {

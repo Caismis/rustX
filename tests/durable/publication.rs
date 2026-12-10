@@ -248,6 +248,7 @@ fn assistant_with_tool(message_id: &MessageId, call_id: &ToolCallId) -> MessageB
             tool_id: ToolId::new("tool-alpha"),
             name: "alpha".to_owned(),
             arguments: serde_json::json!({}),
+            arguments_error: None,
         }],
     )
 }
@@ -373,6 +374,7 @@ fn proposal_complete_frame_with(
                 tool_id,
                 name: name.to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             },
         },
     )
@@ -491,12 +493,14 @@ fn canonical_multiple_proposals_execute_and_commit_results() {
                 tool_id: ToolId::new("tool-alpha"),
                 name: "alpha".to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             },
             ToolCall {
                 id: second.clone(),
                 tool_id: ToolId::new("tool-beta"),
                 name: "beta".to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             },
         ],
     );
@@ -1791,6 +1795,7 @@ fn t08_t09_t19_lineage_keeps_original_raw_bytes_after_parent_removal() {
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".into(),
         arguments: serde_json::from_str(&raw).unwrap(),
+        arguments_error: None,
     };
     store
         .stage_publication_frames(
@@ -2441,6 +2446,7 @@ fn t09_t19_live_metadata_revisions_keep_exact_frame_evidence() {
                         tool_id: tool,
                         name: "alpha".into(),
                         arguments: serde_json::json!({}),
+                        arguments_error: None,
                     },
                 },
             }],
@@ -2640,6 +2646,7 @@ fn t08_t19_native_usage_u64_frontier_and_opaque_canonical_bytes_remain_exact() {
             tool_id: ToolId::new("wide-tool"),
             name: "wide".into(),
             arguments: serde_json::json!({"reported":u64::MAX}),
+            arguments_error: None,
         }],
     );
     store.append_canonical(&message).unwrap();

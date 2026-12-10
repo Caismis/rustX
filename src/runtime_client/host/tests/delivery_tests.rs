@@ -25,6 +25,7 @@ fn commit_delivery_result(
                     tool_id: tool_id.clone(),
                     name: "present".into(),
                     arguments: serde_json::json!({"arguments":{"files":[{"path":file.path}]}}),
+                    arguments_error: None,
                 })],
             },
         ))

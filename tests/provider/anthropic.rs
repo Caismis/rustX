@@ -10,8 +10,8 @@ use crate::common::{
 use rustx::message::types::{ContentBlockIndex, MessageBlock};
 use rustx::model::finish::ModelFinishReason;
 use rustx::model::{
-    AnthropicAdapterConfig, AnthropicMessagesAdapter, MalformedToolProposalSource, ModelErrorKind,
-    ModelEvent, ModelProtocol, ModelRequest, ModelRetryDisposition, ModelUsage,
+    AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelErrorKind, ModelEvent, ModelProtocol,
+    ModelRequest, ModelRetryDisposition, ModelUsage,
 };
 use rustx::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
 use rustx::runtime::identity::ToolCallId;
@@ -60,6 +60,17 @@ fn request_with_tools(prompt: &str) -> ModelRequest {
     request
 }
 
+/// The recorded malformed and unknown-tool fixtures stop at
+/// `content_block_stop` because they were authored for the old acceptance
+/// failure. Append the ordinary tool-use terminal so the now-accepted call
+/// can complete the generation.
+fn with_tool_use_terminal(mut reply: crate::common::FixtureReply) -> crate::common::FixtureReply {
+    reply.chunks[0].bytes.extend_from_slice(
+        b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":20,\"input_tokens\":80}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    reply
+}
+
 fn assert_terminal_failed(events: &[ModelEvent], kind: &ModelErrorKind) {
     let terminal = events
         .last()
@@ -68,32 +79,6 @@ fn assert_terminal_failed(events: &[ModelEvent], kind: &ModelErrorKind) {
         panic!("expected Failed terminal, got {terminal:?}");
     };
     assert_eq!(&error.kind, kind, "unexpected error: {}", error.message);
-}
-
-/// Asserts the terminal is a refused tool proposal with the expected
-/// provider-independent provenance, and that no canonical tool call was
-/// produced by the same stream.
-fn assert_malformed_tool_proposal(events: &[ModelEvent], source: MalformedToolProposalSource) {
-    let terminal = events
-        .last()
-        .unwrap_or_else(|| panic!("expected a terminal event, got none"));
-    let ModelEvent::Failed { error } = terminal else {
-        panic!("expected Failed terminal, got {terminal:?}");
-    };
-    assert_eq!(
-        error.kind,
-        ModelErrorKind::MalformedToolProposal,
-        "unexpected error: {}",
-        error.message
-    );
-    assert_eq!(error.malformed_tool_proposal, Some(source));
-    assert_eq!(error.retry_disposition, ModelRetryDisposition::Never);
-    assert!(
-        events
-            .iter()
-            .all(|event| !matches!(event, ModelEvent::ToolCallCompleted { .. })),
-        "a refused proposal never produces a canonical tool call"
-    );
 }
 
 fn anthropic_state_of(event: &ModelEvent) -> &AnthropicContinuation {
@@ -965,17 +950,55 @@ async fn server_tool_use_is_unsupported() {
     );
 }
 
-/// Malformed complete tool JSON is refused at `ToolCall` acceptance: the
-/// proposal never becomes a canonical call and the argument text is never
-/// repaired.
+/// Truncated argument JSON becomes the `{}` placeholder with a bounded error
+/// instead of being repaired or refusing the whole generation.
 #[tokio::test]
-async fn malformed_tool_json_is_a_malformed_proposal() {
+async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
-        sse_fixture("anthropic", "malformed_tool_json.sse")
+        with_tool_use_terminal(sse_fixture("anthropic", "malformed_tool_json.sse"))
     })
     .await;
     let events = collect_events(&adapter(&server), request_with_tools("Broken")).await;
-    assert_malformed_tool_proposal(&events, MalformedToolProposalSource::AdapterStructural);
+    let started = events
+        .iter()
+        .find(|event| matches!(event, ModelEvent::ToolCallStarted { .. }))
+        .unwrap_or_else(|| panic!("expected ToolCallStarted: {}", describe_events(&events)));
+    let ModelEvent::ToolCallStarted { call, .. } = started else {
+        unreachable!()
+    };
+    assert_eq!(call.id.as_str(), "toolu_bad");
+    assert_eq!(call.name, "read_file");
+    assert_eq!(call.tool_id.as_str(), "tool-read");
+    let completed = events
+        .iter()
+        .find(|event| matches!(event, ModelEvent::ToolCallCompleted { .. }))
+        .unwrap_or_else(|| panic!("expected ToolCallCompleted: {}", describe_events(&events)));
+    let ModelEvent::ToolCallCompleted { call, .. } = completed else {
+        unreachable!()
+    };
+    assert_eq!(call.arguments, serde_json::json!({}));
+    let error = call
+        .arguments_error
+        .as_deref()
+        .expect("the malformed arguments are recorded");
+    assert!(error.contains("EOF while parsing"), "{error}");
+    assert!(error.ends_with("{\"path\": "), "{error}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(ModelEvent::Completed {
+                finish_reason: ModelFinishReason::ToolCalls,
+                ..
+            })
+        ),
+        "{}",
+        describe_events(&events)
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::Failed { .. }))
+    );
 }
 
 /// A successful HTTP response can still fail while its SSE body is being
@@ -1062,16 +1085,145 @@ async fn missing_stop_reason_fails() {
     assert_terminal_failed(&events, &ModelErrorKind::ProviderError);
 }
 
-/// A tool identity that resolves to no declared tool cannot become a
-/// canonical call: it is refused rather than fuzzy-matched onto a neighbour.
+/// An unknown tool name keeps the model's name under the reserved undeclared
+/// identity, so preflight can settle it as a failed result in band.
 #[tokio::test]
-async fn unknown_tool_name_is_a_malformed_proposal() {
+async fn unknown_tool_name_becomes_an_undeclared_call() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
-        sse_fixture("anthropic", "unknown_tool_name.sse")
+        with_tool_use_terminal(sse_fixture("anthropic", "unknown_tool_name.sse"))
     })
     .await;
     let events = collect_events(&adapter(&server), request_with_tools("Call")).await;
-    assert_malformed_tool_proposal(&events, MalformedToolProposalSource::AdapterStructural);
+    let started = events
+        .iter()
+        .find(|event| matches!(event, ModelEvent::ToolCallStarted { .. }))
+        .unwrap_or_else(|| panic!("expected ToolCallStarted: {}", describe_events(&events)));
+    let ModelEvent::ToolCallStarted { call, .. } = started else {
+        unreachable!()
+    };
+    assert_eq!(call.name, "no_such_tool");
+    assert_eq!(
+        call.tool_id.as_str(),
+        rustx::tools::types::UNDECLARED_TOOL_ID
+    );
+    let completed = events
+        .iter()
+        .find(|event| matches!(event, ModelEvent::ToolCallCompleted { .. }))
+        .unwrap_or_else(|| panic!("expected ToolCallCompleted: {}", describe_events(&events)));
+    let ModelEvent::ToolCallCompleted { call, .. } = completed else {
+        unreachable!()
+    };
+    assert_eq!(call.name, "no_such_tool");
+    assert_eq!(
+        call.tool_id.as_str(),
+        rustx::tools::types::UNDECLARED_TOOL_ID
+    );
+    assert_eq!(call.arguments, serde_json::json!({}));
+    assert_eq!(call.arguments_error, None);
+    assert!(
+        matches!(
+            events.last(),
+            Some(ModelEvent::Completed {
+                finish_reason: ModelFinishReason::ToolCalls,
+                ..
+            })
+        ),
+        "{}",
+        describe_events(&events)
+    );
+}
+
+const ARGUMENTS_ERROR: &str =
+    "EOF while parsing a value at line 1 column 9\n\nReceived arguments:\n{\"path\":";
+
+fn failed_argument_call_history(prompt: &str) -> ModelRequest {
+    use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
+    use rustx::runtime::identity::{MessageId, ToolId};
+    use rustx::tools::types::{ToolCall, ToolExecutionResult, ToolExecutionStatus};
+
+    let mut request = request_with_tools(prompt);
+    let assistant_id = MessageId::new("msg-bad-arguments");
+    request.messages.insert(
+        0,
+        rustx::model::ModelInputMessage::Canonical(MessageBlock::Assistant(
+            AssistantMessageBlock {
+                aborted: false,
+                id: assistant_id.clone(),
+                content: vec![rustx::message::types::AssistantContentBlock::ToolCall(
+                    ToolCall {
+                        id: ToolCallId::new("call_bad_arguments"),
+                        tool_id: ToolId::new("tool-read"),
+                        name: "read_file".to_owned(),
+                        arguments: serde_json::json!({}),
+                        arguments_error: Some(ARGUMENTS_ERROR.to_owned()),
+                    },
+                )],
+            },
+        )),
+    );
+    request.messages.insert(
+        1,
+        rustx::model::ModelInputMessage::Canonical(MessageBlock::Tool(ToolMessageBlock {
+            occurrence: ToolCallOccurrenceRef::new(assistant_id, ContentBlockIndex::new(0)),
+            id: MessageId::new("msg-bad-arguments-result"),
+            tool_call_id: ToolCallId::new("call_bad_arguments"),
+            tool_id: ToolId::new("tool-read"),
+            result: ToolExecutionResult {
+                status: ToolExecutionStatus::Failed {
+                    error: "tool arguments were malformed".to_owned(),
+                },
+                content: Vec::new(),
+                duration_ms: 0,
+                exit_code: None,
+                artifacts: Vec::new(),
+                deliveries: Vec::new(),
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        })),
+    );
+    request
+}
+
+/// A call whose arguments were never valid replays only its `{}` placeholder;
+/// the diagnostic recorded in `arguments_error` never reaches the provider.
+#[tokio::test]
+async fn failed_argument_call_replays_only_the_placeholder() {
+    let server =
+        crate::common::FixtureServer::start(|_attempt, _head| sse_fixture("anthropic", "text.sse"))
+            .await;
+    let events = collect_events(&adapter(&server), failed_argument_call_history("Continue")).await;
+    assert!(
+        matches!(events.last(), Some(ModelEvent::Completed { .. })),
+        "{}",
+        describe_events(&events)
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&server.request_body(0)).expect("request body is JSON");
+    let messages = body["messages"].as_array().expect("messages");
+    let assistant = messages
+        .iter()
+        .find(|message| message["role"] == "assistant")
+        .expect("assistant history is replayed");
+    let call = assistant["content"]
+        .as_array()
+        .expect("assistant content blocks")
+        .iter()
+        .find(|block| block["type"] == "tool_use")
+        .expect("the tool call is replayed");
+    assert_eq!(call["input"], serde_json::json!({}));
+    assert!(
+        messages
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .any(|block| block["type"] == "tool_result"),
+        "the failed tool result is replayed"
+    );
+    let wire = serde_json::to_string(&body).expect("serialize wire request");
+    assert!(!wire.contains("EOF while parsing"), "{wire}");
+    assert!(!wire.contains("Received arguments"), "{wire}");
 }
 
 /// HTTP error mapping for the direct Anthropic transport, including
@@ -1833,6 +1985,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
                         tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
                         name: "list_directory".to_owned(),
                         arguments: serde_json::json!({"path": "."}),
+                        arguments_error: None,
                     },
                 )],
             },

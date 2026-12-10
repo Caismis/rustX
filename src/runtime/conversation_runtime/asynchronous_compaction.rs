@@ -743,6 +743,7 @@ impl RuntimeInner {
                 &staged_request_context,
                 None,
                 None,
+                None,
             )
             .map_err(|error| ContextError::new(ContextErrorKind::MalformedHistory, error))?;
             let constraints = crate::context::engine::CompactionConstraints {
@@ -1377,6 +1378,7 @@ impl CompactionCoordinator for RuntimeCompactionCoordinator {
         let assembled = crate::context::engine::assemble_context_input(
             &optimistic,
             constraints.staged_request_context,
+            None,
             None,
             None,
         )

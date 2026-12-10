@@ -164,6 +164,15 @@ pub const MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP: u32 = 3;
 /// path accepts.
 pub const MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP: u32 = 1;
 
+/// The number of consecutive malformed tool batches that ends an attempt.
+///
+/// A batch is malformed when the provider cut the turn off at its output
+/// limit, or when every call has unusable argument text or an undeclared
+/// name. Each such batch settles in band as failed `ToolResult`s so the model
+/// can correct itself, and this bound stops a model that never does from
+/// looping on those results.
+pub const MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES: u32 = 3;
+
 /// The upper bound for an adapter-provided retry delay.
 pub const MAX_MODEL_RETRY_DELAY_MS: u64 = 60_000;
 
@@ -408,6 +417,9 @@ pub struct AgentExecution<'a> {
     /// schema rejection. This is request-only context, never canonical
     /// conversation history.
     workflow_output_feedback: Option<String>,
+    /// Consecutive malformed tool batches of this attempt, bounded by
+    /// [`MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`].
+    malformed_tool_batches: u32,
     /// The one required immutable lifecycle configuration of the attempt.
     /// It carries the attempt's single pre-step policy owner and its
     /// identity-registered tool-result observers; the inert configuration is

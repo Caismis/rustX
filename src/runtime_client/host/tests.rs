@@ -844,6 +844,7 @@ fn durable_history_fixture() -> DurableHistoryFixture {
         tool_id: ToolId::new("tool-read"),
         name: "read".to_owned(),
         arguments: serde_json::json!({"arguments":{"path": "README.md"}}),
+        arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -2293,6 +2294,7 @@ async fn incremental_projection_independent_snapshot_capture() {
                 tool_id: definition.id,
                 name: definition.name,
                 arguments: serde_json::json!({"arguments": {}}),
+                arguments_error: None,
             },
         }),
         GatedStep::Emit(ModelEvent::Completed {
@@ -3812,6 +3814,7 @@ async fn canonical_history_has_one_owner_at_a_time() {
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
                 arguments: serde_json::json!({"arguments": {}}),
+                arguments_error: None,
             },
         }),
         GatedStep::Emit(ModelEvent::Completed {
@@ -7057,6 +7060,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
                 tool_id: definition_a.id.clone(),
                 name: definition_a.name.clone(),
                 arguments: serde_json::json!({"arguments": {}}),
+                arguments_error: None,
             },
         }),
         GatedStep::Emit(ModelEvent::ToolCallStarted {
@@ -7079,6 +7083,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
                 tool_id: definition_b.id.clone(),
                 name: definition_b.name.clone(),
                 arguments: serde_json::json!({"arguments": {}}),
+                arguments_error: None,
             },
         }),
         GatedStep::Emit(ModelEvent::Completed {

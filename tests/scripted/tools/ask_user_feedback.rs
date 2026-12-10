@@ -90,6 +90,7 @@ fn call(id: &str, arguments: Value) -> ToolCall {
         tool_id: ToolId::new("tool-ask-user"),
         name: "ask_user".to_owned(),
         arguments: common::tool_call_envelope(arguments),
+        arguments_error: None,
     }
 }
 
@@ -121,8 +122,7 @@ fn streamed_turn(call: &ToolCall) -> Vec<FakeStep> {
             arguments_delta: fragment,
         }));
     }
-    let completed = crate::model::adapter::proposal::accept_tool_call_arguments(&start, &assembled)
-        .expect("the fragmented Unicode arguments deserialize");
+    let completed = crate::model::adapter::proposal::accept_tool_call_arguments(&start, &assembled);
     assert_eq!(
         &completed, call,
         "stream assembly preserves the exact fixture"

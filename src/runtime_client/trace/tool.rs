@@ -220,6 +220,7 @@ mod tests {
                 "arguments".to_owned(),
                 arguments,
             )])),
+            arguments_error: None,
         }
     }
 

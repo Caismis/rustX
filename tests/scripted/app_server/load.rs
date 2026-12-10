@@ -335,6 +335,7 @@ async fn cold_load_preserves_unknown_external_tool_outcome_without_replay() {
                 id: MessageId::new("assistant"), content: vec![AssistantContentBlock::ToolCall(ToolCall {
                     id: ToolCallId::new("call"), tool_id: ToolId::new("tool-write"), name: "write".into(),
                     arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({"path":"must-not-exist", "content":"never replay"})),
+                    arguments_error: None,
                 })],
             });
             store.append_canonical_with_event(&assistant, envelope("assistant", RuntimeEvent::AssistantMessageCommitted { aborted: false, message_id: MessageId::new("assistant") })).unwrap();

@@ -829,8 +829,9 @@ stream and normally commits exactly one terminal `RuntimeEvent`:
   deterministic block order with no hidden concurrency. The model
   continues only after every requested tool call produced a result. A
   failing tool produces a normalized failed result that is passed back to
-  the model; an unknown tool has no result and fails the attempt
-  explicitly without emitting any tool-execution event.
+  the model. An undeclared tool, unusable argument text, and a turn cut off
+  at the output limit also produce failed results, without executing and
+  without emitting any tool-execution event.
 
 - The loop assembles one canonical `AssistantMessageBlock` per model turn from
   the canonical stream and commits it only when the generation completed.
@@ -841,7 +842,9 @@ stream and normally commits exactly one terminal `RuntimeEvent`:
   explicit contract-violation failures, never silently accepted. A completed
   turn has a bidirectional tool-call invariant: `ToolCalls` means the
   assembled canonical tool-call collection is non-empty, and any non-empty
-  collection requires `ToolCalls`. The `Completed` event consumed by the
+  collection requires `ToolCalls` or `Length`. A `Length` turn with tool
+  calls commits, and preflight settles every call as a failed result
+  without executing it, because a truncated prefix may still parse. The `Completed` event consumed by the
   canonical assembler is the sole successful terminal authority: its finish
   reason and terminal usage are retained in the assembled turn, and the
   assembler has no caller-supplied terminal override. It rejects either
@@ -850,9 +853,16 @@ stream and normally commits exactly one terminal `RuntimeEvent`:
 - **A model tool proposal is non-authoritative until ToolCall acceptance.**
   There is exactly one acceptance point, owned by the provider adapters
   (`src/model/adapter/proposal.rs`): a proposal becomes a canonical `ToolCall`
-  only when its correlation identity is present and usable, its tool identity
-  resolves to one declared `ToolId`, and its complete argument representation
-  parses as one JSON value. That is also the only point at which a canonical
+  when its correlation identity and tool name are present and usable. The
+  correlation id draws the line, because a call that has one can be answered
+  by a `ToolResult`. A name that resolves to no declared tool keeps the
+  model's name under the reserved `UNDECLARED_TOOL_ID`. Argument text that is
+  not one JSON object becomes the `{}` placeholder plus a bounded
+  `ToolCall::arguments_error` (`MAX_TOOL_ARGUMENTS_ERROR_BYTES`, UTF-8 safe)
+  holding the parse reason and the received text. Replay serializes only
+  `arguments`, so the placeholder keeps history valid for every provider and
+  the error text never reaches a wire `tool_use.input` or
+  `function.arguments`. That is also the only point at which a canonical
   `ModelEvent::ToolCall*` may be emitted. Before it, the proposal cannot
   execute, cannot be settled, and cannot enter canonical history; after it,
   the ordinary exactly-once Tool settlement contract applies unchanged.
@@ -865,10 +875,10 @@ stream and normally commits exactly one terminal `RuntimeEvent`:
   yet an executable call. Acceptance never invents intent: no synthesized
   invocation id, no invented or fuzzy-matched tool name, no repaired or
   brace-completed JSON, no reconstruction of a call from reasoning text or
-  leaked protocol markup. A refused proposal fails
-  closed as `ModelErrorKind::MalformedToolProposal` with bounded typed
-  provenance (provider-declared, adapter-structural, stream-assembly, or
-  reserved-protocol leakage). Provider-specific evidence — including reserved
+  leaked protocol markup. A proposal without a usable id or name, a call the
+  provider itself declares malformed, and leaked reserved markup are refused
+  as `ModelErrorKind::MalformedToolProposal` with bounded typed provenance
+  (provider-declared, stream-assembly, or reserved-protocol leakage). Provider-specific evidence — including reserved
   in-band tool markup recognized only for a model that explicitly declares
   that dialect through `compat.chatToolProtocol` — stays inside the adapter
   and is translated into that one provider-independent class; no provider
@@ -887,11 +897,17 @@ stream and normally commits exactly one terminal `RuntimeEvent`:
   Recognizing a leak never reconstructs it: leaked markup is refused, never
   parsed back into a `ToolCall`.
 
-- **Structural proposal validity and Tool schema validity are different
-  boundaries.** A structurally valid canonical `ToolCall` whose parsed JSON
-  violates the declared Tool schema still crosses acceptance and settles
-  through the ordinary Tool path — preflight rejection, failed `ToolResult`,
-  next model turn may repair it. It is never model-generation recovery.
+- **Defects of an accepted call settle in band.** An accepted `ToolCall` whose
+  arguments carry an `arguments_error`, whose tool is undeclared, whose turn
+  ended at `Length`, or whose parsed JSON violates the declared Tool schema
+  settles through the ordinary Tool path: preflight rejection, failed
+  `ToolResult`, and the next model turn may repair it. It is never
+  model-generation recovery, it never executes, and a defective call does not
+  affect its valid siblings in the same batch. The model reads exactly what
+  it sent wrong in that result. `MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES` (3)
+  consecutive batches that were cut off at `Length`, or whose every call had
+  an `arguments_error` or an undeclared tool, end the attempt with
+  `RuntimeError::MalformedToolCallLimit` after the last batch settles.
   Conversely, a proposal that cannot cross acceptance never becomes a
   `ToolCall`, so it can never be preflighted, executed, approved, or settled,
   and it never requires a `ToolResult`.
@@ -929,12 +945,17 @@ stream and normally commits exactly one terminal `RuntimeEvent`:
   a later logical step.
 
 - **Corrective context is noncanonical request-only state, which is not the
-  same as unpersisted state.** The corrective hint is *absent* from Message
+  same as unpersisted state.** The corrective hint and the Workflow output
+  feedback travel as one `RequestOnlyModelContext::RuntimeFeedback` user turn
+  appended after canonical history and staged context. They never modify the
+  Effective System Prompt, so tools, system prompt, and history stay a
+  byte-identical prefix of the previous request and the provider prompt
+  cache survives. The hint is *absent* from Message
   Ledger canonical Assistant/User history, from later logical model steps,
   and from any later model conversation reconstruction; it is never a durable
   few-shot conversation message. It is nevertheless *present* in the durable
   `RequestSnapshot` of every actual request that actually sent it, because a
-  Request Snapshot freezes the exact request-time `effective_system_prompt`.
+  Request Snapshot freezes the exact request-time input messages.
   That is deliberate: historical request reconstruction must reproduce the
   exact request that was sent, so audit evidence and canonical history are
   different surfaces with different contents. The malformed diagnostic
@@ -5611,8 +5632,9 @@ message role, history shape, or timestamps:
   belongs to immutable checkpoints; canonical inbound has no summary kind. Only
   the current generated protocol version is supported.
 - `ModelRequest.effective_system_prompt` is the sole System authority. It is
-  rustX-rendered from ordered native/extension sections; canonical history
-  has no System role. Every primary Root and child Agent request starts with
+  rustX-rendered from ordered native/extension sections only; runtime
+  feedback and corrective hints never enter it, so it stays identical across
+  the requests of a logical step. Canonical history has no System role. Every primary Root and child Agent request starts with
   the built-in rustX coding-assistant guidance in `CoreRuntimeIdentity`.
   Agent and project instructions extend that baseline in their own lanes;
   omitting either cannot remove it. Execution, manual compaction budgeting
@@ -7168,7 +7190,8 @@ contracts and provider protocols. These invariants are frozen by M2:
 
 - Partial tool JSON is never parsed. Argument fragments stream raw and the
   complete JSON is parsed exactly once at completion; malformed completed
-  JSON is a normalized failure and is never executed.
+  JSON becomes the `{}` placeholder with an `arguments_error` and is never
+  executed.
 
 - Provider continuation state must be emitted through the canonical
   `ProviderContinuationState` boundary, never retained only in hidden

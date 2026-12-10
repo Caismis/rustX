@@ -267,6 +267,7 @@ fn trace_raw_seed() -> (LineageSeed, Vec<u8>) {
             tool_id: ToolId::new("trace-original-raw-tool"),
             name: "Original raw".into(),
             arguments: serde_json::from_slice(&raw).unwrap(),
+            arguments_error: None,
         })],
     });
     let seed = LineageSeed::history(vec![message])

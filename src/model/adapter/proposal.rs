@@ -10,70 +10,59 @@
 //!     -> provider-specific proposal assembly   (adapter, protocol-aware)
 //!     -> proposal identity resolution          (this module)
 //!         -> `ModelEvent::ToolCallStarted`, argument streaming
-//!     -> complete argument validation          (this module)
+//!     -> complete argument parsing             (this module)
 //!     -> `ToolCall` ACCEPTANCE  <- linearization point
 //!         -> canonical `ToolCall` in `ModelEvent::ToolCallCompleted`
 //! ```
 //!
-//! # There is exactly one acceptance point
+//! # The correlation id draws the line
 //!
-//! The two stages are deliberately not the same event, and only the second
-//! is acceptance.
+//! A proposal with a usable invocation id and a non-empty tool name can be
+//! answered with a `ToolResult`, so every other defect of it is settled in
+//! band. [`resolve_tool_identity`] gives an undeclared name the reserved
+//! [`UNDECLARED_TOOL_ID`], and [`accept_tool_call_arguments`] turns argument
+//! text that is not one JSON object into the `{}` placeholder plus a bounded
+//! [`ToolCall::arguments_error`]. Tool preflight then settles either call as
+//! a failed result without executing it, and the model reads the reason in
+//! the next turn. Replay sends only the placeholder, so the history stays
+//! valid for every provider.
 //!
-//! [`resolve_tool_identity`] establishes that a proposal is *attributable*:
-//! it has a usable correlation identity and a tool identity that resolves to
-//! one declared [`ToolId`]. That is what makes it legal to emit the
-//! canonical [`ModelEvent::ToolCallStarted`] and stream argument deltas —
-//! observability of a proposal in flight. It is **not** acceptance: the
-//! resulting [`ToolCallStart`] carries no arguments, so no executable
-//! [`ToolCall`] exists yet and nothing may be preflighted, approved, or run
-//! from it.
-//!
-//! [`accept_tool_call_arguments`] is the acceptance linearization point. The
-//! complete argument representation is parsed exactly once, and only on
-//! success does the full canonical
-//! `ToolCall { id, tool_id, name, arguments }` exist. Everything downstream
-//! of that value — Tool preflight, approval, execution, exactly-once
-//! `ToolResult` settlement — begins here, including Tool schema rejection,
-//! which is deliberately **not** performed in this module.
+//! A proposal without an id or a name has nothing a result could answer.
+//! It is refused as
+//! [`ModelErrorKind::MalformedToolProposal`](crate::model::error::ModelErrorKind::MalformedToolProposal),
+//! and the Agent Loop owns the single bounded corrective regeneration that
+//! class authorizes.
 //!
 //! # Nothing is invented
 //!
 //! Neither stage repairs a proposal to make it fit: no synthesized
 //! invocation id, no guessed or fuzzy-matched tool name, no repaired or
 //! brace-completed JSON, no reconstruction of a call from reasoning text or
-//! leaked protocol markup. A proposal that fails either stage is refused as
-//! [`ModelErrorKind::MalformedToolProposal`](crate::model::error::ModelErrorKind::MalformedToolProposal)
-//! with provider-independent provenance, and the Agent Loop owns the single
-//! bounded corrective regeneration that class authorizes.
+//! leaked protocol markup.
 //!
 //! [`ModelEvent::ToolCallStarted`]: crate::model::event::ModelEvent::ToolCallStarted
 
 use crate::model::adapter::validation::ValidatedTools;
 use crate::model::error::{MalformedToolProposalSource, ModelError};
-use crate::runtime::identity::ToolCallId;
-use crate::tools::types::{ToolCall, ToolCallStart};
+use crate::runtime::identity::{ToolCallId, ToolId};
+use crate::tools::types::{
+    MAX_TOOL_ARGUMENTS_ERROR_BYTES, ToolCall, ToolCallStart, UNDECLARED_TOOL_ID,
+};
 
 /// Resolves the identity of one tool proposal, making it attributable.
 ///
-/// The correlation identity and the tool identity must both be present and
-/// usable: a missing one is a stream that never delivered a complete
-/// invocation, and a name that resolves to no declared tool is an identity
-/// this runtime cannot execute. Adapters call this as soon as a proposal's
+/// The correlation identity and the tool name must both be present: a
+/// missing one is a stream that never delivered a complete invocation. A
+/// name that resolves to no declared tool keeps the model's name and gets
+/// [`UNDECLARED_TOOL_ID`]. Adapters call this as soon as a proposal's
 /// identity is known, which is also when the canonical
 /// [`ModelEvent::ToolCallStarted`](crate::model::event::ModelEvent::ToolCallStarted)
 /// may be emitted and argument deltas may stream.
 ///
-/// This is **not** `ToolCall` acceptance. The returned [`ToolCallStart`] is
-/// a resolved identity with no arguments; the executable canonical
-/// [`ToolCall`] does not exist until [`accept_tool_call_arguments`]
-/// succeeds.
-///
 /// # Errors
 ///
 /// Returns a [`MalformedToolProposalSource::StreamAssembly`] failure for a
-/// missing identity and a [`MalformedToolProposalSource::AdapterStructural`]
-/// failure for an unusable one.
+/// missing invocation id or tool name.
 pub(crate) fn resolve_tool_identity(
     call_id: Option<&str>,
     name: Option<&str>,
@@ -91,12 +80,10 @@ pub(crate) fn resolve_tool_identity(
             format!("tool proposal {call_id} carries no usable tool name"),
         )
     })?;
-    let tool_id = tools.resolve(name).cloned().ok_or_else(|| {
-        ModelError::malformed_tool_proposal(
-            MalformedToolProposalSource::AdapterStructural,
-            format!("the model proposed the unknown tool name {name:?}"),
-        )
-    })?;
+    let tool_id = tools
+        .resolve(name)
+        .cloned()
+        .unwrap_or_else(|| ToolId::new(UNDECLARED_TOOL_ID));
     Ok(ToolCallStart {
         id: ToolCallId::new(call_id),
         tool_id,
@@ -107,35 +94,18 @@ pub(crate) fn resolve_tool_identity(
 /// The `ToolCall` acceptance linearization point.
 ///
 /// The complete argument text of a proposal whose identity is already
-/// resolved is parsed exactly once, here. A truncated or otherwise
-/// unparseable representation is refused rather than repaired. On success
-/// the full canonical `ToolCall { id, tool_id, name, arguments }` exists for
-/// the first time, and the ordinary Tool contract — preflight, approval,
-/// execution, exactly-once settlement — applies to it unchanged.
-///
-/// # Errors
-///
-/// Returns a [`MalformedToolProposalSource::AdapterStructural`] failure when
-/// the argument text is not one complete JSON value.
-pub(crate) fn accept_tool_call_arguments(
-    start: &ToolCallStart,
-    arguments: &str,
-) -> Result<ToolCall, ModelError> {
-    let arguments = serde_json::from_str(arguments).map_err(|error| {
-        ModelError::malformed_tool_proposal(
-            MalformedToolProposalSource::AdapterStructural,
-            format!(
-                "tool proposal {:?} ({}) has a malformed argument representation: {error}",
-                start.name, start.id
-            ),
-        )
-    })?;
-    Ok(ToolCall {
+/// resolved is parsed exactly once, here. Empty text means no arguments.
+/// Text that is not one JSON object becomes the `{}` placeholder with a
+/// bounded [`ToolCall::arguments_error`] instead of being repaired.
+pub(crate) fn accept_tool_call_arguments(start: &ToolCallStart, arguments: &str) -> ToolCall {
+    let (arguments, arguments_error) = parse_tool_call_arguments(arguments);
+    ToolCall {
         id: start.id.clone(),
         tool_id: start.tool_id.clone(),
         name: start.name.clone(),
         arguments,
-    })
+        arguments_error,
+    }
 }
 
 /// Runs both stages for a proposal that was assembled complete, so identity
@@ -143,8 +113,7 @@ pub(crate) fn accept_tool_call_arguments(
 ///
 /// # Errors
 ///
-/// Returns the malformed-proposal failure of whichever stage refused the
-/// proposal.
+/// Returns the identity failure of [`resolve_tool_identity`].
 pub(crate) fn accept_tool_call(
     call_id: Option<&str>,
     name: Option<&str>,
@@ -152,7 +121,47 @@ pub(crate) fn accept_tool_call(
     tools: &ValidatedTools,
 ) -> Result<ToolCall, ModelError> {
     let start = resolve_tool_identity(call_id, name, tools)?;
-    accept_tool_call_arguments(&start, arguments)
+    Ok(accept_tool_call_arguments(&start, arguments))
+}
+
+/// The argument text a replay sends for a call whose model text was
+/// `text`: the text itself when it is one JSON object, otherwise the `{}`
+/// placeholder the canonical call holds.
+pub(crate) fn replay_arguments(text: &str) -> &str {
+    if text.trim().is_empty() || parse_tool_call_arguments(text).1.is_some() {
+        "{}"
+    } else {
+        text
+    }
+}
+
+fn parse_tool_call_arguments(text: &str) -> (serde_json::Value, Option<String>) {
+    let placeholder = || serde_json::Value::Object(serde_json::Map::new());
+    if text.trim().is_empty() {
+        return (placeholder(), None);
+    }
+    let reason = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value @ serde_json::Value::Object(_)) => return (value, None),
+        Ok(_) => "tool arguments must be a JSON object".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    (placeholder(), Some(arguments_error(&reason, text)))
+}
+
+/// Renders the reason and as much of the received text as fits in
+/// [`MAX_TOOL_ARGUMENTS_ERROR_BYTES`], never splitting a character.
+fn arguments_error(reason: &str, received: &str) -> String {
+    const MARKER: &str = "\u{2026}[truncated]";
+    let mut message = format!("{reason}\n\nReceived arguments:\n{received}");
+    if message.len() > MAX_TOOL_ARGUMENTS_ERROR_BYTES {
+        let mut end = MAX_TOOL_ARGUMENTS_ERROR_BYTES - MARKER.len();
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        message.push_str(MARKER);
+    }
+    message
 }
 
 #[cfg(test)]
@@ -163,6 +172,7 @@ mod tests {
     use crate::model::types::{ModelProtocol, ModelRequest};
     use crate::runtime::identity::ToolId;
     use crate::tools::types::ModelToolDefinition;
+    use crate::tools::types::{MAX_TOOL_ARGUMENTS_ERROR_BYTES, UNDECLARED_TOOL_ID};
 
     fn tools() -> ValidatedTools {
         let request = ModelRequest {
@@ -239,33 +249,54 @@ mod tests {
         }
     }
 
-    /// An undeclared tool name is refused; nothing is fuzzy-matched onto a
-    /// declared tool.
+    /// An undeclared tool name keeps the model's name under the reserved
+    /// identity; nothing is fuzzy-matched onto a declared tool.
     #[test]
-    fn an_unknown_tool_name_is_refused_without_fuzzy_matching() {
-        let error = resolve_tool_identity(Some("call_1"), Some("write_fil"), &tools())
-            .expect_err("must fail");
-        assert_eq!(error.kind, ModelErrorKind::MalformedToolProposal);
-        assert_eq!(
-            error.malformed_tool_proposal,
-            Some(MalformedToolProposalSource::AdapterStructural)
-        );
+    fn an_unknown_tool_name_becomes_an_undeclared_call() {
+        let call = accept_tool_call(Some("call_1"), Some("write_fil"), "{}", &tools())
+            .expect("an attributable proposal is accepted");
+        assert_eq!(call.tool_id.as_str(), UNDECLARED_TOOL_ID);
+        assert_eq!(call.name, "write_fil");
+        assert_eq!(call.arguments_error, None);
     }
 
-    /// Truncated or absent argument JSON is refused; no brace is appended and
-    /// no empty object is substituted.
+    /// Truncated or non-object argument JSON becomes the `{}` placeholder
+    /// with a reason and the received text; no brace is appended.
     #[test]
-    fn truncated_arguments_are_refused_without_repair() {
+    fn unusable_arguments_become_a_placeholder_with_an_error() {
         let start =
             resolve_tool_identity(Some("call_1"), Some("write_file"), &tools()).expect("identity");
-        for arguments in ["", "{\"path\":\"a.txt\"", "{\"path\":"] {
-            let error = accept_tool_call_arguments(&start, arguments).expect_err("must fail");
-            assert_eq!(error.kind, ModelErrorKind::MalformedToolProposal);
-            assert_eq!(
-                error.malformed_tool_proposal,
-                Some(MalformedToolProposalSource::AdapterStructural)
-            );
+        for arguments in ["{\"path\":\"a.txt\"", "{\"path\":", "[1,2]", "\"text\""] {
+            let call = accept_tool_call_arguments(&start, arguments);
+            assert_eq!(call.arguments, serde_json::json!({}));
+            let error = call.arguments_error.expect("the defect is recorded");
+            assert!(error.ends_with(arguments), "{error}");
         }
+    }
+
+    /// Empty argument text is a call without arguments, not a defect.
+    #[test]
+    fn empty_arguments_are_an_empty_object() {
+        let start =
+            resolve_tool_identity(Some("call_1"), Some("write_file"), &tools()).expect("identity");
+        for arguments in ["", "  \n"] {
+            let call = accept_tool_call_arguments(&start, arguments);
+            assert_eq!(call.arguments, serde_json::json!({}));
+            assert_eq!(call.arguments_error, None);
+        }
+    }
+
+    /// A huge malformed argument text is bounded on a character boundary.
+    #[test]
+    fn the_arguments_error_is_bounded() {
+        let start =
+            resolve_tool_identity(Some("call_1"), Some("write_file"), &tools()).expect("identity");
+        let arguments = format!("{{\"content\":\"{}", "水".repeat(10_000));
+        let error = accept_tool_call_arguments(&start, &arguments)
+            .arguments_error
+            .expect("the defect is recorded");
+        assert!(error.len() <= MAX_TOOL_ARGUMENTS_ERROR_BYTES);
+        assert!(error.ends_with("\u{2026}[truncated]"));
     }
 
     /// Structurally valid JSON that violates a declared Tool schema is still
@@ -281,5 +312,6 @@ mod tests {
         )
         .expect("structural acceptance succeeds");
         assert_eq!(call.arguments, serde_json::json!({"unexpected": [1, 2, 3]}));
+        assert_eq!(call.arguments_error, None);
     }
 }

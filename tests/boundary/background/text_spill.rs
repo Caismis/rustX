@@ -131,6 +131,7 @@ async fn dispatch_big_background_bash(
         arguments: common::tool_call_envelope(serde_json::json!({
             "command": BIG_OUTPUT_COMMAND,
         })),
+        arguments_error: None,
     };
     let outcome = fixture.registry.preflight(&call).expect("preflight");
     let PreflightOutcome::Ready(mut prepared) = outcome else {

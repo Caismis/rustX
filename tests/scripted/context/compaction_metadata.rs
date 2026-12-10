@@ -46,6 +46,7 @@ fn file_call(id: &str, tool_id: &str, name: &str, path: &str) -> ToolCall {
         tool_id: ToolId::new(tool_id),
         name: name.to_owned(),
         arguments: serde_json::json!({ "path": path }),
+        arguments_error: None,
     }
 }
 

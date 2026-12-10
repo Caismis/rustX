@@ -321,6 +321,7 @@ fn incremental_transcript_row_ownership_keeps_opaque_json_encoding_exact() {
                     tool_id: crate::runtime::identity::ToolId::new("tool"),
                     name: "inspect".into(),
                     arguments: value,
+                    arguments_error: None,
                 },
             )],
         }),

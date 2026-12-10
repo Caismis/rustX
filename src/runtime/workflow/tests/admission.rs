@@ -510,8 +510,9 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
             arguments: crate::scripted_suites::common::tool_call_envelope(
                 json!({"passed":true,"label":"main"})
             ),
+            arguments_error: None,
         }),
-        Err(crate::tools::executor::ToolPreflightError::UnknownTool { .. })
+        Ok(crate::tools::executor::PreflightOutcome::Undeclared { .. })
     ));
     let ordinary = definition();
     let definitions = vec![&workflow, &ordinary];

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::message::types::AssistantContentBlock;
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
+use crate::model::adapter::gateway_headers::GatewaySessionId;
 use crate::model::adapter::openai::client::OpenAiTransport;
 use crate::model::adapter::openai::config::OpenAiAdapterConfig;
 use crate::model::adapter::openai::mapping::{
@@ -87,7 +88,11 @@ impl ModelAdapter for OpenAiChatCompletionsAdapter {
         cancellation: CancellationSignal,
     ) -> ModelStream {
         let PreparedModelRequest {
-            input, body, tools, ..
+            input,
+            body,
+            tools,
+            gateway_session_id,
+            ..
         } = request;
         if input.protocol() != self.protocol() {
             return model_stream_of_failure(invalid_request("prepared request protocol mismatch"));
@@ -97,6 +102,7 @@ impl ModelAdapter for OpenAiChatCompletionsAdapter {
                 client: self.client.clone(),
                 request: body,
                 response_byte_limit: input.response_byte_limit,
+                gateway_session_id,
                 normalizer: ChatStreamNormalizer::new(
                     tools,
                     input.invocation.compat.chat_tool_protocol,
@@ -120,6 +126,7 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
             client,
             request,
             response_byte_limit,
+            gateway_session_id,
             normalizer,
             cancellation,
         } => {
@@ -135,6 +142,7 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
                     client,
                     request,
                     response_byte_limit,
+                    gateway_session_id,
                     normalizer,
                     cancellation,
                 },
@@ -144,11 +152,12 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
             client,
             request,
             response_byte_limit,
+            gateway_session_id,
             mut normalizer,
             cancellation,
         } => {
             let outcome = tokio::select! {
-                outcome = client.stream("/chat/completions", request, response_byte_limit) => outcome,
+                outcome = client.stream("/chat/completions", request, response_byte_limit, gateway_session_id) => outcome,
                 () = cancellation.cancelled() => {
                     return Some((failed(cancelled_error()), ChatPhase::Finished));
                 }
@@ -268,6 +277,7 @@ enum ChatPhase {
         client: OpenAiTransport,
         request: bytes::Bytes,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
         normalizer: ChatStreamNormalizer,
         cancellation: CancellationSignal,
     },
@@ -275,6 +285,7 @@ enum ChatPhase {
         client: OpenAiTransport,
         request: bytes::Bytes,
         response_byte_limit: Option<usize>,
+        gateway_session_id: Option<GatewaySessionId>,
         normalizer: ChatStreamNormalizer,
         cancellation: CancellationSignal,
     },
@@ -1190,9 +1201,8 @@ impl ChatStreamNormalizer {
         let assembled_call_count = assemblies.len();
         for assembly in assemblies {
             // The ToolCall acceptance linearization point: the complete
-            // argument text is parsed exactly once, and only on success does
-            // the full canonical ToolCall exist. Nothing is repaired to make
-            // a proposal fit.
+            // argument text is parsed exactly once. Unusable text becomes the
+            // `{}` placeholder with an arguments error; nothing is repaired.
             let start = resolve_tool_identity(
                 assembly.call_id.as_ref().map(ToolCallId::as_str),
                 assembly.name.as_deref(),
@@ -1200,7 +1210,7 @@ impl ChatStreamNormalizer {
             )?;
             events.push(ModelEvent::ToolCallCompleted {
                 block_index: assembly.block_index,
-                call: accept_tool_call_arguments(&start, &assembly.arguments)?,
+                call: accept_tool_call_arguments(&start, &assembly.arguments),
             });
         }
         let finish_reason = self.finish_reason.take().ok_or_else(|| {
@@ -2516,6 +2526,7 @@ mod tests {
                                 tool_id: ToolId::new("inspect"),
                                 name: "inspect".into(),
                                 arguments: serde_json::json!({}),
+                                arguments_error: None,
                             })
                         })
                         .collect(),

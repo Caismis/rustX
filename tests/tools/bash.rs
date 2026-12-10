@@ -1355,6 +1355,7 @@ fn bash_recorded_argument_shapes() {
             tool_id: bash.id.clone(),
             name: bash.name.clone(),
             arguments,
+            arguments_error: None,
         };
         let outcome = fixture.registry.preflight(&call).expect("known Bash tool");
         if accepted {
@@ -1463,6 +1464,7 @@ fn bash_recorded_argument_shapes() {
             tool_id: bash.id.clone(),
             name: bash.name.clone(),
             arguments,
+            arguments_error: None,
         };
         let PreflightOutcome::Rejected { error, .. } = fixture.registry.preflight(&call).unwrap()
         else {

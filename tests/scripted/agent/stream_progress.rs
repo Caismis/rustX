@@ -610,6 +610,7 @@ async fn large_write_progress_crosses_idle_timeout_without_retry_or_duplicate_ex
         tool_id: ToolId::new("tool-write"),
         name: "write".to_owned(),
         arguments: arguments.clone(),
+        arguments_error: None,
     };
     let model = fake_model(vec![
         vec![

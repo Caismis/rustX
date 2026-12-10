@@ -50,6 +50,7 @@ pub(crate) fn append(request: &mut ModelRequest, turn: usize, tool: bool, repeat
                     tool_id: ToolId::new("read"),
                     name: "read".into(),
                     arguments: serde_json::json!({"path":"fixture.txt"}),
+                    arguments_error: None,
                 })],
             })
             .into(),

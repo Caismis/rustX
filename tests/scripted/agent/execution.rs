@@ -12,12 +12,15 @@
 use super::super::{common, support};
 
 use std::path::Path;
+use std::sync::Arc;
 
 use common::replay_execution_states;
 use rustx::agent::{AgentCancellation, AgentExecution, AgentExecutionRequest, ExecutionState};
+use rustx::durable::{CanonicalStore, ProjectionStore, SqliteConversationStore};
 use rustx::events::types::{AttemptFailure, AttemptOutcome, RuntimeEvent};
 use rustx::message::types::{
-    AssistantContentBlock, MessageBlock, UserContentBlock, UserMessageBlock, UserSource,
+    AssistantContentBlock, ContentBlockIndex, MessageBlock, UserContentBlock, UserMessageBlock,
+    UserSource,
 };
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
@@ -31,7 +34,7 @@ use rustx::runtime::identity::{
 use rustx::runtime::inbound::MailboxError;
 use rustx::runtime::types::{CancellationReason, RuntimeError};
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::ToolExecutionStatus;
+use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use support::fake::{
     FakeModel, FakeStep, FakeTool, ScriptedCall, await_started, failed_result, model_release,
     success_result, tool_call_events,
@@ -150,7 +153,7 @@ async fn run_request(
     common::durable_agent_result_with_publication(result, store.as_ref(), &publication)
 }
 
-use support::audit::{assert_outcome, assert_single_terminal, assert_trace};
+use support::audit::{assert_outcome, assert_single_terminal, assert_trace, assistant_texts};
 
 fn started() -> ModelEvent {
     ModelEvent::Started
@@ -869,75 +872,35 @@ async fn tool_result_passed_back_verbatim() {
     assert_eq!(tool_message.tool_call_id, ToolCallId::new("call-1"));
 }
 
-/// The exact trace of an attempt that requests an unknown tool.
-fn expected_unknown_tool_trace() -> Vec<RuntimeEvent> {
-    vec![
-        RuntimeEvent::AttemptStarted {
-            attempt_id: AttemptId::new("attempt-1"),
-        },
-        RuntimeEvent::TurnStarted,
-        RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
-                    attempt_id: AttemptId::new("attempt-1"),
-                    turn: rustx::runtime::identity::TurnId::new("1"),
-                    retry_number: 0,
-                },
-            },
-            request_id: RequestId::new("request:9:attempt-1:1:1:0"),
-            model: "fake-model".to_owned(),
-        },
-        RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
-                    attempt_id: AttemptId::new("attempt-1"),
-                    turn: rustx::runtime::identity::TurnId::new("1"),
-                    retry_number: 0,
-                },
-            },
-            request_id: RequestId::new("request:9:attempt-1:1:1:0"),
-            finish_reason: ModelFinishReason::ToolCalls,
-            usage: None,
-            generation: None,
-        },
-        RuntimeEvent::AssistantMessageCommitted {
-            message_id: assistant_message_id(1),
-            aborted: true,
-        },
-        RuntimeEvent::AttemptFailed {
-            attempt_id: AttemptId::new("attempt-1"),
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-            },
-        },
-    ]
-}
-
-/// An unknown tool fails the attempt explicitly with a typed runtime error
-/// and produces no tool-execution event: nothing was resolved and nothing
-/// executed, so no execution fact may claim otherwise.
+/// An undeclared tool is attributable, so it settles in band as a failed
+/// `ToolResult`: the Assistant tool turn commits, nothing executes, and the
+/// model gets another turn to correct itself.
 #[tokio::test]
-async fn unknown_tool_fails_deterministically() {
+async fn unknown_tool_settles_in_band_and_the_model_continues() {
     let call = ScriptedCall {
         id: "call-1",
         tool_id: "tool-missing",
         name: "missing",
         arguments: serde_json::json!({}),
     };
-    let model = fake(vec![vec![
-        FakeStep::Emit(started()),
-        FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
-        FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
-    ]]);
+    let model = fake(vec![
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
+            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
+        ],
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(text(0, "recovered")),
+            FakeStep::Emit(done(ModelFinishReason::Stop)),
+        ],
+    ]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
 
-    assert_trace(&result.event_history, &expected_unknown_tool_trace());
     assert_single_terminal(&result.event_history);
     assert!(
         result.event_history.iter().all(|event| {
@@ -948,30 +911,278 @@ async fn unknown_tool_fails_deterministically() {
                     | RuntimeEvent::ToolExecutionFailed { .. }
             )
         }),
-        "an unresolved tool must never produce a tool-execution event"
+        "an undeclared tool must never produce a tool-execution event"
     );
     assert_outcome(
         &result,
-        &AttemptOutcome::Failed {
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-            },
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
         },
     );
     assert_eq!(
         result.terminal_state,
-        ExecutionState::Failed,
-        "the machine settles failed"
+        ExecutionState::Completed,
+        "the machine settles completed after the in-band correction"
     );
     assert_eq!(
         model.requests().len(),
-        1,
-        "no continuation is attempted after an unknown tool"
+        2,
+        "the failed result is passed back for another model turn"
     );
-    assert!(
-        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(message)] if message.aborted)
+    let messages = result.messages();
+    assert_eq!(
+        messages.len(),
+        4,
+        "input, Assistant tool call, failed ToolResult, corrected answer"
+    );
+    let MessageBlock::Assistant(tool_turn) = &messages[1] else {
+        panic!("the tool turn commits as an Assistant message");
+    };
+    assert!(!tool_turn.aborted);
+    assert!(matches!(
+        tool_turn.content.as_slice(),
+        [AssistantContentBlock::ToolCall(call)] if call.name == "missing"
+    ));
+    let MessageBlock::Tool(settled) = &messages[2] else {
+        panic!("the undeclared call settles as a ToolResult");
+    };
+    let ToolExecutionStatus::Failed { error } = &settled.result.status else {
+        panic!("the undeclared call must fail");
+    };
+    assert!(error.contains("is not declared"), "{error}");
+    assert_eq!(
+        assistant_texts(&result),
+        vec![String::new(), "recovered".to_owned()]
+    );
+}
+
+/// A malformed call's provider text must not become lineage authority. The
+/// fork keeps the canonical `{}` placeholder and its recorded error, while a
+/// valid sibling call keeps the exact raw JSON needed for provider replay.
+#[tokio::test]
+async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
+    let conversation = "conv_36524fd8-f674-7fc2-8125-06d01fee0e18";
+    let store = Arc::new(
+        SqliteConversationStore::in_memory(ConversationId::new(conversation))
+            .expect("in-memory source store"),
+    );
+    let fixture = common::tool_runtime_with_store(conversation, Some(store.clone()));
+    let tool_runtime: rustx::tools::runtime::ConversationToolRuntime = (*fixture).clone();
+
+    let bad_raw = "{\"path\":\"broken.txt\"";
+    let bad_start = ToolCallStart {
+        id: ToolCallId::new("call-bad-fork"),
+        tool_id: ToolId::new("tool-write"),
+        name: "write_file".to_owned(),
+    };
+    let bad = rustx::model::adapter::proposal::accept_tool_call_arguments(&bad_start, bad_raw);
+    assert!(bad.arguments_error.is_some());
+
+    let valid_arguments = common::tool_call_envelope(serde_json::json!({"path": "valid.txt"}));
+    let valid_raw = serde_json::to_string(&valid_arguments).expect("valid arguments serialize");
+    let valid_start = ToolCallStart {
+        id: ToolCallId::new("call-valid-fork"),
+        tool_id: ToolId::new("tool-write"),
+        name: "write_file".to_owned(),
+    };
+    let valid = ToolCall {
+        id: valid_start.id.clone(),
+        tool_id: valid_start.tool_id.clone(),
+        name: valid_start.name.clone(),
+        arguments: valid_arguments.clone(),
+        arguments_error: None,
+    };
+
+    let bad_split = bad_raw.len() / 2;
+    let valid_split = valid_raw.len() / 2;
+    let model = fake(vec![
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(ModelEvent::ToolCallStarted {
+                block_index: ContentBlockIndex::new(0),
+                call: bad_start,
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(0),
+                call_id: bad.id.clone(),
+                arguments_delta: bad_raw[..bad_split].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(0),
+                call_id: bad.id.clone(),
+                arguments_delta: bad_raw[bad_split..].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallCompleted {
+                block_index: ContentBlockIndex::new(0),
+                call: bad.clone(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallStarted {
+                block_index: ContentBlockIndex::new(1),
+                call: valid_start,
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(1),
+                call_id: valid.id.clone(),
+                arguments_delta: valid_raw[..valid_split].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallArgumentsDelta {
+                block_index: ContentBlockIndex::new(1),
+                call_id: valid.id.clone(),
+                arguments_delta: valid_raw[valid_split..].to_owned(),
+            }),
+            FakeStep::Emit(ModelEvent::ToolCallCompleted {
+                block_index: ContentBlockIndex::new(1),
+                call: valid.clone(),
+            }),
+            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
+        ],
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(text(0, "recovered")),
+            FakeStep::Emit(done(ModelFinishReason::Stop)),
+        ],
+    ]);
+
+    let tool = FakeTool::new(
+        common::tool("write_file", "tool-write"),
+        success_result("ok"),
+    );
+    let mut calls_seen = tool.calls();
+    let mut tools = ToolRegistry::new();
+    tool.register(&mut tools);
+    let capability = common::capability_lease(tools, &tool_runtime).await;
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let result = AgentExecution::new(
+        request("attempt-fork", &model),
+        capability.into_lease(),
+        &cancellation,
+        support::default_execution_policy(),
+        runtime(&model),
+        &tool_runtime,
+        rustx::agent::AttemptLifecycle::inert(),
+    )
+    .expect("conversation identity matches the tool runtime")
+    .run()
+    .await;
+
+    let audit = common::durable_agent_result(result, store.as_ref());
+    assert_outcome(
+        &audit,
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
+        },
+    );
+    assert_eq!(
+        calls_seen.borrow_and_update().len(),
+        1,
+        "the valid sibling still executes"
+    );
+
+    let frozen = store
+        .read_lineage_cut(store.load_head().expect("source head").revision)
+        .expect("lineage cut");
+    let assistant = frozen
+        .canonical
+        .iter()
+        .find_map(|message| match message {
+            MessageBlock::Assistant(assistant)
+                if assistant
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, AssistantContentBlock::ToolCall(_))) =>
+            {
+                Some(assistant)
+            }
+            _ => None,
+        })
+        .expect("the accepted tool turn");
+    let calls = assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            AssistantContentBlock::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].arguments, serde_json::json!({}));
+    assert!(calls[0].arguments_error.is_some());
+    assert_eq!(calls[1].arguments, valid_arguments);
+
+    assert_eq!(
+        frozen.raw_tool_arguments.len(),
+        1,
+        "only the valid call retains provider raw text"
+    );
+    assert_eq!(frozen.raw_tool_arguments[0].block_index.get(), 1);
+    assert_eq!(
+        frozen.raw_tool_arguments[0].bytes.as_slice(),
+        valid_raw.as_bytes()
+    );
+
+    let destination_id = ConversationId::generate();
+    let seed = rustx::durable::lineage_remap::remap_seed(
+        &destination_id,
+        &frozen.canonical,
+        &frozen.surface_history,
+        &frozen.completed_responses,
+        &frozen.turns,
+        &frozen.raw_tool_arguments,
+    )
+    .expect("a malformed call must not poison lineage raw arguments");
+    assert_eq!(seed.raw_tool_arguments().len(), 1);
+    assert_eq!(
+        seed.raw_tool_arguments()[0].bytes.as_slice(),
+        valid_raw.as_bytes()
+    );
+
+    let destination = SqliteConversationStore::in_memory(destination_id).expect("fork store");
+    destination
+        .initialize_lineage(&seed)
+        .expect("fork accepts the lineage");
+    let forked = destination.load_canonical().expect("forked canonical");
+    let forked_assistant = forked
+        .iter()
+        .find_map(|message| match message {
+            MessageBlock::Assistant(assistant)
+                if assistant
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, AssistantContentBlock::ToolCall(_))) =>
+            {
+                Some(assistant)
+            }
+            _ => None,
+        })
+        .expect("forked tool turn");
+    let forked_calls = forked_assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            AssistantContentBlock::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let forked_bad = forked_calls
+        .iter()
+        .find(|call| call.id == ToolCallId::new("call-bad-fork"))
+        .expect("forked malformed call");
+    assert_eq!(forked_bad.arguments, serde_json::json!({}));
+    assert_eq!(forked_bad.arguments_error, bad.arguments_error);
+    let forked_valid = forked_calls
+        .iter()
+        .find(|call| call.id == ToolCallId::new("call-valid-fork"))
+        .expect("forked valid call");
+    assert_eq!(forked_valid.arguments, valid_arguments);
+    assert_eq!(forked_valid.arguments_error, None);
+    let forked_cut = destination
+        .read_lineage_cut(destination.load_head().expect("fork head").revision)
+        .expect("forked lineage cut");
+    assert_eq!(forked_cut.raw_tool_arguments.len(), 1);
+    assert_eq!(forked_cut.raw_tool_arguments[0].block_index.get(), 1);
+    assert_eq!(
+        forked_cut.raw_tool_arguments[0].bytes.as_slice(),
+        valid_raw.as_bytes()
     );
 }
 
@@ -3316,37 +3527,47 @@ async fn terminal_model_failure_leaves_pending_inbound_untouched() {
     );
 }
 
-/// An unknown tool failure settles the attempt without consuming the
-/// pending mailbox work.
+/// An undeclared tool is a normal failed result, not a terminal failure, so
+/// the safe boundary after the tool batch still drains pending mailbox work.
 #[tokio::test]
-async fn unknown_tool_failure_leaves_pending_inbound_untouched() {
+async fn unknown_tool_settles_in_band_and_drains_pending_inbound() {
     let call = ScriptedCall {
         id: "call-1",
         tool_id: "tool-missing",
         name: "missing",
         arguments: serde_json::json!({}),
     };
-    let model = fake(vec![vec![
-        FakeStep::Emit(started()),
-        FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
-        FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
-    ]]);
+    let (release, parked) = model_release();
+    let model = fake(vec![
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
+            FakeStep::ParkUntilReleased(parked),
+            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
+        ],
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(text(0, "recovered")),
+            FakeStep::Emit(done(ModelFinishReason::Stop)),
+        ],
+    ]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let mailbox = tool_runtime.mailbox().clone();
     let controller_mailbox = mailbox.clone();
-    let mut emitted = model.emitted();
+    let mut model_parked = model.parked();
     let controller = tokio::spawn(async move {
-        emitted
-            .wait_for(|count| *count >= 1)
+        model_parked
+            .wait_for(|is_parked| *is_parked)
             .await
-            .expect("model request in flight");
+            .expect("the model parks before its terminal event");
         controller_mailbox
             .enqueue(inbound_user("msg-ut-a", "pending", UserSource::Runtime))
-            .expect("enqueue while the request is in flight");
+            .expect("enqueue before the safe boundary");
+        release.send_replace(true);
     });
     let result = run_with_mailbox(&model, tools, &cancellation, &tool_runtime).await;
     controller.await.expect("controller task");
@@ -3354,24 +3575,38 @@ async fn unknown_tool_failure_leaves_pending_inbound_untouched() {
     assert_single_terminal(&result.event_history);
     assert_outcome(
         &result,
-        &AttemptOutcome::Failed {
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-            },
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
         },
     );
     assert_eq!(
-        mailbox
-            .select_pending_batch()
-            .expect("select")
-            .expect("pending")
-            .items()[0]
-            .message()
-            .id,
-        MessageId::new("msg-ut-a")
+        model.requests().len(),
+        2,
+        "the drain continues the same attempt"
     );
+    assert!(
+        mailbox.select_pending_batch().expect("select").is_none(),
+        "the safe boundary consumes the pending batch"
+    );
+    assert_eq!(
+        result
+            .messages()
+            .iter()
+            .filter(|message| {
+                matches!(message, MessageBlock::User(user) if user.id == MessageId::new("msg-ut-a"))
+            })
+            .count(),
+        1,
+        "the drained inbound message becomes canonical exactly once"
+    );
+    assert!(result.event_history.iter().all(|event| {
+        !matches!(
+            event,
+            RuntimeEvent::ToolExecutionStarted { .. }
+                | RuntimeEvent::ToolExecutionCompleted { .. }
+                | RuntimeEvent::ToolExecutionFailed { .. }
+        )
+    }));
 }
 
 /// An ordinary inbound drain preserves the pending provider continuation:

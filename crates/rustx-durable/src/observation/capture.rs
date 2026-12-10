@@ -324,17 +324,47 @@ impl Capture {
         conversation: &rustx_types::runtime::identity::ConversationId,
         path: &[String],
     ) -> rustx_types::message::types::MessageBlock {
+        self.message_with(message, conversation, path, false).0
+    }
+
+    /// A message body that is always decomposed into its payload bindings.
+    pub fn message_out_of_line(
+        &mut self,
+        message: &rustx_types::message::types::MessageBlock,
+        conversation: &rustx_types::runtime::identity::ConversationId,
+        path: &[String],
+    ) -> rustx_types::message::types::MessageBlock {
+        self.message_with(message, conversation, path, true).0
+    }
+
+    pub(crate) fn message_capture(
+        &mut self,
+        message: &rustx_types::message::types::MessageBlock,
+        conversation: &rustx_types::runtime::identity::ConversationId,
+        path: &[String],
+    ) -> (rustx_types::message::types::MessageBlock, bool) {
+        self.message_with(message, conversation, path, false)
+    }
+
+    fn message_with(
+        &mut self,
+        message: &rustx_types::message::types::MessageBlock,
+        conversation: &rustx_types::runtime::identity::ConversationId,
+        path: &[String],
+        out_of_line: bool,
+    ) -> (rustx_types::message::types::MessageBlock, bool) {
         use rustx_types::message::types::MessageBlock;
         let block_count = match message {
             MessageBlock::User(user) => user.content.len(),
             MessageBlock::Assistant(assistant) => assistant.content.len(),
             MessageBlock::Tool(tool) => tool.result.content.len(),
         };
-        if block_count <= CHECKPOINT_PAGE_ITEMS
+        if !out_of_line
+            && block_count <= CHECKPOINT_PAGE_ITEMS
             && message_json_safe(message)
             && let Some(copy) = bounded_clone(message, CHECKPOINT_ITEM_BYTES)
         {
-            return copy;
+            return (copy, true);
         }
         self.frontier(
             &format!("{}/content", path.join("/")),
@@ -342,13 +372,14 @@ impl Capture {
             block_count.min(CHECKPOINT_PAGE_ITEMS) as u64,
             (block_count > CHECKPOINT_PAGE_ITEMS).then_some(CHECKPOINT_PAGE_ITEMS as u64),
         );
-        match message {
+        let value = match message {
             MessageBlock::User(user) => self.user_message(user, conversation, path),
             MessageBlock::Assistant(assistant) => {
                 self.assistant_message(assistant, conversation, path)
             }
             MessageBlock::Tool(tool) => self.tool_message(tool, conversation, path),
-        }
+        };
+        (value, false)
     }
     pub fn user_message(
         &mut self,
@@ -481,6 +512,7 @@ impl Capture {
                                 tool_id: call.tool_id.clone(),
                                 name: call.name.clone(),
                                 arguments,
+                                arguments_error: call.arguments_error.clone(),
                             })
                         }
                         other @ AssistantContentBlock::Image(_) => bounded_clone(other, 1024)

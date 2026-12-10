@@ -30,6 +30,7 @@ pub(crate) fn assemble_context_input(
     staged: &[MessageBlock],
     carryover: Option<&crate::model::RenderedUnresolvedOutputCarryover>,
     anchor: Option<&RequestOnlyInsertionAnchor>,
+    feedback: Option<&crate::model::RequestOnlyModelContext>,
 ) -> Result<crate::model::SelectedModelInput, String> {
     let mut messages = historical.clone();
     for message in staged {
@@ -56,6 +57,11 @@ pub(crate) fn assemble_context_input(
         #[cfg(test)]
         super::planning::record_materialized_message(&item);
         messages.insert(position, item);
+    }
+    if let Some(feedback) = feedback {
+        messages.push(crate::model::ModelInputMessage::RequestOnly(
+            feedback.clone(),
+        ));
     }
     Ok(messages)
 }
@@ -122,6 +128,9 @@ pub struct CompactionConstraints<'a> {
     /// observed error implies, so the post-compaction request targets a
     /// genuinely smaller provider request rather than the same one again.
     pub estimate_correction: Option<EstimateCorrection>,
+    /// The runtime feedback the upcoming request carries as its last item,
+    /// priced as that exact item.
+    pub request_feedback: Option<&'a crate::model::RequestOnlyModelContext>,
 }
 
 /// One already-frozen request-only carryover alternative.
@@ -419,12 +428,14 @@ impl ContextEngine {
         tool_definitions: &[ModelToolDefinition],
         carryover: Option<&crate::model::RenderedUnresolvedOutputCarryover>,
         carryover_anchor: Option<&RequestOnlyInsertionAnchor>,
+        request_feedback: Option<&crate::model::RequestOnlyModelContext>,
     ) -> u64 {
         let messages = assemble_context_input(
             &projection.messages,
             staged_request_context,
             carryover,
             carryover_anchor,
+            request_feedback,
         )
         .expect("the context engine receives a valid frozen carryover anchor");
         self.estimate_model_input(

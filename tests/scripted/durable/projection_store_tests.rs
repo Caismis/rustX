@@ -129,6 +129,7 @@ fn compaction_tool_lifecycle_at_cut_never_reads_later_completion() {
                 tool_id: tool_id.clone(),
                 name: "read".into(),
                 arguments: serde_json::json!({"path":"file.rs"}),
+                arguments_error: None,
             })],
         }))
         .unwrap();

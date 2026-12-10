@@ -221,6 +221,7 @@ mod tests {
             arguments: crate::scripted_suites::common::tool_call_envelope(
                 serde_json::json!({"path":path}),
             ),
+            arguments_error: None,
         };
         let PreflightOutcome::Ready(prepared) = fixture.registry.preflight(&call).unwrap() else {
             panic!("foreground")

@@ -500,6 +500,7 @@ fn bash_call(call_id: &str) -> ToolCall {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({ "arguments": { "command": "ls -la\necho done", "timeout": 30 } }),
+        arguments_error: None,
     }
 }
 
@@ -1443,6 +1444,7 @@ fn commit_parallel_tool_owner(store: &dyn ConversationStore) {
                     tool_id: ToolId::new(if call == "call-b" { "tool-b" } else { "tool-a" }),
                     name: "same-name".into(),
                     arguments: serde_json::json!({ "arguments": { "index": call } }),
+                    arguments_error: None,
                 })
             })
             .collect(),
@@ -2380,6 +2382,7 @@ fn oversized_values_are_explicitly_truncated() {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({ "arguments": { "command": "x".repeat(200_000) } }),
+        arguments_error: None,
     };
     propose_tool_call(&store, frozen.provisional_message_id.as_str(), &call, 4);
     completion(&store, &frozen, None, None, 4);
@@ -2724,6 +2727,7 @@ fn canonical_tool_artifacts_merge_by_identity_with_first_occurrence_typing() {
             tool_id: ToolId::new("artifact-tool"),
             name: "files".into(),
             arguments: serde_json::json!({ "arguments": {} }),
+            arguments_error: None,
         };
         let owner = format!("artifact-owner-{index}");
         propose_tool_call(&store, &owner, &call, 1);

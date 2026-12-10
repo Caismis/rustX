@@ -4545,7 +4545,7 @@
           "const": "structured_output_contract_violation"
         },
         {
-          "description": "The model generated tool intent that cannot become a trustworthy\ncanonical [`ToolCall`](crate::tools::types::ToolCall).\n\nThis is a *generation* defect, not a transport defect and not a Tool\nschema rejection: the proposal never crossed `ToolCall` acceptance, so\nnothing executed, nothing was settled, and nothing entered canonical\nhistory. The Agent Loop owns the bounded corrective regeneration this\nclass authorizes; see [`MalformedToolProposalSource`] for the\nprovider-independent provenance carried alongside it.",
+          "description": "The model generated tool intent that cannot become a trustworthy\ncanonical [`ToolCall`](crate::tools::types::ToolCall).\n\nThis is a *generation* defect, not a transport defect and not a Tool\nschema rejection: the proposal has no invocation id or tool name a\n`ToolResult` could answer, so it never crossed `ToolCall` acceptance,\nnothing executed, nothing was settled, and nothing entered canonical\nhistory. An attributable proposal with bad arguments or an undeclared\nname is not this class: it is accepted and settled as a failed\n`ToolResult`. The Agent Loop owns the bounded corrective regeneration this\nclass authorizes; see [`MalformedToolProposalSource`] for the\nprovider-independent provenance carried alongside it.",
           "type": "string",
           "const": "malformed_tool_proposal"
         },
@@ -16180,21 +16180,24 @@
           ]
         },
         {
-          "description": "The model requested a tool that is not present in the attempt's\nimmutable tool registry. No tool result exists for the request, so\nthe runtime fails explicitly instead of fabricating one.",
+          "description": "The model kept issuing tool calls that could not run. This many\nconsecutive tool batches were cut off at the output limit or had\nonly unusable arguments or undeclared tools, and each already\nsettled as failed results.",
           "type": "object",
           "properties": {
-            "name": {
-              "description": "The tool name the model called.",
-              "type": "string"
+            "batches": {
+              "description": "The consecutive malformed tool batches that ended the attempt.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "maximum": 4294967295
             },
             "type": {
               "type": "string",
-              "const": "unknown_tool"
+              "const": "malformed_tool_call_limit"
             }
           },
           "required": [
             "type",
-            "name"
+            "batches"
           ]
         },
         {
@@ -17919,6 +17922,13 @@
         },
         "arguments": {
           "description": "Arbitrary JSON arguments for the tool call."
+        },
+        "arguments_error": {
+          "description": "Why the model's argument text was unusable, with a bounded fragment\nof that text.\n\nWhen present, `arguments` is the `{}` placeholder. Replay sends only\nthe placeholder, and preflight settles the call as a failed result\nwithout executing it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

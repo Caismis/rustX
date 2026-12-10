@@ -55,6 +55,7 @@ async fn assert_bash_shutdown_reason(start_before_cancel: bool) {
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({
             "command": format!("printf started > bash-physical-start-marker; exec 3<>/dev/tcp/127.0.0.1/{port}; read -r -u 3"),
         })),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
@@ -388,6 +389,7 @@ async fn live_tool_progress_reaches_the_observer_before_settlement() {
         tool_id: ToolId::new("tool-progress"),
         name: "progress".to_owned(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),
@@ -570,6 +572,7 @@ async fn plan_write_refuses_when_authorized_plan_target_is_replaced_before_execu
             "path": "PLAN.md",
             "content": "authorized plan body\n"
         })),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),
@@ -748,6 +751,7 @@ async fn hook_veto_and_observer_share_the_native_sibling_result_batch() {
         tool_id: ToolId::new(format!("fixture:{name}")),
         name: name.into(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     });
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         workflow_output_turn(&calls, None),
@@ -850,6 +854,7 @@ async fn pre_tool_cancel_keeps_canonical_before_start_status() {
         tool_id: ToolId::new("fixture:gate"),
         name: "gate".into(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![workflow_output_turn(
         std::slice::from_ref(&call),

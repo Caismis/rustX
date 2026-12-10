@@ -304,7 +304,7 @@ function describeOutcome(
 function runtimeErrorDetail(error: RuntimeError): string {
   if ("message" in error) return error.message;
   if ("reason" in error) return error.reason;
-  return error.name;
+  return `${error.batches} consecutive tool batches could not run`;
 }
 
 const OUTCOME_DETAIL_LIMIT = 512;

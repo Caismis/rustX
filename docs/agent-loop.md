@@ -123,6 +123,30 @@ adapter-provided retry hint taking precedence and capped at 60 seconds. Both
 publication latency and retry deadlines use the runtime-owned monotonic clock;
 tests inject a manually advanced clock.
 
+#### In-band tool-call errors
+
+A tool call that has a usable call id and a non-empty name can be answered
+with a `ToolResult`, so its other defects never discard the generation.
+The adapter accepts it, and the Agent Loop settles it as a failed result
+without executing it:
+
+| Defect | Canonical `ToolCall` | Failed result says |
+| --- | --- | --- |
+| argument text is not one JSON object | `arguments = {}`, bounded `arguments_error` | the parse reason and the received text |
+| the name matches no declared tool | `tool_id = UNDECLARED_TOOL_ID` | the tool is not declared |
+| the turn finished with `Length` | unchanged | the output hit the token limit, re-issue the call |
+| the parsed arguments violate the Tool schema | unchanged | the schema violations |
+
+The Assistant message commits, every call gets exactly one result, and valid
+siblings of a defective call run normally, except in a `Length` turn, where
+nothing runs because any call may carry a truncated prefix that still parses.
+Replay sends the `{}` placeholder and never the error text, so the next
+request stays valid for every provider, and the model reads what it sent
+wrong in the result it is answering. `MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES`
+(3) consecutive batches cut off at `Length`, or whose every call had an
+`arguments_error` or an undeclared tool, end the attempt with
+`RuntimeError::MalformedToolCallLimit` after the last batch settles.
+
 #### Bounded semantic corrective regeneration (Issues #201 and #203)
 
 A physical generation can fail in a way that is not a transport failure at
@@ -132,9 +156,9 @@ loop treats them as one class:
 
 | Condition | `ModelErrorKind` | Owner of the evidence |
 | --- | --- | --- |
-| tool intent could not cross `ToolCall` acceptance | `MalformedToolProposal` | provider adapter (Issue #201) |
+| tool intent has no call id or name, the provider declared it malformed, or reserved markup leaked | `MalformedToolProposal` | provider adapter (Issue #201) |
 | a generated channel deterministically degenerated | `GenerationDegenerated` | `GenerationGuard` (Issue #203) |
-| a generation budget was exhausted before completion | `GenerationBudgetExceeded` | `GenerationGuard` (Issue #203) |
+| a generation budget was exhausted before completion, with no tool call | `GenerationBudgetExceeded` | `GenerationGuard` (Issue #203) |
 
 A request deadline is deliberately absent from that table. `Timeout` is a
 transport-liveness class with its own typed detail and its own recovery
@@ -233,6 +257,13 @@ failure, and the retry would ask the model to regenerate the step without
 saying why the previous answer was discarded. Request construction only
 *borrows* the hint.
 
+The hint, together with any Workflow output feedback, is sent as one
+`RequestOnlyModelContext::RuntimeFeedback` user turn after canonical history
+and staged context. It never changes the Effective System Prompt: tools,
+system prompt, and history stay a byte-identical prefix of the rejected
+request, so the provider prompt cache survives and the Trace shows no system
+prompt change.
+
 ##### Canonical history is not durable request audit
 
 These are different surfaces and the corrective hint sits in exactly one of
@@ -245,9 +276,9 @@ RequestSnapshot / request audit    ->  DOES contain it, for every actual
                                        request that actually sent it
 ```
 
-Request Snapshots freeze the exact request-time `effective_system_prompt`, so
-an actual request that carried the corrective hint reconstructs historically
-with it, byte for byte. That is correct and deliberate: audit evidence must
+Request Snapshots freeze the exact request-time input messages, so an actual
+request that carried the corrective hint reconstructs historically with its
+request-only tail, byte for byte. That is correct and deliberate: audit evidence must
 reproduce the request that was really sent, and hiding the hint would make
 historical reconstruction a lie. It does not make the hint conversation
 history — no Assistant or User message contains it, and no later model step
@@ -458,12 +489,14 @@ is a default of the resolution layer, not a model-independent invariant.
 
 Adapters also own the **ToolCall acceptance boundary** and every piece of
 provider-specific evidence that a tool proposal is malformed — a provider that
-declares its own call malformed, a stream that never delivered an identity, an
-argument representation that is not one complete JSON value, or reserved
-in-band tool markup leaking into ordinary output under a model that declares
-such a dialect. All of it is translated into exactly one provider-independent
-outcome, `ModelErrorKind::MalformedToolProposal`, carrying a bounded typed
-provenance. The Agent Loop reacts to that class and never to the evidence, so
+declares its own call malformed, a stream that never delivered an identity, or
+reserved in-band tool markup leaking into ordinary output under a model that
+declares such a dialect. All of it is translated into exactly one
+provider-independent outcome, `ModelErrorKind::MalformedToolProposal`, carrying
+a bounded typed provenance. Argument text that is not one JSON object and an
+undeclared tool name are not in that class: the adapter accepts such a call
+with the `{}` placeholder and `arguments_error`, or with `UNDECLARED_TOOL_ID`,
+and preflight settles it in band. The Agent Loop reacts to that class and never to the evidence, so
 no provider protocol token appears above the adapter.
 
 ## 3. What tools own
@@ -2040,8 +2073,8 @@ canonical exactly once, the mailbox no longer contains it, and the generic
 pre-next-turn checkpoint prevents any further model turn. A successful
 no-tool turn whose empty snapshot already settled the attempt as
 `Completed` is never reopened or reclassified by a later enqueue or
-cancellation. Terminal failures (model request failure, unknown tool,
-malformed stream, cancellation before the boundary) settle directly without
+cancellation. Terminal failures (model request failure, malformed tool-call
+limit, malformed stream, cancellation before the boundary) settle directly without
 draining: pending items remain in the conversation mailbox for later
 conversation processing. Idle attempt creation for such later messages is
 not implemented in Issue #22.

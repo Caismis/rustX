@@ -813,6 +813,7 @@ async fn complete_tool_batch_and_core_owned_boundaries_constrain_every_probe() {
                     tool_id: ToolId::new("tool-read"),
                     name: "read".into(),
                     arguments: serde_json::json!({}),
+                    arguments_error: None,
                 })
             })
             .into(),

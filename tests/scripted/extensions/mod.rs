@@ -1809,6 +1809,7 @@ async fn ext259_disabling_todo_preserves_history_and_re_enabling_reconstructs_it
                             ),
                             name: "todo".into(),
                             arguments: serde_json::json!({}),
+                            arguments_error: None,
                         },
                     )],
                 },

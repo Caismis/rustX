@@ -82,6 +82,7 @@ fn tool_call(call_id: &str) -> ToolCall {
         tool_id: ToolId::new("tool-read"),
         name: "Read".to_owned(),
         arguments: serde_json::json!({"file_path": ".agents/skills/read/SKILL.md"}),
+        arguments_error: None,
     }
 }
 
