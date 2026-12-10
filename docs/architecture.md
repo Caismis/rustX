@@ -3482,7 +3482,7 @@ provider/model stream
     -> provider-specific proposal assembly   (adapter, protocol-aware)
     -> proposal identity resolution          (src/model/adapter/proposal.rs)
         -> ModelEvent::ToolCallStarted, argument streaming
-    -> complete argument validation          (same module)
+    -> complete argument parsing             (same module)
     -> ToolCall ACCEPTANCE  <- the one linearization point
         -> canonical ToolCall in ModelEvent::ToolCallCompleted
     -> Agent Loop Tool path                  (preflight, approval, execution,
@@ -3497,29 +3497,39 @@ to the shared functions exactly once.
 
 The two stages are deliberately not the same event. **Identity resolution**
 establishes that a proposal is attributable — a usable correlation identity
-and a tool identity that resolves to one declared `ToolId` — and that is what
-licenses the canonical `ModelEvent::ToolCallStarted` and its argument deltas.
+and a non-empty tool name — and that is what licenses the canonical
+`ModelEvent::ToolCallStarted` and its argument deltas. A name that matches no
+declared tool gets the reserved `UNDECLARED_TOOL_ID`.
 `ToolCallStarted` is a canonical normalized model-stream event of the
 adapter→kernel protocol, but it carries a `ToolCallStart`, not a `ToolCall`:
 nothing is executable yet. **Argument acceptance** is the acceptance
 linearization point; the complete argument representation is parsed exactly
-once, and only on success does the full canonical
-`ToolCall { id, tool_id, name, arguments }` exist, carried by
-`ToolCallCompleted`. There is therefore exactly one unambiguous point at
-which an executable canonical `ToolCall` comes into being.
+once into the full canonical `ToolCall { id, tool_id, name, arguments,
+arguments_error }`, carried by `ToolCallCompleted`. Text that is not one JSON
+object becomes the `{}` placeholder and a bounded `arguments_error` with the
+parse reason and the received text. There is therefore exactly one
+unambiguous point at which a canonical `ToolCall` comes into being.
+
+The correlation id is the boundary between the two failure channels. A call
+that has one can be answered with a `ToolResult`, so Tool preflight settles an
+`arguments_error`, an undeclared tool, a `Length`-truncated turn, or a schema
+violation as a failed result without executing it, and the model reads the
+reason in band. Replay serializes only `arguments`, so the placeholder keeps
+every provider's history valid and the error text never reaches the wire.
 
 Neither stage invents intent, and neither performs Tool schema validation,
 which belongs to Tool preflight after the canonical call exists.
 
-Everything a provider can do to make a proposal untrustworthy is recognized
-below this line and normalized above it into one class,
+Everything a provider can do to make tool intent unattributable is
+recognized below this line and normalized above it into one class,
 `ModelErrorKind::MalformedToolProposal`, with typed provider-independent
 provenance: `ProviderDeclared` (the provider terminated declaring its own
-call malformed), `StreamAssembly` (the stream never delivered an identity),
-`AdapterStructural` (an undeclared tool name, or an argument representation
-that is not one complete JSON value), and `ReservedProtocolLeak` (reserved
-in-band tool markup leaked into ordinary output while no structured call was
-produced).
+call malformed), `StreamAssembly` (the stream never delivered an identity or
+a name), and `ReservedProtocolLeak` (reserved in-band tool markup leaked into
+ordinary output while no structured call was produced). Those have no call a
+result could answer, so they take the one corrective regeneration, whose
+hint travels as a request-only tail message and never edits the Effective
+System Prompt.
 
 Reserved-markup recognition is the only Qwen-shaped protocol knowledge in the
 runtime, and it lives in the Chat Completions adapter beside every other
