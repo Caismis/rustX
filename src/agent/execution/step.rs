@@ -707,21 +707,24 @@ impl<'a> AgentExecution<'a> {
                 .filter(|call| call.name == crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME)
                 .collect::<Vec<_>>();
             if !protocol_calls.is_empty() {
-                if protocol_calls.len() != 1 || turn_assembly.tool_calls.len() != 1 {
-                    self.malformed_tool_batches = 0;
-                    self.reject_workflow_output_turn(
-                        "workflow_output must be the sole tool-shaped call in an Assistant turn",
-                        true,
-                    );
-                    return None;
-                }
                 if self.cancellation.is_cancelled() {
                     let reason = self.cancellation.reason();
                     let _ = workflow_output.cancel(reason);
                     return Some(Terminal::Cancelled { reason });
                 }
-                let malformed = if finish_reason == crate::model::finish::ModelFinishReason::Length
-                {
+                let truncated = finish_reason == crate::model::finish::ModelFinishReason::Length;
+                if protocol_calls.len() != 1 || turn_assembly.tool_calls.len() != 1 {
+                    self.reject_workflow_output_turn(
+                        "workflow_output must be the sole tool-shaped call in an Assistant turn",
+                        true,
+                    );
+                    if truncated {
+                        return self.count_malformed_tool_batch();
+                    }
+                    self.malformed_tool_batches = 0;
+                    return None;
+                }
+                let malformed = if truncated {
                     Some("workflow_output was not committed: the response hit the output token limit, so its value may be truncated. Call workflow_output again with the complete value.".to_owned())
                 } else {
                     protocol_calls[0]

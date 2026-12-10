@@ -362,6 +362,51 @@ async fn workflow_output_rejections_are_atomic_and_correctable() {
 /// malformed-batch bound. Three in a row terminate the child Agent instead of
 /// feeding corrections forever, and each correction rides the request tail.
 #[tokio::test]
+async fn length_truncated_mixed_workflow_turns_count_toward_the_limit() {
+    let mixed = |index: usize| {
+        let mut events = workflow_output_turn(
+            &[
+                workflow_call(
+                    &format!("workflow-output-{index}"),
+                    "workflow_output",
+                    serde_json::json!({"passed": true, "summary": "partial"}),
+                ),
+                workflow_call(
+                    &format!("workflow-sibling-{index}"),
+                    "check",
+                    serde_json::json!({}),
+                ),
+            ],
+            None,
+        );
+        let Some(ModelEvent::Completed { finish_reason, .. }) = events.last_mut() else {
+            unreachable!("the fixture ends with its terminal");
+        };
+        *finish_reason = ModelFinishReason::Length;
+        events
+    };
+    let (result, latch, _store, adapter) =
+        run_workflow_output_script(vec![mixed(0), mixed(1), mixed(2), mixed(3)]).await;
+
+    assert!(
+        matches!(
+            result.outcome,
+            AttemptOutcome::Failed {
+                error: crate::events::types::AttemptFailure::Runtime {
+                    error: crate::runtime::types::RuntimeError::MalformedToolCallLimit {
+                        batches: 3
+                    }
+                }
+            }
+        ),
+        "truncated mixed Workflow turns are malformed batches: {:?}",
+        result.outcome
+    );
+    assert_eq!(adapter.request_count(), 3);
+    assert_eq!(latch.committed_value(), None);
+}
+
+#[tokio::test]
 async fn a_well_formed_workflow_output_resets_the_malformed_streak() {
     let malformed = |id: &str| {
         let mut call = workflow_call(id, "workflow_output", serde_json::json!({}));
