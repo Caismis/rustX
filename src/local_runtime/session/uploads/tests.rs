@@ -538,6 +538,25 @@ async fn deletion_settles_when_the_recorded_workspace_is_missing() {
 
 #[tokio::test]
 async fn deletion_settles_without_touching_a_replacement_workspace() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "--nocapture"])
+        .arg(format!("{module}::replacement_workspace_deletion_child"))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("rustx app-server: upload cleanup skipped: workspace replaced"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "fixture subprocess, invoked by its parent test"]
+async fn replacement_workspace_deletion_child() {
     let root = tempdir().unwrap();
     let parent = tempdir().unwrap();
     let workspace = parent.path().join("workspace");

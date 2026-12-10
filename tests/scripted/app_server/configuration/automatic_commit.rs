@@ -2396,13 +2396,33 @@ async fn a_replaced_skill_directory_keeps_feeding_the_source_watch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bound_source_capture_cannot_publish_after_session_admission_closes() {
+    assert_bound_capture_respects_session_closure(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detached_bound_source_capture_cannot_publish_after_session_admission_closes() {
+    assert_bound_capture_respects_session_closure(true).await;
+}
+
+async fn assert_bound_capture_respects_session_closure(detach: bool) {
     use crate::local_runtime::configuration::settings::SourceTarget;
     use crate::runtime::conversation_runtime::Gate;
 
     bounded(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let id = &fixture.sessions[0].id;
+        let client = if detach {
+            Some(fixture.start_execution(0).await)
+        } else {
+            None
+        };
         fixture.manager.load(id, None).await.unwrap();
+        if let Some(mut client) = client {
+            let endpoint = fixture.manager.execution_endpoint(id).unwrap();
+            endpoint.detach_live_pair_for_test();
+            client.kill().await.unwrap();
+            assert!(endpoint.control().is_none());
+        }
         let user = fixture
             .manager
             .configuration
@@ -2435,9 +2455,14 @@ async fn a_bound_source_capture_cannot_publish_after_session_admission_closes() 
         drop(release);
         capture.await.unwrap();
         let after = fixture.manager.applications.lock().bound_source_cut(id);
+        if detach {
+            // The test reaped the detached Client, so it cannot send a receipt.
+            let _ = fixture.manager.shutdown_workspace_machine().await;
+        } else {
+            closed.settle().await.unwrap();
+            fixture.close().await;
+        }
         assert_eq!((after.0, after.1), (before.0, before.1));
-        closed.settle().await.unwrap();
-        fixture.close().await;
     })
     .await;
 }

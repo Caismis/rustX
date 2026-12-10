@@ -1029,11 +1029,11 @@ impl SessionRuntimeManager {
                 && input.authoring.is_empty())
             .then(|| capture.clone());
             let scope = session.to_string();
+            #[cfg(test)]
+            self.configuration
+                .test_hooks
+                .reach("before_bound_source_publication");
             let observed = if let Some(lane) = lane {
-                #[cfg(test)]
-                self.configuration
-                    .test_hooks
-                    .reach("before_bound_source_publication");
                 endpoint.with_live_control_lane(&lane, || {
                     let published = application.publish_bound_observation(
                         scope.clone(),
@@ -1050,8 +1050,10 @@ impl SessionRuntimeManager {
                     published
                 })
             } else {
-                application.capture_bound_source(scope, &input.cwd, capture);
-                Some(true)
+                endpoint.with_open_dispatch(|| {
+                    application.capture_bound_source(scope, &input.cwd, capture);
+                    true
+                })
             };
             let Some(published) = observed else {
                 continue;

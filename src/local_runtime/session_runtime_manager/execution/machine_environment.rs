@@ -374,11 +374,16 @@ impl SessionRuntimeManager {
             .machine_file(move |connection| connection.remove_session_uploads(directory, owner))
             .await?;
         if outcome == SessionUploadCleanup::WorkspaceReplaced {
-            tracing::warn!(
-                %session,
-                environment = %workspace.environment_id,
-                workspace = %workspace.path.display(),
-                "upload cleanup skipped: workspace replaced"
+            use std::io::Write as _;
+            #[allow(
+                clippy::unnecessary_debug_formatting,
+                reason = "Workspace paths can contain line breaks and control characters"
+            )]
+            let _ = writeln!(
+                io::stderr().lock(),
+                "rustx app-server: upload cleanup skipped: workspace replaced (Session {session}, environment {}, workspace {:?})",
+                workspace.environment_id,
+                workspace.path,
             );
         }
         Ok(())

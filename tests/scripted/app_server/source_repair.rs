@@ -15,6 +15,7 @@ use crate::local_runtime::configuration::repair::{
 use crate::local_runtime::configuration::settings::{
     SourceDocumentView, SourceMutation, SourceTarget, SourceView,
 };
+use rustx_execution_protocol::WorkspacePythonStatus;
 
 /// Only source fields this repair contract asserts, from one authoritative read cut.
 struct RepairSourceFields {
@@ -2176,6 +2177,19 @@ async fn source_reads_are_physically_bound_and_trigger_nothing() {
         )
         .await;
         let baseline = super::configuration::settled(&f, 0).await;
+        // Runtime composition schedules Python preparation asynchronously.
+        // Let the Client finish any workspace writes before the snapshot.
+        let scope = f.manager.execution_scope(&f.sessions[0].id);
+        let cancellation = crate::runtime::ExecutionCancellation::detached(
+            crate::runtime::CancellationSignal::new(),
+            crate::runtime::types::CancellationReason::UserRequested,
+        );
+        while matches!(
+            scope.workspace_python_status(&cancellation).await.unwrap(),
+            WorkspacePythonStatus::Unscheduled | WorkspacePythonStatus::Preparing
+        ) {
+            tokio::task::yield_now().await;
+        }
         let probe = f.manager.probe(&f.id(0).await);
         let preparations = probe.configuration_preparations.load(Ordering::SeqCst);
         let journal = events(&live).len();

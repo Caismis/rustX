@@ -484,11 +484,40 @@ fn remove_session_uploads(
     if let Err(error) = arbitration.check_grant() {
         return context_error(read_error(&error));
     }
-    let root = match open_upload_workspace(&workspace.path) {
-        Ok(Some(root)) => root,
-        Ok(None) => return ClientReply::TreeMutated,
-        Err(error) => return context_error(read_error(&error)),
+    let filesystem_error = |error: io::Error| context_error(read_error(&error));
+    let mut root = match PackageDirectory::open(Path::new("/")) {
+        Ok(root) => root,
+        Err(error) => return filesystem_error(error),
     };
+    // The normalized absolute path has already been validated.
+    let mut names = workspace.path.iter().skip(1).peekable();
+    while let Some(name) = names.next() {
+        match root.child(name) {
+            Ok(child) => root = child,
+            Err(error) => {
+                if names.peek().is_none() {
+                    // A no-follow directory open cannot distinguish an absent
+                    // workspace from a replacement file or symlink.
+                    match replaced_upload_workspace(&root, name, workspace.identity) {
+                        Ok(Some(true)) => return ClientReply::UploadCleanupWorkspaceReplaced,
+                        Ok(Some(false)) => return filesystem_error(error),
+                        Ok(None) => {}
+                        Err(error) => return filesystem_error(error),
+                    }
+                } else if !matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) && error.raw_os_error() != Some(nix::libc::ELOOP)
+                {
+                    return filesystem_error(error);
+                }
+                return match super::tree::sync_cleanup_parent(&root) {
+                    Ok(()) => ClientReply::TreeMutated,
+                    Err(error) => filesystem_error(error),
+                };
+            }
+        }
+    }
     match check_identity(&root, Some(workspace.identity)) {
         Ok(()) => super::tree::remove_session_uploads(&root, arbitration, id),
         Err(ReadError::Conflict) => ClientReply::UploadCleanupWorkspaceReplaced,
@@ -496,25 +525,28 @@ fn remove_session_uploads(
     }
 }
 
-fn open_upload_workspace(path: &Path) -> io::Result<Option<PackageDirectory>> {
-    let mut parent = PackageDirectory::open(Path::new("/"))?;
-    // The normalized absolute path has already been validated.
-    for name in path.iter().skip(1) {
-        match parent.child(name) {
-            Ok(child) => parent = child,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                super::tree::sync_cleanup_parent(&parent)?;
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(Some(parent))
+fn replaced_upload_workspace(
+    parent: &PackageDirectory,
+    name: &std::ffi::OsStr,
+    expected: DirectoryIdentity,
+) -> io::Result<Option<bool>> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    parent.verify()?;
+    let entry = match statat(parent.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(entry) => entry,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::unnecessary_cast,
+        reason = "dev_t and ino_t are signed or narrower on some platforms"
+    )]
+    let identity = (entry.st_dev as u64, entry.st_ino as u64);
+    Ok(Some(
+        FileType::from_raw_mode(entry.st_mode) != FileType::Directory
+            || identity != (expected.device.get(), expected.inode.get()),
+    ))
 }
 
 fn check_identity(

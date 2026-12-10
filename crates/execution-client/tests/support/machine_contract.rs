@@ -121,6 +121,49 @@ fn upload_cleanup_reports_a_replaced_workspace() {
 }
 
 #[test]
+fn upload_cleanup_reports_a_file_replacing_the_workspace() {
+    assert_upload_cleanup_reports_non_directory_replacement(false);
+}
+
+#[test]
+fn upload_cleanup_reports_a_symlink_replacing_the_workspace() {
+    assert_upload_cleanup_reports_non_directory_replacement(true);
+}
+
+fn assert_upload_cleanup_reports_non_directory_replacement(symlink: bool) {
+    let rig = rig();
+    let workspace = rig.workspace_path.join("workspace");
+    let moved = workspace.with_extension("moved");
+    let session = rustx_execution_protocol::SessionId::new("session");
+    let uploads = PathBuf::from(".agents/uploads").join(session.as_str());
+    fs::create_dir_all(workspace.join(&uploads)).unwrap();
+    fs::write(workspace.join(&uploads).join("keep"), b"original").unwrap();
+    let (mut connection, _wire, mut child) = pair(&rig);
+    let proof = connection.resolve_directory(&workspace).unwrap();
+    fs::rename(&workspace, &moved).unwrap();
+    if symlink {
+        std::os::unix::fs::symlink(&moved, &workspace).unwrap();
+    } else {
+        fs::write(&workspace, b"replacement").unwrap();
+    }
+
+    let outcome = connection.remove_session_uploads(proof, session).unwrap();
+
+    if symlink {
+        assert_eq!(fs::read_link(&workspace).unwrap(), moved);
+    } else {
+        assert_eq!(fs::read(&workspace).unwrap(), b"replacement");
+    }
+    assert_eq!(
+        fs::read(moved.join(uploads).join("keep")).unwrap(),
+        b"original"
+    );
+    drop(connection);
+    expect_success(&mut child);
+    assert_eq!(outcome, SessionUploadCleanup::WorkspaceReplaced);
+}
+
+#[test]
 fn upload_chunks_refuse_a_directory_leaf() {
     let rig = rig();
     let relative = PathBuf::from(".agents/uploads/session/batch/directory");

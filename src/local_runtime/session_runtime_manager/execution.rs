@@ -1596,9 +1596,10 @@ impl LocalExecutionEndpoint {
                 lane: admitted,
                 ..
             } => {
-                let settlement = self.settlement.lock().expect("execution settlement");
-                (matches!(settlement.phase, Settlement::Open) && admitted.same_pair(lane))
-                    .then(|| machine.with_live_control_lane(lane, publish))
+                if !admitted.same_pair(lane) {
+                    return None;
+                }
+                self.with_open_dispatch(|| machine.with_live_control_lane(lane, publish))
                     .flatten()
             }
             EndpointAuthority::Delegated { control, .. } => {
@@ -2026,10 +2027,12 @@ impl LocalExecutionEndpoint {
     }
 
     fn dispatch_open(&self) -> bool {
-        matches!(
-            self.settlement.lock().expect("execution settlement").phase,
-            Settlement::Open
-        )
+        self.with_open_dispatch(|| ()).is_some()
+    }
+
+    pub(super) fn with_open_dispatch<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let settlement = self.settlement.lock().expect("execution settlement");
+        matches!(settlement.phase, Settlement::Open).then(publish)
     }
 
     fn close_dispatch(&self) {
