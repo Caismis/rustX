@@ -109,6 +109,7 @@ pub(crate) struct DeletionRecord {
     pub session_id: SessionId,
     pub target_revision: String,
     pub scopes: Vec<DeletionScope>,
+    #[serde(deserialize_with = "super::catalog_file::deletion_workspaces")]
     pub upload_workspaces: Vec<super::uploads::UploadWorkspace>,
 }
 /// An owned cleanup capability. It never borrows a catalog or root snapshot.

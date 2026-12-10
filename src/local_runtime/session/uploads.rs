@@ -130,6 +130,7 @@ pub struct UploadedFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UploadRegistry {
+    #[serde(deserialize_with = "super::catalog_file::upload_allocations")]
     pub allocations: BTreeMap<String, UploadAllocation>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

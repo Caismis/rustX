@@ -1839,6 +1839,42 @@ async fn ready_publication_durability_uncertainty_is_never_reclassified_failed()
 }
 
 #[tokio::test]
+async fn catalog_reopen_discards_path_only_upload_claims() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let controller = SessionController::open(root.path()).unwrap();
+    let id = controller
+        .create_session(settings(workspace.path()))
+        .await
+        .unwrap()
+        .session
+        .id;
+    drop(controller);
+
+    let path = root.path().join("sessions/catalog.json");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let allocations = &mut document["sessions"][id.as_str()]["uploads"]["allocations"];
+    let current = identity().unwrap();
+    let mut claim = serde_json::json!({
+        "workspace": workspace.path(), "failed": false, "ready": true,
+        "files": [{"admitted_bytes": 1, "name": "example", "token": identity().unwrap()}]
+    });
+    allocations[identity().unwrap()] = claim.clone();
+    claim["workspace"] = serde_json::json!({"environment_id": "local", "path": workspace.path(), "identity": {"device": "1", "inode": "2"}});
+    allocations[&current] = claim;
+    document["upload_preparations"][SessionId::generate().as_str()] =
+        serde_json::json!([workspace.path()]);
+    std::fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+    let reopened = SessionController::open(root.path()).unwrap();
+    let catalog = reopened.catalog.lock().await;
+    let registry = catalog.upload_registry(&id).unwrap();
+    assert_eq!(registry.allocations.keys().collect::<Vec<_>>(), [&current]);
+    assert!(catalog.document.upload_preparations.is_empty());
+}
+
+#[tokio::test]
 async fn catalog_reopen_validates_durable_upload_admission_bounds() {
     let root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
