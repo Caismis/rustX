@@ -2044,28 +2044,35 @@ impl LocalExecutionEndpoint {
             EndpointAuthority::Reserved(_) => io::ErrorKind::NotConnected,
             _ => io::ErrorKind::PermissionDenied,
         };
-        if !self.dispatch_open() {
-            return Err(io::Error::new(
+        let slot_was_populated = guard.is_some();
+        let result = if !self.dispatch_open() {
+            Err(io::Error::new(
                 unavailable,
                 "execution dispatch admission is closed",
-            ));
-        }
-        let slot_was_populated = guard.is_some();
-        let Some(connection) = guard.as_mut().filter(|connection| connection.is_current()) else {
+            ))
+        } else if let Some(connection) = guard.as_mut().filter(|connection| connection.is_current())
+        {
+            dispatch(connection)
+        } else {
             let recovering = self.admission.get().is_some()
                 && matches!(&self.authority, EndpointAuthority::Reserved(reserved)
                     if reserved.binding.may_recover() || reserved.binding.control().is_some());
-            return Err(if recovering {
+            if recovering {
                 // The replacement installation wakes waiters. Do not wake
                 // a waiting dispatch for its own observation of this gap.
-                io::Error::new(io::ErrorKind::WouldBlock, "execution pair is recovering")
-            } else if slot_was_populated {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "execution pair is recovering",
+                ));
+            }
+            Err(if slot_was_populated {
                 io::Error::new(unavailable, "execution pair is retired")
             } else {
                 io::Error::new(io::ErrorKind::NotConnected, "no client is admitted")
-            });
+            })
         };
-        let result = dispatch(connection);
+        // Even a terminal check may have held the slot when a contending
+        // caller tried to acquire it. Wake that caller to observe the outcome.
         drop(guard);
         self.connection_released.notify_waiters();
         result
@@ -4631,6 +4638,27 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().canonicalize().unwrap();
         (directory, path)
+    }
+
+    #[tokio::test]
+    async fn terminal_data_slot_checks_wake_waiting_dispatches() {
+        let (_directory, workspace) = workspace();
+        let endpoint = LocalExecutionEndpoint::new(&SessionId::generate(), workspace).unwrap();
+        for expected in [io::ErrorKind::NotConnected, io::ErrorKind::PermissionDenied] {
+            let released = endpoint.connection_released.notified();
+            tokio::pin!(released);
+            assert!(futures_util::poll!(&mut released).is_pending());
+
+            let error = endpoint
+                .with_pair_slot(false, |_| -> io::Result<()> {
+                    panic!("a closed or missing pair cannot dispatch")
+                })
+                .unwrap_err();
+            assert_eq!(error.kind(), expected);
+            assert!(futures_util::poll!(&mut released).is_ready());
+
+            endpoint.close_dispatch();
+        }
     }
 
     fn bundle(endpoint: &LocalExecutionEndpoint) -> Bootstrap {
