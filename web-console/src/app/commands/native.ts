@@ -117,42 +117,52 @@ export class CommandSession {
     if (warning) throw new Error(warning);
     if (result.durability_diagnostic) throw new Error(`Lineage committed with durability uncertainty: ${result.durability_diagnostic}. Inspect Sessions/tree; do not repeat the mutation.`);
     const session = result.session;
-    if (action !== 'fork' && !lineageSwitchSafe(this.client.getSnapshot().views[this.sessionId])) throw new Error(`Branch ${session.active_node} committed, but the source now has unresolved inbound or accepted work. Open it from Session tree after execution settles; do not repeat the branch.`);
-    // The manager permits one resident Conversation per Session. Switch only after
-    // the branch exists. A lost branch-switch/attach response also stops this sequence.
     const continuing = () => this.navigationCurrent() && this.client.getSnapshot().generation === this.generation;
+    // Retry can read the successor's durable locator while the source is still selected.
+    const readCurrent = action === 'retry' ? this.current : continuing;
+    const locator = result.editor;
+    const restore = async () => {
+      const editor = locator ? await readEditor(locator,
+        async (block_index, offset) => (await this.client.request({ method: 'session/editorRead', params: { locator, block_index, offset, max_bytes: 65_536 } }, 'editor_page', undefined, readCurrent)).page,
+        readCurrent) : undefined;
+      const content = editor?.content ?? [];
+      const notice = editor?.unavailableAttachments ? message('commands:editor.unavailable-attachments', { count: editor.unavailableAttachments }) : undefined;
+      const input = action === 'retry' && replacementText !== undefined ? replaceEditorText(content, replacementText) : content;
+      if (action === 'retry' && (!editor || !input.length)) {
+        throw new Error(notice ? displayText(translator(localeController.getSnapshot().active), notice) : 'No replay input is available.');
+      }
+      return { content, input, notice };
+    };
+    const restored = restore();
     const attach = async () => {
-      if (action !== 'fork') await this.client.switchNode(this.sessionId, session.active_node, continuing);
+      if (action === 'retry') {
+        try { await restored; } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`Branch ${session.active_node} committed. ${detail} Open it from the Session tree.`, { cause: error });
+        }
+      }
+      if (!this.current()) return;
+      if (action !== 'fork') {
+        if (!lineageSwitchSafe(this.client.getSnapshot().views[this.sessionId])) throw new Error(`Branch ${session.active_node} committed, but the source now has unresolved inbound or accepted work. Open it from Session tree after execution settles; do not repeat the branch.`);
+        await this.client.switchNode(this.sessionId, session.active_node, continuing);
+      }
       if (!continuing()) return;
       if (action === 'retry') {
         const sameNode = () => continuing() && this.client.getSnapshot().views[session.id]?.nodeId === session.active_node;
         await this.client.recordSubmissionIntent(session.id, session.active_node, sameNode);
       }
       if (continuing()) await this.attachForCommand(session.id, session.active_node, continuing);
+      return true;
     };
-    // The immutable editor locator belongs to the durable branch result.
-    // Read its blocks while the successor establishes its execution claim.
-    const [attachment, editor] = await Promise.allSettled([
-      attach(),
-      result.editor ? readEditor(result.editor,
-        async (block_index, offset) => (await this.client.request({ method: 'session/editorRead', params: { locator: result.editor!, block_index, offset, max_bytes: 65_536 } }, 'editor_page', undefined, continuing)).page,
-        continuing) : undefined,
-    ]);
+    const [attachment, editor] = await Promise.allSettled([attach(), restored]);
     if (attachment.status === 'rejected') throw attachment.reason;
     if (editor.status === 'rejected') throw editor.reason;
-    const editorContent = editor.value?.content ?? [];
-    const count = editor.value?.unavailableAttachments;
-    const notice = count ? message('commands:editor.unavailable-attachments', { count }) : undefined;
-    if (!continuing()) return;
+    if (!attachment.value || !continuing()) return;
+    const { content: editorContent, input, notice } = editor.value;
     const target = this.client.target(session.id);
     if (target.conversation_id !== session.active_conversation_id) throw new Error('Transition attached a different Conversation; execution refused.');
     let replay: { target: AttachmentTarget; messageId: string } | undefined;
     if (action === 'retry') {
-      if (!editor.value) throw new Error('Branch has no native editor input; execution refused.');
-      // Native cut excludes the selected User message. Submit the native returned
-      // input exactly once, including #319 receipts, to the new Conversation.
-      const input = replacementText === undefined ? editorContent : replaceEditorText(editorContent, replacementText);
-      if (!input.length) throw new Error(notice ? `${displayText(translator(localeController.getSnapshot().active), notice)} The edited message is empty.` : 'The edited message is empty.');
       const accepted = await this.client.sendContent(session.id, input, 'send', undefined, continuing);
       replay = { target, messageId: accepted.message_id };
       if (!continuing() || !sameTarget(this.client.getSnapshot().views[session.id]?.target, target)) return;
