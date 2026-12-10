@@ -113,6 +113,10 @@ pub enum RequestOnlyModelContext {
     /// A temporary assistant turn authored into a native auxiliary Call's
     /// prompt (a Workflow Model's assistant message), never model output.
     AuxiliaryAnswer { text: String },
+    /// Bounded runtime correction for the current logical step, sent as the
+    /// last user turn so the system prompt and history prefix stay
+    /// byte-identical.
+    RuntimeFeedback { text: String },
 }
 
 impl RequestOnlyModelContext {
@@ -121,7 +125,9 @@ impl RequestOnlyModelContext {
     pub fn render(&self) -> String {
         match self {
             Self::UnresolvedOutputCarryover(carryover) => carryover.render(),
-            Self::AuxiliaryQuestion { text } | Self::AuxiliaryAnswer { text } => text.clone(),
+            Self::AuxiliaryQuestion { text }
+            | Self::AuxiliaryAnswer { text }
+            | Self::RuntimeFeedback { text } => text.clone(),
         }
     }
 

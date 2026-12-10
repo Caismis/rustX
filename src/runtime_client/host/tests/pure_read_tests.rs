@@ -45,6 +45,7 @@ fn tool_script(definition: &ToolDefinition) -> Vec<GatedStep> {
         tool_id: definition.id.clone(),
         name: definition.name.clone(),
         arguments: serde_json::json!({"arguments":{}}),
+        arguments_error: None,
     };
     vec![
         GatedStep::Emit(ModelEvent::Started),

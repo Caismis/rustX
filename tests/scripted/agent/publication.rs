@@ -41,7 +41,7 @@ use rustx::runtime::identity::{AgentId, AttemptId, ConversationId, MessageId, To
 use rustx::runtime::types::CancellationReason;
 use rustx::runtime::{ManualMonotonicClock, MonotonicClock};
 use rustx::tools::executor::ToolRegistry;
-use rustx::tools::types::{ToolCall, ToolCallStart};
+use rustx::tools::types::{ToolCall, ToolCallStart, ToolExecutionStatus};
 use support::fake::{FakeModel, FakeStep, fake_model};
 
 // ---------------------------------------------------------------------------
@@ -233,6 +233,7 @@ fn proposal_complete(call: &str) -> FakeStep {
             tool_id: ToolId::new("tool-alpha"),
             name: "alpha".to_owned(),
             arguments: serde_json::json!({}),
+            arguments_error: None,
         },
     })
 }
@@ -788,20 +789,23 @@ async fn assembler_finish_failure_retains_aborted_output_without_accepting_propo
     )));
 }
 
-/// A complete proposal rejected at preflight is retained as stopped output
-/// without creating a `ToolExecutionStarted` or `ToolResult`.
+/// A complete proposal rejected at preflight is attributable, so the tool
+/// turn commits and settles as a failed `ToolResult` without execution.
 #[tokio::test]
-async fn preflight_failure_after_a_complete_proposal_retains_aborted_output() {
+async fn preflight_rejection_settles_in_band_without_executing() {
     // The tool registry is empty, so preflight rejects the proposed call as an
     // unregistered tool after the model output is structurally complete.
-    let model = fake_model(vec![vec![
-        started(),
-        text("calling"),
-        proposal_start("call-1"),
-        proposal_arguments("call-1", "{}"),
-        proposal_complete("call-1"),
-        done(ModelFinishReason::ToolCalls),
-    ]]);
+    let model = fake_model(vec![
+        vec![
+            started(),
+            text("calling"),
+            proposal_start("call-1"),
+            proposal_arguments("call-1", "{}"),
+            proposal_complete("call-1"),
+            done(ModelFinishReason::ToolCalls),
+        ],
+        vec![started(), text("recovered"), done(ModelFinishReason::Stop)],
+    ]);
     let run = run(
         "conv_57b70711-c789-73c2-a31e-df12a1c97700",
         &model,
@@ -816,18 +820,51 @@ async fn preflight_failure_after_a_complete_proposal_retains_aborted_output() {
             .any(|event| matches!(event, RuntimeEvent::ModelRequestCompleted { .. })),
         "the provider outcome (P) committed before the preflight boundary"
     );
+    let messages = run.audit.messages();
+    let [
+        MessageBlock::User(_),
+        MessageBlock::Assistant(tool_turn),
+        MessageBlock::Tool(result),
+        MessageBlock::Assistant(answer),
+    ] = messages
+    else {
+        panic!("expected input, tool turn, failed result and answer, got {messages:?}");
+    };
+    assert!(!tool_turn.aborted);
     assert!(matches!(
-        run.audit.messages(),
-        [MessageBlock::User(_), MessageBlock::Assistant(assistant)] if assistant.aborted
+        tool_turn.content.last(),
+        Some(AssistantContentBlock::ToolCall(call)) if call.name == "alpha"
+    ));
+    assert!(matches!(
+        result.result.status,
+        ToolExecutionStatus::Failed { .. }
+    ));
+    assert!(matches!(
+        answer.content.as_slice(),
+        [AssistantContentBlock::Text(block)] if block.text == "recovered"
     ));
     assert!(
-        !run.audit.event_history.iter().any(|event| matches!(
-            event,
-            RuntimeEvent::ToolExecutionStarted { .. } | RuntimeEvent::ToolMessageCommitted { .. }
-        )),
-        "an unaccepted proposal has no dependent Tool Plane execution fact"
+        !run.audit
+            .event_history
+            .iter()
+            .any(|event| matches!(event, RuntimeEvent::ToolExecutionStarted { .. })),
+        "the undeclared proposal has no Tool Plane execution fact"
     );
-    assert!(matches!(run.audit.outcome, AttemptOutcome::Failed { .. }));
+    assert_eq!(
+        run.audit
+            .event_history
+            .iter()
+            .filter(|event| matches!(event, RuntimeEvent::ToolMessageCommitted { .. }))
+            .count(),
+        1,
+        "the failed result settles exactly once"
+    );
+    assert!(matches!(
+        run.audit.outcome,
+        AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop
+        }
+    ));
 }
 
 /// **Regression 14.** A canonically accepted turn creates no publication

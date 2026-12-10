@@ -78,6 +78,7 @@ fn tool_call_step(turn: usize, definition: &ToolDefinition) -> Vec<GatedStep> {
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
                 arguments: serde_json::from_str(arguments).unwrap(),
+                arguments_error: None,
             },
         }),
         GatedStep::Emit(ModelEvent::Completed {

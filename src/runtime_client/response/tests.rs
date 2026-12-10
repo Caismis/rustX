@@ -348,6 +348,7 @@ fn conversation_totals_and_clock_are_native_and_independent_of_loaded_rows() {
                         tool_id: tool_id.clone(),
                         name: "bash".into(),
                         arguments: serde_json::json!({}),
+                        arguments_error: None,
                     })],
                 }),
                 event(
@@ -431,6 +432,7 @@ fn one_attempt_many_requests_has_one_exact_tail_and_missing_buckets_stay_absent(
                         tool_id: crate::runtime::identity::ToolId::new("tool-a"),
                         name: "lookup".into(),
                         arguments: serde_json::json!({}),
+                        arguments_error: None,
                     },
                 )],
             }),
@@ -1015,6 +1017,7 @@ fn process_content(store: &dyn ConversationStore, attempt: &str) {
         tool_id: ToolId::new("bash"),
         name: "same-name".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     store
         .append_canonical_with_event(
@@ -1314,7 +1317,7 @@ fn model_failure_keeps_normalized_diagnostics_without_provider_fields() {
                     error: ModelError {
                         provider_code: Some("private-provider-code".into()),
                         ..ModelError::malformed_tool_proposal(
-                            MalformedToolProposalSource::AdapterStructural,
+                            MalformedToolProposalSource::StreamAssembly,
                             "Invalid tool arguments",
                         )
                     },

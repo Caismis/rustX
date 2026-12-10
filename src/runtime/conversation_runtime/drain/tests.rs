@@ -173,6 +173,7 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
                 arguments: crate::scripted_suites::common::tool_call_envelope(
                     serde_json::json!({"text": "hi"}),
                 ),
+                arguments_error: None,
             },
         }),
         FakeStep::Emit(ModelEvent::Completed {

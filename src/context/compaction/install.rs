@@ -197,6 +197,7 @@ pub(crate) fn preview_generated(
             current.constraints.staged_request_context,
             carryover,
             carryover.and(current.constraints.carryover_anchor),
+            current.constraints.request_feedback,
         )
         .map_err(|error| ContextError::new(ContextErrorKind::MalformedHistory, error))?;
         request.messages = engine

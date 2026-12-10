@@ -1201,9 +1201,8 @@ impl ChatStreamNormalizer {
         let assembled_call_count = assemblies.len();
         for assembly in assemblies {
             // The ToolCall acceptance linearization point: the complete
-            // argument text is parsed exactly once, and only on success does
-            // the full canonical ToolCall exist. Nothing is repaired to make
-            // a proposal fit.
+            // argument text is parsed exactly once. Unusable text becomes the
+            // `{}` placeholder with an arguments error; nothing is repaired.
             let start = resolve_tool_identity(
                 assembly.call_id.as_ref().map(ToolCallId::as_str),
                 assembly.name.as_deref(),
@@ -1211,7 +1210,7 @@ impl ChatStreamNormalizer {
             )?;
             events.push(ModelEvent::ToolCallCompleted {
                 block_index: assembly.block_index,
-                call: accept_tool_call_arguments(&start, &assembly.arguments)?,
+                call: accept_tool_call_arguments(&start, &assembly.arguments),
             });
         }
         let finish_reason = self.finish_reason.take().ok_or_else(|| {
@@ -2527,6 +2526,7 @@ mod tests {
                                 tool_id: ToolId::new("inspect"),
                                 name: "inspect".into(),
                                 arguments: serde_json::json!({}),
+                                arguments_error: None,
                             })
                         })
                         .collect(),

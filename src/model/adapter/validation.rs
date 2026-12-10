@@ -727,6 +727,7 @@ mod tests {
                             tool_id: ToolId::new("tool"),
                             name: "tool".into(),
                             arguments: serde_json::json!({"nested": {"text": hostile}}),
+                            arguments_error: None,
                         },
                     )],
                 })
@@ -784,6 +785,7 @@ mod tests {
                 tool_id: ToolId::new("tool"),
                 name: "tool".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             };
             input.messages.push(
                 MessageBlock::Assistant(AssistantMessageBlock {

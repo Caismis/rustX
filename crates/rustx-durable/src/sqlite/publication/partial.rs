@@ -69,6 +69,7 @@ pub(super) fn message(
                         tool_id: call.tool_id,
                         name: call.name,
                         arguments: serde_json::Value::Null,
+                        arguments_error: None,
                     }),
                 );
             }

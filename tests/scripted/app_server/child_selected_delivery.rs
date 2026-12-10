@@ -16,6 +16,7 @@ fn giant_selected_delivery(
         tool_id: ToolId::new("tool-present"),
         name: "present".into(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     child
         .store

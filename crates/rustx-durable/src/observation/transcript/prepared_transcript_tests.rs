@@ -401,6 +401,7 @@ fn transcript_row_owners_keep_opaque_numbers_order_and_current_decoration() {
                 tool_id: rustx_types::runtime::identity::ToolId::new("tool"),
                 name: "inspect".into(),
                 arguments: argument,
+                arguments_error: None,
             },
         )];
         let row = PreparedTranscriptRow::new(conversation(), (value.clone()).into());

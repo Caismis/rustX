@@ -278,6 +278,7 @@ fn source_history() -> Vec<MessageBlock> {
                     tool_id: ToolId::new("tool-test"),
                     name: "test_tool".to_owned(),
                     arguments: serde_json::json!({"value": 1}),
+                    arguments_error: None,
                 }),
             ],
         }),

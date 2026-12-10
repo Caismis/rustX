@@ -277,6 +277,7 @@ fn t08_t15_tool_result_headers_keep_deferred_content_and_use_canonical_ownership
                 arguments: crate::scripted_suites::common::tool_call_envelope(
                     serde_json::json!({"argument":"a".repeat(2_000_000)}),
                 ),
+                arguments_error: None,
             })],
         }),
         MessageBlock::Tool(ToolMessageBlock {
@@ -756,6 +757,7 @@ fn t08_t12_t15_canonical_metadata_components_are_independent_bounded_sources() {
         arguments: crate::scripted_suites::common::tool_call_envelope(
             serde_json::json!({"argument":"payload".repeat(500_000)}),
         ),
+        arguments_error: None,
     };
     let provider = serde_json::json!({"opaque":"provider".repeat(300_000)});
     let result = MessageBlock::Tool(ToolMessageBlock {
@@ -1419,6 +1421,7 @@ fn todo_source_messages(description: &str) -> Vec<MessageBlock> {
                 arguments: crate::scripted_suites::common::tool_call_envelope(
                     serde_json::json!({}),
                 ),
+                arguments_error: None,
             })],
         }),
         MessageBlock::Tool(ToolMessageBlock {

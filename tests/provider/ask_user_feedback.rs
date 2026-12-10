@@ -61,6 +61,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
                 {"label": "PRIVATE_DUPLICATE_LABEL", "description": "Third approach."}
             ]
         }]})),
+        arguments_error: None,
     };
     let PreflightOutcome::Rejected { tool_id, error, .. } = fixture
         .registry
@@ -86,6 +87,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
             tool_id: read.id.clone(),
             name: read.name.clone(),
             arguments: crate::common::tool_call_envelope(json!({"path": "before.txt"})),
+            arguments_error: None,
         },
         rejected_call,
         ToolCall {
@@ -93,6 +95,7 @@ fn rejection_history(protocol: ModelProtocol) -> ModelRequest {
             tool_id: read.id.clone(),
             name: read.name.clone(),
             arguments: crate::common::tool_call_envelope(json!({"path": "after.txt"})),
+            arguments_error: None,
         },
     ];
     let results = [

@@ -717,6 +717,7 @@ mod tests {
                             tool_id: definition.id.clone(),
                             name: definition.name.clone(),
                             arguments: serde_json::json!({"arguments": business}),
+                            arguments_error: None,
                         })
                         .unwrap(),
                     PreflightOutcome::Ready(_)
@@ -728,6 +729,7 @@ mod tests {
                             tool_id: definition.id.clone(),
                             name: definition.name.clone(),
                             arguments: serde_json::json!({"arguments": invalid}),
+                            arguments_error: None,
                         })
                         .unwrap(),
                     PreflightOutcome::Rejected { .. }

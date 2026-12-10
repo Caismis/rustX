@@ -778,6 +778,7 @@ mod tests {
                 tool_id: ToolId::new("tool"),
                 name: "read".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             })],
         });
         let tool = MessageBlock::Tool(ToolMessageBlock {

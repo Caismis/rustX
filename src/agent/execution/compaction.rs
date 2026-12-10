@@ -342,6 +342,7 @@ impl AgentExecution<'_> {
         let observed = self.reusable_observation().cloned();
         let must_cover = self.continuation_owner.clone();
         let fresh = self.compaction_fresh_inbound().cloned();
+        let request_feedback = self.runtime_feedback();
         let captured = crate::context::compaction::capture_compaction(
             &self.context_runtime,
             self.conversation.revision(),
@@ -355,6 +356,7 @@ impl AgentExecution<'_> {
                 fresh_inbound: fresh.as_ref(),
                 protected_context_ids: &self.logical_step.context_ids,
                 staged_request_context: &staged_request_context,
+                request_feedback: request_feedback.as_ref(),
                 ..CompactionConstraints::default()
             },
             &admission.cancellation,
@@ -501,11 +503,13 @@ impl AgentExecution<'_> {
         };
         let must_cover = self.continuation_owner.clone();
         let fresh = self.compaction_fresh_inbound().cloned();
+        let request_feedback = self.runtime_feedback();
         let constraints = CompactionConstraints {
             must_cover_through: must_cover.as_ref(),
             fresh_inbound: fresh.as_ref(),
             protected_context_ids: &self.logical_step.context_ids,
             staged_request_context: &staged_request_context,
+            request_feedback: request_feedback.as_ref(),
             estimate_correction: correction,
             ..CompactionConstraints::default()
         };
@@ -658,11 +662,13 @@ impl AgentExecution<'_> {
             Err(error) if deferrable_proactive_failure(error.kind) => return Ok(false),
             Err(error) => return Err(Self::context_failure_terminal(&error)),
         };
+        let request_feedback = self.runtime_feedback();
         let constraints = CompactionConstraints {
             must_cover_through: self.continuation_owner.as_ref(),
             fresh_inbound: self.compaction_fresh_inbound(),
             protected_context_ids: &self.logical_step.context_ids,
             staged_request_context: &staged_request_context,
+            request_feedback: request_feedback.as_ref(),
             estimate_correction: correction,
             ..CompactionConstraints::default()
         };
@@ -946,6 +952,7 @@ impl AgentExecution<'_> {
         let compaction_turn = compaction_attempt
             .as_ref()
             .map(|_| TurnId::new(self.turn.to_string()));
+        let request_feedback = self.runtime_feedback();
         let result = execute_compaction_in_operation(
             &mut self.conversation,
             &self.context_runtime,
@@ -959,6 +966,7 @@ impl AgentExecution<'_> {
                 fresh_inbound,
                 protected_context_ids: &self.logical_step.context_ids,
                 staged_request_context: &staged_request_context,
+                request_feedback: request_feedback.as_ref(),
                 estimate_correction,
                 ..CompactionConstraints::default()
             },
@@ -1041,11 +1049,13 @@ impl AgentExecution<'_> {
         };
         let observed = self.reusable_observation().cloned();
         let protected_ids = self.logical_step.context_ids.clone();
+        let request_feedback = self.runtime_feedback();
         let constraints = CompactionConstraints {
             must_cover_through,
             fresh_inbound,
             protected_context_ids: &protected_ids,
             staged_request_context: &staged_request_context,
+            request_feedback: request_feedback.as_ref(),
             estimate_correction,
             ..CompactionConstraints::default()
         };

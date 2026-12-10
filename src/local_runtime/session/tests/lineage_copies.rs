@@ -115,6 +115,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
             tool_id: ToolId::new("tool-bash"),
             name: "bash".into(),
             arguments: serde_json::json!({"command": "pwd"}),
+            arguments_error: None,
         }));
         MessageBlock::Assistant(AssistantMessageBlock {
             aborted: false,

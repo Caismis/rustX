@@ -377,6 +377,7 @@ fn resumed_agent_origin_survives_creation_call_compaction() {
                 tool_id: ToolId::new(name),
                 name: name.into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             })],
         })
     };
@@ -1822,12 +1823,14 @@ fn issue136_cancellation_phases_survive_durable_reload() {
                 tool_id: ToolId::new("tool-before-start"),
                 name: "before_start".to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             }),
             AssistantContentBlock::ToolCall(ToolCall {
                 id: ToolCallId::new("call-during-execution"),
                 tool_id: ToolId::new("tool-during-execution"),
                 name: "during_execution".to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             }),
         ],
     });

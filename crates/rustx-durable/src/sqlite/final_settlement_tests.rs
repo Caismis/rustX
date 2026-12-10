@@ -381,6 +381,7 @@ fn final_tool_frames(fixture: &mut FinalFixture) -> Vec<PublicationFrame> {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({"z":2,"a":"水"}),
+        arguments_error: None,
     };
     let block_index = ContentBlockIndex::new(0);
     let mut payloads = vec![PublicationPayload::ProposedToolCallStarted {

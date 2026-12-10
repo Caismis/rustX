@@ -53,6 +53,7 @@ pub(super) fn todo_call(id: &str, call: &str) -> MessageBlock {
             tool_id: ToolId::new(crate::tools::todo::TODO_TOOL_ID),
             name: "todo".to_owned(),
             arguments: serde_json::json!({"action": "create", "subject": "Write the parser"}),
+            arguments_error: None,
         })],
     })
 }

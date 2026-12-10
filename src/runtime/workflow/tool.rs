@@ -205,7 +205,7 @@ impl WorkflowRuntime {
             .map_err(WorkflowRunError::IdentityChanged)?
         {
             PreflightOutcome::Ready(prepared) => prepared,
-            PreflightOutcome::Rejected { error, .. } => {
+            PreflightOutcome::Rejected { error, .. } | PreflightOutcome::Undeclared { error } => {
                 return Ok((terminal(ToolExecutionStatus::Failed { error }), true));
             }
         };

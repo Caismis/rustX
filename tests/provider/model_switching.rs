@@ -34,6 +34,7 @@ pub(crate) fn tool_history(
             tool_id: ToolId::new("read-tool"),
             name: "read".into(),
             arguments: serde_json::json!({}),
+            arguments_error: None,
         },
     ));
     [
@@ -312,6 +313,7 @@ async fn every_protocol_pair_scopes_reasoning_and_preserves_tool_pairs() {
                                 tool_id: ToolId::new("read-tool"),
                                 name: "read".into(),
                                 arguments: serde_json::json!({}),
+                                arguments_error: None,
                             }),
                         ],
                     })

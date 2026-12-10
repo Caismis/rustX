@@ -3723,6 +3723,7 @@ pub(crate) mod tests {
                     tool_id: crate::runtime::identity::ToolId::new("runtime-workflow-output"),
                     name: crate::runtime::workflow::WORKFLOW_OUTPUT_TOOL_NAME.to_owned(),
                     arguments: value,
+                    arguments_error: None,
                 },
             }),
             FakeStep::Emit(crate::model::event::ModelEvent::Completed {

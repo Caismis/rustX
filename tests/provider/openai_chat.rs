@@ -15,7 +15,10 @@ use rustx::model::{
     OpenAiChatCompletionsAdapter, UsageDetails,
 };
 use rustx::runtime::identity::{ToolCallId, ToolId};
-use rustx::tools::types::ToolCall;
+use rustx::tools::types::{ToolCall, UNDECLARED_TOOL_ID};
+
+const ARGUMENTS_ERROR: &str =
+    "EOF while parsing a value at line 1 column 9\n\nReceived arguments:\n{\"path\":";
 
 fn adapter(server: &crate::common::FixtureServer) -> OpenAiChatCompletionsAdapter {
     OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new("test-key", server.url("/v1")))
@@ -419,6 +422,7 @@ async fn single_tool_call_normalizes() {
                 tool_id: ToolId::new("tool-list"),
                 name: "list_directory".to_owned(),
                 arguments: serde_json::json!({"path": "."}),
+                arguments_error: None,
             },
         },
         ModelEvent::Completed {
@@ -874,17 +878,47 @@ async fn interrupted_stream_fails() {
     );
 }
 
-/// Argument text that is truncated before `ToolCall` acceptance is refused:
-/// the proposal never becomes a canonical call, so nothing can be
-/// preflighted, executed, or settled from it. No brace is appended.
+/// Truncated arguments retain the call identity and record the received text.
 #[tokio::test]
-async fn truncated_tool_arguments_are_a_malformed_proposal() {
+async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_chat", "malformed_tool_arguments.sse")
     })
     .await;
     let events = collect_events(&adapter(&server), request_with_tools("Broken call")).await;
-    assert_malformed_tool_proposal(&events, MalformedToolProposalSource::AdapterStructural);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ModelEvent::ToolCallStarted { call, .. }
+            if call.id.as_str() == "call_bad"
+                && call.name == "read_file"
+                && call.tool_id.as_str() == "tool-read"
+    )));
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call),
+            _ => None,
+        })
+        .expect("completed call");
+    assert_eq!(call.arguments, serde_json::json!({}));
+    let error = call.arguments_error.as_deref().expect("argument error");
+    assert!(error.contains("EOF while parsing"), "{error}");
+    assert!(
+        error.ends_with("Received arguments:\n{\"path\": "),
+        "{error}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ModelEvent::Failed { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::ToolCalls,
+            ..
+        })
+    ));
 }
 
 /// A stream that ends without ever delivering a correlation identity is a
@@ -911,16 +945,106 @@ async fn tool_call_without_name_is_a_malformed_proposal() {
     assert_malformed_tool_proposal(&events, MalformedToolProposalSource::StreamAssembly);
 }
 
-/// A tool identity that resolves to no declared tool cannot become a
-/// canonical call: it is refused rather than fuzzy-matched onto a neighbour.
+/// Unknown names retain the model's name under the reserved tool identity.
 #[tokio::test]
-async fn unknown_tool_name_is_a_malformed_proposal() {
+async fn unknown_tool_name_becomes_an_undeclared_call() {
     let server = crate::common::FixtureServer::start(|_attempt, _head| {
         sse_fixture("openai_chat", "unknown_tool_name.sse")
     })
     .await;
     let events = collect_events(&adapter(&server), request_with_tools("Call")).await;
-    assert_malformed_tool_proposal(&events, MalformedToolProposalSource::AdapterStructural);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ModelEvent::ToolCallStarted { call, .. }
+            if call.name == "no_such_tool" && call.tool_id.as_str() == UNDECLARED_TOOL_ID
+    )));
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call),
+            _ => None,
+        })
+        .expect("completed call");
+    assert_eq!(call.name, "no_such_tool");
+    assert_eq!(call.tool_id.as_str(), UNDECLARED_TOOL_ID);
+    assert_eq!(call.arguments, serde_json::json!({}));
+    assert_eq!(call.arguments_error, None);
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::ToolCalls,
+            ..
+        })
+    ));
+}
+
+/// Argument diagnostics stay local while the failed result remains in history.
+#[tokio::test]
+async fn failed_argument_call_replays_only_the_placeholder() {
+    use rustx::message::types::{
+        AssistantContentBlock, AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
+    use rustx::runtime::identity::MessageId;
+    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+
+    let server =
+        crate::common::FixtureServer::start(|_, _| sse_fixture("openai_chat", "plain_text.sse"))
+            .await;
+    let mut request = request_with_tools("Continue");
+    request.messages.insert(
+        0,
+        MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
+            id: MessageId::new("bad-arguments-assistant"),
+            content: vec![AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("call_bad_arguments"),
+                tool_id: ToolId::new("tool-read"),
+                name: "read_file".to_owned(),
+                arguments: serde_json::json!({}),
+                arguments_error: Some(ARGUMENTS_ERROR.to_owned()),
+            })],
+        })
+        .into(),
+    );
+    request.messages.insert(
+        1,
+        MessageBlock::Tool(ToolMessageBlock {
+            id: MessageId::new("bad-arguments-result"),
+            occurrence: ToolCallOccurrenceRef::new(
+                MessageId::new("bad-arguments-assistant"),
+                ContentBlockIndex::new(0),
+            ),
+            tool_call_id: ToolCallId::new("call_bad_arguments"),
+            tool_id: ToolId::new("tool-read"),
+            result: ToolExecutionResult {
+                status: ToolExecutionStatus::Failed {
+                    error: "tool arguments were malformed".to_owned(),
+                },
+                content: Vec::new(),
+                duration_ms: 0,
+                exit_code: None,
+                artifacts: Vec::new(),
+                deliveries: Vec::new(),
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        })
+        .into(),
+    );
+    let events = collect_events(&adapter(&server), request).await;
+    assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+    let body: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
+    assert_eq!(
+        body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+        "{}"
+    );
+    assert_eq!(body["messages"][1]["role"], "tool");
+    assert_eq!(body["messages"][1]["tool_call_id"], "call_bad_arguments");
+    let wire = serde_json::to_string(&body).unwrap();
+    assert!(!wire.contains("EOF while parsing"));
+    assert!(!wire.contains("Received arguments"));
 }
 
 /// A provider that declares the model's function call malformed as its own
@@ -1393,6 +1517,7 @@ async fn tool_then_consecutive_inbound_users_translate_in_order() {
                         tool_id: rustx::runtime::identity::ToolId::new("tool-list"),
                         name: "list_directory".to_owned(),
                         arguments: serde_json::json!({"path": "."}),
+                        arguments_error: None,
                     },
                 )],
             },

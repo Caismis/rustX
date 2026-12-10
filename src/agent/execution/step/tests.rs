@@ -17,6 +17,7 @@ use crate::runtime::identity::{
 use crate::runtime::inbound::InitialTurnTrigger;
 use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime, tool_runtime_with_store};
+use crate::scripted_suites::support::audit::runtime_feedback;
 use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::{ToolExecutor, ToolRegistry};
 use crate::tools::types::{
@@ -31,6 +32,7 @@ fn workflow_call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall
         tool_id: ToolId::new(format!("runtime-{name}")),
         name: name.to_owned(),
         arguments,
+        arguments_error: None,
     }
 }
 
@@ -260,8 +262,14 @@ async fn workflow_output_requires_the_reserved_terminal_protocol() {
         );
     }
     assert!(
-        requests[1]
-            .effective_system_prompt
+        requests
+            .iter()
+            .all(|request| request.effective_system_prompt == requests[0].effective_system_prompt),
+        "Workflow feedback stays request-only"
+    );
+    assert!(
+        runtime_feedback(&requests[1])
+            .expect("the Workflow correction is the request-only tail")
             .contains("workflow_output(value)")
     );
     let events = event_history(store.as_ref());
@@ -336,9 +344,16 @@ async fn workflow_output_rejections_are_atomic_and_correctable() {
         0,
         "mixed and duplicate protocol turns dispatch no ordinary tool"
     );
+    let requests = adapter.requests();
     assert!(
-        adapter.requests()[1]
-            .effective_system_prompt
+        requests
+            .iter()
+            .all(|request| request.effective_system_prompt == requests[0].effective_system_prompt),
+        "Workflow feedback stays request-only"
+    );
+    assert!(
+        runtime_feedback(&requests[1])
+            .expect("the Workflow correction is the request-only tail")
             .contains("frozen Agent output schema")
     );
 }
@@ -465,6 +480,7 @@ async fn cancellation_before_continuation_start_stops_the_tool_turn() {
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),
@@ -633,6 +649,7 @@ async fn cancellation_at_turn_boundary_stops_next_model_request_without_mailbox(
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
     let mut tools = ToolRegistry::new();
@@ -734,6 +751,7 @@ async fn cancellation_after_drain_append_stops_before_the_next_turn() {
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![tool_call_script(&call)]));
     let mut tools = ToolRegistry::new();
@@ -947,6 +965,7 @@ async fn terminal_inbound_after_snapshot_can_never_join_the_first_batch() {
         tool_id: ToolId::new("tool-bg"),
         name: "bg".to_owned(),
         arguments: crate::scripted_suites::common::tool_call_envelope(serde_json::json!({})),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),

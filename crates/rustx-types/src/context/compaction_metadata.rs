@@ -123,6 +123,7 @@ mod tests {
             tool_id: ToolId::new(tool_id),
             name: name.to_owned(),
             arguments: serde_json::json!({ "path": path }),
+            arguments_error: None,
         }
     }
 
@@ -173,6 +174,7 @@ mod tests {
                         tool_id: ToolId::new("tool-read"),
                         name: "read".to_owned(),
                         arguments: serde_json::json!({ "no_path": true }),
+                        arguments_error: None,
                     },
                 ],
             ),

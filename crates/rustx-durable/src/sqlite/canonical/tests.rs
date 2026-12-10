@@ -28,6 +28,7 @@ fn snapshot_transcript_excludes_later_tool_results() {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let owner = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -86,6 +87,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let owner = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -162,6 +164,7 @@ fn canonical_tool_results_validate_exact_ownership_and_roll_back() {
             tool_id: valid.tool_id.clone(),
             name: "bash".into(),
             arguments: serde_json::json!({}),
+            arguments_error: None,
         })],
     });
     store.append_canonical(&second).unwrap();
@@ -211,6 +214,7 @@ fn transcript_tool_lineage_seed_keeps_retired_reused_call_occurrences() {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let assistant = |id| {
         MessageBlock::Assistant(AssistantMessageBlock {
@@ -300,6 +304,7 @@ fn agent_transcript_tools_resolve_native_results_across_page_boundaries() {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({"command": id}),
+        arguments_error: None,
     });
     store
         .append_canonical(&MessageBlock::Assistant(AssistantMessageBlock {

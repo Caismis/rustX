@@ -1171,12 +1171,13 @@ pub enum RuntimeError {
         /// Human-readable diagnostic message.
         message: String,
     },
-    /// The model requested a tool that is not present in the attempt's
-    /// immutable tool registry. No tool result exists for the request, so
-    /// the runtime fails explicitly instead of fabricating one.
-    UnknownTool {
-        /// The tool name the model called.
-        name: String,
+    /// The model kept issuing tool calls that could not run. This many
+    /// consecutive tool batches were cut off at the output limit or had
+    /// only unusable arguments or undeclared tools, and each already
+    /// settled as failed results.
+    MalformedToolCallLimit {
+        /// The consecutive malformed tool batches that ended the attempt.
+        batches: u32,
     },
     /// The durable canonical authority (the durable Message Ledger /
     /// Pending Inbound Inbox) rejected a required commit of the active
@@ -1437,10 +1438,8 @@ mod tests {
     fn runtime_error_discriminators_are_stable() {
         let cases = [
             (
-                RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-                "unknown_tool",
+                RuntimeError::MalformedToolCallLimit { batches: 3 },
+                "malformed_tool_call_limit",
             ),
             (
                 RuntimeError::ContractViolation {

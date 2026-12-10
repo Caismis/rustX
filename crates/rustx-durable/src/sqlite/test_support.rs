@@ -889,6 +889,7 @@ pub fn append_completed_turns(
                 tool_id: ToolId::new("read"),
                 name: "read".into(),
                 arguments: serde_json::json!({"path":"fixture.txt"}),
+                arguments_error: None,
             };
             phase("canonical:tool_call");
             let proposal = MessageBlock::Assistant(AssistantMessageBlock {
@@ -1211,6 +1212,7 @@ pub fn derived_enrichment_proposal() -> (MessageBlock, ToolCall) {
         tool_id: ToolId::new("derived-tool"),
         name: "Original native tool".into(),
         arguments: serde_json::json!({"original":true}),
+        arguments_error: None,
     };
     (
         MessageBlock::Assistant(AssistantMessageBlock {

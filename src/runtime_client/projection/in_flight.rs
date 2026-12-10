@@ -76,9 +76,9 @@ pub(super) fn bounded_outcome(outcome: &RuntimeClientOutcome) -> RuntimeClientOu
                     Error::Unsupported { message } => Error::Unsupported {
                         message: bounded_diagnostic(message),
                     },
-                    Error::UnknownTool { name } => Error::UnknownTool {
-                        name: bounded_diagnostic(name),
-                    },
+                    Error::MalformedToolCallLimit { batches } => {
+                        Error::MalformedToolCallLimit { batches: *batches }
+                    }
                     Error::DurableStore { message } => Error::DurableStore {
                         message: bounded_diagnostic(message),
                     },

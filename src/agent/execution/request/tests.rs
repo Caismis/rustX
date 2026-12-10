@@ -12,6 +12,7 @@ use crate::model::finish::ModelFinishReason;
 use crate::runtime::identity::{AttemptId, ConversationId};
 use crate::runtime::types::CancellationReason;
 use crate::scripted_suites::common::{capability_lease, tool_runtime, tool_runtime_with_store};
+use crate::scripted_suites::support::audit::runtime_feedback;
 use crate::scripted_suites::support::fake::inbound_message;
 use crate::tools::executor::ToolRegistry;
 use futures_util::future::BoxFuture;
@@ -221,6 +222,7 @@ async fn provenance_ceiling_attempt(mandatory: bool) -> ProvenanceCeilingRun {
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".to_owned(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let adapter = Arc::new(ScriptedAdapter::new(vec![
         tool_call_script(&call),
@@ -585,14 +587,23 @@ async fn proactive_pressure_prices_frozen_request_only_feedback() {
         false,
     )
     .await;
-    assert!(matches!(result.outcome, AttemptOutcome::Completed { .. }));
+    assert!(
+        matches!(result.outcome, AttemptOutcome::Completed { .. }),
+        "unexpected outcome: {:?}",
+        result.outcome
+    );
     assert_eq!(adapter.request_count(), 1);
     assert_eq!(summarizer.requests().len(), 1);
     assert_eq!(invocations.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let request = &adapter.requests()[0];
+    assert_eq!(
+        runtime_feedback(request),
+        Some(format!("[runtime Workflow output feedback]\n{feedback}")),
+        "the Workflow correction is the request-only tail"
+    );
     assert!(
-        adapter.requests()[0]
-            .effective_system_prompt
-            .contains(&feedback)
+        !request.effective_system_prompt.contains(&feedback),
+        "request-only feedback must not change the cacheable prompt"
     );
     let (without_feedback, baseline_adapter, baseline_summarizer, _) =
         failed_summary_attempt_with_feedback(

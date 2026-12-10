@@ -714,6 +714,18 @@ impl<'a> AgentExecution<'a> {
                     );
                     return None;
                 }
+                if finish_reason == crate::model::finish::ModelFinishReason::Length {
+                    self.reject_workflow_output_turn(
+                        "workflow_output was not committed: the response hit the output token limit, so its value may be truncated. Call workflow_output again with the complete value.",
+                        true,
+                    );
+                    return None;
+                }
+                if let Some(error) = &protocol_calls[0].arguments_error {
+                    let feedback = format!("workflow_output was not committed: {error}");
+                    self.reject_workflow_output_turn(&feedback, true);
+                    return None;
+                }
                 if self.cancellation.is_cancelled() {
                     let reason = self.cancellation.reason();
                     let _ = workflow_output.cancel(reason);
@@ -760,11 +772,12 @@ impl<'a> AgentExecution<'a> {
         // must resolve structurally (registry identity, execution-policy
         // resolution, runtime metadata extraction, business argument
         // validation) before the Assistant message is committed. An impossible
-        // canonical identity mismatch or unregistered tool is a
-        // runtime/model-stream contract failure and the Assistant message is
-        // never committed. Business JSON Schema validation failures are
-        // normal rejected result slots and do not fail the attempt.
-        let preflight = match self.preflight_tool_calls(&turn_assembly.tool_calls) {
+        // canonical identity mismatch is a runtime/model-stream contract
+        // failure and the Assistant message is never committed. Unusable
+        // argument text, an undeclared tool, a length-truncated turn, and a
+        // business JSON Schema violation are normal rejected result slots and
+        // do not fail the attempt.
+        let preflight = match self.preflight_tool_calls(&turn_assembly.tool_calls, &finish_reason) {
             Ok(outcomes) => outcomes,
             Err(error) => {
                 return Some(Terminal::Failed {
@@ -772,6 +785,19 @@ impl<'a> AgentExecution<'a> {
                 });
             }
         };
+        let malformed_batch = has_tool_calls
+            && (finish_reason == crate::model::finish::ModelFinishReason::Length
+                || turn_assembly
+                    .tool_calls
+                    .iter()
+                    .zip(&preflight)
+                    .all(|(call, outcome)| {
+                        call.arguments_error.is_some()
+                            || matches!(outcome, crate::tools::PreflightOutcome::Undeclared { .. })
+                    }));
+        if !malformed_batch {
+            self.malformed_tool_batches = 0;
+        }
         if !has_tool_calls && self.cancellation.is_cancelled() {
             return Some(Terminal::Cancelled {
                 reason: self.cancellation.reason(),
@@ -905,6 +931,18 @@ impl<'a> AgentExecution<'a> {
             return Some(Terminal::Failed {
                 failure: AttemptFailure::Runtime { error },
             });
+        }
+        if malformed_batch {
+            self.malformed_tool_batches += 1;
+            if self.malformed_tool_batches >= super::MAX_CONSECUTIVE_MALFORMED_TOOL_BATCHES {
+                return Some(Terminal::Failed {
+                    failure: AttemptFailure::Runtime {
+                        error: RuntimeError::MalformedToolCallLimit {
+                            batches: self.malformed_tool_batches,
+                        },
+                    },
+                });
+            }
         }
         // Safe boundary after a structurally complete tool turn: every
         // foreground call of the turn executed and every ToolMessage was

@@ -56,9 +56,9 @@ pub fn finite_attempt_failure(
                 E::Unsupported { message } => E::Unsupported {
                     message: text(message, &mut deferred),
                 },
-                E::UnknownTool { name } => E::UnknownTool {
-                    name: text(name, &mut deferred),
-                },
+                E::MalformedToolCallLimit { batches } => {
+                    E::MalformedToolCallLimit { batches: *batches }
+                }
                 E::DurableStore { message } => E::DurableStore {
                     message: text(message, &mut deferred),
                 },

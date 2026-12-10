@@ -622,6 +622,7 @@ pub fn tool_call_events(index: u32, call: &ScriptedCall) -> Vec<ModelEvent> {
                 tool_id: rustx::runtime::identity::ToolId::new(call.tool_id),
                 name: call.name.to_owned(),
                 arguments,
+                arguments_error: None,
             },
         },
     ]
@@ -684,6 +685,7 @@ pub fn classification_history_messages() -> Vec<rustx::message::types::MessageBl
                 tool_id: ToolId::new("tool"),
                 name: "tool".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             })],
         }),
         MessageBlock::Tool(ToolMessageBlock {

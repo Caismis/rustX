@@ -150,7 +150,7 @@ async fn run_request(
     common::durable_agent_result_with_publication(result, store.as_ref(), &publication)
 }
 
-use support::audit::{assert_outcome, assert_single_terminal, assert_trace};
+use support::audit::{assert_outcome, assert_single_terminal, assert_trace, assistant_texts};
 
 fn started() -> ModelEvent {
     ModelEvent::Started
@@ -869,75 +869,35 @@ async fn tool_result_passed_back_verbatim() {
     assert_eq!(tool_message.tool_call_id, ToolCallId::new("call-1"));
 }
 
-/// The exact trace of an attempt that requests an unknown tool.
-fn expected_unknown_tool_trace() -> Vec<RuntimeEvent> {
-    vec![
-        RuntimeEvent::AttemptStarted {
-            attempt_id: AttemptId::new("attempt-1"),
-        },
-        RuntimeEvent::TurnStarted,
-        RuntimeEvent::ModelRequestStarted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
-                    attempt_id: AttemptId::new("attempt-1"),
-                    turn: rustx::runtime::identity::TurnId::new("1"),
-                    retry_number: 0,
-                },
-            },
-            request_id: RequestId::new("request:9:attempt-1:1:1:0"),
-            model: "fake-model".to_owned(),
-        },
-        RuntimeEvent::ModelRequestCompleted {
-            owner: rustx::model::ModelRequestOwner::Agent {
-                identity: rustx::model::RequestIdentity {
-                    attempt_id: AttemptId::new("attempt-1"),
-                    turn: rustx::runtime::identity::TurnId::new("1"),
-                    retry_number: 0,
-                },
-            },
-            request_id: RequestId::new("request:9:attempt-1:1:1:0"),
-            finish_reason: ModelFinishReason::ToolCalls,
-            usage: None,
-            generation: None,
-        },
-        RuntimeEvent::AssistantMessageCommitted {
-            message_id: assistant_message_id(1),
-            aborted: true,
-        },
-        RuntimeEvent::AttemptFailed {
-            attempt_id: AttemptId::new("attempt-1"),
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-            },
-        },
-    ]
-}
-
-/// An unknown tool fails the attempt explicitly with a typed runtime error
-/// and produces no tool-execution event: nothing was resolved and nothing
-/// executed, so no execution fact may claim otherwise.
+/// An undeclared tool is attributable, so it settles in band as a failed
+/// `ToolResult`: the Assistant tool turn commits, nothing executes, and the
+/// model gets another turn to correct itself.
 #[tokio::test]
-async fn unknown_tool_fails_deterministically() {
+async fn unknown_tool_settles_in_band_and_the_model_continues() {
     let call = ScriptedCall {
         id: "call-1",
         tool_id: "tool-missing",
         name: "missing",
         arguments: serde_json::json!({}),
     };
-    let model = fake(vec![vec![
-        FakeStep::Emit(started()),
-        FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
-        FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
-    ]]);
+    let model = fake(vec![
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
+            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
+        ],
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(text(0, "recovered")),
+            FakeStep::Emit(done(ModelFinishReason::Stop)),
+        ],
+    ]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let result = run(&model, tools, &cancellation).await;
 
-    assert_trace(&result.event_history, &expected_unknown_tool_trace());
     assert_single_terminal(&result.event_history);
     assert!(
         result.event_history.iter().all(|event| {
@@ -948,30 +908,48 @@ async fn unknown_tool_fails_deterministically() {
                     | RuntimeEvent::ToolExecutionFailed { .. }
             )
         }),
-        "an unresolved tool must never produce a tool-execution event"
+        "an undeclared tool must never produce a tool-execution event"
     );
     assert_outcome(
         &result,
-        &AttemptOutcome::Failed {
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-            },
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
         },
     );
     assert_eq!(
         result.terminal_state,
-        ExecutionState::Failed,
-        "the machine settles failed"
+        ExecutionState::Completed,
+        "the machine settles completed after the in-band correction"
     );
     assert_eq!(
         model.requests().len(),
-        1,
-        "no continuation is attempted after an unknown tool"
+        2,
+        "the failed result is passed back for another model turn"
     );
-    assert!(
-        matches!(result.messages(), [MessageBlock::User(_), MessageBlock::Assistant(message)] if message.aborted)
+    let messages = result.messages();
+    assert_eq!(
+        messages.len(),
+        4,
+        "input, Assistant tool call, failed ToolResult, corrected answer"
+    );
+    let MessageBlock::Assistant(tool_turn) = &messages[1] else {
+        panic!("the tool turn commits as an Assistant message");
+    };
+    assert!(!tool_turn.aborted);
+    assert!(matches!(
+        tool_turn.content.as_slice(),
+        [AssistantContentBlock::ToolCall(call)] if call.name == "missing"
+    ));
+    let MessageBlock::Tool(settled) = &messages[2] else {
+        panic!("the undeclared call settles as a ToolResult");
+    };
+    let ToolExecutionStatus::Failed { error } = &settled.result.status else {
+        panic!("the undeclared call must fail");
+    };
+    assert!(error.contains("is not declared"), "{error}");
+    assert_eq!(
+        assistant_texts(&result),
+        vec![String::new(), "recovered".to_owned()]
     );
 }
 
@@ -3316,37 +3294,47 @@ async fn terminal_model_failure_leaves_pending_inbound_untouched() {
     );
 }
 
-/// An unknown tool failure settles the attempt without consuming the
-/// pending mailbox work.
+/// An undeclared tool is a normal failed result, not a terminal failure, so
+/// the safe boundary after the tool batch still drains pending mailbox work.
 #[tokio::test]
-async fn unknown_tool_failure_leaves_pending_inbound_untouched() {
+async fn unknown_tool_settles_in_band_and_drains_pending_inbound() {
     let call = ScriptedCall {
         id: "call-1",
         tool_id: "tool-missing",
         name: "missing",
         arguments: serde_json::json!({}),
     };
-    let model = fake(vec![vec![
-        FakeStep::Emit(started()),
-        FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
-        FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
-        FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
-    ]]);
+    let (release, parked) = model_release();
+    let model = fake(vec![
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(tool_call_events(0, &call)[0].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[1].clone()),
+            FakeStep::Emit(tool_call_events(0, &call)[2].clone()),
+            FakeStep::ParkUntilReleased(parked),
+            FakeStep::Emit(done(ModelFinishReason::ToolCalls)),
+        ],
+        vec![
+            FakeStep::Emit(started()),
+            FakeStep::Emit(text(0, "recovered")),
+            FakeStep::Emit(done(ModelFinishReason::Stop)),
+        ],
+    ]);
     let tools = ToolRegistry::new();
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let tool_runtime = common::tool_runtime("conv_36524fd8-f674-7fc2-8125-06d01fee0e18");
     let mailbox = tool_runtime.mailbox().clone();
     let controller_mailbox = mailbox.clone();
-    let mut emitted = model.emitted();
+    let mut model_parked = model.parked();
     let controller = tokio::spawn(async move {
-        emitted
-            .wait_for(|count| *count >= 1)
+        model_parked
+            .wait_for(|is_parked| *is_parked)
             .await
-            .expect("model request in flight");
+            .expect("the model parks before its terminal event");
         controller_mailbox
             .enqueue(inbound_user("msg-ut-a", "pending", UserSource::Runtime))
-            .expect("enqueue while the request is in flight");
+            .expect("enqueue before the safe boundary");
+        release.send_replace(true);
     });
     let result = run_with_mailbox(&model, tools, &cancellation, &tool_runtime).await;
     controller.await.expect("controller task");
@@ -3354,24 +3342,38 @@ async fn unknown_tool_failure_leaves_pending_inbound_untouched() {
     assert_single_terminal(&result.event_history);
     assert_outcome(
         &result,
-        &AttemptOutcome::Failed {
-            error: AttemptFailure::Runtime {
-                error: RuntimeError::UnknownTool {
-                    name: "missing".to_owned(),
-                },
-            },
+        &AttemptOutcome::Completed {
+            finish_reason: ModelFinishReason::Stop,
         },
     );
     assert_eq!(
-        mailbox
-            .select_pending_batch()
-            .expect("select")
-            .expect("pending")
-            .items()[0]
-            .message()
-            .id,
-        MessageId::new("msg-ut-a")
+        model.requests().len(),
+        2,
+        "the drain continues the same attempt"
     );
+    assert!(
+        mailbox.select_pending_batch().expect("select").is_none(),
+        "the safe boundary consumes the pending batch"
+    );
+    assert_eq!(
+        result
+            .messages()
+            .iter()
+            .filter(|message| {
+                matches!(message, MessageBlock::User(user) if user.id == MessageId::new("msg-ut-a"))
+            })
+            .count(),
+        1,
+        "the drained inbound message becomes canonical exactly once"
+    );
+    assert!(result.event_history.iter().all(|event| {
+        !matches!(
+            event,
+            RuntimeEvent::ToolExecutionStarted { .. }
+                | RuntimeEvent::ToolExecutionCompleted { .. }
+                | RuntimeEvent::ToolExecutionFailed { .. }
+        )
+    }));
 }
 
 /// An ordinary inbound drain preserves the pending provider continuation:

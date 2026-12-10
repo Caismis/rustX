@@ -122,6 +122,7 @@ fn tool_call_step(definition: &ToolDefinition) -> Vec<GatedStep> {
                 tool_id: definition.id.clone(),
                 name: definition.name.clone(),
                 arguments,
+                arguments_error: None,
             },
         }),
         GatedStep::Emit(ModelEvent::Completed {

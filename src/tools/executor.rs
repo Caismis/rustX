@@ -712,11 +712,6 @@ impl std::error::Error for ToolRegistryError {}
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolPreflightError {
-    /// Neither the call's tool id nor its name resolve to a registered tool.
-    UnknownTool {
-        /// The model-facing name the model called.
-        name: String,
-    },
     /// The call's tool id and model-facing name disagree.
     IdentityMismatch {
         /// The resolved tool id of the call.
@@ -748,6 +743,12 @@ pub enum PreflightOutcome {
         tool_id: ToolId,
         /// The canonical registry-resolved origin of the tool.
         origin: ToolOrigin,
+        /// The deterministic rejection reason.
+        error: String,
+    },
+    /// The call names no registered tool. It settles as a failed result with
+    /// this reason and has no capability identity to execute.
+    Undeclared {
         /// The deterministic rejection reason.
         error: String,
     },
@@ -1341,10 +1342,8 @@ impl ToolRegistry {
     ///
     /// # Errors
     ///
-    /// Returns [`ToolPreflightError::UnknownTool`] when neither the call's
-    /// id nor its name resolve to a registered tool and
-    /// [`ToolPreflightError::IdentityMismatch`] when the call's id and name
-    /// disagree.
+    /// Returns [`ToolPreflightError::IdentityMismatch`] when the call's id
+    /// and name resolve to different registered tools.
     ///
     /// Invocation order:
     ///
@@ -1359,13 +1358,30 @@ impl ToolRegistry {
     ///
     /// Identity resolution is unambiguous: the call's `ToolId` and
     /// model-facing name must resolve to the same registered tool. An
-    /// unresolvable or inconsistent call is a structural
-    /// [`ToolPreflightError`]; invalid invocation metadata,
-    /// a forged reserved `__rustx_*` argument, or a business schema violation
-    /// is a normal [`PreflightOutcome::Rejected`] that never reaches an
-    /// executor.
+    /// inconsistent call is a structural [`ToolPreflightError`]. A call that
+    /// resolves to no tool is [`PreflightOutcome::Undeclared`]. Unusable
+    /// model argument text, invalid invocation metadata, a forged reserved
+    /// `__rustx_*` argument, or a business schema violation is a normal
+    /// [`PreflightOutcome::Rejected`]. Neither reaches an executor.
     pub fn preflight(&self, call: &ToolCall) -> Result<PreflightOutcome, ToolPreflightError> {
-        let entry = self.resolve_entry(call)?;
+        let Some(entry) = self.resolve_entry(call)? else {
+            return Ok(PreflightOutcome::Undeclared {
+                error: format!(
+                    "Tool {:?} is not declared, so it was not executed. Call one of the declared tools.",
+                    call.name
+                ),
+            });
+        };
+        if let Some(error) = &call.arguments_error {
+            return Ok(PreflightOutcome::Rejected {
+                tool_id: entry.definition.id.clone(),
+                origin: entry.definition.origin.clone(),
+                error: format!(
+                    "Invalid arguments for tool {:?}, so it was not executed: {error}",
+                    call.name
+                ),
+            });
+        }
         let (mode, elevation_reason, stripped) = match resolve_invocation_metadata(
             &entry.definition,
             &call.arguments,
@@ -1476,12 +1492,15 @@ impl ToolRegistry {
 
     /// Resolves a canonical call to its registered entry, requiring the id
     /// and the model-facing name to agree.
-    fn resolve_entry(&self, call: &ToolCall) -> Result<&ToolRegistration, ToolPreflightError> {
+    fn resolve_entry(
+        &self,
+        call: &ToolCall,
+    ) -> Result<Option<&ToolRegistration>, ToolPreflightError> {
         let by_id = self.by_id.get(&call.tool_id).copied();
         let by_name = self.by_name.get(&call.name).copied();
         match (by_id, by_name) {
             (Some(id_index), Some(name_index)) if id_index == name_index => {
-                Ok(&self.entries[id_index])
+                Ok(Some(&self.entries[id_index]))
             }
             (Some(_), Some(_)) => Err(ToolPreflightError::IdentityMismatch {
                 id: call.tool_id.clone(),
@@ -1492,9 +1511,7 @@ impl ToolRegistry {
                 let (id, name) = (entry.definition.id.clone(), entry.definition.name.clone());
                 Err(ToolPreflightError::IdentityMismatch { id, name })
             }
-            (None, None) => Err(ToolPreflightError::UnknownTool {
-                name: call.name.clone(),
-            }),
+            (None, None) => Ok(None),
         }
     }
 }
@@ -1603,6 +1620,7 @@ mod tests {
                 }
                 call
             },
+            arguments_error: None,
         }
     }
 
@@ -1946,8 +1964,34 @@ mod tests {
         ));
         assert!(matches!(
             registry.preflight(&call("nope", "nope", json!({}))),
-            Err(ToolPreflightError::UnknownTool { .. })
+            Ok(PreflightOutcome::Undeclared { .. })
         ));
+    }
+
+    /// Unusable model argument text is rejected before metadata or schema
+    /// validation, with the recorded reason in the result.
+    #[test]
+    fn an_arguments_error_is_rejected_without_execution() {
+        let mut registry = ToolRegistry::new();
+        register(
+            &mut registry,
+            definition(
+                "tool-a",
+                "alpha",
+                ToolExecutionPolicy::ForegroundOnly,
+                object_schema(),
+            ),
+        )
+        .expect("register");
+        let mut malformed = call("tool-a", "alpha", json!({}));
+        malformed.arguments = json!({});
+        malformed.arguments_error = Some("EOF while parsing".into());
+        let Ok(PreflightOutcome::Rejected { tool_id, error, .. }) = registry.preflight(&malformed)
+        else {
+            panic!("an arguments error is a rejected result");
+        };
+        assert_eq!(tool_id.as_str(), "tool-a");
+        assert!(error.contains("EOF while parsing"), "{error}");
     }
 
     /// Model definitions follow registration order deterministically.

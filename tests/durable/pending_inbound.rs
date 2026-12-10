@@ -459,6 +459,7 @@ fn canonical_ledger_preserves_intervening_assistant_and_tool_facts_across_reopen
                     tool_id: ToolId::new("tool-a"),
                     name: "alpha".into(),
                     arguments: serde_json::json!({}),
+                    arguments_error: None,
                 },
             )],
         }))
@@ -985,6 +986,7 @@ fn recovery_safety_fails_closed_on_incomplete_or_compacted_prefixes() {
                 tool_id: rustx::runtime::identity::ToolId::new("tool-a"),
                 name: "alpha".to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             },
         )],
     });

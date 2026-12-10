@@ -329,6 +329,7 @@ async fn a_fresh_attach_carries_the_list_even_when_the_result_is_off_the_page() 
                         ),
                         name: "todo".into(),
                         arguments: serde_json::json!({}),
+                        arguments_error: None,
                     },
                 )],
             },

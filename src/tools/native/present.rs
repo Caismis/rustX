@@ -149,6 +149,7 @@ mod tests {
             tool_id: definition().id,
             name: "present".into(),
             arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+            arguments_error: None,
         };
         let crate::tools::executor::PreflightOutcome::Ready(prepared) =
             fixture.registry.preflight(&call).unwrap()
@@ -256,6 +257,7 @@ mod tests {
                 tool_id: definition().id,
                 name: "present".into(),
                 arguments: crate::scripted_suites::common::tool_call_envelope(arguments),
+                arguments_error: None,
             };
             assert!(matches!(
                 fixture.registry.preflight(&call),
@@ -279,6 +281,7 @@ mod tests {
             arguments: crate::scripted_suites::common::tool_call_envelope(
                 serde_json::json!({"files":[{"path":"ok.txt"}]}),
             ),
+            arguments_error: None,
         };
         let crate::tools::executor::PreflightOutcome::Ready(prepared) =
             fixture.registry.preflight(&call).unwrap()

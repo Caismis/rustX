@@ -246,6 +246,7 @@ impl<'a> AgentExecution<'a> {
             workspace_changes: runtime_policy.workspace_changes,
             workflow_output: runtime_policy.workflow_output,
             workflow_output_feedback: None,
+            malformed_tool_batches: 0,
             lifecycle,
             logical_step: LogicalStep::begin(None),
             compaction_control: super::compaction::CompactionControl::default(),

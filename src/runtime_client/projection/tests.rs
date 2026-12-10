@@ -1577,6 +1577,7 @@ fn anchor_race_model() -> Arc<FakeModel> {
         tool_id: ToolId::new(crate::tools::todo::TODO_TOOL_ID),
         name: "todo".to_owned(),
         arguments: serde_json::json!({ "arguments": { "action": "create", "subject": "Anchor the status" } }),
+        arguments_error: None,
     };
     let arguments_json = serde_json::to_string(&call.arguments).expect("serialize todo arguments");
     let stop_turn = || {
@@ -2838,6 +2839,7 @@ fn representative_sequence() -> Vec<ConversationObservation> {
                 tool_id: ToolId::new("tool-alpha"),
                 name: "alpha".to_owned(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             },
         },
     ]
@@ -3607,6 +3609,7 @@ fn issue136_foreground_cancellation_phase_round_trips_through_projection() {
         tool_id: ToolId::new("tool-cancelled"),
         name: "cancelled".to_owned(),
         arguments: serde_json::json!({"value": 1}),
+        arguments_error: None,
     };
     apply_frame(
         &mut projection,
@@ -3703,6 +3706,7 @@ fn issue202_outcome_unknown_flows_through_projection_unchanged() {
         tool_id: ToolId::new("tool-outcome-unknown"),
         name: "outcome_unknown".to_owned(),
         arguments: serde_json::json!({"value": 1}),
+        arguments_error: None,
     };
     apply_frame(
         &mut projection,
@@ -3809,6 +3813,7 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         tool_id: ToolId::new("tool-before-start"),
         name: "before_start".to_owned(),
         arguments: serde_json::json!({"value": 1}),
+        arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -3891,6 +3896,7 @@ fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
         tool_id: ToolId::new("tool-during-execution"),
         name: "during_execution".to_owned(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     apply_assembled_call(&mut projection, &call);
     apply_event(
@@ -5534,6 +5540,7 @@ fn native_running_tool_fixture() -> (
         tool_id: ToolId::new("progress-tool"),
         name: "progress_tool".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let message = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -5602,6 +5609,7 @@ fn journal_first_tool_start_waits_for_the_canonical_receipt() {
             tool_id: tool_id.clone(),
             name: "journal_first_tool".into(),
             arguments: serde_json::json!({}),
+            arguments_error: None,
         })],
     });
     let (committed, _) = store
@@ -6067,6 +6075,7 @@ fn canonical_tool_result_capture_case() -> serde_json::Value {
         tool_id: ToolId::new("canonical-boundary-tool"),
         name: "boundary_tool".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
@@ -6488,6 +6497,7 @@ fn t19_raw_assembled_arguments_and_observed_live_frontier_are_exact() {
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".into(),
         arguments: serde_json::json!({"n":1000.0}),
+        arguments_error: None,
     };
     projection.apply(ConversationObservation::Publication {
         attempt_id: attempt(),

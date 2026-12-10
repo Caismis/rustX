@@ -144,6 +144,7 @@ pub(crate) async fn summary_prefix(
         constraints.staged_request_context,
         constraints.carryover,
         constraints.carryover_anchor,
+        constraints.request_feedback,
     )
     .map_err(|e| failure(ContextErrorKind::MalformedHistory, &e))?;
     let monotone = engine.supports_monotone_compaction(&complete);
@@ -352,6 +353,7 @@ impl Search<'_, '_> {
             self.constraints.staged_request_context,
             self.constraints.carryover,
             self.constraints.carryover_anchor,
+            self.constraints.request_feedback,
         )
         .map_err(|e| failure(ContextErrorKind::MalformedHistory, &e))?;
         let primary = self

@@ -159,6 +159,7 @@ fn raw_message(name_length: usize) -> MessageBlock {
         tool_id: ToolId::new("budget-tool"),
         name: "n".repeat(name_length),
         arguments: serde_json::json!("x".repeat(12_000)),
+        arguments_error: None,
     }));
     MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,

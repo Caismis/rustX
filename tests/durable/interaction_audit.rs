@@ -346,6 +346,7 @@ impl Generation {
                 tool_id: ToolId::new("tool-alpha"),
                 name: "alpha".to_owned(),
                 arguments: canonical_arguments(),
+                arguments_error: None,
             },
         }
     }
@@ -361,6 +362,7 @@ impl Generation {
                 tool_id: ToolId::new("tool-alpha"),
                 name: "alpha".to_owned(),
                 arguments: canonical_arguments(),
+                arguments_error: None,
             },
         }
     }
