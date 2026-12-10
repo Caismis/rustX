@@ -237,22 +237,35 @@ async fn proxy_launch(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DisconnectedRemoval {
+    Session,
+    Workspace,
+    WorkspaceBeforeCrash,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn session_deletion_waits_for_machine_reconnection_and_closes_only_its_context() {
-    retry_after_machine_disconnect(false).await;
+    retry_after_machine_disconnect(DisconnectedRemoval::Session).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn installed_machine_workspace_removal_retries_after_disconnect() {
-    retry_after_machine_disconnect(true).await;
+    retry_after_machine_disconnect(DisconnectedRemoval::Workspace).await;
 }
 
-async fn retry_after_machine_disconnect(remove_workspace: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn installed_machine_workspace_removal_retries_after_server_crash() {
+    retry_after_machine_disconnect(DisconnectedRemoval::WorkspaceBeforeCrash).await;
+}
+
+async fn retry_after_machine_disconnect(removal_kind: DisconnectedRemoval) {
     use super::super::app_server::picker_request;
     use rustx::app_server::session_deletion::SessionDeletionResult;
     use serde_json::json;
 
     const PICKER_SECRET: &str = "remove-workspace-with-disconnected-client-0123456789";
+    let remove_workspace = removal_kind != DisconnectedRemoval::Session;
 
     tokio::time::timeout(Duration::from_secs(30), async {
         let Some(provider) = ProviderEmulator::start("app_server_host_broadcast").await else {
@@ -287,7 +300,11 @@ async fn retry_after_machine_disconnect(remove_workspace: bool) {
         let server = tokio::spawn(launch(command));
         let (old, (client_data, server_data), (mut control, mut server_control)) =
             proxy_launch(&witness, scratch.path(), 1).await;
-        let data = tokio::spawn(reject_save_replay(client_data, server_data));
+        let data = tokio::spawn(forward_without_save_replay(
+            client_data,
+            server_data,
+            remove_workspace,
+        ));
         let control = tokio::spawn(async move {
             let _ = tokio::io::copy_bidirectional(&mut control, &mut server_control).await;
         });
@@ -304,10 +321,6 @@ async fn retry_after_machine_disconnect(remove_workspace: bool) {
             peer.response(read_probe()).await,
             Response::Success(_)
         ));
-        control.abort();
-        assert!(control.await.unwrap_err().is_cancelled());
-        data.await.unwrap();
-
         let picker = |request| picker_request(&endpoint, PICKER_SECRET, request);
         let list = || json!({"operation": "list-workspaces"});
         let mut removal = None;
@@ -316,7 +329,14 @@ async fn retry_after_machine_disconnect(remove_workspace: bool) {
             let rows = picker(list()).await;
             let id = rows["Ok"][0]["id"].as_str().expect("registered Workspace");
             let request = json!({"operation": "remove", "workspace_id": id});
-            let failed = picker(request.clone()).await;
+            let (failed, ()) = tokio::join!(picker(request.clone()), async {
+                let cut = data.await.unwrap().expect("removal reached CloseContext");
+                assert_eq!(cut.session.as_str(), session.as_str());
+                control.abort();
+                if let Err(error) = control.await {
+                    assert!(error.is_cancelled());
+                }
+            });
             assert!(
                 failed.get("Err").is_some(),
                 "missing physical settlement: {failed}"
@@ -329,6 +349,9 @@ async fn retry_after_machine_disconnect(remove_workspace: bool) {
             assert_eq!(pending["Ok"][0]["removing"], true);
             removal = Some((id.to_owned(), request));
         } else {
+            control.abort();
+            assert!(control.await.unwrap_err().is_cancelled());
+            assert!(data.await.unwrap().is_none());
             let MethodResult::Deletion {
                 result: SessionDeletionResult::Preview { preview },
             } = peer
@@ -366,6 +389,24 @@ async fn retry_after_machine_disconnect(remove_workspace: bool) {
             panic!("Session catalog")
         };
         assert!(sessions.iter().any(|record| record.id == session));
+        if removal_kind == DisconnectedRemoval::WorkspaceBeforeCrash {
+            let (id, request) = removal.expect("pending Workspace removal");
+            drop(peer);
+            crash_and_retry_workspace_removal(
+                server,
+                diagnostics,
+                root.path(),
+                &workspace,
+                PICKER_SECRET,
+                &id,
+                request,
+            )
+            .await;
+            assert_eq!(std::fs::read(&probe).unwrap(), b"original Workspace");
+            assert!(provider.requests().await.is_empty());
+            provider.abort().await;
+            return;
+        }
         let ((mut client_data, mut server_data), (mut control, mut server_control), recovered) =
             pair(&old.proxy, &old.server_socket).await;
         assert_eq!(recovered, old.admission);
@@ -426,6 +467,55 @@ async fn retry_after_machine_disconnect(remove_workspace: bool) {
     })
     .await
     .expect("installed Client deletion after reconnection");
+}
+
+async fn crash_and_retry_workspace_removal(
+    mut server: Child,
+    diagnostics: tokio::task::JoinHandle<()>,
+    root: &Path,
+    workspace: &Path,
+    secret: &str,
+    id: &str,
+    request: Value,
+) {
+    use super::super::app_server::picker_request;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let machine =
+        rustx_execution_protocol::SessionId::new("ses_00000000-0000-7000-8000-000000000000");
+    assert!(
+        rustx_execution_server::RecoveryFence::session_pending(&root.join("runtime"), &machine)
+            .unwrap()
+    );
+    server.start_kill().unwrap();
+    assert_eq!(server.wait().await.unwrap().signal(), Some(9));
+    diagnostics.await.unwrap();
+
+    let mut command = server_command(root, server_program());
+    command
+        .arg("--product-host-token-file")
+        .arg(root.join("picker-token"));
+    let (server, endpoint, diagnostics) = launch(command).await;
+    let picker = |request| picker_request(&endpoint, secret, request);
+    let list = || json!({"operation": "list-workspaces"});
+    let pending = picker(list()).await;
+    assert_eq!(pending["Ok"][0]["id"], id);
+    assert_eq!(pending["Ok"][0]["removing"], true);
+    // After the killed Server loses its lease, its supervisor supplies the
+    // physical proof that lets the replacement Server finish the removal.
+    loop {
+        let reply = picker(request.clone()).await;
+        if reply == json!({"Ok": null}) {
+            break;
+        }
+        assert_eq!(reply["Err"]["code"], "busy", "{reply}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(picker(list()).await, json!({"Ok": []}));
+    let registered = picker(json!({"operation": "register", "path": workspace})).await;
+    assert!(registered["Ok"]["id"].is_string(), "{registered}");
+    assert_ne!(registered["Ok"]["id"], id);
+    shutdown(server, diagnostics).await;
 }
 
 async fn observe_save_cut(
@@ -507,8 +597,23 @@ async fn observe_save_cut(
     assert!(observed.is_none(), "the original Client reached {cut:?}");
 }
 
-async fn reject_save_replay(mut client: UnixStream, mut server: UnixStream) {
+async fn reject_save_replay(client: UnixStream, server: UnixStream) {
+    assert!(
+        forward_without_save_replay(client, server, false)
+            .await
+            .is_none()
+    );
+}
+
+async fn forward_without_save_replay(
+    mut client: UnixStream,
+    mut server: UnixStream,
+    stop_before_close: bool,
+) -> Option<ContextId> {
     while let Ok(wire) = read::<MachineRequest>(&mut server).await {
+        if stop_before_close && let MachineRequest::CloseContext { context } = wire {
+            return Some(context);
+        }
         assert!(
             !matches!(
                 wire,
@@ -523,6 +628,7 @@ async fn reject_save_replay(mut client: UnixStream, mut server: UnixStream) {
         let reply = read::<ClientReply>(&mut client).await.unwrap();
         write(&mut server, &reply).await.unwrap();
     }
+    None
 }
 
 async fn admit_replacement_session(peer: &mut Peer, runtime: &Path, workspace: &Path) -> SessionId {
