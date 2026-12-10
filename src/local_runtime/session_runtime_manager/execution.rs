@@ -36,7 +36,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, TryLockError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 use rustx_execution_protocol::watch::{WatchChange, WatchId};
@@ -2131,8 +2131,11 @@ impl LocalExecutionEndpoint {
     }
 
     fn close_dispatch(&self) {
+        self.close_dispatch_locked(self.settlement.lock().expect("execution settlement"));
+    }
+
+    fn close_dispatch_locked(&self, mut settlement: MutexGuard<'_, SettlementState>) {
         self.lifetime.cancel();
-        let mut settlement = self.settlement.lock().expect("execution settlement");
         if matches!(settlement.phase, Settlement::Open) {
             if let EndpointAuthority::Reserved(reservation) = &self.authority {
                 reservation.binding.begin_revocation();
@@ -2615,7 +2618,7 @@ impl LocalExecutionEndpoint {
     pub(crate) fn cut_pair_if_open(&self) {
         let state = self.settlement.lock().expect("execution settlement");
         if matches!(state.phase, Settlement::Open) {
-            self.cut_pair();
+            self.cut_pair_locked(state);
         }
     }
 
@@ -2625,7 +2628,7 @@ impl LocalExecutionEndpoint {
     fn finish_child_cleanup(&self, deadline: Instant) -> io::Result<()> {
         let state = self.settlement.lock().expect("execution settlement");
         if matches!(state.phase, Settlement::Open) {
-            self.cut_pair();
+            self.cut_pair_locked(state);
             return Err(io::Error::other(
                 "child execution cleanup remains unconfirmed",
             ));
@@ -2710,12 +2713,17 @@ impl LocalExecutionEndpoint {
         Some(done)
     }
 
-    /// Fence the current execution owner without taking the data lock.
+    #[cfg(test)]
     pub(crate) fn cut_pair(&self) {
+        self.cut_pair_locked(self.settlement.lock().expect("execution settlement"));
+    }
+
+    /// Fence the current execution owner without taking the data lock.
+    fn cut_pair_locked(&self, state: MutexGuard<'_, SettlementState>) {
         match &self.authority {
             EndpointAuthority::Reserved(reservation) => reservation.binding.fence().shutdown(),
             EndpointAuthority::Context { endpoint, .. } => {
-                self.close_dispatch();
+                self.close_dispatch_locked(state);
                 if let Some(endpoint) = endpoint.upgrade()
                     && let Ok(runtime) = tokio::runtime::Handle::try_current()
                 {
@@ -2736,7 +2744,7 @@ impl LocalExecutionEndpoint {
     /// while a ticket may still be stranded on the Client.
     pub fn retire_connection(&self) {
         if matches!(self.authority, EndpointAuthority::Context { .. }) {
-            self.cut_pair();
+            self.cut_pair_locked(self.settlement.lock().expect("execution settlement"));
             return;
         }
         let mut guard = self
