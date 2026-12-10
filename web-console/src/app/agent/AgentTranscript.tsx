@@ -651,7 +651,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
         const code = failure?.type === 'model' ? failure.kind : error?.type;
         const message = failure?.type === 'model'
           ? failure.kind === 'authentication' ? tx('agent:failure.auth') : failure.message
-          : error ? 'message' in error ? error.message : 'reason' in error ? error.reason : tx('agent:failure.unknown-tool', { name: error.name })
+          : error ? 'message' in error ? error.message : 'reason' in error ? error.reason : tx('agent:failure.malformed-tool-call-limit', { batches: error.batches })
             : tx('agent:failure.unavailable');
         return <div key={entryIdentity(entry)} data-chat-anchor-key={entryIdentity(entry)} data-chat-turn-owner={turnAnchor(turn)}>
           <TurnError title={tx('agent:failure.turn-error')} message={message} code={code}/>

@@ -22,6 +22,7 @@ fn giant_owner_seed(with_turn: bool) -> (crate::durable::LineageSeed, Conversati
             tool_id: ToolId::new("inherited-owner-tool"),
             name: "original-proposal".into(),
             arguments: serde_json::json!({"arguments":{"ordinal":u64::MAX}}),
+            arguments_error: None,
         })],
     });
     let final_message = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {

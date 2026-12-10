@@ -864,8 +864,9 @@ mod composition_tests {
                 arguments: crate::scripted_suites::common::tool_call_envelope(
                     serde_json::json!({"pattern": "review"})
                 ),
+                arguments_error: None,
             }),
-            Err(crate::tools::executor::ToolPreflightError::UnknownTool { .. })
+            Ok(crate::tools::executor::PreflightOutcome::Undeclared { .. })
         ));
     }
     #[test]

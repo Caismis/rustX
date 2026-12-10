@@ -120,6 +120,7 @@ fn hypothetical_selected_assembly_preserves_flat_order_and_shares_the_historical
             &staged,
             Some(&carryover),
             Some(&anchor),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -128,12 +129,19 @@ fn hypothetical_selected_assembly_preserves_flat_order_and_shares_the_historical
         );
     }
     let appended =
-        crate::context::engine::assemble_context_input(&selected, &staged, None, None).unwrap();
+        crate::context::engine::assemble_context_input(&selected, &staged, None, None, None)
+            .unwrap();
     assert!(appended.range(0..selected.len()).same_input(&selected));
     assert_eq!(selected.to_vec(), flat);
     assert!(
-        crate::context::engine::assemble_context_input(&selected, &staged, Some(&carryover), None,)
-            .is_err()
+        crate::context::engine::assemble_context_input(
+            &selected,
+            &staged,
+            Some(&carryover),
+            None,
+            None
+        )
+        .is_err()
     );
     let absent = crate::model::RequestOnlyInsertionAnchor::BeforeMessage(MessageId::new("missing"));
     assert_eq!(
@@ -141,7 +149,8 @@ fn hypothetical_selected_assembly_preserves_flat_order_and_shares_the_historical
             &selected,
             &staged,
             Some(&carryover),
-            Some(&absent)
+            Some(&absent),
+            None,
         )
         .unwrap_err(),
         crate::model::input::assemble_model_input(&flat, &staged, Some(&carryover), Some(&absent))

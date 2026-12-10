@@ -80,6 +80,7 @@ pub fn inspection_assistant(
             tool_id: ToolId::new("same-original-tool"),
             name: "same wire name".into(),
             arguments: serde_json::json!({"n":u64::MAX}),
+            arguments_error: None,
         })],
     });
     let mut event = envelope(

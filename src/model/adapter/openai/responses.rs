@@ -1146,11 +1146,23 @@ impl ResponsesNormalizer {
                 previous_response_id: response_id.to_owned(),
             },
             ResponsesStorageMode::Stateless => {
-                let items = response
+                let mut items = response
                     .get("output")
                     .and_then(serde_json::Value::as_array)
                     .cloned()
                     .unwrap_or_default();
+                // Replay must send what canonical history holds: a call whose
+                // argument text was unusable replays the `{}` placeholder.
+                for item in &mut items {
+                    if item["type"] == "function_call"
+                        && let Some(text) = item["arguments"].as_str()
+                    {
+                        let replay = crate::model::adapter::proposal::replay_arguments(text);
+                        if replay != text {
+                            item["arguments"] = serde_json::Value::String(replay.to_owned());
+                        }
+                    }
+                }
                 OpenAiResponsesContinuation::Stateless {
                     items: items.into(),
                 }

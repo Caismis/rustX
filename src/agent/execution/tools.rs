@@ -66,8 +66,9 @@ pub(super) struct CallSlot {
     /// preflight outcomes carry it, so a rejected slot is identified by the
     /// registry's resolution rather than by the raw model-issued value.
     tool_id: ToolId,
-    /// The canonical registry-resolved typed origin of the tool.
-    origin: ToolOrigin,
+    /// The canonical registry-resolved typed origin of the tool; `None` for
+    /// an undeclared call, which names no capability.
+    origin: Option<ToolOrigin>,
     prepared: Option<PreparedInvocation>,
     result: Option<ToolExecutionResult>,
     /// The authoritative per-call executor-start frontier. Once true, this
@@ -85,7 +86,7 @@ pub(super) struct CallSlot {
 /// The result body is borrowed from the committed Ledger during observation.
 pub(super) struct SettledCall {
     message_id: MessageId,
-    origin: ToolOrigin,
+    origin: Option<ToolOrigin>,
     invocation: Option<ObservedToolInvocation>,
 }
 
@@ -420,43 +421,61 @@ impl AgentExecution<'_> {
 
     /// Preflights every model-issued tool call of the turn.
     ///
-    /// An impossible canonical identity mismatch or unregistered tool is a
-    /// runtime/model-stream contract failure; business schema violations are
-    /// normal [`PreflightOutcome::Rejected`] result slots.
+    /// An impossible canonical identity mismatch is a runtime/model-stream
+    /// contract failure. Every other defect is a normal result slot: a
+    /// business schema violation or unusable argument text is
+    /// [`PreflightOutcome::Rejected`] and an undeclared name is
+    /// [`PreflightOutcome::Undeclared`].
+    ///
+    /// A turn the provider cut off at its output limit executes nothing: any
+    /// of its calls may carry a truncated prefix that still parses, so every
+    /// call settles as a failed result asking the model to re-issue it.
     pub(super) fn preflight_tool_calls(
         &self,
         calls: &[ToolCall],
+        finish_reason: &crate::model::finish::ModelFinishReason,
     ) -> Result<Vec<PreflightOutcome>, RuntimeError> {
+        let truncated = *finish_reason == crate::model::finish::ModelFinishReason::Length;
         let mut outcomes = Vec::with_capacity(calls.len());
         for call in calls {
-            match self.tool_registry().preflight(call) {
-                Ok(mut outcome) => {
-                    if let PreflightOutcome::Ready(prepared) = &mut outcome
-                        && is_native_bash(prepared)
-                        && let Some(arguments) = prepared.invocation.arguments.as_object_mut()
-                        && arguments.remove("run_in_background")
-                            == Some(serde_json::Value::Bool(true))
-                    {
-                        prepared.invocation.mode = ToolInvocationMode::Background;
-                    }
-                    outcomes.push(outcome);
+            let mut outcome = self.tool_registry().preflight(call).map_err(|error| {
+                let crate::tools::executor::ToolPreflightError::IdentityMismatch { id, name } =
+                    error;
+                RuntimeError::ContractViolation {
+                    message: format!(
+                        "tool call identity mismatch: id {id} and name {name:?} do not resolve to the same registered tool"
+                    ),
                 }
-                Err(error) => {
-                    return Err(match error {
-                        crate::tools::executor::ToolPreflightError::UnknownTool { name } => {
-                            RuntimeError::UnknownTool { name }
-                        }
-                        crate::tools::executor::ToolPreflightError::IdentityMismatch {
-                            id,
-                            name,
-                        } => RuntimeError::ContractViolation {
-                            message: format!(
-                                "tool call identity mismatch: id {id} and name {name:?}                                      do not resolve to the same registered tool"
-                            ),
-                        },
-                    });
-                }
+            })?;
+            if truncated {
+                let error = format!(
+                    "Tool call {:?} was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.",
+                    call.name
+                );
+                outcome = match outcome {
+                    PreflightOutcome::Ready(prepared) => PreflightOutcome::Rejected {
+                        tool_id: prepared.invocation.tool_id,
+                        origin: prepared.origin,
+                        error,
+                    },
+                    PreflightOutcome::Rejected {
+                        tool_id, origin, ..
+                    } => PreflightOutcome::Rejected {
+                        tool_id,
+                        origin,
+                        error,
+                    },
+                    PreflightOutcome::Undeclared { .. } => PreflightOutcome::Undeclared { error },
+                };
             }
+            if let PreflightOutcome::Ready(prepared) = &mut outcome
+                && is_native_bash(prepared)
+                && let Some(arguments) = prepared.invocation.arguments.as_object_mut()
+                && arguments.remove("run_in_background") == Some(serde_json::Value::Bool(true))
+            {
+                prepared.invocation.mode = ToolInvocationMode::Background;
+            }
+            outcomes.push(outcome);
         }
         Ok(outcomes)
     }
@@ -523,7 +542,7 @@ impl AgentExecution<'_> {
                 PreflightOutcome::Ready(prepared) => CallSlot {
                     call,
                     tool_id: prepared.invocation.tool_id.clone(),
-                    origin: prepared.origin.clone(),
+                    origin: Some(prepared.origin.clone()),
                     prepared: Some(prepared),
                     result: None,
                     completion_facts: Vec::new(),
@@ -537,7 +556,17 @@ impl AgentExecution<'_> {
                 } => CallSlot {
                     call,
                     tool_id,
-                    origin,
+                    origin: Some(origin),
+                    prepared: None,
+                    result: Some(failed_result(&error)),
+                    completion_facts: Vec::new(),
+                    executor_started: false,
+                    completion_committed: false,
+                },
+                PreflightOutcome::Undeclared { error } => CallSlot {
+                    tool_id: call.tool_id.clone(),
+                    call,
+                    origin: None,
                     prepared: None,
                     result: Some(failed_result(&error)),
                     completion_facts: Vec::new(),
@@ -1084,7 +1113,7 @@ impl AgentExecution<'_> {
                     message_id: id.clone(),
                     invocation: slot.prepared.map(|prepared| ObservedToolInvocation {
                         tool_id: slot.tool_id.clone(),
-                        origin: slot.origin.clone(),
+                        origin: prepared.origin,
                         mode: prepared.invocation.mode,
                         arguments: prepared.invocation.arguments,
                     }),
@@ -1253,6 +1282,11 @@ impl AgentExecution<'_> {
             else {
                 unreachable!("observation batch identifies an installed tool result");
             };
+            // An undeclared call names no capability for an observer to
+            // recognize; its failed result is already canonical.
+            let Some(origin) = &call.origin else {
+                continue;
+            };
             for registered in observers {
                 if self.cancellation.is_cancelled() {
                     return Err(self.cancelled_terminal());
@@ -1264,7 +1298,7 @@ impl AgentExecution<'_> {
                     batch_position,
                     call_id: &committed.tool_call_id,
                     tool_id: &committed.tool_id,
-                    origin: &call.origin,
+                    origin,
                     invocation: call.invocation.as_ref(),
                     result: &committed.result,
                 };

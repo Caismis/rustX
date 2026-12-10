@@ -373,6 +373,7 @@ fn every_tool_proposal_form_is_refused_without_execution_authority() {
                 tool_id: ToolId::new("tool"),
                 name: "tool".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             },
         }),
         event(ModelEvent::Completed {

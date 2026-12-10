@@ -468,6 +468,7 @@ mod tests {
             tool_id: ToolId::new("tool-a"),
             name: "alpha".to_owned(),
             arguments: serde_json::json!({"payload": "x".repeat(70_000)}),
+            arguments_error: None,
         };
         let payload = PublicationPayload::ProposedToolCallCompleted {
             block_index: ContentBlockIndex::new(0),

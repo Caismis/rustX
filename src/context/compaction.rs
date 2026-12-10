@@ -101,6 +101,7 @@ struct FrozenConstraints {
     carryover_fallbacks: Vec<super::engine::CompactionCarryover>,
     carryover_anchor: Option<crate::model::RequestOnlyInsertionAnchor>,
     estimate_correction: Option<super::engine::EstimateCorrection>,
+    request_feedback: Option<crate::model::RequestOnlyModelContext>,
 }
 
 impl FrozenConstraints {
@@ -115,6 +116,7 @@ impl FrozenConstraints {
             carryover_fallbacks: value.carryover_fallbacks.to_vec(),
             carryover_anchor: value.carryover_anchor.cloned(),
             estimate_correction: value.estimate_correction,
+            request_feedback: value.request_feedback.cloned(),
         }
     }
 
@@ -138,6 +140,7 @@ impl FrozenConstraints {
                 self.carryover_anchor.as_ref()
             },
             estimate_correction: self.estimate_correction,
+            request_feedback: self.request_feedback.as_ref(),
         }
     }
 }
@@ -573,6 +576,7 @@ pub(crate) async fn capture_compaction(
         constraints.staged_request_context,
         constraints.carryover,
         constraints.carryover_anchor,
+        constraints.request_feedback,
     )
     .map_err(|e| ContextError::new(ContextErrorKind::MalformedHistory, e))?;
     let mut engine = context.engine.clone();
@@ -1021,6 +1025,7 @@ pub(crate) async fn generate_compaction(
             tools,
             active_constraints.carryover,
             active_constraints.carryover_anchor,
+            active_constraints.request_feedback,
         );
         let mut limit = engine.admissible_input_limit(budgets.primary_output_budget)?;
         if let Some(correction) = active_constraints.estimate_correction {
@@ -1043,6 +1048,7 @@ pub(crate) async fn generate_compaction(
                 tools,
                 active_constraints.carryover,
                 active_constraints.carryover_anchor,
+                active_constraints.request_feedback,
             );
         }
         let history_after = engine.estimate_model_input(&after_projection.messages, "", &[]);

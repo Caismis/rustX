@@ -17,11 +17,11 @@ use rustx::capabilities::{
     CapabilityPreparationError, CapabilityResourceInputs, CapabilitySourceState, ToolSourceId,
 };
 use rustx::events::AttemptOutcome;
-use rustx::events::types::{AttemptFailure, RuntimeEvent};
+use rustx::events::types::RuntimeEvent;
 use rustx::message::types::{MessageBlock, UserContentBlock, UserMessageBlock, UserSource};
 use rustx::model::{ModelEvent, ModelFinishReason};
 use rustx::runtime::identity::{AgentId, AttemptId, MessageId};
-use rustx::runtime::types::{CancellationReason, RuntimeError};
+use rustx::runtime::types::CancellationReason;
 use rustx::tools::python::python_server_id;
 use support::fake::{FakeStep, ScriptedCall, fake_model, tool_call_events};
 
@@ -333,7 +333,11 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         for request in model.requests() {
             assert_eq!(request.tools, expected);
         }
-        assert_eq!(model.requests().len(), if admitted { 2 } else { 1 });
+        assert_eq!(
+            model.requests().len(),
+            2,
+            "both admitted and filtered calls get another model turn"
+        );
         assert_eq!(
             audit
                 .event_history
@@ -370,21 +374,31 @@ async fn fastmcp4_availability_selection_request_and_invocation_share_one_author
         } else {
             assert_eq!(
                 audit.outcome,
-                AttemptOutcome::Failed {
-                    error: AttemptFailure::Runtime {
-                        error: RuntimeError::UnknownTool {
-                            name: "ping".into()
-                        }
-                    }
+                AttemptOutcome::Completed {
+                    finish_reason: ModelFinishReason::Stop,
                 }
             );
+            let results = audit
+                .messages()
+                .iter()
+                .filter_map(|message| match message {
+                    MessageBlock::Tool(tool) => Some(tool),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(results.len(), 1, "the undeclared call settles once");
+            let rustx::tools::ToolExecutionStatus::Failed { error } = &results[0].result.status
+            else {
+                panic!("an unavailable tool must settle failed");
+            };
+            assert!(error.contains("is not declared"), "{error}");
             assert!(
                 !marker.exists(),
                 "available but unselected must never reach tools/call"
             );
             assert!(matches!(
                 audit.event_history.last(),
-                Some(RuntimeEvent::AttemptFailed { .. })
+                Some(RuntimeEvent::AttemptCompleted { .. })
             ));
         }
         std::fs::write(&source_path, original_source).unwrap();

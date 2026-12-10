@@ -576,6 +576,7 @@ async fn workspace_http_mrtr_questionnaire_uses_the_registered_tool_origin() {
         tool_id: expected_id.clone(),
         name: expected_name.clone(),
         arguments: serde_json::json!({"arguments": {}}),
+        arguments_error: None,
     };
     let outcome = registry.preflight(&call).unwrap();
     let PreflightOutcome::Ready(prepared) = outcome else {

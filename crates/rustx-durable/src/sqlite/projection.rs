@@ -1938,6 +1938,7 @@ pub fn validate_warm_selection(
 
 /// Validate selection without repeating any dynamic semantic transformation.
 /// The frozen bodies remain Agent-owned; this checks their immutable history origins and order.
+#[allow(clippy::too_many_lines)] // One expected-input reconstruction and its item-by-item comparison.
 pub fn validate_request_selection(
     connection: &Connection,
     scope: &ConversationId,
@@ -1992,6 +1993,14 @@ pub fn validate_request_selection(
                 ),
             ),
         );
+    }
+    // Runtime feedback is runtime-authored request-only text that names no
+    // history, and it is only ever the last item of a request.
+    if let Some(FrozenModelInput::RequestOnly(
+        feedback @ rustx_types::model::input::RequestOnlyModelContext::RuntimeFeedback { .. },
+    )) = snapshot.input.get(expected.len())
+    {
+        expected.push(ModelInputMessage::RequestOnly(feedback.clone()));
     }
     if snapshot.input.len() != expected.len() {
         return Err(invalid(

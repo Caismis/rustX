@@ -1055,7 +1055,8 @@ impl AnthropicStreamNormalizer {
                 }
                 // The ToolCall acceptance linearization point: the complete
                 // JSON is parsed exactly once, at block stop, and is never
-                // repaired. The canonical ToolCall exists only from here.
+                // repaired. Unusable text becomes the `{}` placeholder with
+                // an arguments error.
                 let call = accept_tool_call_arguments(
                     &ToolCallStart {
                         id: call_id.clone(),
@@ -1063,7 +1064,7 @@ impl AnthropicStreamNormalizer {
                         name: name.clone(),
                     },
                     argument_buffer,
-                )?;
+                );
                 *completed = true;
                 Ok(vec![ModelEvent::ToolCallCompleted {
                     block_index: *canonical_index,

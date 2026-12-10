@@ -61,6 +61,39 @@ pub(crate) fn reconstructed_request_text(model: &super::fake::FakeModel) -> Stri
         .collect()
 }
 
+/// The runtime feedback text a request carries as its request-only tail.
+///
+/// Runtime feedback is always the last request message, never part of the
+/// Effective System Prompt, so the prompt and history stay a cacheable
+/// prefix.
+pub(crate) fn runtime_feedback(request: &rustx::model::types::ModelRequest) -> Option<String> {
+    let feedback = request
+        .messages
+        .iter()
+        .enumerate()
+        .find_map(|(index, message)| {
+            matches!(
+                message,
+                ModelInputMessage::RequestOnly(
+                    rustx::model::RequestOnlyModelContext::RuntimeFeedback { .. }
+                )
+            )
+            .then_some(index)
+        })?;
+    assert_eq!(
+        feedback + 1,
+        request.messages.len(),
+        "runtime feedback is the request-only tail"
+    );
+    let ModelInputMessage::RequestOnly(rustx::model::RequestOnlyModelContext::RuntimeFeedback {
+        text,
+    }) = &request.messages[feedback]
+    else {
+        unreachable!("located above");
+    };
+    Some(text.clone())
+}
+
 /// One permission reminder is an admitted Runtime User fact in canonical history.
 pub(crate) fn assert_permission_reminder(messages: &[MessageBlock]) -> &UserMessageBlock {
     let reminders = messages

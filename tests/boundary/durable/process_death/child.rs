@@ -60,8 +60,10 @@ use super::harness::{CONVERSATION, MODEL};
 /// One inbound message answered by one plain streaming text turn.
 pub(crate) const TEXT_TURN: &str = "text_turn";
 pub(crate) const HELD_TEXT: &str = "held_text";
-/// Structurally complete provider output rejected by native tool preflight.
-/// Its provider/publication facts never authorize canonical tool execution.
+/// Structurally complete provider output rejected by native tool preflight:
+/// the call's tool id and name disagree, which is a contract violation that
+/// fails the attempt before the Assistant commit. Its provider/publication
+/// facts never authorize canonical tool execution.
 pub(crate) const REJECTED_TOOL_TURN: &str = "rejected_tool_turn";
 pub(crate) const GOAL_ROUND: &str = "goal_round";
 pub(crate) const GOAL_REOPEN_PAUSED: &str = "goal_reopen_paused";
@@ -1168,9 +1170,9 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 TERMINAL_ONLY_TURN => short_text_turn(),
                 STRUCTURAL_FAILURE => structurally_incomplete_turn(),
                 REJECTED_TOOL_TURN => calling_turn(&ScriptedCall {
-                    id: "call-unknown",
+                    id: "call-mismatched",
                     tool_id: "unknown-tool",
-                    name: "unknown_tool",
+                    name: "read",
                     arguments: serde_json::json!({}),
                 }),
                 _ => wide_text_turn(),

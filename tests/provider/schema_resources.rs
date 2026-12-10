@@ -127,6 +127,7 @@ async fn remote_schema_references_cannot_disclose_host_resources_to_any_provider
                 tool_id: ToolId::new("remote-schema"),
                 name: "remote_schema".into(),
                 arguments: json!({"arguments": {"command": command}}),
+                arguments_error: None,
             })
             .unwrap();
         assert_eq!(matches!(prepared, PreflightOutcome::Ready(_)), accepted);

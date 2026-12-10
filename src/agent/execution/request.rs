@@ -586,6 +586,13 @@ impl AgentExecution<'_> {
                     format!("request-only context cannot be assembled: {error}"),
                 ))
             })?;
+        if let Some(feedback) = self.runtime_feedback() {
+            input_manifest = input_manifest.append(
+                &self.request.conversation_id,
+                &ModelInputMessage::RequestOnly(feedback),
+            );
+            request_messages = input_manifest.messages_with_preparation(&request_messages);
+        }
         let (images, changed) = self
             .context_runtime
             .engine
@@ -1036,8 +1043,6 @@ impl AgentExecution<'_> {
                 input_schema: workflow_output.output_schema().into(),
             });
         }
-        let effective_system_prompt =
-            self.request_effective_system_prompt(projection.effective_system_prompt.clone());
         ModelRequest {
             prompt_fallback_authorization:
                 crate::model::types::PromptFallbackAuthorization::default(),
@@ -1047,43 +1052,40 @@ impl AgentExecution<'_> {
             invocation: primary.invocation_config(),
             messages,
             tools,
-            effective_system_prompt,
+            effective_system_prompt: projection.effective_system_prompt.clone(),
             continuation: self.pending_continuation.clone(),
             continuation_source: self.continuation_source.clone(),
         }
     }
 
-    /// Complete the accepted sections with this logical step's frozen feedback.
-    pub(super) fn request_effective_system_prompt(
-        &self,
-        mut effective_system_prompt: String,
-    ) -> String {
+    /// This logical step's frozen runtime feedback, rendered as one
+    /// request-only tail message.
+    ///
+    /// The Workflow output correction and the corrective hint of a pending
+    /// corrective generation both go here, never into the Effective System
+    /// Prompt: the tools, system prompt, and canonical history stay a
+    /// byte-identical prefix of the previous request, so the provider prompt
+    /// cache survives. The hint is *borrowed*, never taken: every actual
+    /// request realizing the corrective generation (the first one, a
+    /// transient retry, a post-compaction retry) carries the same hint, and
+    /// the state is cleared only when that generation resolves or the logical
+    /// step ends. The hint is bounded and provider-independent; it never
+    /// contains the discarded generation.
+    pub(super) fn runtime_feedback(&self) -> Option<crate::model::RequestOnlyModelContext> {
+        let mut sections = Vec::new();
         if let Some(feedback) = &self.logical_step.frozen_workflow_feedback {
-            if !effective_system_prompt.is_empty() {
-                effective_system_prompt.push('\n');
-            }
-            effective_system_prompt.push_str("[runtime Workflow output feedback]\n");
-            effective_system_prompt.push_str(feedback);
+            sections.push(format!("[runtime Workflow output feedback]\n{feedback}"));
         }
-        // The corrective hint of the pending corrective generation. It is
-        // *borrowed*, never taken: building a request is not the lifetime
-        // boundary of this state. Every actual request that realizes the
-        // corrective generation — the first one, a transient retry of it, a
-        // post-compaction retry of it — must carry the same hint, and the
-        // state is cleared only when that generation resolves or the logical
-        // step ends. The instruction is chosen by the anomaly class and is
-        // bounded, provider-independent, and request-only; it never contains
-        // the discarded generation.
         if let Some(hint) = self.logical_step.semantic_recovery.pending_hint() {
-            if !effective_system_prompt.is_empty() {
-                effective_system_prompt.push('\n');
-            }
-            effective_system_prompt.push_str("[runtime generation feedback]\n");
-            effective_system_prompt.push_str(hint.anomaly.instruction());
-            effective_system_prompt.push_str("\nReason: ");
-            effective_system_prompt.push_str(&hint.reason);
+            sections.push(format!(
+                "[runtime generation feedback]\n{}\nReason: {}",
+                hint.anomaly.instruction(),
+                hint.reason
+            ));
         }
-        effective_system_prompt
+        (!sections.is_empty()).then(|| crate::model::RequestOnlyModelContext::RuntimeFeedback {
+            text: sections.join("\n\n"),
+        })
     }
 }
 

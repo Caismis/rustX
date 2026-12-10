@@ -6,7 +6,7 @@
 //! synchronization hooks; no test relies on elapsed wall-clock time.
 
 use super::super::{common, support};
-use support::audit::assistant_texts;
+use support::audit::{assistant_texts, runtime_feedback};
 use support::user;
 
 use std::sync::Arc;
@@ -1482,19 +1482,30 @@ async fn corrective_overflow_transient_retry_retains_latest_input_and_context() 
     let audit = finish_execution(execution, &tool_runtime, &publication).await;
     let requests = model.requests();
     assert_eq!(requests.len(), 4);
-    assert_ne!(
-        requests[0].effective_system_prompt,
-        requests[1].effective_system_prompt
-    );
     assert!(
-        requests[1]
-            .effective_system_prompt
-            .contains("[runtime generation feedback]")
+        requests
+            .iter()
+            .all(|request| request.effective_system_prompt == requests[0].effective_system_prompt),
+        "request-only feedback never changes the Effective System Prompt"
     );
+    assert_eq!(runtime_feedback(&requests[0]), None);
+    let hints = requests[1..]
+        .iter()
+        .map(|request| runtime_feedback(request).expect("the corrective hint is the tail"))
+        .collect::<Vec<_>>();
     assert_eq!(
-        requests[1].effective_system_prompt,
-        requests[2].effective_system_prompt
+        hints.len(),
+        3,
+        "every actual request of the corrective generation carries the hint"
     );
+    for hint in &hints {
+        assert!(
+            hint.contains("[runtime generation feedback]"),
+            "unexpected feedback: {hint}"
+        );
+    }
+    assert_eq!(hints[0], hints[1]);
+    assert_eq!(hints[1], hints[2]);
     assert_ne!(requests[1].messages, requests[2].messages);
     assert_eq!(requests[2], requests[3]);
     let snapshots = audit.snapshot_history();

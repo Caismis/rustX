@@ -346,6 +346,7 @@ mod tests {
                     tool_id: ToolId::new("tool-1"),
                     name: "tool".to_owned(),
                     arguments: serde_json::json!({}),
+                    arguments_error: None,
                 },
             })),
             ModelProgress::Generation

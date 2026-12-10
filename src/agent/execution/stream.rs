@@ -310,11 +310,15 @@ impl AgentExecution<'_> {
                         ModelEvent::Completed { finish_reason, .. } => {
                             // A provider that stopped at its own token limit
                             // is stating that the generation is incomplete.
-                            // Fail closed here, before the terminal can reach
-                            // the canonical commit path, rather than
-                            // committing a truncated assistant turn.
+                            // Without tool calls, fail closed here, before the
+                            // terminal can reach the canonical commit path,
+                            // rather than committing a truncated assistant
+                            // turn. With tool calls, the turn commits and
+                            // preflight settles every call as a failed result,
+                            // so the model reads why in band.
                             if let Some(failure) =
                                 GenerationGuard::classify_completion(&finish_reason)
+                                    .filter(|_| !assembler.has_tool_calls())
                             {
                                 let error = self.settle_generation_anomaly(assembler, failure)?;
                                 stream_terminal = Some(StreamTerminal::Failed { error });

@@ -342,6 +342,7 @@ mod tests {
                 tool_id: ToolId::new(tool_id),
                 name: "tool".into(),
                 arguments: serde_json::json!({}),
+                arguments_error: None,
             };
             assert_eq!(
                 assistant_blocks(&[AssistantContentBlock::ToolCall(call)]),

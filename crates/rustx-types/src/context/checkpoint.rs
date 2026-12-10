@@ -696,6 +696,7 @@ mod tests {
             tool_id: ToolId::new("tool-read"),
             name: "read".into(),
             arguments: serde_json::json!({"path":"file.rs"}),
+            arguments_error: None,
         })
     }
     fn assistant(id: &str) -> MessageBlock {

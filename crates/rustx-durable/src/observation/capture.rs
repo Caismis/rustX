@@ -512,6 +512,7 @@ impl Capture {
                                 tool_id: call.tool_id.clone(),
                                 name: call.name.clone(),
                                 arguments,
+                                arguments_error: call.arguments_error.clone(),
                             })
                         }
                         other @ AssistantContentBlock::Image(_) => bounded_clone(other, 1024)

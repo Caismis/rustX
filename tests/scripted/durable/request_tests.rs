@@ -313,6 +313,7 @@ fn all_four_projection_tool_pairings_start_exact_requests_without_recovery_execu
         tool_id: ToolId::new("tool-alpha"),
         name: "alpha".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,

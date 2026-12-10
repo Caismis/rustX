@@ -1315,6 +1315,7 @@ pub(super) fn cause_probe_registry_and_script(
                 arguments: crate::scripted_suites::common::tool_call_envelope(
                     serde_json::json!({}),
                 ),
+                arguments_error: None,
             },
         }),
         FakeStep::Emit(crate::model::event::ModelEvent::Completed {
@@ -1878,6 +1879,7 @@ pub(super) fn assistant_tool_block(id: &str, call: &str) -> MessageBlock {
                 arguments: crate::scripted_suites::common::tool_call_envelope(
                     serde_json::json!({}),
                 ),
+                arguments_error: None,
             },
         )],
     })

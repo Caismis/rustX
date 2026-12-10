@@ -194,6 +194,7 @@ fn commit_delivery(
         arguments: crate::scripted_suites::common::tool_call_envelope(
             serde_json::json!({"files":[{"path":file.path}]}),
         ),
+        arguments_error: None,
     };
     let event = |suffix: &str, event| crate::events::types::RuntimeEventEnvelope {
         tool_occurrence: None,

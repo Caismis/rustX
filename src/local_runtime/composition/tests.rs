@@ -65,6 +65,7 @@ fn mcp_call_script(tool_id: &ToolId, arguments: serde_json::Value) -> Vec<FakeSt
                     "arguments".to_owned(),
                     arguments,
                 )])),
+                arguments_error: None,
             },
         }),
         FakeStep::Emit(ModelEvent::Completed {
@@ -310,6 +311,7 @@ async fn named_subagent_and_mcp_share_one_frozen_parent_generation() {
         tool_id: fixture.tool_id.clone(),
         name: TOOL_NAME.to_owned(),
         arguments: serde_json::json!({"arguments":{}}),
+        arguments_error: None,
     };
     let ledger = fixture
         .runtime
@@ -402,6 +404,7 @@ async fn malformed_mcp_arguments_remain_a_normal_preflight_rejection() {
             tool_id: fixture.tool_id.clone(),
             name: TOOL_NAME.to_owned(),
             arguments: serde_json::json!({"arguments":{"unexpected": true}}),
+            arguments_error: None,
         }
     );
     let tool_result = ledger

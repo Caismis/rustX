@@ -281,6 +281,7 @@ pub(super) fn selected_tool_batch(id: &str) -> [MessageBlock; 2] {
         tool_id: ToolId::new("native-tool"),
         name: "native-tool".into(),
         arguments: serde_json::json!({"value":id}),
+        arguments_error: None,
     };
     let assistant = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,

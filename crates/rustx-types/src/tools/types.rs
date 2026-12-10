@@ -206,6 +206,14 @@ impl ToolOrigin {
     }
 }
 
+/// The tool identity of a call whose name matches no tool declared to the
+/// model. No registration uses it, so preflight settles the call as a failed
+/// result and never executes it.
+pub const UNDECLARED_TOOL_ID: &str = "rustx.undeclared";
+
+/// The byte bound of [`ToolCall::arguments_error`], marker included.
+pub const MAX_TOOL_ARGUMENTS_ERROR_BYTES: usize = 2048;
+
 /// One tool call issued by the current agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ToolCall {
@@ -219,6 +227,14 @@ pub struct ToolCall {
     pub name: String,
     /// Arbitrary JSON arguments for the tool call.
     pub arguments: serde_json::Value,
+    /// Why the model's argument text was unusable, with a bounded fragment
+    /// of that text.
+    ///
+    /// When present, `arguments` is the `{}` placeholder. Replay sends only
+    /// the placeholder, and preflight settles the call as a failed result
+    /// without executing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments_error: Option<String>,
 }
 
 /// The data known when a tool call starts, before its arguments stream.
@@ -1274,6 +1290,7 @@ mod tests {
                 "command": "ls -la",
                 "options": { "timeout_seconds": 30, "flags": [1, 2, 3] },
             }),
+            arguments_error: None,
         };
         let json = serde_json::to_string(&call).expect("serialize call");
         let decoded: ToolCall = serde_json::from_str(&json).expect("deserialize call");

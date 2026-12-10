@@ -16,7 +16,30 @@ use rustx::model::{
 };
 use rustx::runtime::continuation::{OpenAiResponsesContinuation, ProviderContinuationState};
 use rustx::runtime::identity::ToolCallId;
-use rustx::tools::types::ToolCall;
+use rustx::tools::types::{ToolCall, UNDECLARED_TOOL_ID};
+
+const ARGUMENTS_ERROR: &str =
+    "EOF while parsing a value at line 1 column 9\n\nReceived arguments:\n{\"path\":";
+
+const STATELESS_TRUNCATED_SSE: &str = r#"data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_bad_stateless","object":"response","status":"in_progress","model":"gpt-test","store":false,"output":[],"usage":null}}
+
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"rs_bad","type":"reasoning","summary":[]}}
+
+data: {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"id":"rs_bad","type":"reasoning","summary":[],"encrypted_content":"opaque-bad-reasoning"}}
+
+data: {"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"id":"fc_bad","type":"function_call","status":"in_progress","call_id":"call_bad_stateless","name":"list_directory","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":4,"output_index":1,"item_id":"fc_bad","delta":"{\"path\": "}
+
+data: {"type":"response.function_call_arguments.done","sequence_number":5,"output_index":1,"item_id":"fc_bad","arguments":"{\"path\": "}
+
+data: {"type":"response.output_item.done","sequence_number":6,"output_index":1,"item":{"id":"fc_bad","type":"function_call","status":"completed","call_id":"call_bad_stateless","name":"list_directory","arguments":"{\"path\": "}}
+
+data: {"type":"response.completed","sequence_number":7,"response":{"id":"resp_bad_stateless","object":"response","status":"completed","model":"gpt-test","store":false,"output":[{"id":"rs_bad","type":"reasoning","summary":[],"encrypted_content":"opaque-bad-reasoning"},{"id":"fc_bad","type":"function_call","status":"completed","call_id":"call_bad_stateless","name":"list_directory","arguments":"{\"path\": "}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}
+
+data: [DONE]
+
+"#;
 
 fn adapter(server: &crate::common::FixtureServer) -> OpenAiResponsesAdapter {
     OpenAiResponsesAdapter::new(OpenAiAdapterConfig::new("test-key", server.url("/v1")))
@@ -357,6 +380,195 @@ async fn reasoning_then_function_call_normalizes() {
             ..
         })
     ));
+}
+
+/// Truncated arguments retain the call identity and record the received text.
+#[tokio::test]
+async fn truncated_tool_arguments_become_a_placeholder_with_an_error() {
+    let server = crate::common::FixtureServer::start(|_, _| {
+        crate::common::FixtureReply::body(
+            200,
+            "OK",
+            "text/event-stream",
+            r#"data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_bad","object":"response","status":"in_progress","model":"gpt-test","output":[],"usage":null}}
+
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"fc_bad","type":"function_call","status":"in_progress","call_id":"call_bad_response","name":"list_directory","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":2,"output_index":0,"item_id":"fc_bad","delta":"{\"path\": "}
+
+data: {"type":"response.function_call_arguments.done","sequence_number":3,"output_index":0,"item_id":"fc_bad","arguments":"{\"path\": "}
+
+data: {"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"id":"fc_bad","type":"function_call","status":"completed","call_id":"call_bad_response","name":"list_directory","arguments":"{\"path\": "}}
+
+data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_bad","object":"response","status":"completed","model":"gpt-test","output":[{"id":"fc_bad","type":"function_call","status":"completed","call_id":"call_bad_response","name":"list_directory","arguments":"{\"path\": "}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}
+
+data: [DONE]
+
+"#,
+        )
+    })
+    .await;
+    let events = collect_events(&adapter(&server), request_with_tools("Broken call")).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ModelEvent::ToolCallStarted { call, .. }
+            if call.id.as_str() == "call_bad_response"
+                && call.name == "list_directory"
+                && call.tool_id.as_str() == "tool-list"
+    )));
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call),
+            _ => None,
+        })
+        .expect("completed call");
+    assert_eq!(call.arguments, serde_json::json!({}));
+    let error = call.arguments_error.as_deref().expect("argument error");
+    assert!(error.contains("EOF while parsing"), "{error}");
+    assert!(
+        error.ends_with("Received arguments:\n{\"path\": "),
+        "{error}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ModelEvent::Failed { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::ToolCalls,
+            ..
+        })
+    ));
+}
+
+/// Unknown names retain the model's name under the reserved tool identity.
+#[tokio::test]
+async fn unknown_tool_name_becomes_an_undeclared_call() {
+    let server = crate::common::FixtureServer::start(|_, _| {
+        crate::common::FixtureReply::body(
+            200,
+            "OK",
+            "text/event-stream",
+            r#"data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_unknown","object":"response","status":"in_progress","model":"gpt-test","output":[],"usage":null}}
+
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"fc_unknown","type":"function_call","status":"in_progress","call_id":"call_unknown_response","name":"no_such_tool","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":2,"output_index":0,"item_id":"fc_unknown","delta":"{}"}
+
+data: {"type":"response.function_call_arguments.done","sequence_number":3,"output_index":0,"item_id":"fc_unknown","arguments":"{}"}
+
+data: {"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"id":"fc_unknown","type":"function_call","status":"completed","call_id":"call_unknown_response","name":"no_such_tool","arguments":"{}"}}
+
+data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_unknown","object":"response","status":"completed","model":"gpt-test","output":[{"id":"fc_unknown","type":"function_call","status":"completed","call_id":"call_unknown_response","name":"no_such_tool","arguments":"{}"}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}
+
+data: [DONE]
+
+"#,
+        )
+    })
+    .await;
+    let events = collect_events(&adapter(&server), request_with_tools("Call")).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ModelEvent::ToolCallStarted { call, .. }
+            if call.name == "no_such_tool" && call.tool_id.as_str() == UNDECLARED_TOOL_ID
+    )));
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call),
+            _ => None,
+        })
+        .expect("completed call");
+    assert_eq!(call.name, "no_such_tool");
+    assert_eq!(call.tool_id.as_str(), UNDECLARED_TOOL_ID);
+    assert_eq!(call.arguments, serde_json::json!({}));
+    assert_eq!(call.arguments_error, None);
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::ToolCalls,
+            ..
+        })
+    ));
+}
+
+/// Argument diagnostics stay local while the failed result remains in history.
+#[tokio::test]
+async fn failed_argument_call_replays_only_the_placeholder() {
+    use rustx::message::types::{AssistantMessageBlock, ToolCallOccurrenceRef, ToolMessageBlock};
+    use rustx::runtime::identity::{MessageId, ToolId};
+    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+
+    let server = crate::common::FixtureServer::start(|_, _| {
+        sse_fixture("openai_responses", "plain_text.sse")
+    })
+    .await;
+    let mut request = request_with_tools("Continue");
+    request.messages.insert(
+        0,
+        MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
+            id: MessageId::new("bad-arguments-assistant"),
+            content: vec![AssistantContentBlock::ToolCall(ToolCall {
+                id: ToolCallId::new("call_bad_arguments"),
+                tool_id: ToolId::new("tool-list"),
+                name: "list_directory".to_owned(),
+                arguments: serde_json::json!({}),
+                arguments_error: Some(ARGUMENTS_ERROR.to_owned()),
+            })],
+        })
+        .into(),
+    );
+    request.messages.insert(
+        1,
+        MessageBlock::Tool(ToolMessageBlock {
+            id: MessageId::new("bad-arguments-result"),
+            occurrence: ToolCallOccurrenceRef::new(
+                MessageId::new("bad-arguments-assistant"),
+                ContentBlockIndex::new(0),
+            ),
+            tool_call_id: ToolCallId::new("call_bad_arguments"),
+            tool_id: ToolId::new("tool-list"),
+            result: ToolExecutionResult {
+                status: ToolExecutionStatus::Failed {
+                    error: "tool arguments were malformed".to_owned(),
+                },
+                content: Vec::new(),
+                duration_ms: 0,
+                exit_code: None,
+                artifacts: Vec::new(),
+                deliveries: Vec::new(),
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        })
+        .into(),
+    );
+    let events = collect_events(&adapter(&server), request).await;
+    assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+    let body: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
+    let input = body["input"].as_array().expect("input items");
+    let call = input
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .expect("function call");
+    assert_eq!(call["call_id"], "call_bad_arguments");
+    assert_eq!(call["arguments"], "{}");
+    assert!(
+        input
+            .iter()
+            .any(|item| item["type"] == "function_call_output"
+                && item["call_id"] == "call_bad_arguments")
+    );
+    let wire = serde_json::to_string(&body).unwrap();
+    assert!(!wire.contains("EOF while parsing"));
+    assert!(!wire.contains("Received arguments"));
 }
 
 /// Multiple output blocks (text, refusal, function call) allocate stable
@@ -1036,6 +1248,254 @@ async fn stateless_continuation_replays_items_without_duplication() {
     assert!(body.get("previous_response_id").is_none());
 }
 
+/// Truncated stateless arguments are replaced by `{}` in the continuation.
+#[tokio::test]
+async fn stateless_truncated_arguments_use_replay_placeholder() {
+    let server = crate::common::FixtureServer::start(|_, _| {
+        crate::common::FixtureReply::body(200, "OK", "text/event-stream", STATELESS_TRUNCATED_SSE)
+    })
+    .await;
+    let events = collect_events(
+        &adapter(&server),
+        with_storage(
+            request_with_tools("Broken call"),
+            ResponsesStorageMode::Stateless,
+        ),
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
+    assert_eq!(body["store"], false);
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call),
+            _ => None,
+        })
+        .expect("completed call");
+    assert_eq!(call.arguments, serde_json::json!({}));
+    let error = call.arguments_error.as_deref().expect("argument error");
+    assert!(error.contains("EOF while parsing"), "{error}");
+    let ModelEvent::ContinuationState { state, .. } = &events[events.len() - 2] else {
+        panic!("expected continuation state before Completed");
+    };
+    let ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {
+        items,
+    }) = state
+    else {
+        panic!("expected stateless continuation");
+    };
+    let reasoning = items
+        .iter()
+        .find(|item| item["type"] == "reasoning")
+        .expect("reasoning item");
+    assert_eq!(reasoning["encrypted_content"], "opaque-bad-reasoning");
+    let function_call = items
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .expect("function call item");
+    assert_eq!(function_call["arguments"], "{}");
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ModelEvent::Failed { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::ToolCalls,
+            ..
+        })
+    ));
+}
+
+/// Valid argument text is replayed byte-for-byte, not canonicalized.
+#[tokio::test]
+async fn stateless_valid_arguments_keep_original_text() {
+    let server = crate::common::FixtureServer::start(|_, _| {
+        crate::common::FixtureReply::body(
+            200,
+            "OK",
+            "text/event-stream",
+            r#"data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_valid_stateless","object":"response","status":"in_progress","model":"gpt-test","store":false,"output":[],"usage":null}}
+
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"fc_valid","type":"function_call","status":"in_progress","call_id":"call_valid_stateless","name":"list_directory","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","sequence_number":2,"output_index":0,"item_id":"fc_valid","delta":"{ \"path\" : \".\" }"}
+
+data: {"type":"response.function_call_arguments.done","sequence_number":3,"output_index":0,"item_id":"fc_valid","arguments":"{ \"path\" : \".\" }"}
+
+data: {"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"id":"fc_valid","type":"function_call","status":"completed","call_id":"call_valid_stateless","name":"list_directory","arguments":"{ \"path\" : \".\" }"}}
+
+data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_valid_stateless","object":"response","status":"completed","model":"gpt-test","store":false,"output":[{"id":"fc_valid","type":"function_call","status":"completed","call_id":"call_valid_stateless","name":"list_directory","arguments":"{ \"path\" : \".\" }"}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}
+
+data: [DONE]
+
+"#,
+        )
+    })
+    .await;
+    let events = collect_events(
+        &adapter(&server),
+        with_storage(
+            request_with_tools("Valid call"),
+            ResponsesStorageMode::Stateless,
+        ),
+    )
+    .await;
+    let call = events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call),
+            _ => None,
+        })
+        .expect("completed call");
+    assert_eq!(call.arguments, serde_json::json!({"path": "."}));
+    assert_eq!(call.arguments_error, None);
+    let ModelEvent::ContinuationState { state, .. } = &events[events.len() - 2] else {
+        panic!("expected continuation state before Completed");
+    };
+    let ProviderContinuationState::OpenAiResponses(OpenAiResponsesContinuation::Stateless {
+        items,
+    }) = state
+    else {
+        panic!("expected stateless continuation");
+    };
+    let function_call = items
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .expect("function call item");
+    assert_eq!(function_call["arguments"], "{ \"path\" : \".\" }");
+    assert!(matches!(
+        events.last(),
+        Some(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::ToolCalls,
+            ..
+        })
+    ));
+}
+
+/// A stateless malformed call replays with the placeholder after its failed
+/// tool result instead of failing the preserved-bundle check.
+#[tokio::test]
+async fn stateless_malformed_call_replays_after_failed_result() {
+    use rustx::message::types::{
+        AssistantMessageBlock, ReasoningBlock, ToolCallOccurrenceRef, ToolMessageBlock,
+    };
+    use rustx::runtime::identity::{MessageId, ToolId};
+    use rustx::tools::types::{ToolExecutionResult, ToolExecutionStatus};
+
+    let first_server = crate::common::FixtureServer::start(|_, _| {
+        crate::common::FixtureReply::body(200, "OK", "text/event-stream", STATELESS_TRUNCATED_SSE)
+    })
+    .await;
+    let first_events = collect_events(
+        &adapter(&first_server),
+        with_storage(
+            request_with_tools("Broken call"),
+            ResponsesStorageMode::Stateless,
+        ),
+    )
+    .await;
+    let call = first_events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ToolCallCompleted { call, .. } => Some(call.clone()),
+            _ => None,
+        })
+        .expect("completed call");
+    let state = first_events
+        .iter()
+        .find_map(|event| match event {
+            ModelEvent::ContinuationState {
+                state:
+                    state @ ProviderContinuationState::OpenAiResponses(
+                        OpenAiResponsesContinuation::Stateless { .. },
+                    ),
+                ..
+            } => Some(state.clone()),
+            _ => None,
+        })
+        .expect("stateless continuation state");
+
+    let server = crate::common::FixtureServer::start(|_, _| {
+        sse_fixture("openai_responses", "plain_text.sse")
+    })
+    .await;
+    let mut request = request_with_tools("Continue after the malformed call");
+    request.messages.insert(
+        0,
+        MessageBlock::Assistant(AssistantMessageBlock {
+            aborted: false,
+            id: MessageId::new("bad-arguments-assistant"),
+            content: vec![
+                AssistantContentBlock::Reasoning(ReasoningBlock {
+                    origin: request.invocation.replay_origin(),
+                    text: None,
+                    provider_state: Some(state.clone()),
+                }),
+                AssistantContentBlock::ToolCall(call.clone()),
+            ],
+        })
+        .into(),
+    );
+    request.messages.insert(
+        1,
+        MessageBlock::Tool(ToolMessageBlock {
+            id: MessageId::new("bad-arguments-result"),
+            occurrence: ToolCallOccurrenceRef::new(
+                MessageId::new("bad-arguments-assistant"),
+                ContentBlockIndex::new(1),
+            ),
+            tool_call_id: call.id.clone(),
+            tool_id: ToolId::new("tool-list"),
+            result: ToolExecutionResult {
+                status: ToolExecutionStatus::Failed {
+                    error: "tool arguments were malformed".to_owned(),
+                },
+                content: Vec::new(),
+                duration_ms: 0,
+                exit_code: None,
+                artifacts: Vec::new(),
+                deliveries: Vec::new(),
+                truncation: None,
+                workflow: None,
+                managed_output: None,
+            }
+            .into(),
+        })
+        .into(),
+    );
+    request.continuation = Some(state);
+    crate::common::bind_accepted_continuation_source(&mut request, 0);
+    let events = collect_events(
+        &adapter(&server),
+        with_storage(request, ResponsesStorageMode::Stateless),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ModelEvent::Failed { .. })),
+        "{}",
+        describe_events(&events)
+    );
+    assert!(matches!(events.last(), Some(ModelEvent::Completed { .. })));
+    let body: serde_json::Value = serde_json::from_str(&server.request_body(0)).unwrap();
+    let input = body["input"].as_array().expect("input items");
+    let function_call = input
+        .iter()
+        .find(|item| item["type"] == "function_call" && item["call_id"] == "call_bad_stateless")
+        .expect("function call");
+    assert_eq!(function_call["arguments"], "{}");
+    assert!(
+        input
+            .iter()
+            .any(|item| item["type"] == "function_call_output"
+                && item["call_id"] == "call_bad_stateless")
+    );
+    assert!(body.get("previous_response_id").is_none());
+}
+
 /// Stored mode: a fresh request enables provider storage and preserves the
 /// response id for later continuation.
 #[tokio::test]
@@ -1535,6 +1995,7 @@ async fn complete_stateless_output_replays_text_and_calls_once_and_rejects_edits
                             tool_id: ToolId::new("tool-read"),
                             name: "read".into(),
                             arguments: serde_json::json!({}),
+                            arguments_error: None,
                         }),
                     ],
                 },

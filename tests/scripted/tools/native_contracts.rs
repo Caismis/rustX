@@ -102,6 +102,7 @@ fn preflight(
             tool_id: definition.id,
             name: name.to_owned(),
             arguments: common::tool_call_envelope(arguments),
+            arguments_error: None,
         })
         .expect("identity resolves")
 }
@@ -343,6 +344,7 @@ fn native_tools_preserve_legal_execution_policies_and_fixed_job_control_policy()
                 tool_id: ToolId::new("tool-read"),
                 name: "read".to_owned(),
                 arguments: support::fake::scripted_call_envelope("read", &arguments),
+                arguments_error: None,
             })
             .expect("policy preflight");
         let PreflightOutcome::Ready(prepared) = outcome else {
@@ -678,16 +680,16 @@ async fn exact_selection_reaches_provider_requests_and_domain_skill_projection()
         rustx::tools::native::register_subagent_child_tools(&mut child, &[frozen_read]).unwrap();
         assert_eq!(child.names(), ["read"]);
         assert_ne!(snapshot.model_skill_entries(), []);
-        assert!(
-            child
-                .preflight(&ToolCall {
-                    id: ToolCallId::new("no-widen"),
-                    tool_id: rustx::runtime::identity::ToolId::new("tool-grep"),
-                    name: "grep".into(),
-                    arguments: serde_json::json!({})
-                })
-                .is_err()
-        );
+        assert!(matches!(
+            child.preflight(&ToolCall {
+                id: ToolCallId::new("no-widen"),
+                tool_id: rustx::runtime::identity::ToolId::new("tool-grep"),
+                name: "grep".into(),
+                arguments: serde_json::json!({}),
+                arguments_error: None,
+            }),
+            Ok(rustx::tools::PreflightOutcome::Undeclared { .. })
+        ));
         let model = support::fake::fake_model(vec![vec![
             support::fake::FakeStep::Emit(ModelEvent::Started),
             support::fake::FakeStep::Emit(ModelEvent::TextDelta {
@@ -842,17 +844,41 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
         let audit = common::durable_agent_result(result, fixture.store.as_ref());
         assert_eq!(
             audit.outcome,
-            AttemptOutcome::Failed {
-                error: rustx::events::types::AttemptFailure::Runtime {
-                    error: rustx::runtime::types::RuntimeError::UnknownTool { name: name.into() },
-                },
+            AttemptOutcome::Completed {
+                finish_reason: ModelFinishReason::Stop,
             }
         );
-        assert_eq!(model.requests().len(), 1, "no automatic replay");
         assert_eq!(
-            model.requests()[0].tools,
-            [] as [crate::tools::types::ModelToolDefinition; 0]
+            model.requests().len(),
+            2,
+            "the failed result is passed back for another model turn"
         );
+        for request in model.requests() {
+            assert_eq!(
+                request.tools,
+                [] as [crate::tools::types::ModelToolDefinition; 0],
+                "{name} stays unavailable to the model"
+            );
+            assert!(
+                !request
+                    .effective_system_prompt
+                    .contains("[runtime generation feedback]"),
+                "{name}: an attributable call is settled in band, not regenerated"
+            );
+        }
+        let results = audit
+            .messages()
+            .iter()
+            .filter_map(|message| match message {
+                MessageBlock::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1, "{name}");
+        let ToolExecutionStatus::Failed { error } = &results[0].result.status else {
+            panic!("{name}: the undeclared call must settle failed");
+        };
+        assert!(error.contains("is not declared"), "{name}: {error}");
         assert!(
             !audit
                 .event_history
@@ -861,7 +887,7 @@ async fn filtered_calls_cannot_recover_available_native_or_generated_dispatchers
         );
         assert!(matches!(
             audit.event_history.last(),
-            Some(RuntimeEvent::AttemptFailed { .. })
+            Some(RuntimeEvent::AttemptCompleted { .. })
         ));
     }
 }
@@ -982,6 +1008,7 @@ async fn native_admission_pins_policy_axes_and_exposure_across_candidate_changes
         tool_id: rustx::runtime::identity::ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({"arguments":{"command":"true"}}),
+        arguments_error: None,
     };
     let PreflightOutcome::Ready(before) = frozen.tool_registry().preflight(&call).unwrap() else {
         panic!("ready");

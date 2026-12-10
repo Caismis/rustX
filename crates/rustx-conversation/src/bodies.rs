@@ -139,6 +139,7 @@ mod tests {
                     tool_id: ToolId::new("tool"),
                     name: "tool".into(),
                     arguments: serde_json::from_str(number).unwrap(),
+                    arguments_error: None,
                 })],
             })
         };

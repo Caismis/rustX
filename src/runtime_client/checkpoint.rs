@@ -640,6 +640,7 @@ pub(crate) fn bounded_publication_frame(
                 name: prefix(&call.name),
                 arguments: bounded_json_value(&call.arguments, 1024)
                     .unwrap_or(serde_json::Value::Null),
+                arguments_error: None,
             },
         },
         P::TerminalOnly => P::TerminalOnly,

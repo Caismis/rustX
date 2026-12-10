@@ -39,9 +39,12 @@ pub enum ModelErrorKind {
     /// canonical [`ToolCall`](crate::tools::types::ToolCall).
     ///
     /// This is a *generation* defect, not a transport defect and not a Tool
-    /// schema rejection: the proposal never crossed `ToolCall` acceptance, so
+    /// schema rejection: the proposal has no invocation id or tool name a
+    /// `ToolResult` could answer, so it never crossed `ToolCall` acceptance,
     /// nothing executed, nothing was settled, and nothing entered canonical
-    /// history. The Agent Loop owns the bounded corrective regeneration this
+    /// history. An attributable proposal with bad arguments or an undeclared
+    /// name is not this class: it is accepted and settled as a failed
+    /// `ToolResult`. The Agent Loop owns the bounded corrective regeneration this
     /// class authorizes; see [`MalformedToolProposalSource`] for the
     /// provider-independent provenance carried alongside it.
     MalformedToolProposal,
@@ -75,10 +78,6 @@ pub enum ModelErrorKind {
 pub enum MalformedToolProposalSource {
     /// The provider itself declared the function/tool call malformed.
     ProviderDeclared,
-    /// The assembled proposal is structurally unusable: a broken tool
-    /// envelope, an unusable tool identity, or an argument representation
-    /// that is not one complete JSON value.
-    AdapterStructural,
     /// The provider stream ended without ever delivering the parts one
     /// structurally valid invocation requires, such as a correlation
     /// identity or a function name.
@@ -200,8 +199,8 @@ pub struct ModelError {
 /// The byte bound of a [`ModelErrorKind::MalformedToolProposal`] diagnostic.
 ///
 /// The evidence that refuses a tool proposal is provider/model-derived text:
-/// a leaked protocol region, a truncated argument representation, an
-/// undeclared tool name the model invented. None of it is size-bounded by
+/// a leaked protocol region, or a provider's own malformed-call diagnosis.
+/// None of it is size-bounded by
 /// the provider, and all of it crosses into provider-independent runtime
 /// semantics — the corrective prompt of a regeneration, the
 /// `ModelRequestFailed` fact in the durable Event Journal, and the attempt's
@@ -604,7 +603,6 @@ mod tests {
     fn malformed_tool_proposal_carries_its_provenance() {
         for source in [
             MalformedToolProposalSource::ProviderDeclared,
-            MalformedToolProposalSource::AdapterStructural,
             MalformedToolProposalSource::StreamAssembly,
             MalformedToolProposalSource::ReservedProtocolLeak,
         ] {
@@ -654,7 +652,7 @@ mod tests {
         for filler in ["\u{4f60}\u{597d}", "\u{1f600}", "e\u{301}"] {
             let oversized = filler.repeat(MAX_MALFORMED_TOOL_PROPOSAL_MESSAGE_BYTES);
             let error = ModelError::malformed_tool_proposal(
-                MalformedToolProposalSource::AdapterStructural,
+                MalformedToolProposalSource::StreamAssembly,
                 oversized,
             );
             assert!(error.message.len() <= MAX_MALFORMED_TOOL_PROPOSAL_MESSAGE_BYTES);

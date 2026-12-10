@@ -2231,6 +2231,7 @@ mod tests {
                             tool_id: ToolId::new("tool-echo"),
                             name: "echo".into(),
                             arguments: serde_json::json!({}),
+                            arguments_error: None,
                         },
                     )],
                 }),

@@ -835,6 +835,7 @@ pub(super) fn response_seed(count: usize) -> LineageSeed {
         tool_id: ToolId::new("tool-bash"),
         name: "bash".into(),
         arguments: serde_json::json!({}),
+        arguments_error: None,
     };
     let MessageBlock::Assistant(first) = &mut canonical[0] else {
         unreachable!()
