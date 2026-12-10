@@ -1291,18 +1291,21 @@ impl LocalExecutionEndpoint {
             Err(error) if error.kind() == io::ErrorKind::TimedOut => return RetainedRelease::Busy,
             Err(_) => return RetainedRelease::Failed,
         };
+        let owner = match &self.authority {
+            EndpointAuthority::Context { machine, .. } => machine,
+            _ => self,
+        };
         let dispatch = Arc::new(dispatch);
         let mut pending = RetainedRelease::Busy;
         while Instant::now() < deadline {
-            let released = self.connection_released.notified();
+            let released = owner.connection_released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
             let endpoint = self.clone();
             let dispatch = dispatch.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let exchange_cut = deadline.min(Instant::now() + PAGE_REQUEST_TIMEOUT);
-                endpoint
-                    .with_connection_slot(false, |connection| dispatch(connection, exchange_cut))
+                endpoint.with_retained_connection(|connection| dispatch(connection, exchange_cut))
             })
             .await;
             match result {
@@ -1327,6 +1330,27 @@ impl LocalExecutionEndpoint {
             }
         }
         pending
+    }
+
+    fn with_retained_connection<T>(
+        &self,
+        dispatch: impl FnOnce(&mut LocalConnection) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let EndpointAuthority::Context { machine, id, .. } = &self.authority else {
+            return self.with_connection_slot(false, dispatch);
+        };
+        machine.with_pair_slot(false, |connection| {
+            if self.lifetime.is_cancelled() || !self.dispatch_open() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if connection.select_context(id).is_err() {
+                // The authenticated replacement lane has no local context table.
+                // This generation was already admitted on this machine, so a
+                // retry can select a retained Client context but cannot create one.
+                connection.open_context(id.clone(), self.workspace.clone(), None)?;
+            }
+            dispatch(connection)
+        })
     }
 
     pub(crate) fn prepare_managed_python_source(

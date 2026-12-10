@@ -495,7 +495,7 @@ async fn three_clients_broadcast_first_response_error_and_invalid_payload_commit
             } else {
                 let refuse = winner == "stream" || winner.ends_with("_storage_refused");
                 let (child, receipts) = save_backpressure::observe_save_receipts(machine, refuse);
-                save_receipts = Some(receipts);
+                save_receipts = (!refuse).then_some(receipts);
                 child
             };
             assert_eq!(thread.dynamic_tools,definitions);

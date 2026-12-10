@@ -327,7 +327,10 @@ any phase, and `Live` always means a *committed pair* of lanes.
   published output across this exchange. Per-lane mutation arbitration and
   watcher registrations are retired before reattachment; ticket numbers
   continue monotonically, and automatic Workspace watches register and
-  rescan on the recovered lane. Old-lane watch hints cannot publish.
+  rescan on the recovered lane. Old-lane watch hints cannot publish. An
+  idempotent release can address an already admitted context on the recovered
+  pair. The Client verifies the original context and directory identity before
+  accepting cleanup.
 - The Client begins physical cleanup after at most 80 seconds from its
   detection of the loss, or on earlier authenticated terminal refusal.
   This timer does not prove cleanup. Existing operation deadlines may
