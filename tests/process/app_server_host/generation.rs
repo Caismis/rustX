@@ -403,7 +403,7 @@ async fn retry_after_machine_disconnect(removal_kind: DisconnectedRemoval) {
             )
             .await;
             assert_eq!(std::fs::read(&probe).unwrap(), b"original Workspace");
-            assert!(provider.requests().await.is_empty());
+            assert_eq!(provider.requests().await, [] as [serde_json::Value; 0]);
             provider.abort().await;
             return;
         }

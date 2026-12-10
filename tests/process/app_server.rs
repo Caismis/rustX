@@ -3891,12 +3891,13 @@ async fn installed_machine_workspace_seeds_legacy_registry_and_retries_interrupt
 #[tokio::test]
 #[ignore = "requires bubblewrap with user and mount namespaces"]
 async fn installed_machine_workspace_settings_use_the_client_mount() {
+    use base64::Engine as _;
     use rustx::app_server::protocol::{Method, MethodResult};
     use rustx::local_runtime::configuration::settings::SourceTarget;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt as _;
 
-    bounded(async {
+    Box::pin(bounded(async {
         const SECRET: &str = "workspace-mount-authority-0123456789abcdef0123456789";
         let fixture = Fixture::new().await;
         let workspace = fixture.root.path().join("a");
@@ -4073,7 +4074,6 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
             session_id: session.id.clone(), path: workspace.join("client-only/marker").display().to_string(),
             offset: 0, max_bytes: 32, expected_revision: None,
         }).await else { panic!("read a file on the Client mount") };
-        use base64::Engine as _;
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(chunk.data_base64).unwrap(), b"from the Client");
         assert!(!workspace.join("client-only").exists());
         prove_isolated_upload_and_fork(&app, &endpoint, &fixture, &session, &workspace, &physical).await;
@@ -4081,7 +4081,7 @@ async fn installed_machine_workspace_settings_use_the_client_mount() {
         terminate(&server);
         assert!(server.wait().await.unwrap().success());
         assert!(client.wait().await.unwrap().success());
-    }).await;
+    })).await;
 }
 
 #[cfg(target_os = "linux")]

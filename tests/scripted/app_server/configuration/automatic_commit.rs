@@ -2919,11 +2919,11 @@ async fn hidden_skill_budget_change(create: bool) {
             let mut changes = fixture.manager.configuration_changes();
             let before = captured_skills();
             assert_eq!(before.1, usize::from(create));
-            let changed = collection.join(".hidden-2047");
+            let entry = collection.join(".hidden-2047");
             if create {
-                std::fs::write(&changed, "").unwrap();
+                std::fs::write(&entry, "").unwrap();
             } else {
-                std::fs::remove_file(&changed).unwrap();
+                std::fs::remove_file(&entry).unwrap();
             }
             while catalog_size() != usize::from(!create) {
                 changes.changed().await.unwrap();
@@ -3219,13 +3219,12 @@ async fn an_edit_before_a_new_input_is_watched_is_captured_once_it_is() {
             tokio::task::yield_now().await;
         }
         let (registered, registered_rx) = tokio::sync::oneshot::channel();
-        fixture
-            .manager
-            .configuration
-            .test_hooks
-            .insert("bound_configuration_watch_resynced", move || {
-                registered.send(()).unwrap()
-            });
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                registered.send(()).unwrap();
+            },
+        );
         let stop = tokio_util::sync::CancellationToken::new();
         let observe = async {
             registered_rx.await.unwrap();

@@ -1648,6 +1648,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
         let endpoint_ref = parent_machine.clone();
         let (live_tx, live_rx) = tokio::sync::oneshot::channel();
         let proxy_join = std::thread::spawn(move || {
+            use rustx_execution_protocol::machine::MachineRequest;
+
             let (mut data_peer, _) = proxy.accept().unwrap();
             let mut data_server = UnixStream::connect(&server_socket).unwrap();
             let (server_data_accepted, _) = server_listener.accept().unwrap();
@@ -1673,7 +1675,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as proof:
             write_record(&mut ctrl_server, &hello).unwrap();
             let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
             write_record(&mut ctrl_peer, &reply).unwrap();
-            use rustx_execution_protocol::machine::MachineRequest;
             assert!(matches!(
                 admit_ctrl.join().unwrap().unwrap(),
                 super::super::EndpointAdmission::Live

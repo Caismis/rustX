@@ -357,7 +357,7 @@ impl LostPublish {
 
 pub(super) fn lose_publication_receipt(
     machine: PairedRelay,
-    _context: &LocalExecutionEndpoint,
+    context: &LocalExecutionEndpoint,
     scratch: &Path,
 ) -> (tokio::process::Child, LostPublish, SaveReceipts) {
     let PairedRelay {
@@ -367,7 +367,9 @@ pub(super) fn lose_publication_receipt(
         control,
     } = machine;
     #[cfg(feature = "test-support")]
-    let (losing_abort, hold_losing_abort) = _context.hold_next_save_abort_for_test();
+    let (losing_abort, hold_losing_abort) = context.hold_next_save_abort_for_test();
+    #[cfg(not(feature = "test-support"))]
+    let _ = context;
     let scratch = scratch.to_path_buf();
     let (observed, publication) = oneshot::channel();
     let (reconnect, reconnecting) = oneshot::channel();
@@ -685,7 +687,7 @@ impl PendingSeal {
 
 pub(super) fn hold_seal_receipt(
     machine: PairedRelay,
-    _context: &LocalExecutionEndpoint,
+    context: &LocalExecutionEndpoint,
 ) -> (tokio::process::Child, PendingSeal, SaveReceipts) {
     let PairedRelay {
         child,
@@ -693,7 +695,9 @@ pub(super) fn hold_seal_receipt(
         ..
     } = machine;
     #[cfg(feature = "test-support")]
-    let (losing_abort, release_loser) = _context.hold_next_save_abort_for_test();
+    let (losing_abort, release_loser) = context.hold_next_save_abort_for_test();
+    #[cfg(not(feature = "test-support"))]
+    let _ = context;
     let (announce, sealed) = oneshot::channel();
     let (resume, released) = oneshot::channel();
     let (confirm, cleaned) = oneshot::channel();

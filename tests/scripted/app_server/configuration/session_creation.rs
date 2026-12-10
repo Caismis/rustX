@@ -735,7 +735,10 @@ async fn hidden_default_models_and_providers_recover_creation_without_reselectin
                     .configuration_bindings
                     .lock()
                     .unwrap();
-                assert!(bindings[&restored].config.agent.agents.is_empty());
+                assert_eq!(
+                    bindings[&restored].config.agent.agents,
+                    [] as [rustx_types::runtime::subagent::SubagentName; 0]
+                );
                 assert!(bindings[&restored].subagents.is_empty());
             }
             fixture.manager.load(&restored, None).await.unwrap();
@@ -3993,6 +3996,8 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
         let endpoint_ref = machine.clone();
         let (live_tx, live_rx) = tokio::sync::oneshot::channel();
         let proxy_join = std::thread::spawn(move || {
+            use rustx_execution_protocol::machine::MachineRequest;
+
             let (mut data_peer, _) = proxy.accept().unwrap();
             let mut data_server = std::os::unix::net::UnixStream::connect(&server_socket).unwrap();
             let (server_data_accepted, _) = server_listener.accept().unwrap();
@@ -4015,7 +4020,6 @@ async fn python_watch_fallback(fail_configuration_read: bool) {
             write_record(&mut ctrl_server, &hello).unwrap();
             let reply: ControlHelloReply = read_record(&mut ctrl_server).unwrap();
             write_record(&mut ctrl_peer, &reply).unwrap();
-            use rustx_execution_protocol::machine::MachineRequest;
             admit_ctrl.join().unwrap().unwrap();
             let _ = live_tx.send(());
 
