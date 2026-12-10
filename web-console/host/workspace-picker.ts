@@ -4,6 +4,7 @@ export interface ClientWorkspace {
   id: string;
   path: string;
   display_name: string;
+  identity: { device: string; inode: string };
   removing?: true;
 }
 

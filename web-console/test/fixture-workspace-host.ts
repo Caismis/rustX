@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { LocalWorkspaceHost, type LocalHostConfig } from '../host/workspaces.ts';
 import type { SourceSettings } from '../../protocol/app-server/v88.ts';
 import type { ClientWorkspace } from '../host/workspace-picker.ts';
@@ -10,7 +11,10 @@ export class FixtureWorkspaceHost extends LocalWorkspaceHost {
   constructor(config: LocalHostConfig & { registrations: RegistryRow[]; readSettings?: (row: ClientWorkspace) => SourceSettings },
     desktop?: HostAdapters[1], readSession?: HostAdapters[2], observeTerminals?: HostAdapters[3]) {
     const { registrations, readSettings, ...host } = config;
-    const available = registrations.map(({ id, cwd, displayName }) => ({ id, path: cwd, display_name: displayName }));
+    const available = registrations.map(({ id, cwd, displayName }) => {
+      const { dev, ino } = statSync(cwd, { bigint: true });
+      return { id, path: cwd, display_name: displayName, identity: { device: String(dev), inode: String(ino) } };
+    });
     const registry = new Map(available.map(row => [row.id, row]));
     async function exchange<T>(_endpoint: string, _token: string, request: { operation: string } & Record<string, unknown>, signal: AbortSignal): Promise<T> {
       signal.throwIfAborted();

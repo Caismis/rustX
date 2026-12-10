@@ -2,6 +2,8 @@
 import { constants, openSync, closeSync, fstatSync, readSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { terminalProcess, type TerminalProcess } from './terminal-process.ts';
+import type { ClientWorkspace } from './workspace-picker.ts';
+import { WorkspaceHostError } from '../src/workspaces/host.ts';
 import type { WorkbenchRequest, WorkbenchResult, WorkbenchTarget } from '../src/workspaces/workbench.ts';
 export const workspaceDescriptors = createRequire(import.meta.url)('./workspace-fs/build/Release/workspace_fs.node') as {
   openChild(fd: number, name: string, directory: boolean): number;
@@ -19,24 +21,35 @@ function sameOwner(a: TerminalOwner, b: TerminalOwner) { return sameTarget(a, b)
 interface TerminalState { owner: TerminalOwner; shell: string; pty: TerminalProcess; stopping?: Promise<void>; failure?: string; output: string; offset: number; exited: boolean; listeners: Set<() => void>; done: Promise<void> }
 /** Descriptor-relative traversal rejects symlinks at every component, including
  * ancestors of the authorized root. POSIX openat/fdopendir work on Linux and macOS. */
-export function openWorkspacePath(cwd: string, path: string, directory: boolean): number {
+export type WorkspaceRoot = string | { cwd: string; identity: ClientWorkspace['identity'] };
+export function openWorkspacePath(root: WorkspaceRoot, path: string, directory: boolean): number {
   if (typeof path !== 'string' || path.length > 4096 || path.startsWith('/') || path.split('/').some(p => p === '..' || p === '.' || p.includes('\0'))) throw new Error('Invalid workspace path');
   let fd = openSync('/', constants.O_RDONLY | constants.O_DIRECTORY);
   try {
-    const parts = [...cwd.split('/').filter(Boolean), ...path.split('/').filter(Boolean)];
-    parts.forEach((part, index) => {
-      const next = workspaceDescriptors.openChild(fd, part, index < parts.length - 1 || directory);
+    const cwd = typeof root === 'string' ? root : root.cwd;
+    const descend = (part: string, directory: boolean) => {
+      const next = workspaceDescriptors.openChild(fd, part, directory);
       closeSync(fd); fd = next;
-    });
+    };
+    for (const part of cwd.split('/').filter(Boolean)) descend(part, true);
+    if (typeof root !== 'string') {
+      const { dev, ino } = fstatSync(fd, { bigint: true });
+      if (String(dev) !== root.identity.device || String(ino) !== root.identity.inode) {
+        throw new WorkspaceHostError('Workspace directory was replaced', 'authorization_revoked');
+      }
+    }
+    const parts = path.split('/').filter(Boolean);
+    parts.forEach((part, index) => descend(part, index < parts.length - 1 || directory));
     return fd;
   } catch (error) { closeSync(fd); throw error; }
 }
-export function withWorkspacePath<T>(cwd: string, path: string, directory: boolean, action: (fd: number) => T): T {
+export function withWorkspacePath<T>(cwd: WorkspaceRoot, path: string, directory: boolean, action: (fd: number) => T): T {
   const fd = openWorkspacePath(cwd, path, directory);
   try { return action(fd); } finally { closeSync(fd); }
 }
-export function workspaceFile(cwd: string, path: string, read: boolean, binary = false): WorkbenchResult {
-  return withWorkspacePath(cwd, path, !read, fd => {
+export function workspaceFile(root: WorkspaceRoot, path: string, read: boolean, binary = false): WorkbenchResult {
+  const cwd = typeof root === 'string' ? root : root.cwd;
+  return withWorkspacePath(root, path, !read, fd => {
     if (!read) {
       const entries = workspaceDescriptors.entries(fd).map(entry => ({ ...entry, name: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(entry.name) }));
       return { cwd, entries: entries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)) };

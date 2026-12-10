@@ -62,6 +62,7 @@ enum Request {
 struct Workspace {
     id: Uuid,
     path: PathBuf,
+    identity: rustx_execution_protocol::machine::DirectoryIdentity,
     display_name: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     removing: bool,
@@ -72,6 +73,7 @@ impl From<WorkspaceRegistration> for Workspace {
         Self {
             id: row.id,
             path: row.path,
+            identity: row.identity,
             display_name: row.display_name,
             removing: row.removing,
         }

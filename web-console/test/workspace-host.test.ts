@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,8 @@ const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { force: true, recursive: true })); });
 function fixture(endpoint = 'ws://127.0.0.1:8080/') {
   const directory = mkdtempSync(join(tmpdir(), 'workspace-host-')); directories.push(directory);
-  const a = '/client/A', b = '/client/B';
+  const a = join(directory, 'A'), b = join(directory, 'B');
+  mkdirSync(a); mkdirSync(b);
   const config = { endpoint, metadataFile: join(directory, 'preferences.json'),
     registrations: [{ id: 'a', cwd: a, displayName: 'Alpha' }, { id: 'b', cwd: b, displayName: 'Beta' }] };
   return { config, a, b, host: new FixtureWorkspaceHost(config), endpoint };

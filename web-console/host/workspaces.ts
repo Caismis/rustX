@@ -3,7 +3,7 @@ import { analysisMatches } from '../../protocol/app-server/workflow-analysis.ts'
 /** Local trusted Product Host. This module runs in Node, never in the browser. */
 import { OfficeDocuments } from './documents/operation.ts';
 import { observeTerminalOwnership } from './terminal-ownership.ts';
-import { WorkspaceTerminals, workspaceFile, withWorkspacePath } from './workbench.ts';
+import { WorkspaceTerminals, workspaceFile, withWorkspacePath, type WorkspaceRoot } from './workbench.ts';
 import { OfficeSettlementError } from './documents/office-cgroup.ts';
 import { readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -62,7 +62,7 @@ export async function startLocalWorkspaceHost(config: LocalHostConfig): Promise<
   }
 }
 type WorkspacePreference = { id: string; displayName?: string; selected?: true };
-type Registration = WorkspacePreference & { path: string; displayName: string; location: string; removing?: true };
+type Registration = WorkspacePreference & Pick<ClientWorkspace, 'path' | 'identity' | 'removing'> & { displayName: string; location: string };
 export class LocalWorkspaceHost implements ProductHostWorkspaces {
   private readonly terminals: WorkspaceTerminals;
   private terminalObserver?: Promise<() => Promise<void>>;
@@ -129,7 +129,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     rows.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
     this.registrations = rows.map(row => {
       const preference = this.preferences[order.get(row.id) ?? -1];
-      return { ...preference, id: row.id, location: row.id, path: row.path, displayName: preference?.displayName ?? row.display_name, ...(row.removing ? { removing: true as const } : {}) };
+      return { ...preference, id: row.id, location: row.id, path: row.path, identity: row.identity, displayName: preference?.displayName ?? row.display_name, ...(row.removing ? { removing: true as const } : {}) };
     });
   }
   private registered(id: string) {
@@ -212,10 +212,10 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       };
       if (this.stepPreview && /\.(?:step|stp)$/i.test(path)) {
         const converter = this.stepPreview;
-        return acquire(() => converter.open(root.cwd, path, check, active));
+        return acquire(() => converter.open(root, path, check, active));
       }
       return acquire(() => {
-        const operation = openWorkspaceBytePreview(root.cwd, path, active);
+        const operation = openWorkspaceBytePreview(root, path, active);
         return { ...operation,
           read: async (range, signal) => { await check(); const value = await operation.read(range, signal); await check(); return value; },
           close: async () => {
@@ -466,7 +466,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     } finally { signal?.removeEventListener('abort', abort); if (settled) this.documentReads.delete(operation); }
   }
-  private async workspacePreview(scope: WorkspaceAuthorityScope, root: string, path: string, options: import('../shared/file-preview.ts').FileReadOptions, signal: AbortSignal, max = FILE_PREVIEW_LIMITS.fileBytes) {
+  private async workspacePreview(scope: WorkspaceAuthorityScope, root: WorkspaceRoot, path: string, options: import('../shared/file-preview.ts').FileReadOptions, signal: AbortSignal, max = FILE_PREVIEW_LIMITS.fileBytes) {
     this.mutationScope(scope); signal.throwIfAborted();
     if (this.fileReads.size >= 2) throw new WorkspaceHostError('File read capacity reached', 'capacity');
     const operation = new AbortController(); this.fileReads.add(operation);
@@ -474,19 +474,24 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     try { return await readWorkspacePreview(root, path, options, operation.signal, max); }
     finally { signal.removeEventListener('abort', abort); this.fileReads.delete(operation); }
   }
+  private workbenchRoot(workspaceId: string) {
+    const root = { cwd: this.cwd(workspaceId), workspaceId, identity: this.registered(workspaceId).identity };
+    withWorkspacePath(root, '', true, () => {});
+    return root;
+  }
   private async resolveWorkbenchRoot(scope: WorkspaceAuthorityScope, target: WorkbenchCall['target'], signal?: AbortSignal) {
     this.mutationScope(scope); signal?.throwIfAborted();
     if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid workbench target');
     const keys = 'workspace_id' in target ? ['workspace_id'] : ['session_id', 'active_node'];
     if (Object.keys(target).length !== keys.length || !Object.entries(target).every(([key, value]) => keys.includes(key) && typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value))) throw new Error('Invalid workbench target');
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem mapping unavailable on this Product Host');
-    if ('workspace_id' in target) return { cwd: this.cwd(target.workspace_id), workspaceId: target.workspace_id };
+    if ('workspace_id' in target) return this.workbenchRoot(target.workspace_id);
     if (!this.config.transportToken) throw new Error('Native filesystem mapping unavailable on this Product Host');
     const native = await this.readSession(this.config.endpoint, this.config.transportToken, target);
     this.mutationScope(scope); signal?.throwIfAborted();
     const location = this.classifyLocation(native.cwd);
     if (!location.authorized || !location.workspaceId) throw new WorkspaceHostError('Workspace is not authorized', 'authorization_revoked');
-    return { ...native, workspaceId: location.workspaceId };
+    return { ...native, ...this.workbenchRoot(location.workspaceId) };
   }
   private async runWorkbench(scope: WorkspaceAuthorityScope, call: WorkbenchCall, signal?: AbortSignal): Promise<WorkbenchResult> {
     this.mutationScope(scope);
@@ -509,14 +514,15 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       this.mutationScope(scope); signal?.throwIfAborted();
       return value;
     }
-    const { cwd: root } = await read();
+    const authorized = await read();
+    const root = authorized.cwd;
     check(root);
     if (request.kind === 'resolve') {
       const input = request.path;
       if (typeof input !== 'string' || !input || input.length > 4096 || /[\u0000-\u001f\u007f]/.test(input)) throw new Error('Invalid file reference');
       const path = relative(root, resolve(root, input));
       if (!path || path === '..' || path.startsWith('../') || isAbsolute(path)) throw new Error('File reference is outside this workspace');
-      return withWorkspacePath(root, path, false, fd => {
+      return withWorkspacePath(authorized, path, false, fd => {
         if (!fstatSync(fd).isFile()) throw new Error('Not a regular file');
         return { path };
       });
@@ -529,14 +535,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         const { cwd: current } = await read();
         check(current);
         if (current !== root) throw new Error('source_changed');
-        return this.workspacePreview(scope, root, path, { kind: 'bytes' }, signal ?? new AbortController().signal, FILE_PREVIEW_LIMITS.officeBytes);
+        return this.workspacePreview(scope, authorized, path, { kind: 'bytes' }, signal ?? new AbortController().signal, FILE_PREVIEW_LIMITS.officeBytes);
       }, signal ?? new AbortController().signal);
       check(root);
       if (result.preview.kind !== 'pdf') throw new Error('converter_failure');
       return { cwd: root, preview: { data: result.preview.data, version: result.digest, offset: 0, bytes: result.preview.data.byteLength, eof: true } };
     }
     if (request.kind === 'preview') {
-      const preview = await this.workspacePreview(scope, root, request.path, request.read, signal ?? new AbortController().signal);
+      const preview = await this.workspacePreview(scope, authorized, request.path, request.read, signal ?? new AbortController().signal);
       const { cwd: current } = await read(); check(current);
       if (current !== root) throw new Error('source_changed');
       return { cwd: root, preview };
@@ -551,14 +557,14 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
         // Authorize this Workspace location now. Desktop launch passes a pathname:
         // an external application may resolve a replaced object later. No descriptor
         // lifetime or pathname recheck can promise identity through that boundary.
-        withWorkspacePath(root, request.path, request.directory, fd => {
+        withWorkspacePath(authorized, request.path, request.directory, fd => {
           if (!request.directory && !fstatSync(fd).isFile()) throw new Error('Not a regular file');
         });
         await launch(root, join(root, request.path), !request.directory);
         return {};
       } finally { this.desktopPending = false; }
     }
-    return workspaceFile(root, request.path, request.kind !== 'files', request.kind === 'bytes');
+    return workspaceFile(authorized, request.path, request.kind !== 'files', request.kind === 'bytes');
   }
   async desktopCatalog(scope: WorkspaceAuthorityScope, refresh = false): Promise<DesktopCatalog> {
     this.mutationScope(scope);
@@ -604,8 +610,8 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     this.mutationScope(scope);
     const registration = await this.requestWorkspace<ClientWorkspace>({ operation: 'register', path, display_name: displayName }, signal);
     if (!this.registrations.some(row => row.id === registration.id)) {
-      const { id, path, display_name: displayName } = registration;
-      this.registrations.push({ id, path, displayName, location: id });
+      const { id, path, identity, display_name: displayName } = registration;
+      this.registrations.push({ id, path, identity, displayName, location: id });
     }
     return registration.id;
   }

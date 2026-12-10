@@ -20,7 +20,7 @@ function fixture(endpoint = 'ws://localhost:8080/') {
   const rows = new Map<string, ClientWorkspace>(['a', 'b'].map(id => {
     const path = join(directory, id);
     mkdirSync(path);
-    return [id, { id, path, display_name: id }];
+    return [id, { id, path, display_name: id, identity: { device: '1', inode: String(id === 'a' ? 1 : 2) } }];
   }));
   vi.mocked(workspaceRequest).mockImplementation(async (_endpoint, _credential, input) => {
     const request = input as { operation: string; workspace_id?: string; path?: string };
@@ -28,7 +28,7 @@ function fixture(endpoint = 'ws://localhost:8080/') {
       case 'list-workspaces': return [...rows.values()];
       case 'remove': rows.delete(request.workspace_id!); return null;
       case 'register': {
-        const row = { id: 'restored', path: request.path!, display_name: 'Registered' };
+        const row = { id: 'restored', path: request.path!, display_name: 'Registered', identity: { device: '1', inode: '3' } };
         rows.set(row.id, row);
         return row;
       }

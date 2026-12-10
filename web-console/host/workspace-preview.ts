@@ -1,10 +1,10 @@
 import { closeSync, fstatSync, read, type BigIntStats } from 'node:fs';
-import { openWorkspacePath } from './workbench.ts';
+import { type WorkspaceRoot, openWorkspacePath } from './workbench.ts';
 import { WorkspaceHostError } from '../src/workspaces/host.ts';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FileBytes, type FileReadOptions } from '../shared/file-preview.ts';
 const version = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 export const descriptorVersion = (fd: number, stat = fstatSync(fd, { bigint: true })) => version(stat);
-export function openPreviewPath(root: string, path: string) {
+export function openPreviewPath(root: WorkspaceRoot, path: string) {
   try { return openWorkspacePath(root, path, false); }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -15,7 +15,7 @@ export function openPreviewPath(root: string, path: string) {
   }
 }
 /** A bound source that can no longer be reopened changed after admission. */
-export function reopenPreviewPath(root: string, path: string) {
+export function reopenPreviewPath(root: WorkspaceRoot, path: string) {
   try { return openPreviewPath(root, path); }
   catch (error) {
     if (error instanceof WorkspaceHostError && error.kind === 'source_missing') throw new WorkspaceHostError('source_changed', 'source_changed');
@@ -54,7 +54,7 @@ async function readBytes(fd: number, size: number, options: Extract<FileReadOpti
 }
 /** Workspace authority remains Host-owned. This adapter implements the same
  * page/complete-byte contract without turning paths into native deliveries. */
-export async function readWorkspacePreview(root: string, path: string, options: FileReadOptions, signal: AbortSignal, max = FILE_PREVIEW_LIMITS.fileBytes): Promise<FileBytes> {
+export async function readWorkspacePreview(root: WorkspaceRoot, path: string, options: FileReadOptions, signal: AbortSignal, max = FILE_PREVIEW_LIMITS.fileBytes): Promise<FileBytes> {
   validateFileRead(options); signal.throwIfAborted();
   const fd = openPreviewPath(root, path);
   try {
@@ -106,7 +106,7 @@ export async function readWorkspacePreview(root: string, path: string, options: 
 }
 
 /** One securely opened, read-only descriptor binds every positional page. */
-export function openWorkspaceBytePreview(root: string, path: string, signal: AbortSignal): import('../shared/file-preview.ts').FilePreviewOperation {
+export function openWorkspaceBytePreview(root: WorkspaceRoot, path: string, signal: AbortSignal): import('../shared/file-preview.ts').FilePreviewOperation {
   signal.throwIfAborted();
   const fd = openPreviewPath(root, path);
   let initial: string, bytes: number;
