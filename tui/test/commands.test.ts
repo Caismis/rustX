@@ -18,6 +18,7 @@ import { describe, it } from "node:test";
 
 import { SlashCommandAutocompleteProvider, commandPrefix } from "../src/commands/autocomplete.ts";
 import { CommandDispatcher } from "../src/commands/dispatcher.ts";
+import { ComposerDraft } from "../src/ui/composer-draft.ts";
 import { renderModel, renderTools } from "../src/commands/presentation.ts";
 import { COMMANDS, parseCommandLine } from "../src/commands/registry.ts";
 import { emptyPresentationState } from "../src/presentation/projection.ts";
@@ -817,6 +818,32 @@ describe("CommandDispatcher", () => {
       assert.match(named.text, /session name: design review/);
     }
     assert.equal(h.transport.log.count("session/name"), 0);
+  });
+
+  it("restores a committed fork with unavailable attachments and a retained receipt in order", async () => {
+    const h = await harness();
+    const child = sessionView({ id: "ses_5d906140-8048-712d-8539-25aed45333a1" });
+    const text = { type: "text" as const, text: "Try this" };
+    const receipt = { type: "upload" as const, session_id: child.id, batch_id: "batch", token: "retained" };
+    const unavailable = Array.from({ length: 32 }, () => null);
+    const blocks = [text, ...unavailable, receipt];
+    const forking = h.dispatcher.forkAt({
+      surface_revision: "1", locator: { type: "by_ledger_position", position: 1 },
+      block_count: String(blocks.length), content: [], collections: [],
+    });
+    const fork = await nextRequest(h, "thread/fork");
+    h.transport.respond(fork.id, {
+      type: "session_transition", thread: threadFor(child), session: child, editor: h.transport.editor(child, blocks),
+    });
+
+    const outcome = await forking;
+    assert.ok(outcome.kind === "focus_session" && outcome.editorContent, JSON.stringify(outcome));
+    assert.equal(outcome.sessionId, child.id);
+    const draft = new ComposerDraft();
+    draft.restore(outcome.editorContent);
+    assert.deepEqual(draft.submission(), [text, ...unavailable.map(() => ({ type: "text", text: "[attachment unavailable]" })), receipt]);
+    assert.equal(h.transport.log.count("thread/fork"), 1);
+    h.client.close();
   });
 
   it("returns native fork boundaries for the picker", async () => {

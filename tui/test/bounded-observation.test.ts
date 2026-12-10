@@ -104,9 +104,21 @@ it('restores 33 available upload receipts from a committed fork', async () => {
     locator, block_index: block, upload: receipts[block], next_block: block + 1 < receipts.length ? block + 1 : null,
   }), () => true);
   assert.deepEqual(content, receipts.map(receipt => ({ type: 'upload', ...receipt })));
+});
+
+it('enforces the authored text block limit and includes unavailable markers in the byte limit', async () => {
+  const locator: EditorLocator = {session_id:'destination',node_id:'node',source_session:'source',source_node:'source-node',source_surface_revision:'1'};
+  const letter = chunk(reference(1), 0, Buffer.from('A'));
   await assert.rejects(readEditor(locator, async block => ({
-    locator, block_index: block, upload: null, chunk: null, next_block: block + 1 < receipts.length ? block + 1 : null,
+    locator, block_index: block, chunk: letter, next_block: block < 32 ? block + 1 : null,
   }), () => true), /exceeds the input budget/);
+
+  const fullText = reference(786_432);
+  const pageBytes = Buffer.alloc(65_536, 'a');
+  await assert.rejects(readEditor(locator, async (block, offset) => block === 0
+    ? { locator, block_index: block, chunk: chunk(fullText, offset, pageBytes), next_block: 1 }
+    : { locator, block_index: block, chunk: null, upload: null, next_block: null },
+  () => true), /exceeds the input budget/);
 });
 
 it('T15 deferred null fields load through exact versioned byte reads rather than losing authoritative values',async()=>{

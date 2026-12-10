@@ -14,8 +14,6 @@ export async function readEditor(locator: EditorLocator, read: (block: number, o
       if (JSON.stringify(page.locator) !== JSON.stringify(locator) || page.block_index !== block) throw new Error('Editor source identity mismatch.');
       nextBlock = page.next_block ?? undefined;
       if (page.upload) { content.push({ type: 'upload', ...page.upload }); break; }
-      if (offset === 0) textBlocks += 1;
-      if (textBlocks > 32) throw budgetExceeded();
       if (!page.chunk) {
         const text = '[attachment unavailable]';
         bytes += text.length;
@@ -23,6 +21,8 @@ export async function readEditor(locator: EditorLocator, read: (block: number, o
         content.push({ type: 'text', text });
         break;
       }
+      if (offset === 0) textBlocks += 1;
+      if (textBlocks > 32) throw budgetExceeded();
       const chunk=page.chunk;
       if(chunk.data_base64.length>87_384 || chunk.data_base64.length%4!==0 || chunk.data_base64.length/4*3-(chunk.data_base64.endsWith('==')?2:chunk.data_base64.endsWith('=')?1:0)>65_536)throw new Error('Encoded native range exceeds the decoded byte bound.');
       const data = Uint8Array.from(atob(chunk.data_base64), value => value.charCodeAt(0));
