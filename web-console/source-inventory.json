@@ -3019,7 +3019,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "2b1a798bad84870c92d55bce73b2d2f9ad08208212edcb4768267ef8db0857c6",
+      "local_sha256": "1a14a51c27bec51ec33c5928176c7dea54491d0011a980ffaa3dd3844d0567f7",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -3263,7 +3263,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "996dc7dc62a582b01830b19cf20ba740982b11cbc593e8024864e0261662c80c"
+      "local_sha256": "077c37793b99e156eaa8dcde5462dfd384f3a5eb93fb9a954f67a32c031fd5b5"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3471,7 +3471,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "9cef621b244ef1b5c745adc2689db9cbff2892f743e007735dec2c8e5687b47f"
+      "local_sha256": "2fd2928cc8ed4fca8683c8b5cb65109c7a79dea8421702b4e4345a7905eb27bc"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",
@@ -6547,7 +6547,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "aae2a8aa33b08c7b4521ca0df44bc3b115f30a1e03395fbd0d595865096a280f"
+      "local_sha256": "e9bcce5c188568e327fe63c802a138e03605323f8e71c48ea179f8276b62f283"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

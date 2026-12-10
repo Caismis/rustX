@@ -22,7 +22,7 @@ it('keeps each checkpoint after its original response tail through later replies
   const ui = render(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first] } }} compactions={marks}/>);
   const checkpoint = ui.container.querySelector('[data-compaction-checkpoint="1"]')!;
   before(ui.container.querySelector('[data-turn-tail]')!, checkpoint);
-  fireEvent.click(ui.getByRole('button', { name: 'Context compacted · Compacted 1 earlier item into 1 summary' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Context compacted · View compaction summary' }));
   ui.rerender(<AgentTranscript snapshot={{ ...snapshot(), messages: [], transcript: { entries: [first, second, entry('30', 'Latest answer')] } }} compactions={[...marks, marker('2', '20')]}/>);
   expect(ui.container.querySelector('[data-compaction-checkpoint="1"]')).toBe(checkpoint);
   expect(ui.getByText('Summary 1')).toBeTruthy(); // No remount/collapse on new output.

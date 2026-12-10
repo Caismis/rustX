@@ -165,7 +165,7 @@ it('projected summary disclosure cannot acquire a canonical transcript position 
   ]};
   const ui=render(<><AgentTranscript snapshot={s}/><CompactionCheckpoint head={projectionHead()}/></>);
   expect([...ui.container.querySelectorAll('[data-chat-anchor-key]')].map(node=>node.getAttribute('data-chat-anchor-key'))).toEqual(['message:before','message:after']);
-  const marker=ui.getByRole('button',{name:'Context compacted · Compacted 1 earlier item into 1 summary'});
+  const marker=ui.getByRole('button',{name:'Context compacted · View compaction summary'});
   expect(ui.queryByRole('heading',{name:'Preserved context'})).toBeNull();
   fireEvent.click(marker);
   expect(ui.getAllByRole('heading',{name:'Preserved context'})).toHaveLength(1);

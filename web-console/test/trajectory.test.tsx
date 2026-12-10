@@ -1898,12 +1898,34 @@ it('classifies compaction ownership: manual stays between Turns, blocking/overfl
   const manual = traceRecord(1, { ...base, location: {}, compaction: { mode: 'manual' } });
   const blocking = traceRecord(2, { ...base, compaction: { mode: 'blocking' } });
   const overflow = traceRecord(3, { ...base, compaction: { mode: 'overflow' } });
-  const proactive = traceRecord(4, { ...base, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'attempt-a', waiting_attempt_id: 'attempt-b', phase: 'ready', accepted_fragments: 0, diagnostic: null } } });
+  const proactive = traceRecord(4, { ...base, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'attempt-a', waiting_attempt_id: 'attempt-b', phase: 'foreground_waiting', accepted_fragments: 0, diagnostic: null } } });
   expect(compactionOwnership(manual)).toEqual({ kind: 'between-turns' });
   expect(traceAttemptKey(blocking.location)).not.toBeUndefined();
   expect(compactionOwnership(blocking)).toEqual({ kind: 'turn', attemptKey: traceAttemptKey(blocking.location) });
   expect(compactionOwnership(overflow)).toEqual({ kind: 'turn', attemptKey: traceAttemptKey(overflow.location) });
   expect(compactionOwnership(proactive)).toEqual({ kind: 'linked', triggering: 'attempt-a', waiting: 'attempt-b' });
+});
+
+it('a proactive waiting link is a live relation: commit settles it and a reload keeps only the trigger', () => {
+  const status = { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', accepted_fragments: 0, diagnostic: null };
+  const compaction = (id: number, phase: 'foreground_waiting' | 'committed', waiting: string | null) => traceRecord(id, { kind: 'compaction', request: null, location: {},
+    compaction: { mode: 'proactive', status: { ...status, phase, waiting_attempt_id: waiting }, ...(phase === 'committed' ? { outcome: 'committed' as const } : {}) } });
+  const turns = [
+    traceRecord(1, { kind: 'user', request: null, location: { attempt_id: 'turn-a', step_id: '1' } }),
+    traceRecord(2, { kind: 'user', request: null, location: { attempt_id: 'turn-b', step_id: '1' } }),
+  ];
+  show(cacheOf([...turns, compaction(3, 'foreground_waiting', 'turn-b')]));
+  expect(row('RecordRow', 'trace:3').textContent).toContain('Blocking now Turn 2');
+  cleanup();
+  // The runtime clears waiting_attempt_id when it settles the operation.
+  show(cacheOf([...turns, compaction(3, 'committed', null)]));
+  const settled = row('RecordRow', 'trace:3');
+  expect(settled.textContent).toContain('Triggered by Turn 1');
+  expect(settled.textContent).not.toContain('Blocking now');
+  // A stale waiter on a settled status is not a relation either.
+  cleanup();
+  show(cacheOf([...turns, compaction(3, 'committed', 'turn-b')]));
+  expect(row('RecordRow', 'trace:3').textContent).not.toContain('Blocking now');
 });
 
 it('names the trigger mode of a compaction in every locale', () => {

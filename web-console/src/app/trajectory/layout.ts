@@ -59,7 +59,9 @@ export type CompactionOwnership =
   | { kind: 'turn'; attemptKey: string }
   | { kind: 'linked'; triggering?: AttemptId; waiting?: AttemptId };
 /** Read ownership from a compaction record's own facts. Manual compactions run
- * outside any Turn; proactive ones link to the Attempts that triggered/waited. */
+ * outside any Turn; proactive ones link to the Attempt that triggered them and,
+ * only while a foreground Turn is blocked on them, to that waiting Attempt: the
+ * runtime clears `waiting_attempt_id` on settlement, so it is never history. */
 export function compactionOwnership(record: TraceRecord): CompactionOwnership {
   const mode = record.compaction?.mode;
   if (mode === 'proactive') {
@@ -67,7 +69,7 @@ export function compactionOwnership(record: TraceRecord): CompactionOwnership {
     return {
       kind: 'linked',
       ...(status?.triggering_attempt_id ? { triggering: status.triggering_attempt_id } : {}),
-      ...(status?.waiting_attempt_id ? { waiting: status.waiting_attempt_id } : {}),
+      ...(status?.phase === 'foreground_waiting' && status.waiting_attempt_id ? { waiting: status.waiting_attempt_id } : {}),
     };
   }
   if (mode === 'manual') return { kind: 'between-turns' };

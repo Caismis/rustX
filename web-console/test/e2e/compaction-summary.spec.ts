@@ -11,7 +11,7 @@ for (const locale of ['en', 'zh'] as const) for (const theme of ['light', 'dark'
     const toggle = card.getByRole('button');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(toggle).toContainText(locale === 'zh' ? '上下文已压缩' : 'Context compacted');
-    await expect(toggle).toContainText(locale === 'zh' ? '已将 1 条历史压缩为 1 条摘要' : 'Compacted 1 earlier item into 1 summary');
+    await expect(toggle).toContainText(locale === 'zh' ? '点击查看压缩摘要' : 'View compaction summary');
     await expect(card).not.toContainText('已完成的工作');
     await expect(page.locator('[data-projection-history]')).toHaveCount(0);
     await expect(page.locator('[data-composer-dock] [data-compaction-marker]')).toHaveCount(0);

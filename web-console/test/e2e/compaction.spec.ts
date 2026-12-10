@@ -116,7 +116,7 @@ for (const [locale, theme] of [['en', 'light'], ['zh', 'dark']] as const) {
       await expect(message).toHaveValue(draft);
       const marker = page.locator('[data-compaction-marker]').getByRole('button');
       await expect(marker).toHaveCount(1);
-      await expect(marker).toContainText(copy(/Compacted \d+ earlier items? into \d+ summary/, /已将 \d+ 条历史压缩为 \d+ 条摘要/));
+      await expect(marker).toContainText(copy('View compaction summary', '点击查看压缩摘要'));
       await expect(marker).not.toContainText('compaction-evidence-435');
       await expect(page.locator('[data-compaction-body]')).toHaveCount(0);
       await marker.focus(); await marker.press('Enter');

@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); act(() => localeController.setLocale('en')); });
 it.each([false,true])('shows only the DSH marker until expanded, without model-projection metadata (inherited=%s)', inherited => {
   const head = projectionHead('## Earlier work\n\nKeep  the English words.\n\n- Continue here', inherited);
   const ui = render(<CompactionCheckpoint head={head}/>);
-  const trigger = ui.getByRole('button', { name: 'Context compacted · Compacted 1 earlier item into 1 summary' });
+  const trigger = ui.getByRole('button', { name: 'Context compacted · View compaction summary' });
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   expect(trigger.textContent).not.toContain('Earlier work');
   expect(ui.container.textContent).not.toMatch(/projection|frontier|conv_/i);
@@ -64,19 +64,21 @@ it('a replacement checkpoint never borrows the previous expanded summary', () =>
   expect(view.getByText('SECOND COMPLETE SUMMARY')).toBeTruthy();
 });
 
-it('states the compacted scope in the collapsed line', () => {
-  const head = { ...projectionHead('kept body'), original_items: 42, derived_items: 1 };
+it('never names a compacted range from retained projection counts', () => {
+  // original_items counts originals still in the projection, not what the summary covered.
+  const head = { ...projectionHead('kept body'), original_items: 2, derived_items: 3 };
   const ui = render(<CompactionCheckpoint head={head}/>);
-  const trigger = ui.getByRole('button', { name: 'Context compacted · Compacted 42 earlier items into 1 summary' });
+  const trigger = ui.getByRole('button', { name: 'Context compacted · View compaction summary' });
+  expect(trigger.textContent).not.toMatch(/\d/);
   expect(trigger.textContent).not.toContain('kept body');
   fireEvent.click(trigger);
   expect(ui.container.textContent).toContain('kept body');
 });
 
-it('states the compacted scope in Chinese', () => {
+it('names the disclosure in Chinese', () => {
   act(() => localeController.setLocale('zh'));
-  const ui = render(<CompactionCheckpoint head={{ ...projectionHead('保留正文'), original_items: 42, derived_items: 1 }}/>);
-  const trigger = ui.getByRole('button', { name: '上下文已压缩 · 已将 42 条历史压缩为 1 条摘要' });
+  const ui = render(<CompactionCheckpoint head={{ ...projectionHead('保留正文'), original_items: 2, derived_items: 3 }}/>);
+  const trigger = ui.getByRole('button', { name: '上下文已压缩 · 点击查看压缩摘要' });
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
 });
 
