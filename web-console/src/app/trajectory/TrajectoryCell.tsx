@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v88';
 import { IconSettingsOutline16, IconSparkle16, IconUserOutline16 } from '../../presentation/primitives/icons';
 import { Tooltip } from '../../presentation/primitives/Tooltip';
-import { recordLabel, type InspectableDisplayItem } from './layout';
+import { recordLabel, compactionOwnership, compactionModeLabel, type InspectableDisplayItem } from './layout';
 import { markdownPreviewText } from '../../presentation/markdown/preview';
 import { trajectoryCss } from './trajectoryCss';;
 import { isWorkflowCall } from './workflow';
@@ -95,6 +95,45 @@ export function recordText(tx: Translate, record: TraceRecord): string {
   const preview = record.preview?.text ? markdownPreviewText(record.preview.text) : '';
   const attachments = attachmentSummary(tx, record);
   return attachments === '' ? preview : preview === '' ? attachments : `${attachments} · ${preview}`;
+}
+
+/** Trigger-mode chip: names how the runtime admitted this Compaction. */
+export function CompactionModeTag({ record }: { record: TraceRecord }) {
+  const tx = useTranslation();
+  const label = compactionModeLabel(tx, record);
+  if (label === undefined) return null;
+  return <span className={trajectoryCss.compactionMode} data-compaction-mode={record.compaction?.mode}>{label}</span>;
+}
+
+/** Span Links from a proactive Compaction to the Turns that triggered and waited
+ * on it. Resolvable Attempts render as buttons that navigate; unknown ids stay text. */
+export function CompactionSpanLinks({ record, turnLabel, onFocusTurn }: {
+  record: TraceRecord;
+  turnLabel?: (attemptId: string) => string | undefined;
+  onFocusTurn?: (attemptId: string) => void;
+}) {
+  const tx = useTranslation();
+  const ownership = compactionOwnership(record);
+  if (ownership.kind !== 'linked') return null;
+  const links: { kind: 'triggering' | 'waiting'; id: string }[] = [];
+  if (ownership.triggering) links.push({ kind: 'triggering', id: ownership.triggering });
+  if (ownership.waiting) links.push({ kind: 'waiting', id: ownership.waiting });
+  if (links.length === 0) return null;
+  return <span className={trajectoryCss.compactionLinks}>
+    {links.map(({ kind, id }) => {
+      const prefix = tx(`trajectory:compaction.link.${kind}`);
+      const label = turnLabel?.(id);
+      if (label !== undefined && onFocusTurn) {
+        return <button key={kind} type="button" className={trajectoryCss.compactionLink} data-compaction-link={kind}
+          onClick={event => { event.stopPropagation(); onFocusTurn(id); }}
+          onKeyDown={event => {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); onFocusTurn(id); }
+            else event.stopPropagation();
+          }}>{prefix} {label}</button>;
+      }
+      return <span key={kind} className={trajectoryCss.compactionLinkStatic} data-compaction-link={kind}>{prefix} <code>{id}</code></span>;
+    })}
+  </span>;
 }
 
 /** The text a row lists, as Harness's row label names it: a Tool's call, a record's display text. */

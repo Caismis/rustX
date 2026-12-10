@@ -8,7 +8,7 @@ import type { Translate } from '../../locale/translation';
  * Journal wall spans and dispatch-origin numeric metrics cannot supply that
  * relationship. Missing bridge evidence leaves a request as a marker, with separate numeric metrics.
  */
-import { trajectoryItems, isInspectable, type TrajectoryProjection } from './layout';
+import { trajectoryItems, isInspectable, compactionModeLabel, type TrajectoryProjection } from './layout';
 import type { TraceKind, TraceRecord } from '../../../../protocol/app-server/v88';
 
 /** Horizontal projection of the overview's domain: equal-width operations, or
@@ -88,7 +88,10 @@ function isError(record: TraceRecord): boolean {
  */
 function label(tx: Translate, record: TraceRecord): string {
   if (record.kind === 'request') return tx('trajectory:kind.assistant');
-  if (record.kind === 'compaction') return tx('trajectory:copy.compaction');
+  if (record.kind === 'compaction') {
+    const mode = compactionModeLabel(tx, record);
+    return mode ? `${tx('trajectory:copy.compaction')} · ${mode}` : tx('trajectory:copy.compaction');
+  }
   return tx(`trajectory:kind.${record.kind}`);
 }
 

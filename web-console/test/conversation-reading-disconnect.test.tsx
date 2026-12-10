@@ -19,7 +19,7 @@ it.each([false, true])('keeps an expanded compaction summary through reconnect w
   if (!pageLoaded) server.held.add('session/projections');
   try {
     const ui = render(<div data-conversation-scroll><ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/></div>);
-    const toggle = await ui.findByRole('button', { name: 'Context compacted · View compaction summary' });
+    const toggle = await ui.findByRole('button', { name: 'Context compacted · Compacted 1 earlier item into 1 summary' });
     fireEvent.click(toggle); toggle.focus();
     const first = await server.waitFor('session/projections', 1);
     const old = server.socket;
@@ -29,7 +29,7 @@ it.each([false, true])('keeps an expanded compaction summary through reconnect w
     const projectionCount = server.requests.filter(row => row.request.method === 'session/projections').length;
     server.held.add('session/checkpoint'); server.held.add('session/projections'); server.loaded.delete('A');
     await act(async () => old.close());
-    expect(ui.getByRole('button', { name: 'Context compacted · View compaction summary' })).toBe(toggle);
+    expect(ui.getByRole('button', { name: 'Context compacted · Compacted 1 earlier item into 1 summary' })).toBe(toggle);
     expect(document.activeElement).toBe(toggle);
     expect(server.requests.filter(row => row.request.method === 'session/projections')).toHaveLength(1);
     await act(async () => server.connect());
@@ -41,7 +41,7 @@ it.each([false, true])('keeps an expanded compaction summary through reconnect w
     server.held.delete('session/projections');
     for (const row of server.requests.slice(projectionCount)) await act(async () => { server.reply(row.request, old); });
     await waitFor(() => expect(ui.getByText('Summary preview')).toBeTruthy());
-    expect(ui.getByRole('button', { name: 'Context compacted · View compaction summary' })).toBe(toggle);
+    expect(ui.getByRole('button', { name: 'Context compacted · Compacted 1 earlier item into 1 summary' })).toBe(toggle);
     expect(document.activeElement).toBe(toggle);
   } finally { server.client.dispose(); }
 });

@@ -1,14 +1,15 @@
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { CompactionCheckpoint } from '../src/app/agent/CompactionCheckpoint';
 import { CompactionMessage } from '../src/presentation/agent/Message';
 import { projectionHead } from './fixture';
-afterEach(cleanup);
+import { localeController } from '../src/locale/controller';
+afterEach(() => { cleanup(); act(() => localeController.setLocale('en')); });
 
 it.each([false,true])('shows only the DSH marker until expanded, without model-projection metadata (inherited=%s)', inherited => {
   const head = projectionHead('## Earlier work\n\nKeep  the English words.\n\n- Continue here', inherited);
   const ui = render(<CompactionCheckpoint head={head}/>);
-  const trigger = ui.getByRole('button', { name: 'Context compacted · View compaction summary' });
+  const trigger = ui.getByRole('button', { name: 'Context compacted · Compacted 1 earlier item into 1 summary' });
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   expect(trigger.textContent).not.toContain('Earlier work');
   expect(ui.container.textContent).not.toMatch(/projection|frontier|conv_/i);
@@ -61,4 +62,34 @@ it('a replacement checkpoint never borrows the previous expanded summary', () =>
   // marker and shows only its own summary.
   expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('true');
   expect(view.getByText('SECOND COMPLETE SUMMARY')).toBeTruthy();
+});
+
+it('states the compacted scope in the collapsed line', () => {
+  const head = { ...projectionHead('kept body'), original_items: 42, derived_items: 1 };
+  const ui = render(<CompactionCheckpoint head={head}/>);
+  const trigger = ui.getByRole('button', { name: 'Context compacted · Compacted 42 earlier items into 1 summary' });
+  expect(trigger.textContent).not.toContain('kept body');
+  fireEvent.click(trigger);
+  expect(ui.container.textContent).toContain('kept body');
+});
+
+it('states the compacted scope in Chinese', () => {
+  act(() => localeController.setLocale('zh'));
+  const ui = render(<CompactionCheckpoint head={{ ...projectionHead('保留正文'), original_items: 42, derived_items: 1 }}/>);
+  const trigger = ui.getByRole('button', { name: '上下文已压缩 · 已将 42 条历史压缩为 1 条摘要' });
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('a new but equal head keeps the disclosure open across reconnect', () => {
+  const head = { ...projectionHead('Stable summary body'), summary_preview: { text: 'STABLE SUMMARY', truncated: false } };
+  const view = render(<CompactionCheckpoint head={head}/>);
+  fireEvent.click(view.getByRole('button'));
+  expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+  view.rerender(<CompactionCheckpoint head={{ ...head }}/>);
+  expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+  expect(view.getByText('STABLE SUMMARY')).toBeTruthy();
+  fireEvent.keyDown(view.getByRole('button'), { key: ' ' });
+  fireEvent.keyUp(view.getByRole('button'), { key: ' ' });
+  fireEvent.click(view.getByRole('button'));
+  expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('false');
 });

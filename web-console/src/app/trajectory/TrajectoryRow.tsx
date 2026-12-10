@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness TrajectoryTable.tsx ledger rows; see PROVENANCE.md. */
 import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
 import { useTranslation } from '../../locale/react';
-import { CellContent, KindTag, cellKind, cellLabel, isErrorRecord, listText } from './TrajectoryCell';
+import { CellContent, CompactionModeTag, CompactionSpanLinks, KindTag, cellKind, cellLabel, isErrorRecord, listText } from './TrajectoryCell';
 import type { InspectableDisplayItem, TrajectoryLedgerRow } from './layout';
 import { trajectoryCss } from './trajectoryCss';;
 import type { SessionMessageVersion, SessionMessageVersionFamily, TraceRecord } from '../../../../protocol/app-server/v88';
@@ -30,6 +30,11 @@ export interface TrajectoryRowActions {
   callOwners: ReadonlySet<string>;
   /** Loaded-window Request ordinals, as the dot names them. */
   requestNumbers: ReadonlyMap<string, number>;
+  /** Span Links from a proactive Compaction to the Turns it triggered or waited on. */
+  compactionLinks?: {
+    turnLabel: (attemptId: string) => string | undefined;
+    onFocusTurn: (attemptId: string) => void;
+  };
 }
 
 export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded, focusedIds, actions, onKeyDown }: {
@@ -125,7 +130,12 @@ export function TrajectoryRow({ row, index, style, activeKey, activeTurn, folded
           <span className={trajectoryCss.collapsedTurnEllipsis}>…</span>
           <span className={trajectoryCss.collapsedTurnText}>{row.summary}</span>
         </span>
-        : item && row.kind === 'semantic' ? <CellContent item={item} /> : null}
+        : item && row.kind === 'semantic' ? <>
+          <CellContent item={item} />
+          {item.record.kind === 'compaction' && <CompactionModeTag record={item.record} />}
+          {item.record.kind === 'compaction' && <CompactionSpanLinks record={item.record}
+            turnLabel={actions.compactionLinks?.turnLabel} onFocusTurn={actions.compactionLinks?.onFocusTurn} />}
+        </> : null}
       {messageFamily && messageHistory && <MessageVersionPager compact family={messageFamily}
         disabled={messageHistory.disabled} onSwitch={messageHistory.switchVersion}/>}
       {node && item?.type === 'WorkflowNode' && actions.openWorkflowNodeCanvas && (

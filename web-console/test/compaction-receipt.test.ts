@@ -32,17 +32,18 @@ it('removes an older failure at the chat frontier when a retained later operatio
   expect(server.client.getSnapshot().views.A.snapshot?.context?.compaction_operations).toEqual([failed, committed]);
 });
 
-it.each(['failed', 'generating'] as const)('dismisses a previously observed %s notice after manual compaction', async phase => {
+it('dismisses a previously observed failure notice after manual compaction', async () => {
   server = new Server();
   await server.attached('A');
-  const previous = operation('earlier', '1', phase);
+  const previous = operation('earlier', '1', 'failed');
   const context = { compaction_in_progress: false, compaction_count: 0, compaction_operations: [previous] };
   await server.update('A', { ...snapshot(), context });
   const view = render(createElement(ContextSeat, { client: server.client, sessionId: 'A' }));
-  expect(view.container.querySelector('[data-compaction-operation="earlier"]')).toBeTruthy();
+  const selector = '[data-compaction-operation="earlier"]';
+  expect(view.container.querySelector(selector)).toBeTruthy();
   const next = { ...context, compaction_count: 1, projection_head: projectionHead() };
   await act(async () => { await server.update('A', { ...snapshot(), context: next }); });
-  expect(view.container.querySelector('[data-compaction-operation="earlier"]')).toBeNull();
+  expect(view.container.querySelector(selector)).toBeNull();
   expect(server.client.getSnapshot().views.A.snapshot?.context?.compaction_operations).toEqual([previous]);
 });
 

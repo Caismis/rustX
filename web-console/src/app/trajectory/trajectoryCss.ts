@@ -152,4 +152,8 @@ export const trajectoryCss: Record<string, string> = {
   "resultBlockText": "m-0 wrap-anywhere [color:var(--dsw-alias-label-primary)] bg-transparent [font:12px/19px_var(--ds-font-family-code)] tab-2 whitespace-pre-wrap [.tj-errpayload_&]:[color:inherit]",
   "errorPayload": "tj-errpayload [color:var(--dsw-alias-state-error-primary)]",
   "noPayload": "tj-nopayload m-0 px-[14px] py-[18px] [color:var(--dsw-alias-label-tertiary)] [font:var(--dsw-font-xs-13)] [.tj-opreview_&]:pt-[2px] [.tj-opreview_&]:px-[14px] [.tj-opreview_&]:pb-0",
+  "compactionMode": "tj-compaction-mode inline-flex flex-none items-center h-[16px] ml-[6px] px-[4px] rounded-[var(--dsw-radius-xs)] [color:var(--dsw-alias-label-tertiary)] bg-[var(--dsw-alias-bg-module-platform)] [font:9px/12px_var(--ds-font-family-code)] tracking-[0.025em] select-none whitespace-nowrap",
+  "compactionLinks": "tj-compaction-links inline-flex flex-none items-center gap-[8px] ml-[8px] min-w-0 overflow-hidden",
+  "compactionLink": "tj-compaction-link inline-flex items-center max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap p-0 border-0 bg-transparent cursor-pointer [color:var(--dsw-alias-state-business-primary)] [font:inherit] underline-offset-2 [@media(hover:hover)]:hover:underline focus-visible:outline-2 focus-visible:outline-[var(--dsw-alias-state-business-primary)] focus-visible:outline-offset-1",
+  "compactionLinkStatic": "tj-compaction-link-static inline-flex items-center gap-[4px] min-w-0 overflow-hidden text-ellipsis whitespace-nowrap [color:var(--dsw-alias-label-tertiary)]",
 };

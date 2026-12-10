@@ -2747,7 +2747,7 @@
           "treatment": "Toolbar markup adapted; Actual time stays a visible rustX switch."
         }
       ],
-      "local_sha256": "3f48f87603a58f0811b70e872fc2a373a5a6b68c7a414242f1f9ebe624af642a"
+      "local_sha256": "fa5f0a335cb43629421786025130b0398a47c3feb5fca6580abf9abc361bf9e8"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2793,7 +2793,7 @@
           "treatment": "Summarize successful image results from recorded attachments."
         }
       ],
-      "local_sha256": "752854fdb2b89478db523efad22f382a24f6b4af72ffca7fddd75e6e7de6e256"
+      "local_sha256": "843843a1394c4e7282d483d3f1be21090c87d8ffe015158f62d7dedb4a7c81f3"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTable.tsx",
@@ -2886,7 +2886,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "658fa8b0568e51fda94f38ba9f6ccb2c7bc0121deb0e5caa84eeb8500ff173df"
+      "local_sha256": "be5adc5388d709bfb7a24ec9f43c43048cd1c2cd01eea2c99c3fde66f256c62a"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -2955,7 +2955,7 @@
           "treatment": "Event-cell turn label (full/compact) and active-turn rail adapted onto native Turn/Step/Request controls."
         }
       ],
-      "local_sha256": "e20787e8cf518645f7cd9df580193c4465f6c716a2f7ce57f9a946c25c53886f"
+      "local_sha256": "b5b2e3d891bad8c62bd5a85cd4b487a9531ed11184bdfdbf2d345fb009ceb3ec"
     },
     {
       "upstream": "packages/client/ui-trajectory/src/client/TrajectoryTimeline.tsx",
@@ -3019,7 +3019,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "812a3bbe1d12a6af5b5d20faca6a99def54977d8ffaeb6333236f5524e6f7c2a",
+      "local_sha256": "2b1a798bad84870c92d55bce73b2d2f9ad08208212edcb4768267ef8db0857c6",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/layout.ts",
@@ -3115,7 +3115,7 @@
         "provider configuration authority"
       ],
       "commit": "ddefc45fbc7f8e46dd73185e68295696d1297887",
-      "local_sha256": "b121a9ac44ec66594476c494f484e088205ae6740a0718cdc46480fe83176b0a",
+      "local_sha256": "8f5baf5b7d0059b8b7c9e6ab56f087ee5c9b7f93aa71a1818532cb38128b1c78",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-trajectory/src/client/timeline.ts",
@@ -3173,7 +3173,7 @@
           "treatment": "Role tag geometry/colors, turn label, active-turn rail, request dot and detail header/tab/overview geometry adapted; native seats keep their measured heights."
         }
       ],
-      "local_sha256": "1e38ce19d6791c22c63167e711443109bdab58be82f453955c4754e33a724e95"
+      "local_sha256": "323708360f0b49c10d27b01006e1f2f0a99b5324395fb63d5f56d572cf823503"
     },
     {
       "destination": "web-console/src/client/history-policy.ts",
@@ -3263,7 +3263,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "28b3f155c2581251730a703fa3f0da5f59b3935550cec6c14b1231c3648bec35"
+      "local_sha256": "996dc7dc62a582b01830b19cf20ba740982b11cbc593e8024864e0261662c80c"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3471,7 +3471,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "1feaaa563d61842b51a1d0f756f32f032c84a2440aeec5bed1c2f2e5b042d51b"
+      "local_sha256": "9cef621b244ef1b5c745adc2689db9cbff2892f743e007735dec2c8e5687b47f"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",
@@ -6547,7 +6547,7 @@
           "upstream_sha256": "8b0a7e2827df55d62aa456570d5fdc012964f94953edf1fbaa95c20b1842f225"
         }
       ],
-      "local_sha256": "6e84a9c87eee3855b9699970b4c5d9163e2b13fe39086fe524767669265114ae"
+      "local_sha256": "c4de09a79581adc2c43f61e44a934b2484bc9c741478a667df3c8faa07a55862"
     },
     {
       "upstream": "packages/client/ui-chat/tests/turn-navigator-fixture.ts",

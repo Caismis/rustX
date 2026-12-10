@@ -12,7 +12,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { trajectoryDurationStore, trajectoryStringWrappingStore } from '../src/app/trajectory/preferences';
 import { prependTrace, beginTraceDetail, completeTraceDetail, fillTraceGap, refreshTrace, replaceTrace, selectTrace, type TraceCache } from '../src/client/trace';
-import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, recordLabel, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
+import { completeHistoryThrough, ledgerFocusTargets, ledgerRows, matchedRecordIds, isInspectable, projectTrajectory, recordLabel, compactionOwnership, compactionModeLabel, trajectoryItems as flattenTrajectory, visibleItems, matchingCalls, preferredItem, systemPresentation, type InspectableDisplayItem, type TurnStructure } from '../src/app/trajectory/layout';
 import { searchItems } from '../src/app/trajectory/search';
 import { stepLessRecords, manyStepRecords, orderedStepRecords, structuralSearchRecords, requestDetail, toolDetail, traceRecord, traceTool } from './trace-fixture';
 import type { TraceContextPresentation, TraceDetail, TraceRecord } from '../../protocol/app-server/v88';
@@ -1822,7 +1822,7 @@ it.each(['incomplete', 'running', 'completed', 'failed', 'cancelled'] as const)(
 it('checkpoint summaries and unscoped reused history display Between turns without acquiring execution ownership', () => {
   const records = [
     traceRecord(0, { kind: 'user', request: null, location: {}, preview: { text: 'Reused original context', truncated: false } }),
-    traceRecord(1, { kind: 'compaction', request: null, location: { attempt_id: 'native-attempt', step_id: 'native-step' } }),
+    traceRecord(1, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'manual' } }),
     traceRecord(2, { kind: 'user', request: null, location: { attempt_id: 'native-attempt' } }),
   ];
   const original = JSON.stringify(records);
@@ -1834,7 +1834,7 @@ it('checkpoint summaries and unscoped reused history display Between turns witho
   expect(row('RecordRow', 'trace:0').querySelector('[aria-label="Between turns"]')).not.toBeNull();
   expect(row('RecordRow', 'trace:1').querySelector('[aria-label="Between turns"]')).not.toBeNull();
   fireEvent.click(row('RecordRow', 'trace:1'));
-  expect(within(screen.getByRole('complementary', { name: 'Event details' })).getByText('Between turns')).toBeTruthy();
+  expect(within(screen.getByRole('complementary', { name: 'Event details' })).getAllByText('Between turns').length).toBeGreaterThan(0);
   expect(document.querySelector('[class*="tj-turnrail"]')).toBeNull();
   expect(JSON.stringify(records)).toBe(original);
 });
@@ -1883,7 +1883,7 @@ it('native-owned Agent Tool retains its actual Turn/Step across folding and sele
 
 it('a request after a between-turn summary keeps a full-height Turn label seat', () => {
   const records = [
-    traceRecord(0, { kind: 'compaction', request: null, location: { attempt_id: 'attempt-a', step_id: '1' } }),
+    traceRecord(0, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'manual' } }),
     traceRecord(1, { state: 'running' }),
   ];
   const tx = translator('en'), projection = projectTrajectory(tx, records);
@@ -1891,6 +1891,98 @@ it('a request after a between-turn summary keeps a full-height Turn label seat',
   expect(rows.find(row => row.request)?.height).toBe(20);
   expect(rows.find(row => row.request)?.turnStart).toBe(true);
   expect(rows.find(row => row.item?.record.kind === 'compaction')?.turnStart).toBe(false);
+});
+
+it('classifies compaction ownership: manual stays between Turns, blocking/overflow own their Turn attempt, proactive links its Attempts', () => {
+  const base = { kind: 'compaction' as const, request: null };
+  const manual = traceRecord(1, { ...base, location: {}, compaction: { mode: 'manual' } });
+  const blocking = traceRecord(2, { ...base, compaction: { mode: 'blocking' } });
+  const overflow = traceRecord(3, { ...base, compaction: { mode: 'overflow' } });
+  const proactive = traceRecord(4, { ...base, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'attempt-a', waiting_attempt_id: 'attempt-b', phase: 'ready', accepted_fragments: 0, diagnostic: null } } });
+  expect(compactionOwnership(manual)).toEqual({ kind: 'between-turns' });
+  expect(traceAttemptKey(blocking.location)).not.toBeUndefined();
+  expect(compactionOwnership(blocking)).toEqual({ kind: 'turn', attemptKey: traceAttemptKey(blocking.location) });
+  expect(compactionOwnership(overflow)).toEqual({ kind: 'turn', attemptKey: traceAttemptKey(overflow.location) });
+  expect(compactionOwnership(proactive)).toEqual({ kind: 'linked', triggering: 'attempt-a', waiting: 'attempt-b' });
+});
+
+it('names the trigger mode of a compaction in every locale', () => {
+  for (const locale of ['en', 'zh'] as const) {
+    const tx = translator(locale);
+    expect(compactionModeLabel(tx, traceRecord(1, { kind: 'compaction', request: null, compaction: { mode: 'manual' } }))).toBe(tx('trajectory:compaction.mode.manual'));
+    expect(compactionModeLabel(tx, traceRecord(2, { kind: 'compaction', request: null, compaction: { mode: 'proactive' } }))).toBe(tx('trajectory:compaction.mode.background'));
+    expect(compactionModeLabel(tx, traceRecord(3, { kind: 'compaction', request: null, compaction: { mode: 'blocking' } }))).toBe(tx('trajectory:compaction.mode.blocking'));
+    expect(compactionModeLabel(tx, traceRecord(4, { kind: 'compaction', request: null, compaction: { mode: 'overflow' } }))).toBe(tx('trajectory:compaction.mode.overflow'));
+  }
+});
+
+it('a blocking compaction folds inside its Turn while a manual summary stays between Turns', () => {
+  const tx = translator('en');
+  const records = [
+    traceRecord(1, { kind: 'user', request: null, location: { attempt_id: 'turn-a', step_id: '1' }, preview: { text: 'Prompt', truncated: false } }),
+    traceRecord(2, { kind: 'assistant', request: null, location: { attempt_id: 'turn-a', step_id: '1' } }),
+    traceRecord(3, { kind: 'compaction', request: null, location: { attempt_id: 'turn-a', step_id: '1' }, compaction: { mode: 'blocking', status: null, outcome: 'committed' } }),
+    traceRecord(4, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'manual', status: null, outcome: 'committed' } }),
+  ];
+  const projection = projectTrajectory(tx, records);
+  const rows = ledgerRows(tx, projection, flattenTrajectory(tx, projection), new Set(), false);
+  const owned = rows.find(row => row.item?.record.id === 'trace:3')!;
+  expect(owned.betweenTurns).toBe(false);
+  expect(owned.turn?.ownerKey).toBe(traceAttemptKey(records[0]!.location));
+  expect(rows.find(row => row.item?.record.id === 'trace:4')!.betweenTurns).toBe(true);
+  const folded = ledgerRows(tx, projection, flattenTrajectory(tx, projection), new Set([owned.turn!.ownerKey]), false);
+  expect(folded.some(row => row.item?.record.id === 'trace:3')).toBe(false);
+  expect(folded.some(row => row.item?.record.id === 'trace:4')).toBe(true);
+});
+
+it('a proactive compaction Span Links its triggering Turn and navigates there', () => {
+  const records = [
+    traceRecord(1, { kind: 'user', request: null, location: { attempt_id: 'turn-a', step_id: '1' }, preview: { text: 'Prompt', truncated: false } }),
+    traceRecord(2, { kind: 'assistant', request: null, location: { attempt_id: 'turn-a', step_id: '1' } }),
+    traceRecord(3, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
+  ];
+  show(cacheOf(records));
+  const link = within(row('RecordRow', 'trace:3')).getByRole('button', { name: /Triggered by/ });
+  expect(link.textContent).toContain('Turn 1');
+  fireEvent.click(link);
+  expect(row('RecordRow', 'trace:1').getAttribute('aria-selected')).toBe('true');
+});
+
+it('a proactive compaction Span Link activates from the keyboard', () => {
+  const records = [
+    traceRecord(1, { kind: 'user', request: null, location: { attempt_id: 'turn-a', step_id: '1' }, preview: { text: 'Prompt', truncated: false } }),
+    traceRecord(2, { kind: 'assistant', request: null, location: { attempt_id: 'turn-a', step_id: '1' } }),
+    traceRecord(3, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'turn-a', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
+  ];
+  show(cacheOf(records));
+  const link = within(row('RecordRow', 'trace:3')).getByRole('button', { name: /Triggered by/ });
+  fireEvent.keyDown(link, { key: 'Enter' });
+  expect(row('RecordRow', 'trace:1').getAttribute('aria-selected')).toBe('true');
+});
+
+it('an unresolvable proactive Span Link id stays plain text without a fake link', () => {
+  const records = [
+    traceRecord(1, { kind: 'compaction', request: null, location: {}, compaction: { mode: 'proactive', status: { operation_id: 'op', admission_generation: '1', triggering_attempt_id: 'not-loaded', waiting_attempt_id: null, phase: 'ready', accepted_fragments: 0, diagnostic: null }, outcome: 'committed' } }),
+  ];
+  show(cacheOf(records));
+  expect(within(row('RecordRow', 'trace:1')).queryByRole('button', { name: /Triggered by/ })).toBeNull();
+  expect(within(row('RecordRow', 'trace:1')).getByText('not-loaded')).toBeTruthy();
+});
+
+it('compaction Inspector names the owning Turn, or Between turns for a manual summary', () => {
+  const records = [
+    traceRecord(1, { kind: 'user', request: null, location: { attempt_id: 'turn-a', step_id: '1' } }),
+    traceRecord(2, { kind: 'compaction', request: null, location: { attempt_id: 'turn-a', step_id: '1' }, has_detail: false, compaction: { mode: 'blocking', status: null, outcome: 'committed' } }),
+    traceRecord(3, { kind: 'compaction', request: null, location: {}, has_detail: false, compaction: { mode: 'manual', status: null, outcome: 'committed' } }),
+  ];
+  show(cacheOf(records));
+  fireEvent.click(row('RecordRow', 'trace:2'));
+  let inspector = within(screen.getByRole('complementary', { name: 'Event details' }));
+  expect(inspector.getAllByText('Turn 1').length).toBeGreaterThan(0);
+  expect(inspector.queryByText('Between turns')).toBeNull();
+  fireEvent.click(row('RecordRow', 'trace:3'));
+  inspector = within(screen.getByRole('complementary', { name: 'Event details' }));
+  expect(inspector.getAllByText('Between turns').length).toBeGreaterThan(0);
 });
 
 it('partial usage keeps unknown input absent in request and cumulative accounting', () => {
