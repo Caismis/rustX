@@ -2608,6 +2608,7 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
         let stop = tokio_util::sync::CancellationToken::new();
         let observe = async {
             watch_settled(&fixture).await;
+            let mut changes = fixture.manager.configuration_changes();
             skill("Version B");
             let edit =
                 notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
@@ -2616,7 +2617,9 @@ async fn a_user_skill_inside_a_workspace_refreshes_every_consumer() {
                 tokio::task::yield_now().await;
             }
             captured.entered().await;
-            applied(&fixture, 0).await;
+            while description(&runtime) != ["Version B"] {
+                changes.changed().await.unwrap();
+            }
             while !fixture.manager.applications.lock().worker_idle() {
                 tokio::task::yield_now().await;
             }
