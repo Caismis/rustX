@@ -14,7 +14,12 @@ import { viewId } from '../../src/app/workflows/ui/editor/selection';
 const canvas = (page: Page) => page.getByRole('region', { name: 'Workflow canvas' });
 const panel = (page: Page) => page.getByRole('complementary', { name: 'Inspector' });
 const card = (page: Page, path: BlockPath, kind: 'node' | 'start', id = '') => canvas(page).locator(`.react-flow__node[data-id="${viewId(path, kind, id)}"]`);
-async function activate(node: Locator) { await node.focus(); await node.press('Enter'); }
+async function activate(node: Locator) {
+  // React Flow hides the node until it has measured it, so it cannot receive focus yet.
+  await expect(node).toBeVisible();
+  await node.focus();
+  await node.press('Enter');
+}
 async function title(page: Page, node: Locator, value: string) {
   await activate(node);
   const field = panel(page).getByRole('textbox', { name: 'Node title', exact: true });
