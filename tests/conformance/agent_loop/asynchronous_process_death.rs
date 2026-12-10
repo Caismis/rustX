@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::io::Write as _;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -241,8 +242,10 @@ struct ProcessOwner {
 
 impl ProcessOwner {
     async fn kill(&mut self) {
-        nix::sys::signal::killpg(self.group, nix::sys::signal::Signal::SIGKILL)
-            .expect("kill the isolated conformance process group");
+        // Leave the independent machine supervisor alive so it can observe
+        // lease loss, reap the Client domain, and publish the settlement proof.
+        nix::sys::signal::kill(self.group, nix::sys::signal::Signal::SIGKILL)
+            .expect("kill the isolated Server process");
         let status = tokio::time::timeout(TIMEOUT, self.child.wait())
             .await
             .expect("child exits after SIGKILL")
@@ -338,6 +341,31 @@ fn auxiliary_state(
             (call, requests)
         })
         .collect()
+}
+
+async fn await_client_settlement(root: &Path) {
+    let pending = root.join("private/execution-pending");
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let mut marker = false;
+            for entry in std::fs::read_dir(&pending).unwrap() {
+                let path = entry.unwrap().path();
+                match path.extension().and_then(std::ffi::OsStr::to_str) {
+                    Some("proof") if path.metadata().is_ok_and(|metadata| metadata.len() == 32) => {
+                        return;
+                    }
+                    Some("json") => marker = true,
+                    _ => {}
+                }
+            }
+            if !marker {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the machine supervisor published the Client settlement proof");
 }
 
 /// Reopen the same on-disk Session through the real Manager and App Server.
@@ -585,6 +613,7 @@ async fn proactive_generation_and_ready_reconcile_after_real_process_death() {
         }
         drop(store);
 
+        await_client_settlement(&info.root).await;
         let (manager, connection, target) = reopen(&info).await;
         let result = rpc(
             &connection,

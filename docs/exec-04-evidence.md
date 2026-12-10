@@ -10,7 +10,7 @@ The installed-product branch starts at `6ca38dc3d3ffe87c9c476a15d10642abab8053ba
 | --- | --- |
 | T02 | `explicit_composition_reads_from_client_mount_namespace` and `stdio_mcp_session_runs_and_publishes_from_the_client_mount_view` start real processes with distinct Linux Workspace views. |
 | T12 | The installed TUI disconnects from the hosted Session catalog. The installed process harness covers observer disconnect during active work, stdio EOF with one canonical commit, WebSocket drain, and external Host loss with zero replay. `installed_ui_detach_cancels_the_client_with_both_lanes_occupied` parks a physical Client reply on each lane, submits four real watch stops on separate UI sockets and then drops the command owner. It proves that an unrelated settings request succeeds, that the matching cancellation physically stops the command before the data lane resumes, and that the Client releases its journal exactly once. The in-crate detach case separately establishes the exact full control queue by observing a fifth admission refusal. |
-| T23 | `standalone_server_commits_a_model_turn_without_a_client_or_helpers` submits one Fake Provider request, stops the standalone Server, moves the Workspace out of view, and reads the committed response on restart. `app_server_archive_stdio_download_works_without_web_or_runtime_attachment` reads a sealed canonical attachment in 32-byte ranges using `session/historyContentRead` and checks the complete archive bytes. The cold Server has no Workspace or Client, loads no Session runtime, and refuses the same read cut under a sibling Session. The separate live `artifact/read` path requires an attachment. |
+| T23 | `app_server_commits_a_model_turn_and_reads_cold_history_without_a_client` submits one Fake Provider request with an admitted machine Client, moves the Workspace out of view, and reads the committed response from a standalone Server. `app_server_archive_stdio_download_works_without_web_or_runtime_attachment` reads a sealed canonical attachment in 32-byte ranges using `session/historyContentRead` and checks the complete archive bytes. The cold Server has no Workspace or Client, loads no Session runtime, and refuses the same read cut under a sibling Session. The separate live `artifact/read` path requires an attachment. |
 | T24 | The archive manifests and restricted-PATH smoke checks verify binary ownership, and the build audits production dependencies. The installed WSS test feeds a real Client an older bootstrap revision, requires an explicit refusal, then admits the matching Client on the original reservation. Server handshake refusal also has dedicated protocol tests in EXEC-01 and EXEC-02. |
 | T25 | The installed browser fixture checks that two Workspaces and a fork share one machine Client, while Read, Bash and Write use each Session's own context. Deleting one Session preserves the machine and the other contexts. The TUI fixture exercises tool execution and owner shutdown in a PTY. Both Client layouts include the Python guards. Platform-specific archive results are recorded below. |
 | T41 | `websocket_and_unix_transports_serve_identical_seeded_operations` replays seeded operations through independent extraction paths. |
@@ -19,7 +19,7 @@ The installed-product branch starts at `6ca38dc3d3ffe87c9c476a15d10642abab8053ba
 | T45 | `client_death_after_canonical_host_result_cannot_rewrite_saved_history` keeps a sealed canonical attachment and a published Client Spill in one Conversation. After a real Linux SIGKILL, it verifies removal of the old storage, `NotFound` for the exact locator on the replacement, no Save replay, and the original canonical result. A cold standalone Server then exports the exact attachment bytes with the Workspace absent, with no Spill entry. The sealed image is seeded via the durable fixture API. |
 | T46 | Installed Hosted tests include bounded frames, full digest validation, one canonical commit, and an empty Server scratch directory. The Linux baseline below measures Host-to-Server traffic and compares settlement time, Server CPU, peak memory, and physical writes with the real HTTP MCP transport. The second baseline covers concurrent candidates without a Client at two sizes. Bound Client loser cleanup is verified by distinct allocation receipts and physical deletion. |
 | T49 | `deleted_session_recovers_only_for_cleanup_in_the_original_client` holds a real same-instance reattach until deletion reports cleanup pending. The original Client sends one Revoke receipt. The data lane accepts no requests, the Session stays absent from the catalog, and the original Workspace bytes remain unchanged. The remote SIGKILL fixture covers pending deletion when no authorized receipt is available. |
-| T52 | `standalone_server_validates_large_host_stream_without_a_client` uses a real external WebSocket Host against the standalone Server. It verifies individual frame bounds, wrong-digest refusal, one canonical result, and bounded continuation with truthful unavailable output. |
+| T52 | `app_server_validates_large_host_stream_without_client_storage` uses a real external WebSocket Host with an admitted machine whose output storage is unavailable. It verifies individual frame bounds, wrong-digest refusal, one canonical result, and bounded continuation with truthful unavailable output. |
 | T65 | Installed Linux tests cover strong Server/Client kills and restart fences. The shared installed process test checks remote refusal after a real Server SIGKILL and then a Client SIGKILL. The installed Client harness tests ordinary half-close, exact input/output and process identity across recovery, and cleanup-only reattachment after a lost Revoke receipt. Native macOS execution requires its independent release run. |
 | T66 | `exact_store_identity_ignores_origin_and_permissions_but_keeps_runtime_and_source` covers source identity, interpreter and uv path/version, and the FastMCP pin in the Client Store. |
 | T67 | `same_store_joins_one_owner_and_waiter_drop_cannot_release_its_stage` holds the physical build, verifies that a second caller joins it, and observes one build plus physical cleanup when the owner cancels. |
@@ -163,7 +163,7 @@ For Hosted, the fixtures sent 35, 67, and 259 requests carrying 2,819,196 B, 5,6
 | 2 MiB | 265.7 ms | 301.8 ms | 81,030 KiB | 82,132 KiB |
 | 16 MiB | 1,435.4 ms | 1,497.9 ms | 81,912 KiB | 83,308 KiB |
 
-Run `app_server_host::standalone_server_arbitrates_two_streaming_host_candidates_without_a_client` with the same `RUSTX_HOST_MEASUREMENT_MIB` option. Capture `HOST_MEASUREMENT` and `HOST_JOURNAL_MEASUREMENT`. Bound Client candidate cleanup is covered by the real Save receipt and Client file assertions in the EXEC-03 evidence.
+Run `app_server_host::app_server_arbitrates_two_streaming_host_candidates_without_client_storage` with the same `RUSTX_HOST_MEASUREMENT_MIB` option. Capture `HOST_MEASUREMENT` and `HOST_JOURNAL_MEASUREMENT`. Bound Client candidate cleanup is covered by the real Save receipt and Client file assertions in the EXEC-03 evidence.
 
 ### Bound Hosted publication
 
@@ -186,9 +186,9 @@ export RUSTX_REQUIRE_PROVIDER_EMULATOR=1
 export RUSTX_INSTALLED_PRODUCTS=/absolute/extracted-products
 mib=16
 RUSTX_HOST_MEASUREMENT_MIB="$mib" /absolute/process-harness --exact \
-  app_server_host::standalone_server_validates_large_host_stream_without_a_client --nocapture
+  app_server_host::app_server_validates_large_host_stream_without_client_storage --nocapture
 RUSTX_HTTP_MCP_MEASUREMENT_BYTES="$((mib * 1048576 - 4096))" /absolute/process-harness --exact \
-  app_server::near_limit_http_mcp_body_commits_only_a_bounded_preview_without_a_client --nocapture
+  app_server::near_limit_http_mcp_body_commits_only_a_bounded_preview_without_client_storage --nocapture
 ```
 
 ## Installed pure-model and cold history baseline
@@ -205,7 +205,7 @@ The warm turn used a median of 20 ms CPU at 10 ms counter resolution and wrote 1
 ```sh
 export RUSTX_INSTALLED_PRODUCTS=/absolute/extracted-products
 RUSTX_MODEL_MEASUREMENT=1 /absolute/process-harness --exact \
-  app_server::standalone_server_commits_a_model_turn_without_a_client_or_helpers --nocapture
+  app_server::app_server_commits_a_model_turn_and_reads_cold_history_without_a_client --nocapture
 ```
 
 Repeat for twenty samples and collect the `MODEL_MEASUREMENT` records.

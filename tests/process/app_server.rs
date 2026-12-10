@@ -342,7 +342,7 @@ async fn standalone_server_reads_cold_sessions_without_workspace_or_helpers() {
 }
 
 #[tokio::test]
-async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
+async fn app_server_commits_a_model_turn_and_reads_cold_history_without_a_client() {
     bounded(async {
         use rustx::app_server::protocol::*;
         let provider = crate::common::FixtureServer::start_with_body(|_, _, _| {
@@ -359,24 +359,12 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
         )
         .unwrap();
 
-        let (bin, rustx) = isolated_server_bin();
-        let isolated = || {
-            Command::new(&rustx)
-                .args(["app-server", "--listen", "stdio", "--runtime-root"])
-                .arg(fixture.root.path().join("runtime"))
-                .current_dir(fixture.root.path())
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", bin.path())
-                .env("TEST_KEY", "fixture")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap()
-        };
-        let mut child = isolated();
+        let (_bin, rustx) = isolated_server_pair();
+        let workspace = fixture.root.path().join("a");
+        let mut child = local_exec_command(&rustx, &fixture, fixture.sessions[0].as_str(), &workspace)
+            .env("TEST_KEY", "fixture")
+            .spawn()
+            .unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
         let session = fixture.sessions[0].clone();
@@ -431,7 +419,6 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
             Some((settlement_ms, cpu - before_cpu, writes - before_writes, peak_kib))
         } else { None };
         let request_count = provider.request_bodies().len();
-        assert_standalone_product_files(bin.path());
         assert_eq!(
             std::fs::read_dir(fixture.root.path().join("a"))
                 .unwrap()
@@ -450,9 +437,12 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
             at: rustx::durable::reading::ConversationWindowAt::Latest,
             limit: 8,
         };
-        let workspace = fixture.root.path().join("a");
         std::fs::rename(&workspace, fixture.root.path().join("retired")).unwrap();
-        let mut cold = isolated();
+        let (bin, server) = isolated_server_bin();
+        let mut cold = fixture.command_with_program(server, "stdio")
+            .env_clear().env("HOME", &home).env("PATH", bin.path())
+            .spawn().unwrap();
+        assert_standalone_product_files(bin.path());
         let client = driver::jsonl(cold.stdout.take().unwrap(), cold.stdin.take().unwrap());
         initialize_client(&client).await;
         #[cfg(target_os = "linux")]
@@ -500,13 +490,13 @@ async fn standalone_server_commits_a_model_turn_without_a_client_or_helpers() {
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-async fn standalone_server_reports_mcp_overflow_without_launching_a_client_or_spilling() {
+async fn http_mcp_reports_overflow_without_client_storage() {
     http_mcp_output(HttpMcpOutput::PreviewOverflow).await;
 }
 
 #[cfg(feature = "mcp-fixture")]
 #[tokio::test]
-async fn near_limit_http_mcp_body_commits_only_a_bounded_preview_without_a_client() {
+async fn near_limit_http_mcp_body_commits_only_a_bounded_preview_without_client_storage() {
     http_mcp_output(HttpMcpOutput::NearLimit).await;
 }
 
@@ -1125,15 +1115,15 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 types::{ManagedOutputContinuation, ToolExecutionStatus},
             },
         };
-        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
+        use std::os::unix::fs::FileTypeExt as _;
 
         let fixture = Fixture::new().await;
-        let with_client = matches!(case, HttpMcpOutput::BoundImport);
+        let with_storage = matches!(case, HttpMcpOutput::BoundImport);
         let over_limit = matches!(case, HttpMcpOutput::Oversized);
         #[cfg(target_os = "linux")]
         let measurement_bytes = std::env::var("RUSTX_HTTP_MCP_MEASUREMENT_BYTES").ok().map(|value| {
             let bytes: usize = value.parse().expect("measurement body size in bytes");
-            assert!(!over_limit && !with_client, "measure the standalone HTTP MCP path");
+            assert!(!over_limit && !with_storage, "measure HTTP MCP with unavailable Client storage");
             assert!((FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1..=16 * 1024 * 1024 - 4096).contains(&bytes));
             bytes
         });
@@ -1196,38 +1186,13 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         )
         .unwrap();
 
-        let (bin, rustx) = if with_client { isolated_server_pair() } else { isolated_server_bin() };
-        if !with_client {
-            let launch_probe = bin.path().join("rustx-execution-client");
-            std::fs::write(
-                &launch_probe,
-                "#!/bin/sh\nprintf 'launch\n' >> \"${0%/*}/client-launches\"\nexit 99\n",
-            ).unwrap();
-            std::fs::set_permissions(launch_probe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let (bin, rustx) = isolated_server_pair();
         let session = &fixture.sessions[0];
         let scratch = fixture.root.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
         let workspace = fixture.root.path().join("a").canonicalize().unwrap();
-        let client_scratch = bin.path().join("client-scratch");
-        let mut command = if with_client {
-            std::fs::create_dir(&client_scratch).unwrap();
-            let launcher = bin.path().join("rustx-execution-client");
-            std::fs::rename(&launcher, bin.path().join("client-real")).unwrap();
-            std::fs::write(&launcher,
-                r#"#!/bin/sh
-set -eu
-bin=${0%/*}
-export TMPDIR="$bin/client-scratch"
-exec "$bin/client-real" "$@"
-"#,
-            ).unwrap();
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
-            local_exec_command(&rustx, &fixture, session.as_str(), &workspace)
-        } else {
-            fixture.command_with_program(rustx, "stdio")
-        };
-        let mut child = command
+        let client_scratch = stage_client_capture_storage(bin.path(), with_storage);
+        let mut child = local_exec_command(&rustx, &fixture, session.as_str(), &workspace)
             .env_clear()
             .env("HOME", home)
             .env("PATH", bin.path())
@@ -1243,7 +1208,7 @@ exec "$bin/client-real" "$@"
             let (cpu, writes) = process_cpu_and_write_counters(&process);
             (process, cpu, writes, std::time::Instant::now())
         });
-        let attempt = start_turn(&client, &target, "overflow without execution binding").await;
+        let attempt = start_turn(&client, &target, "overflow through a machine Workspace").await;
         // The attachment is already subscribed. Its settlement publication
         // provides the outcome without reading a checkpoint during a mutation.
         loop {
@@ -1277,19 +1242,10 @@ exec "$bin/client-real" "$@"
                 "http_mcp_business_rpcs": 1,
             }));
         }
-        let scratch_entries = std::fs::read_dir(&scratch).unwrap()
-            .map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
-        if with_client {
-            let [binding] = scratch_entries.as_slice() else {
-                panic!("Server scratch contains only the local binding: {scratch_entries:?}");
-            };
-            assert!(binding.file_name().unwrap().to_string_lossy().starts_with("rx-"));
-            let mut binding_entries = std::fs::read_dir(binding).unwrap()
-                .map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
-            binding_entries.sort_unstable();
-            assert_eq!(binding_entries, ["b", "s"], "only bootstrap and Unix socket");
-            assert!(binding.join("s").metadata().unwrap().file_type().is_socket());
-            assert!(binding.join("b").metadata().unwrap().len() <= 4096);
+        let binding = assert_only_client_binding(&scratch);
+        assert!(binding.join("s").metadata().unwrap().file_type().is_socket());
+        assert!(binding.join("b").metadata().unwrap().len() <= 4096);
+        if with_storage {
             let captures = std::fs::read_dir(&client_scratch).unwrap().filter_map(|entry| {
                 let entry = entry.unwrap();
                 entry.file_name().to_string_lossy().starts_with("rustx-save-").then(|| entry.path())
@@ -1298,8 +1254,6 @@ exec "$bin/client-real" "$@"
             let files = std::fs::read_dir(directory).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
             let [file] = files.as_slice() else { panic!("one physical published file: {files:?}") };
             assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "x".repeat(original_bytes));
-        } else {
-            assert_eq!(scratch_entries, [] as [PathBuf; 0], "no Server Spill before teardown");
         }
         result(&client, Method::SessionDetach { target }).await;
         client.close().await;
@@ -1319,11 +1273,7 @@ exec "$bin/client-real" "$@"
             names.contains(&"echo"),
             "HTTP MCP tool not advertised: {names:?}"
         );
-        assert!(
-            !bin.path().join("client-launches").exists(),
-            "zero Client starts"
-        );
-        if with_client {
+        if with_storage {
             assert!(std::fs::read_dir(&client_scratch).unwrap().all(|entry| {
                 !entry.unwrap().file_name().to_string_lossy().starts_with("rustx-save-")
             }));
@@ -1389,7 +1339,7 @@ exec "$bin/client-real" "$@"
                 tool.result.truncation.as_ref().and_then(|cut| cut.original_bytes),
                 Some(original_bytes as u64)
             );
-            if with_client {
+            if with_storage {
                 assert!(matches!(
                     tool.result.managed_output.as_deref(),
                     Some(ManagedOutputContinuation::Complete { locator }) if locator.starts_with("/.rustx-output/import")
@@ -1399,8 +1349,8 @@ exec "$bin/client-real" "$@"
                 assert!(matches!(
                     tool.result.managed_output.as_deref(),
                     Some(ManagedOutputContinuation::Unavailable { diagnostic })
-                        if diagnostic.contains("no eligible Execution Client save binding")
-                ));
+                        if diagnostic == "Full output was not saved through the selected Execution Client."
+                ), "{:?}", tool.result.managed_output);
                 assert!(!preview.as_text().contains("Read or Grep"));
             }
         }
@@ -1543,6 +1493,56 @@ pub(super) fn isolated_server_pair() -> (tempfile::TempDir, PathBuf) {
         std::path::Path::new(env!("CARGO_BIN_EXE_rustx")),
     );
     (bin, rustx)
+}
+
+pub(super) fn stage_client_capture_storage(bin: &std::path::Path, available: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = bin.join("client-scratch");
+    if available {
+        std::fs::create_dir(&scratch).unwrap();
+    } else {
+        // A regular file makes directory creation fail even for privileged tests.
+        std::fs::write(&scratch, b"capture storage unavailable").unwrap();
+    }
+    let launcher = bin.join("rustx-execution-client");
+    std::fs::rename(&launcher, bin.join("client-real")).unwrap();
+    std::fs::write(
+        &launcher,
+        r#"#!/bin/sh
+set -eu
+bin=${0%/*}
+export TMPDIR="$bin/client-scratch"
+exec "$bin/client-real" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    scratch
+}
+
+pub(super) fn assert_only_client_binding(scratch: &std::path::Path) -> PathBuf {
+    let entries = std::fs::read_dir(scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    let [binding] = entries.as_slice() else {
+        panic!("Server scratch must contain only the local binding: {entries:?}");
+    };
+    assert!(
+        binding
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("rx-")
+    );
+    let mut entries = std::fs::read_dir(binding)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    assert_eq!(entries, ["b", "s"], "only bootstrap and Unix socket");
+    binding.clone()
 }
 
 fn local_exec_command(
@@ -5786,12 +5786,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
         assert!(history_body.contains("b:unset"));
         assert!(!history_body.contains("fake-b"));
         assert!(!history_body.contains("result-b"));
-        let thread_id = app_server_conformance::thread_id(&recovered, session.clone()).await;
-        let Response::Failure(attach_failure) = rpc(&recovered, 3, Method::SessionAttach { thread_id }).await else {
-            panic!("bare Server cannot attach while the previous execution claim is outstanding");
-        };
-        assert!(attach_failure.error.message.contains("unsettled execution binding"));
-        assert_eq!(diagnostics(&recovered).await.loaded, 0);
+        assert_eq!(diagnostics(&recovered).await.loaded, 0, "cold reads never attach a Session");
         let workspace = users[1].1.root.path().join("a");
         let effect = workspace.join("host-effect");
         assert_eq!(std::fs::read(&effect).unwrap(), b"x");
@@ -6033,8 +6028,8 @@ async fn app_server_archive_stdio_download_works_without_web_or_runtime_attachme
 
 /// The complete owned-process lifecycle through the one external protocol
 /// (relocated from the retired standalone launch process): `rustx app-server
-/// --listen stdio` binds only host defaults (no path flags, empty `PATH`),
-/// stdout starts with the protocol, the attached Session reports its model,
+/// --listen stdio` uses its default User config and runtime paths with an empty
+/// `PATH`, stdout starts with the protocol, and the attached Session reports its model,
 /// tools and safe catalog, a real turn reaches the provider with the catalog's
 /// request parameters and credential, a workspace MCP definition the Agent
 /// does not select stays inert, and shutdown is an explicit owner signal.
@@ -6109,7 +6104,8 @@ chat_reasoning_replay = "omit"
             .env("HOME", &home)
             .env("PATH", "")
             .env("RUSTX_PROCESS_TEST_KEY", "process-secret")
-            .args(["app-server", "--listen", "stdio"])
+            .args(["app-server", "--listen", "stdio", "--local-session-root"])
+            .arg(&workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -6186,12 +6182,12 @@ async fn app_server_failed_attach_composition_leaves_the_catalog_untouched() {
     bounded(async {
         let f = Fixture::new().await;
         let catalog_path = f.root.path().join("runtime/sessions/catalog.json");
-        // The Session's Workspace no longer exists, so it cannot compose.
-        std::fs::remove_dir(f.root.path().join("a")).unwrap();
-        let before = std::fs::read(&catalog_path).unwrap();
         let mut child = f.command("stdio").spawn().unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
+        // Remove the registered directory before the Session tries to compose.
+        std::fs::remove_dir(f.root.path().join("a")).unwrap();
+        let before = std::fs::read(&catalog_path).unwrap();
         let response = rpc(
             &client,
             2,

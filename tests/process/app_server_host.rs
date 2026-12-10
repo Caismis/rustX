@@ -2,7 +2,8 @@
 #![cfg(unix)]
 use super::{
     app_server::{
-        assert_standalone_product_files, bounded, isolated_server_bin, server_program, terminate,
+        assert_only_client_binding, bounded, isolated_server_pair, server_program,
+        stage_client_capture_storage, terminate,
     },
     app_server_readiness::websocket_startup,
 };
@@ -122,16 +123,16 @@ provider.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn standalone_server_validates_large_host_stream_without_a_client() {
-    standalone_host_stream(false).await;
+async fn app_server_validates_large_host_stream_without_client_storage() {
+    host_stream_without_client_storage(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn standalone_server_arbitrates_two_streaming_host_candidates_without_a_client() {
-    standalone_host_stream(true).await;
+async fn app_server_arbitrates_two_streaming_host_candidates_without_client_storage() {
+    host_stream_without_client_storage(true).await;
 }
 
-async fn standalone_host_stream(concurrent_candidate: bool) {
+async fn host_stream_without_client_storage(concurrent_candidate: bool) {
     bounded(async {
         use base64::Engine as _;
         use rustx::{
@@ -164,10 +165,12 @@ async fn standalone_host_stream(concurrent_candidate: bool) {
             "providers":{"emulator":{"protocol":"openai_chat_completions","base_url":provider.openai_base_url(),"api_key":"$HOST_TEST_KEY"}},
             "models":{"emulator/chat-model":{"provider":"emulator","id":"chat-model","context_window":128_000,"max_output_tokens":1024,"capabilities":{"input_modalities":["text"],"output_modalities":["text"]},"compat":{"chat_reasoning_replay":"omit"}}}
         })).unwrap()).unwrap();
-        let (bin, server) = isolated_server_bin();
+        let (bin, server) = isolated_server_pair();
+        stage_client_capture_storage(bin.path(), false);
         let mut command = server_command(root.path(), server);
         command.env_clear().env("HOME", root.path().join("home")).env("PATH", bin.path())
-            .env("TMPDIR", &scratch).env("HOST_TEST_KEY", "fixture");
+            .env("TMPDIR", &scratch).env("HOST_TEST_KEY", "fixture")
+            .arg("--local-session-root").arg(&workspace);
         let (mut child, endpoint, diagnostics) = launch(command).await;
         let mut host = Peer::connect(&endpoint).await;
         let definitions = ["business", "inventory"].map(|namespace| HostToolDefinition {
@@ -239,7 +242,7 @@ async fn standalone_host_stream(concurrent_candidate: bool) {
             losing["uploadId"] = json!(uuid::Uuid::new_v4().to_string());
             accepted(send(peer, &mut losing_counts, "begin", json!({"candidate":losing,"items":items,"success":true})).await);
             // Keep one incomplete candidate live while the other validates
-            // its whole body. Neither connection attaches storage to this Server.
+            // its whole body with Client storage unavailable.
             for (index, chunk) in body.as_bytes().chunks(MAX_CHUNK_BYTES).take(4).enumerate() {
                 accepted(send(peer, &mut losing_counts, "chunk", json!({
                     "candidate":losing,"itemIndex":0,"sequence":(index + 1).to_string(),
@@ -284,14 +287,13 @@ async fn standalone_host_stream(concurrent_candidate: bool) {
                 "server_peak_rss_kib": peak_kib, "server_write_bytes": writes - start_writes,
                 "server_cpu_ticks": cpu - start_cpu, "settlement_ms": started.elapsed().as_secs_f64() * 1000.0,
                 "upload_ms": upload_ms, "including_settlement_ms": upload_started.elapsed().as_secs_f64() * 1000.0,
-                "client_save_rpcs": 0,
                 "concurrent_candidates": if concurrent_candidate { 2 } else { 1 },
                 "losing_candidate_frames": losing_counts.0,
                 "losing_candidate_json_bytes": losing_counts.1,
             }));
         }
 
-        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "no Server Spill before shutdown");
+        assert_only_client_binding(&scratch);
         let requests = provider.requests().await;
         assert_eq!(requests.len(), 2, "the model call and one bounded tool continuation");
         let tool_content: Vec<_> = requests[1]["body"]["messages"].as_array().unwrap().iter()
@@ -328,7 +330,6 @@ async fn standalone_host_stream(concurrent_candidate: bool) {
         assert_eq!(result.truncation.as_ref().unwrap().original_bytes, Some(body.len() as u64));
         assert!(matches!(result.managed_output.as_deref(), Some(ManagedOutputContinuation::Unavailable { .. })));
         assert_eq!(std::fs::read_dir(workspace).unwrap().count(), 0);
-        assert_standalone_product_files(bin.path());
         provider.finish().await;
     }).await;
 }

@@ -28,7 +28,7 @@
 
 #[path = "agent_loop/asynchronous_compaction.rs"]
 mod asynchronous_compaction;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[path = "agent_loop/asynchronous_process_death.rs"]
 mod asynchronous_process_death;
 

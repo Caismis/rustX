@@ -39,10 +39,10 @@ PROCESS_CASES = (
     "app_server_concurrent_sessions_finish_across_external_disconnect",
     "t10_stdio_cli_eof_preserves_gated_attempt_and_original_canonical_commit",
     "app_server_websocket_drain_supervises_active_root_and_cold_resume",
-    "standalone_server_commits_a_model_turn_without_a_client_or_helpers",
+    "app_server_commits_a_model_turn_and_reads_cold_history_without_a_client",
     "app_server_archive_stdio_download_works_without_web_or_runtime_attachment",
-    "standalone_server_reports_mcp_overflow_without_launching_a_client_or_spilling",
-    "near_limit_http_mcp_body_commits_only_a_bounded_preview_without_a_client",
+    "http_mcp_reports_overflow_without_client_storage",
+    "near_limit_http_mcp_body_commits_only_a_bounded_preview_without_client_storage",
     "http_mcp_imports_complete_output_through_the_bound_client",
     "execution_enrollment_waits_for_client_and_session_deletion_keeps_it",
     "installed_machine_workspaces_keep_configuration_and_contexts_separate",
@@ -56,8 +56,8 @@ PROCESS_CASES = (
     "doctor_probes_selected_managed_python_in_an_owned_client",
 )
 HOST_CASES = (
-    "standalone_server_validates_large_host_stream_without_a_client",
-    "standalone_server_arbitrates_two_streaming_host_candidates_without_a_client",
+    "app_server_validates_large_host_stream_without_client_storage",
+    "app_server_arbitrates_two_streaming_host_candidates_without_client_storage",
     "host_effect_is_unknown_after_process_death_and_is_never_automatically_replayed",
 )
 LINUX_HOST_CASES = (
