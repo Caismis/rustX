@@ -295,6 +295,10 @@ pub(crate) struct CatalogPublication {
 }
 
 impl CatalogPublication {
+    pub(crate) fn key(&self) -> CatalogKey {
+        self.key
+    }
+
     pub(crate) fn capture(key: CatalogKey) -> Option<Self> {
         Self::capture_locked(key, &mut store().lock().expect("MCP catalog store"))
     }

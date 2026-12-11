@@ -147,6 +147,7 @@ impl McpPreparationOwner {
         &self,
         server: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
+        publication: Option<CatalogPublication>,
     ) -> Result<McpRuntimeGeneration, CapabilityPreparationError> {
         let counted = self
             .preparation_lifecycle()
@@ -160,6 +161,11 @@ impl McpPreparationOwner {
             self.mcp_invalidation.clone(),
             self.preparation_cancellation.child(),
         );
+        // Resource requests and calls using cached declarations can open the
+        // transport without live Code Mode discovery.
+        if let Some(publication) = publication {
+            connection.configure_catalog_store(publication);
+        }
         Ok(McpRuntimeGeneration::from_connection(
             server.clone(),
             connection,
@@ -177,7 +183,6 @@ impl McpPreparationOwner {
         key: Option<CatalogKey>,
         require_live: bool,
     ) -> McpPreparationOutcome {
-        use crate::tools::mcp::McpConnection;
         if cancellation.is_cancelled() || self.preparation_cancellation.is_cancelled() {
             return Err("MCP preparation cancelled".to_owned());
         }
@@ -199,28 +204,9 @@ impl McpPreparationOwner {
                 if cancellation.is_cancelled() || self.preparation_cancellation.is_cancelled() {
                     return Err("MCP preparation cancelled".into());
                 }
-                let counted = self
-                    .preparation_lifecycle()
-                    .map(|lifecycle| lifecycle.try_enter_preparation())
-                    .transpose()
+                let generation = self
+                    .lazy_mcp_generation(server, binding, publication)
                     .map_err(|_| "MCP preparation cancelled".to_owned())?;
-                let connection = McpConnection::lazy(
-                    server.clone(),
-                    binding.clone(),
-                    self.workspace.clone(),
-                    self.mcp_invalidation.clone(),
-                    self.preparation_cancellation.child(),
-                );
-                if let Some(publication) = publication {
-                    connection.configure_catalog_store(publication);
-                }
-                let generation = McpRuntimeGeneration::from_connection(
-                    server.clone(),
-                    connection,
-                    counted,
-                    tokio::runtime::Handle::current(),
-                    &self.mcp_retirements,
-                );
                 return Self::validate_registrations(
                     server,
                     binding,

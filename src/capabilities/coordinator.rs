@@ -21,6 +21,7 @@ use crate::tools::executor::{ToolRegistration, ToolRegistry};
 use crate::tools::mcp::McpInvalidationState;
 #[cfg(test)]
 use crate::tools::mcp::McpServerRuntime;
+use crate::tools::mcp::catalog_store::{CatalogKey, CatalogPublication};
 use crate::tools::mcp::{
     McpRuntimeGeneration, McpRuntimeLeaseAuthority, McpRuntimeLeaseSet, McpServerBindings,
 };
@@ -1343,13 +1344,7 @@ impl CapabilityCoordinator {
                 &mut availability,
                 cancellation,
                 |server_id, binding| async move {
-                    let publication = crate::tools::mcp::catalog_store::CatalogKey::for_source(
-                        self.mcp_catalog_isolation(),
-                        &server_id,
-                        &binding,
-                        &self.inner.mcp_owner.workspace,
-                    )
-                    .and_then(crate::tools::mcp::catalog_store::CatalogPublication::capture);
+                    let publication = self.capture_mcp_catalog(&server_id, &binding);
                     // Environment construction keeps its own policy. Once it
                     // hands off a prepared package, its MCP continuation joins
                     // the same first-submission clock without taking a new slot.
@@ -1539,10 +1534,11 @@ impl CapabilityCoordinator {
                 .unwrap_or_else(|| ToolSourceId::Mcp(server_id.clone()));
             if !inputs.source_demand.sources.contains(&source_id) {
                 if code_sources.contains(&source_id) {
-                    let generation = self
-                        .inner
-                        .mcp_owner
-                        .lazy_mcp_generation(server_id, binding)?;
+                    let generation = self.inner.mcp_owner.lazy_mcp_generation(
+                        server_id,
+                        binding,
+                        self.capture_mcp_catalog(server_id, binding),
+                    )?;
                     if code_resources.contains(&source_id) {
                         resource_bindings.insert(
                             source_id.clone(),
@@ -1803,12 +1799,21 @@ impl CapabilityCoordinator {
                 runtime,
             ))
         });
-        crate::tools::code_mode::Directory::new(
-            grants,
-            self.inner.source_preparation_slots.clone(),
+        crate::tools::code_mode::Directory::new(grants, self.inner.source_preparation_slots.clone())
+    }
+
+    fn capture_mcp_catalog(
+        &self,
+        server: &McpServerId,
+        binding: &crate::tools::mcp::McpServerBinding,
+    ) -> Option<CatalogPublication> {
+        CatalogKey::for_source(
             self.mcp_catalog_isolation(),
+            server,
+            binding,
             &self.inner.workspace,
         )
+        .and_then(CatalogPublication::capture)
     }
 
     fn mcp_catalog_isolation(&self) -> &Path {
@@ -1851,12 +1856,8 @@ impl CapabilityCoordinator {
                     {
                         return (server_id, Err("MCP preparation was cancelled".into()));
                     }
-                    let key = crate::tools::mcp::catalog_store::CatalogKey::for_source(
-                        isolation,
-                        &server_id,
-                        &binding,
-                        &owner.workspace,
-                    );
+                    let key =
+                        CatalogKey::for_source(isolation, &server_id, &binding, &owner.workspace);
                     let require_live = startup_live_mcp.is_none_or(|required| {
                         required.contains(&ToolSourceId::Mcp(server_id.clone()))
                     });
@@ -2092,10 +2093,11 @@ impl CapabilityCoordinator {
             if required.contains(source_id) {
                 bindings.push((server_id, binding.clone()));
             } else {
-                let generation = self
-                    .inner
-                    .mcp_owner
-                    .lazy_mcp_generation(&server_id, binding)?;
+                let generation = self.inner.mcp_owner.lazy_mcp_generation(
+                    &server_id,
+                    binding,
+                    self.capture_mcp_catalog(&server_id, binding),
+                )?;
                 if plan.resource_sources.contains(source_id) {
                     resource_bindings.insert(
                         source_id.clone(),

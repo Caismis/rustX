@@ -21,6 +21,8 @@ use crate::tools::types::{
 };
 
 mod bridge;
+#[cfg(all(test, feature = "mcp-fixture"))]
+mod catalog_invalidation_tests;
 mod directory;
 mod process;
 

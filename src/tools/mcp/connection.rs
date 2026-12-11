@@ -251,6 +251,10 @@ impl McpConnection {
         let _ = self.catalog_publication.set(publication);
     }
 
+    pub(crate) fn catalog_publication(&self) -> Option<&super::catalog_store::CatalogPublication> {
+        self.catalog_publication.get()
+    }
+
     #[cfg(all(test, feature = "mcp-fixture"))]
     pub(crate) fn forget_cached_declarations(&self) {
         if let Some(publication) = self.catalog_publication.get() {

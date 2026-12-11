@@ -13,9 +13,8 @@ use crate::local_runtime::dispatcher::ChildControlHandle;
 use crate::runtime::cancellation::ExecutionCancellation;
 use crate::runtime::subagent::catalog_binding::BoundCatalog;
 use crate::tools::executor::ToolRegistration;
-use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication, McpCatalogSnapshot};
+use crate::tools::mcp::catalog_store::{self, CatalogPublication, McpCatalogSnapshot};
 use crate::tools::mcp::{McpRuntimeBinding, McpServerBinding, source_server_id};
-use crate::tools::workspace::Workspace;
 
 const PAGE_BYTES: usize = 256 * 1024;
 
@@ -31,8 +30,6 @@ struct Source {
     selection: SourceToolSelection,
     binding: McpServerBinding,
     runtime: McpRuntimeBinding,
-    publication: Option<CatalogPublication>,
-    catalog_key: Option<CatalogKey>,
     binding_gate: Semaphore,
     bound: OnceLock<Arc<Bound>>,
 }
@@ -55,8 +52,6 @@ impl Directory {
             ),
         >,
         slots: Arc<Semaphore>,
-        isolation: &std::path::Path,
-        workspace: &Workspace,
     ) -> Self {
         static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
@@ -66,13 +61,6 @@ impl Directory {
             sources: grants
                 .into_iter()
                 .map(|(id, selection, binding, runtime)| {
-                    let key = CatalogKey::for_source(
-                        isolation,
-                        &source_server_id(&id),
-                        &binding,
-                        workspace,
-                    );
-                    let publication = key.and_then(CatalogPublication::capture);
                     (
                         id.to_string(),
                         Source {
@@ -80,8 +68,6 @@ impl Directory {
                             selection,
                             binding,
                             runtime,
-                            publication,
-                            catalog_key: key,
                             binding_gate: Semaphore::new(1),
                             bound: OnceLock::new(),
                         },
@@ -288,25 +274,23 @@ impl Directory {
         cancellation: &ExecutionCancellation,
     ) -> Result<Arc<McpCatalogSnapshot>, HostError> {
         let cancelled = || diagnostic("cancelled", "MCP catalog binding cancelled");
-        let key = source.catalog_key;
+        let connection = source.runtime.connection();
         // A frozen instance whose source revision changed can still bind its
         // own transport. Shared metadata must still belong to its captured authority.
-        let publication = source
-            .publication
-            .as_ref()
+        let publication = connection
+            .catalog_publication()
             .filter(|authority| authority.eligible());
-        let shared_key = key.filter(|_| publication.is_some());
         let mut snapshot = publication.and_then(CatalogPublication::get);
         let mut acquisition = None;
         if snapshot.is_none()
-            && let Some(key) = shared_key
+            && let Some(authority) = publication
         {
             acquisition = Some(tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return Err(cancelled()),
-                guard = catalog_store::acquire(key) => guard.map_err(|error| diagnostic("catalog_unavailable", error.to_string()))?,
+                guard = catalog_store::acquire(authority.key()) => guard.map_err(|error| diagnostic("catalog_unavailable", error.to_string()))?,
             });
-            snapshot = publication.and_then(CatalogPublication::get);
+            snapshot = authority.get();
         }
         if let Some(snapshot) = snapshot {
             return Ok(snapshot);
@@ -317,10 +301,6 @@ impl Directory {
             () = cancellation.cancelled() => return Err(cancelled()),
             permit = self.slots.acquire() => permit.expect("Session metadata capacity stays open"),
         };
-        let connection = source.runtime.connection();
-        if let Some(authority) = publication {
-            connection.configure_catalog_store(authority.clone());
-        }
         let discovery = connection
             .discover_programmatic(cancellation)
             .await
