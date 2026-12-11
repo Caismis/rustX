@@ -405,21 +405,34 @@ pub(super) fn assert_reading_fragment_source(
     )
     .unwrap();
     assert_eq!(fragment_root_bytes(store, snapshot, sequence), expected);
-    // Exercise the same cached request inspection reads as an attached client.
+    let expected: serde_json::Value = serde_json::from_slice(&expected).unwrap();
     let mut offset = 0;
     loop {
         let page = store
             .request_field_page_at(sequence, sequence, &["messages".into()], offset, 32)
             .unwrap();
         assert_eq!(page.total, 600);
+        assert_eq!(page.offset, offset);
         assert!(!page.fields.is_empty() && page.fields.len() <= 32);
-        for field in page.fields {
+        let end = offset + page.fields.len() as u64;
+        assert_eq!(page.next_offset, (end < page.total).then_some(end));
+        assert!(end <= page.total);
+        for (index, field) in page.fields.into_iter().enumerate() {
+            let ordinal = offset as usize + index;
+            assert_eq!(field.path, ["messages".to_owned(), ordinal.to_string()]);
             let chunk = store
                 .request_value_read_at(sequence, sequence, &field.path, 0, 65_536)
                 .unwrap();
             assert_eq!(chunk.readable_end, field.encoded_bytes);
             assert!(chunk.next_offset.is_none());
-            let value: serde_json::Value = serde_json::from_slice(&chunk.bytes).unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(&chunk.bytes).unwrap();
+            assert_eq!(value, expected["messages"][ordinal]);
+            value["content"] = serde_json::to_value(&field.content).unwrap();
+            value["collections"] = serde_json::json!([{
+                "domain": format!("messages.{ordinal}.blocks"),
+                "revision": "1", "total": "1", "loaded": "1", "next_offset": null
+            }]);
+            value["deferred"] = false.into();
             assert_eq!(field.value, value);
         }
         let Some(next) = page.next_offset else { break };
