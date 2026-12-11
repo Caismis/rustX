@@ -377,6 +377,14 @@ async fn transient_retry_uses_shared_identity_and_frozen_request() {
             "each terminal identifies the exact request start it settles"
         );
     }
+    let relations = crate::scripted_suites::support::audit::assert_primary_input_trace(
+        tool_runtime.durable_store().as_ref(),
+        &[false, false],
+    );
+    assert_eq!(
+        relations[1],
+        rustx::observation::trace::TraceRequestInputRelation::Reuse
+    );
     let opened = publication.opened();
     assert_eq!(opened.len(), 2);
     assert_ne!(opened[0].stream_id, opened[1].stream_id);

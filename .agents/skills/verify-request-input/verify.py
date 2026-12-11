@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Check the request-input contract using local TLC and Lean installations."""
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+MODEL = Path(__file__).resolve().parent / "model"
+JAR = Path(os.environ["TLC_JAR"]).resolve()
+LEAN = Path(os.environ["LEAN_BIN"]).resolve()
+
+
+def checked(command, directory, expected, success=True):
+    run = subprocess.run(command, cwd=directory, text=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, check=False)
+    if (run.returncode == 0) != success or expected not in run.stdout:
+        raise SystemExit(run.stdout or f"unexpected exit {run.returncode} for {command}")
+    return run.stdout
+
+
+def changed(source, before, after):
+    if source.count(before) != 1:
+        raise ValueError(f"mutation no longer has a unique site: {before}")
+    return source.replace(before, after)
+
+
+def tlc_checks(directory):
+    source = (MODEL / "RequestInput.tla").read_text()
+    spec = directory / "RequestInput.tla"
+    spec.write_text(source)
+    shutil.copy(MODEL / "RequestInput.cfg", directory)
+    command = ["java", "-XX:+UseParallelGC", "-Xmx768m", "-cp", str(JAR), "tlc2.TLC",
+               "-workers", "1", "-fp", "0", "-seed", "1", "-noGenerateSpecTE", "RequestInput"]
+    result = checked(command, directory, "Model checking completed. No error has been found.")
+    print(result.splitlines()[0])
+    print("TLC JAR SHA-256", hashlib.sha256(JAR.read_bytes()).hexdigest())
+    print(next(line for line in result.splitlines() if line.startswith("Model checking completed.")))
+    print(re.search(r"^\d+ states generated, .*queue\.$", result, re.MULTILINE)[0])
+    print(re.search(r"The depth of the complete state graph search is \d+\.", result)[0])
+    mutations = [
+        ("announce install before a start", "operation' = \"installed\"\n           /\\ UNCHANGED <<tail, pending, starts, count, boundaries, warm>>",
+         "operation' = \"installed\" /\\ boundaries' = {[request |-> count+1, owner |-> 1]}\n           /\\ UNCHANGED <<tail, pending, starts, count, warm>>", "CommittedOwner"),
+        ("use another attempt's owner", "request |-> count+1, owner |-> pending.owner", "request |-> count+1, owner |-> 3 - pending.owner", "CommittedOwner"),
+        ("repeat the adoption boundary", "IF pending.compact /\\ boundaries = {}", "IF pending.compact", "FirstAdoption"),
+        ("read live tail at commit", "input |-> Items(pending)", "input |-> Items([pending EXCEPT !.tail = tail])", "FrozenOccurrences"),
+        ("claim reuse after reopen", 'IF ~warm THEN "unconfirmed"', 'IF ~warm THEN "reuse"', "ColdIndependent"),
+        ("skip append prefix proof", 'prev.compact # pending.compact THEN "independent"', 'prev.compact # pending.compact THEN "append"', "SoundPrefix"),
+    ]
+    for label, before, after, rule in mutations:
+        spec.write_text(changed(source, before, after))
+        result = checked(command, directory, f"Invariant {rule} is violated", success=False)
+        path = re.findall(r"State \d+: <([^ >]+)", result)
+        print(f"TLC rejected {label} ({rule}) at {' -> '.join(path)}")
+    spec.write_text(changed(source, " /\\ WF_vars(Commit \\/ Cancel)", ""))
+    result = checked(command, directory, "Temporal property PreparedResolves was violated.", success=False)
+    if "Stuttering" not in result:
+        raise SystemExit(result)
+    print("TLC rejected removing progress fairness (PreparedResolves): pending request can stutter forever")
+
+
+def lean_checks(directory):
+    source = (MODEL / "RequestInput.lean").read_text()
+    spec = directory / "RequestInput.lean"
+    spec.write_text(source)
+    version = checked([LEAN, "--version"], directory, "version 4.19.0,")
+    print(version.strip())
+    command = [LEAN, "-DwarningAsError=true", spec.name]
+    result = checked(command, directory, "'RequestInput.replay_complete' depends on axioms")
+    audited = {m[0]: m[1] for m in re.findall(r"'RequestInput\.(\w+)' (.*)", result)}
+    theorems = set(re.findall(r"^theorem (\w+)", source, re.MULTILINE))
+    if not theorems or audited.keys() != theorems:
+        raise SystemExit("missing theorem axiom audit")
+    for audit in audited.values():
+        if audit != "does not depend on any axioms":
+            match = re.fullmatch(r"depends on axioms: \[(.*?)\]", audit)
+            if not match or set(match[1].split(", ")) - {"propext", "Quot.sound"}:
+                raise SystemExit(f"unexpected axiom audit: {audit}")
+    print(result.strip())
+    fixture = "\ndef snap (h : Nat) (keys : List Nat) (media : Nat) : Frozen := ⟨h, keys, fun _ => some media⟩\n"
+    prefix = source.split("private theorem shared_prefix")[0] + fixture
+    mutations = [
+        ("ignore exact header", "old.header ≠ cur.header ∨ ", "", "classify (snap 0 [1] 0) (snap 1 [1] 0) = .changed"),
+        ("ignore frozen media", " ∧ (∀ k ∈ old.keys, old.media k = cur.media k)", "", "classify (snap 0 [1] 0) (snap 0 [1] 1) = .unconfirmed"),
+        ("use length as prefix", "old.keys <+: cur.keys", "old.keys.length ≤ cur.keys.length", "classify (snap 0 [1,2] 0) (snap 0 [2,1] 0) = .unconfirmed"),
+        ("skip the first suffix item", ".append old.keys.length", ".append (old.keys.length+1)", "classify (snap 0 [2,2] 0) (snap 0 [2,2,3] 0) = .append 2"),
+        ("deduplicate input", "s.keys.map fun k", "s.keys.eraseDups.map fun k", "(normalize id (fun k _ => k) (snap 0 [7,7] 0)).2 = [7,7]"),
+    ]
+    for label, before, after, witness in mutations:
+        original = prefix + f"\nexample : {witness} := by decide\nend RequestInput\n"
+        spec.write_text(original)
+        checked(command, directory, "")
+        spec.write_text(changed(original, before, after))
+        checked(command, directory, "tactic 'decide' proved that the proposition", success=False)
+        print(f"Lean rejected {label} on concrete input")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="request-input-") as scratch:
+        tlc_checks(Path(scratch))
+        lean_checks(Path(scratch))

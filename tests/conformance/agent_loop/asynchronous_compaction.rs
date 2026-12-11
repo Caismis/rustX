@@ -288,6 +288,54 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
         after = page.next_sequence;
         journal.extend(page.events);
     }
+    let primary: Vec<_> = journal
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            E::ModelRequestStarted {
+                request_id,
+                owner: rustx::model::ModelRequestOwner::Agent { identity },
+                ..
+            } => Some((entry.sequence, request_id, identity)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(primary.len(), requests.len() - summaries.len());
+    let (last_start, _, adopter) = primary.last().unwrap();
+    assert_ne!(adopter.attempt_id, first);
+    assert_ne!(adopter.attempt_id, second);
+    let starts_for = |attempt: &AttemptId| {
+        primary
+            .iter()
+            .filter(|(_, _, owner)| &owner.attempt_id == attempt)
+            .count()
+    };
+    assert_eq!(starts_for(&second), 1);
+    assert_eq!(starts_for(&adopter.attempt_id), 1);
+    assert_eq!(starts_for(&first) + 2, primary.len());
+    println!(
+        "Frozen request input: {} primary starts, {} in {first}, one in {second}, one adopting in {}",
+        primary.len(),
+        starts_for(&first),
+        adopter.attempt_id
+    );
+    for (start, id, owner) in &primary {
+        let summary = driver
+            .store
+            .observation_request_summary_at(*start, *start)
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.request_id.as_ref(), Some(*id));
+        assert_eq!(summary.attempt_id.as_ref(), Some(&owner.attempt_id));
+        assert_eq!(summary.step_id.as_ref(), Some(&owner.turn));
+        assert_eq!(summary.retry_number, owner.retry_number);
+        assert_eq!(
+            summary
+                .compaction_adoption
+                .as_ref()
+                .map(|adoption| &adoption.checkpoint_id),
+            (start == last_start).then_some(&head.candidate.checkpoint_id)
+        );
+    }
     assert_terminal_is_last_owned(&journal, &first);
     assert_terminal_is_last_owned(&journal, &second);
     let started = journal

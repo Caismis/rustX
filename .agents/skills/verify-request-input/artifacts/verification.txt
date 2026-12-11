@@ -1,0 +1,25 @@
+TLC2 Version 2026.12.11.005309 (rev: 6926ea7)
+TLC JAR SHA-256 774754af3f523cc7c33185fe54af8db09323031c838aa04f27722340254a9017
+Model checking completed. No error has been found.
+15897 states generated, 6516 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 13.
+TLC rejected announce install before a start (CommittedOwner) at Initial -> PublishReady -> Install
+TLC rejected use another attempt's owner (CommittedOwner) at Initial -> PublishReady -> Install -> Prepare -> Commit
+TLC rejected repeat the adoption boundary (FirstAdoption) at Initial -> PublishReady -> Install -> Prepare -> Commit -> Prepare -> Commit
+TLC rejected read live tail at commit (FrozenOccurrences) at Initial -> Prepare -> AddTail -> Commit
+TLC rejected claim reuse after reopen (ColdIndependent) at Initial -> Prepare -> Commit -> Reopen -> Prepare -> Commit
+TLC rejected skip append prefix proof (SoundPrefix) at Initial -> PublishReady -> Prepare -> Commit -> Install -> Prepare -> Commit
+TLC rejected removing progress fairness (PreparedResolves): pending request can stutter forever
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+'RequestInput.reuse_sound' depends on axioms: [propext, Quot.sound]
+'RequestInput.append_sound' depends on axioms: [propext, Quot.sound]
+'RequestInput.cold_independent' depends on axioms: [propext, Quot.sound]
+'RequestInput.duplicate_occurrences' depends on axioms: [propext]
+'RequestInput.replay_complete' depends on axioms: [propext, Quot.sound]
+'RequestInput.missing_prior_reads_current' depends on axioms: [propext]
+'RequestInput.incomplete_stays_incomplete' depends on axioms: [propext]
+Lean rejected ignore exact header on concrete input
+Lean rejected ignore frozen media on concrete input
+Lean rejected use length as prefix on concrete input
+Lean rejected skip the first suffix item on concrete input
+Lean rejected deduplicate input on concrete input
