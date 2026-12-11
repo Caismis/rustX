@@ -1,4 +1,4 @@
-import { startHttpMcpPeer } from './http-mcp-startup-gate';
+import { startHttpMcpPeer } from './http-mcp-startup-gate.ts';
 import type { Page } from '@playwright/test';
 import { appServerEndpoint } from '../../../dev/src/app-server-readiness.ts';
 import { drainAllWorkspaceHostRoutes, drainWorkspaceHostRoutes, startWorkspaceHost } from './workspace-host.ts';
