@@ -582,7 +582,7 @@ schema changes and rollback invalidate it. Arbitrary out-of-band historical disk
 corruption need not be rediscovered immediately on every append; actual reads and
 explicit full validation retain their checks. Context construction and checkpoint
 publication validation remain separate work, so whole requests are not O(1).
-See [append validation boundaries](issue-481/append-validation.md).
+See [archived append validation boundaries](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-481/append-validation.md).
 Canonical acceptance, events and staging remain atomic, and publication still
 follows its committed native transition. There is no migration, compatibility
 reader or dual write.

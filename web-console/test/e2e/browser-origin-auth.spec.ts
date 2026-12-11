@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { browserAuth } from '../../host/browser-auth';
-import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../../browser-session';
+import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../../shared/browser-session';
 
 async function listen(server: Server) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

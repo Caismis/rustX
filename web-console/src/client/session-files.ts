@@ -6,12 +6,12 @@ import type { AppServerClient } from './app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { ArtifactResources, safeArtifactMime } from './artifacts';
 import type { SessionFileReference } from '../../../protocol/app-server/v88';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../workspaces/host';
-import { settlementFailureKind } from '../workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope } from '../../shared/workspaces/host';
+import { settlementFailureKind } from '../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../workspaces/authority';
 import { PREVIEW_POLICY } from './preview-policy';
 import { FILE_PREVIEW_LIMITS, isFileData, type FileReadOptions, type FilePreviewOperation } from '../../shared/file-preview.ts';
-import type { DeliveryBytes } from '../workspaces/host';
+import type { DeliveryBytes } from '../../shared/workspaces/host';
 import { PreviewContentCache, PreviewContentOwner, type PreviewTextPage, type PreviewBytes } from './preview-content';
 import { readGeometrySource } from './geometry-source';
 

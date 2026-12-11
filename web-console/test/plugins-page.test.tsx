@@ -5,7 +5,7 @@ import type { PluginInventoryEntry, PluginInventoryPage, PluginRef } from '../..
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import type { WorkspacePluginOperation, WorkspacePluginResult } from '../src/workspaces/host';
+import type { WorkspacePluginOperation, WorkspacePluginResult } from '../shared/workspaces/host';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 import { chooseOption } from './settings-harness';
 

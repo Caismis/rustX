@@ -2,13 +2,13 @@ import type { AppServerClient } from '../client/app-server';
 import { PreviewContentCache } from '../client/preview-content';
 import { PREVIEW_POLICY } from '../client/preview-policy';
 import type { WorkspaceAuthority } from '../workspaces/authority';
-import type { WorkspaceAuthorityScope } from '../workspaces/host';
-import type { WorkbenchTarget } from '../workspaces/workbench';
+import type { WorkspaceAuthorityScope } from '../../shared/workspaces/host';
+import type { WorkbenchTarget } from '../../shared/workspaces/workbench';
 import type { FileTabView } from './components/WorkbenchFiles';
 import type { PaneId, TabId } from '../presentation/dockkit/contract/types';
 import type { WorkbenchNavigatorState } from './components/WorkbenchNavigator';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import { sameEndpoint } from '../workspaces/endpoint';
+import { sameEndpoint } from '../../shared/workspaces/endpoint';
 interface RetainedWorkbench { views: Map<TabId, FileTabView>; navigators: Map<PaneId, WorkbenchNavigatorState>; current(): boolean }
 /** App-private retention, never a path/permission registry. Every result is
  * still reauthorized by its source adapter before a body can restore it. */

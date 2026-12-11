@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { PreviewCancelled, type FilePreviewOperation } from '../shared/file-preview.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type ProductHostWorkspaces } from '../src/workspaces/host.ts';
+import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type ProductHostWorkspaces } from '../shared/workspaces/host.ts';
 import { AppServerRequestError, UncertainOutcomeError } from '../../tui/src/app-server/client.ts';
 import { NativeFileReadError } from './file-read.ts';
 import { acknowledgeFile, finishFile } from './file-response.ts';

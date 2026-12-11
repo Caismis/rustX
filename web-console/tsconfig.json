@@ -30,6 +30,7 @@
   },
   "include": [
     "src",
+    "shared",
     "test",
     "vite.config.ts",
     "playwright.config.ts",

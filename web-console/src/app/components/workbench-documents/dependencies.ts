@@ -1,7 +1,7 @@
 import type { WorkbenchCall } from '../WorkbenchFiles';
 import { PreviewDemand } from '../../../client/session-files';
 import type { PreviewObservation } from '../../../../shared/file-observation.ts';
-import { settlementFailureKind } from '../../../workspaces/host';
+import { settlementFailureKind } from '../../../../shared/workspaces/host';
 import { FILE_PREVIEW_LIMITS, isFileData, type FileBytes } from '../../../../shared/file-preview';
 type Resource = { version?: string; revision: number; pending: boolean; checking?: Promise<void>; observation?: PreviewObservation; ready: Promise<void>; bytes?: Promise<FileBytes> };
 /** Renderer dependencies retain existing Workspace authority and the shared

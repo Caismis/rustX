@@ -1,4 +1,4 @@
-import { BROWSER_SESSION_HEADER, BROWSER_SESSION_PATTERN, BROWSER_SESSION_STORAGE } from '../../browser-session.ts';
+import { BROWSER_SESSION_HEADER, BROWSER_SESSION_PATTERN, BROWSER_SESSION_STORAGE } from '../../shared/browser-session.ts';
 
 /** Proof delivery is restricted to this page's exact origin and carrier APIs.
  * Never forward it through redirects or to an externally configured Host. */

@@ -8,7 +8,7 @@ and `.agents` in its root on the Client filesystem.
 ## Product Host configuration
 
 `host/workspaces.ts::LocalWorkspaceHost` serves the typed contract in
-`src/workspaces/host.ts` through same-origin JSON requests. The Web carrier
+`shared/workspaces/host.ts` through same-origin JSON requests. The Web carrier
 authenticates browser requests. The Host uses a separate private credential for
 the App Server management connection. `HttpWorkspaceHost` is the browser adapter.
 
@@ -78,7 +78,7 @@ publishes a client-owned Session continuation before navigation. The Conversatio
 uses the native identity directly, before catalog refresh; attach/readiness gates
 upload and admission. Unrelated navigation prevents further dispatch, retains
 acknowledged facts and pending input, and never hijacks a newer route. See
-[startup ownership](../docs/issue-419/ownership.md).
+[startup ownership](AGENT-ARCHITECTURE.md#startup-ownership-and-draft-continuation).
 
 ## Configuration authority
 

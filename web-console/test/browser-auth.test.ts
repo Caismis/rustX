@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { browserAuth } from '../host/browser-auth';
-import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../browser-session';
+import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../shared/browser-session';
 import { workspaceHandler } from '../host/http';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 

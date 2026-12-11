@@ -296,4 +296,4 @@ catalog is not an OAuth issuer, login product or plugin marketplace.
 The single external-client example remains `examples/app-server/connect.mjs`:
 initialize and read `server/info`. Automated protocol/process/browser tests, rather
 than extra demo applications, prove the other contracts. See the consolidated
-[delivery and validation evidence](../issue-533/README.md).
+[archived delivery and validation evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-533/README.md).

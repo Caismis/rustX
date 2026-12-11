@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
-import type { SessionLocation } from '../src/workspaces/host';
+import type { SessionLocation } from '../shared/workspaces/host';
 import { cfg3Source } from './cfg3-data';
 import { Server, endpoint } from './fixture';
 let server: Server;

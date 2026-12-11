@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Harness guide and DockLayout port; see PROVENANCE.md. */
 import { randomUuid } from '../../../../protocol/app-server/random';
 import { lazy, Suspense, useMemo, useEffect, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref, useRef, useState, useSyncExternalStore } from 'react';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog } from '../../workspaces/host';
-import type { WorkbenchRequest, WorkbenchTerminal, WorkbenchTarget } from '../../workspaces/workbench';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog } from '../../../shared/workspaces/host';
+import type { WorkbenchRequest, WorkbenchTerminal, WorkbenchTarget } from '../../../shared/workspaces/workbench';
 import { useTranslation } from '../../locale/react';
 import { WorkspaceFiles, OpenFileApp, fileTabView } from './WorkbenchFiles';
 import { WorkbenchFileNavigator } from './WorkbenchNavigator';

@@ -2,7 +2,7 @@ import type { ComposerSubmission, InputAcceptance } from '../composer/draft';
 import { UploadFailure, uploadFailureState } from '../../client/uploads';
 import { uploadOperationId } from '../../../../protocol/app-server/upload';
 import { isOutcomeUncertain } from '../../client/errors';
-import { WorkspaceHostError } from '../../workspaces/host';
+import { WorkspaceHostError } from '../../../shared/workspaces/host';
 import type { AppServerClient } from '../../client/app-server';
 import type { McpDraftTarget, SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v88';
 

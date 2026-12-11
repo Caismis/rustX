@@ -5,7 +5,7 @@ import { createActor } from 'xstate';
 import { exampleSource } from './workflow-fixtures';
 import type { WorkflowFileDocument } from '../../protocol/app-server/v88';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
-import type { WorkflowCommit } from '../src/workspaces/host';
+import type { WorkflowCommit } from '../shared/workspaces/host';
 import { workflowEditorMachine } from '../src/app/workflows/machines/editor';
 import { editorHolds, workflowSurfaceMachine } from '../src/app/workflows/machines/surface';
 import type { WorkflowScopePort } from '../src/app/workflows/port';

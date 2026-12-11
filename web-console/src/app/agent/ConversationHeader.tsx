@@ -8,7 +8,7 @@ import { SessionPanelToggle } from './SessionPanelToggle';
 import { useSubagents } from './subagent-context';
 import { useConversationPreferences } from '../conversation-preferences';
 import { OpenWorkspace } from './OpenWorkspace';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
 import { useTranslation } from '../../locale/react';
 import { useState, type ReactNode } from 'react';

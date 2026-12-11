@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkspaceFolderDialog } from '../src/workspaces/WorkspaceFolderDialog';
-import { WorkspaceHostError, type ClientDirectory, type ProductHostWorkspaces } from '../src/workspaces/host';
+import { WorkspaceHostError, type ClientDirectory, type ProductHostWorkspaces } from '../shared/workspaces/host';
 
 const scope = { authorityId: 'host', endpoint: 'ws://localhost/' };
 const home = '/client';

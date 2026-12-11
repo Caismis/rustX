@@ -11,8 +11,8 @@ import { IconPluginPinwheelOutline16 } from '../../../presentation/primitives/ic
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
 import type { WorkspaceAuthority } from '../../../workspaces/authority';
-import { sameEndpoint } from '../../../workspaces/endpoint';
-import type { PluginMcpCatalog, PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../workspaces/host';
+import { sameEndpoint } from '../../../../shared/workspaces/endpoint';
+import type { PluginMcpCatalog, PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../../shared/workspaces/host';
 import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
 import { ResourceScopeControls } from '../shared/ResourceScopeControls';
 import type { PluginFocus } from '../types';

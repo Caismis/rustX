@@ -26,7 +26,7 @@ import { useSettingsActor } from '../machines/react';
 import { ModelFields } from './ModelFields';
 import { ProviderIcon } from './ProviderIcon';
 import type { AppServerClient } from '../../../client/app-server';
-import type { ProductHostWorkspaces } from '../../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { useModelProbe } from './useModelProbe';
 import { ProviderConnection } from './ProviderConnection';
 import { ProviderNameDialog } from './ProviderTemplates';

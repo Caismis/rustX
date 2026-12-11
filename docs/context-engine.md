@@ -593,8 +593,7 @@ Tests follow `tests/README.md`: structural/compiler contracts at Context,
 transactions and receipts at SQLite, retries at Agent, lineage at Session, protocol
 at contracts, and presentation at each client. Channel/watch/barrier hooks force
 cancellation and fault interleavings at actual grant/transaction/start boundaries.
-No sleep or probabilistic scheduling constitutes a race proof. Validation evidence
-and the Section13 mapping are recorded in [issue-466-implementation-status.md](issue-466-implementation-status.md).
+No sleep or probabilistic scheduling constitutes a race proof.
 
 ## Projection inspection pagination
 

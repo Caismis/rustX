@@ -103,7 +103,7 @@ The Session catalog uses `before/after:publish_session` and
 `before/after:publish_node` to bracket its visibility rename under its publication
 mutex. The parked thread owns the path that can advance this durable plane.
 Configuration application is process-local; its publication and adoption races
-are covered by the [deterministic configuration matrix](issue-380-implementation.md).
+are covered by the deterministic configuration test matrix.
 
 The second rendezvous kind is a **control rendezvous**: the child announces a
 fact and blocks reading its next command, so it is executing nothing at all.

@@ -1,9 +1,9 @@
 import type { AppServerClient } from '../../client/app-server';
 import { randomUuid } from '../../../../protocol/app-server/random';
 import type { McpDraftTarget } from '../../../../protocol/app-server/v88';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import { firstSubmissions } from './first-submit';
 
 interface Selection {

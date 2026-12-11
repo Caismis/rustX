@@ -191,7 +191,7 @@ Startup traverses known graph lineages and typed child ownership before read-onl
 Session selection. `recover_existing` retains the product writer and allocation
 guards, never uses CREATE, validates the store identity, and establishes
 WAL/NORMAL. There is no obsolete-schema migration or compatibility reader.
-See [the fault and lifetime contract](issue-480/durability.md). Child IPC **20 -> 22** (after integrating Issue #256) carries canonical product identity and an incarnation name instead of an independent absolute child runtime path. Obsolete wire shapes are rejected.
+See [the archived fault and lifetime contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-480/durability.md). Child IPC **20 -> 22** (after integrating Issue #256) carries canonical product identity and an incarnation name instead of an independent absolute child runtime path. Obsolete wire shapes are rejected.
 
 Authoritative layout:
 
@@ -313,7 +313,7 @@ Session switching and tool completion never clean published output.
 Fork references and imported archive history do not transfer namespace
 ownership. Child Conversation bindings belong to the Session selected by native
 ownership commits. Temporary removal cannot corrupt required history or artifacts.
-See [the output contract](issue-520/README.md).
+See [the archived output contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).
 
 Temporary output cleanup first durably records a private retirement slot, moves
 with no-replace rename on the source filesystem, validates the moved object,
@@ -323,8 +323,8 @@ slots inside that proven arena may be markerless during restart recovery;
 markerless public directories never grant authority. The final directory removal
 uses the arena descriptor, so a replacement at the original published path is
 untouched. Arena scaffolding is retained shared infrastructure, not a spill
-index; no scans or reference counting are introduced. See [the contract and
-process-death regressions](issue-520/README.md).
+index; no scans or reference counting are introduced. See [the archived contract and
+process-death regressions](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).
 
 An unconfirmed captured entry is validated and conservatively restored through
 the same path in live cleanup and restart recovery. Failed directory opens,

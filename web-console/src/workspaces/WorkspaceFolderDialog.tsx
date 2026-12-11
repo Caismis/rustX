@@ -4,7 +4,7 @@ import { Button } from '../presentation/primitives/Button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { IconFolderClose16 } from '../presentation/primitives/icons';
-import { WorkspaceHostError, WorkspaceRegisteredElsewhere, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from './host';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere, type ClientDirectory, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from '../../shared/workspaces/host';
 
 const errors = {
   invalid: 'workspace:folder-browser.invalid',

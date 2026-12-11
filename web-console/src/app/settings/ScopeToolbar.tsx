@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import type { ProductHostWorkspace, ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspace, ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';

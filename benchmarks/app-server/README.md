@@ -66,6 +66,4 @@ RUSTX_REQUIRE_PROVIDER_EMULATOR=1 node benchmarks/app-server/environment.mts /tm
 
 `process.mts` shares the Linux/proxy measurement helpers between both harnesses.
 The environment harness also records descriptor counts, reaped child CPU and
-process-tree cleanup. Summed process RSS counts shared pages repeatedly. The
-[issue delivery report](../../docs/issue-533/README.md) records the baseline,
-candidate and environment samples with their source and binary identities.
+process-tree cleanup. Summed process RSS counts shared pages repeatedly.

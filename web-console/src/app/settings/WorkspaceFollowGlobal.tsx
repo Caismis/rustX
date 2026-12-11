@@ -117,21 +117,20 @@ export function WorkspaceFollowGlobal({
   // the field editors it would inherit from are already hidden.
   const resetError = page?.moduleResetError;
 
-  if (scope !== 'workspace') return <>{children}</>;
-
   const groupRef = useRef<HTMLDivElement>(null);
   const wasConfirming = useRef(false);
   useEffect(() => {
+    if (scope !== 'workspace') return;
     if (confirmingReset && !wasConfirming.current) {
       groupRef.current?.querySelector<HTMLElement>('[data-confirm-cancel]')?.focus();
     }
     if (!confirmingReset && wasConfirming.current) {
-      // The confirmation row unmounts with the keyboard inside it: the switch
-      // the intent started from takes the keyboard back.
       groupRef.current?.querySelector<HTMLElement>('[role="switch"]')?.focus();
     }
     wasConfirming.current = confirmingReset;
-  }, [confirmingReset]);
+  }, [scope, confirmingReset]);
+
+  if (scope !== 'workspace') return <>{children}</>;
 
   const following = !customized;
   const description = following

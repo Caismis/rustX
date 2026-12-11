@@ -210,7 +210,7 @@ cancellation, detach and status available on the control socket.
 General multipart/resumable protocols and a new HTTP request-body parser were not
 introduced. Explicit binary message framing reuses existing supported browser,
 Node and tungstenite stacks. Archive-style native capability admission remains the
-architectural pattern. See [the reference audit and decision](issue-434-decision.md).
+architectural pattern.
 
 Image decoding, `read_image`, provider image counts/token budgets, managed Artifact
 reads and Session-file previews keep their independent policies. Uploading an image
