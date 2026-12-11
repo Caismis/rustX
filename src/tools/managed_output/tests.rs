@@ -336,6 +336,8 @@ fn genuine_cold_restart_keeps_the_original_locator() {
                 "--exact",
                 "tools::managed_output::tests::cold_restart_child",
                 "--ignored",
+                // Keep libtest's test-name prefix off the locator line.
+                "--quiet",
                 "--nocapture",
             ])
             .env("RUSTX_520_COLD_ROOT", root.path());
@@ -354,7 +356,7 @@ fn genuine_cold_restart_keeps_the_original_locator() {
     let locator = stdout
         .lines()
         .find_map(|line| line.strip_prefix("COLD_LOCATOR:"))
-        .unwrap();
+        .unwrap_or_else(|| panic!("cold restart fixture did not print its locator:\n{stdout}"));
     assert_eq!(
         std::fs::read_to_string(locator).unwrap(),
         "from first process"

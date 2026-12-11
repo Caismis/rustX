@@ -517,12 +517,16 @@ async fn workspace_mcp_management_follows_registration_lifetime() {
             assert!(result.page.is_none());
         }
     }
-    assert_eq!(control.catalog_reads(), 2);
+    assert_eq!(
+        control.catalog_reads(),
+        1,
+        "the catalog read reuses the probe's snapshot"
+    );
 
     control.hold_catalog();
     let admitted = request(3, method(selected.clone(), false));
     let remove = async {
-        control.wait_catalog(3).await;
+        control.wait_catalog(2).await;
         fixture
             .manager
             .remove_workspace(registration.id)
@@ -548,7 +552,7 @@ async fn workspace_mcp_management_follows_registration_lifetime() {
         };
         assert_eq!(failure.error.data, Some(ErrorData::ExecutionUnavailable));
     }
-    assert_eq!(control.catalog_reads(), 3);
+    assert_eq!(control.catalog_reads(), 2);
     assert_eq!(control.accepted_calls(), 0);
     assert!(fixture.manager.mcp_probes.is_settled());
     connection.close();

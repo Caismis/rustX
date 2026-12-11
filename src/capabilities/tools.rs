@@ -586,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn source_policy_grants_direct_tools_only_for_direct_exposure() {
+    fn source_policy_exposes_direct_tools_or_code_mode_by_policy() {
         use crate::capabilities::selection::{
             SourceExposure, SourcePolicyDocument, SourceToolSelection,
         };
@@ -602,14 +602,14 @@ mod tests {
                     exposure: SourceExposure::CodeMode,
                     selection: exact.clone(),
                 },
-                vec![],
+                vec!["code_mode"],
             ),
             (
                 SourcePolicyDocument {
                     exposure: SourceExposure::CodeMode,
                     selection: SourceToolSelection::All,
                 },
-                vec![],
+                vec!["code_mode"],
             ),
             (
                 SourcePolicyDocument {

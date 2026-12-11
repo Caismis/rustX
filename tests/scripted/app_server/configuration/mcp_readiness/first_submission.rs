@@ -2,6 +2,13 @@
 use super::*;
 use crate::local_runtime::composition::SubmissionIntent;
 
+const ALL_TOOLS: &[&str] = &[
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "read_mcp_resource",
+    TOOL,
+];
+
 async fn submit(fixture: &mut Fixture, workspace: usize) -> SessionSnapshot {
     let created = fixture
         .manager
@@ -197,7 +204,8 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
         let connection =
             crate::app_server::connection::AppServerConnection::new(fixture.host.clone());
         super::super::super::protocol::initialize(&connection).await;
-        for (attempt, recovery) in [false, true].into_iter().enumerate() {
+        let mut previous = flight;
+        for recovery in [false, true] {
             if recovery {
                 super::super::super::protocol::call(
                     &connection,
@@ -231,16 +239,28 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
                     entry => panic!("retry must remain failed, got {entry:?}"),
                 }
             };
+            assert!(
+                !Arc::ptr_eq(&previous, &flight),
+                "recovery owns a fresh flight"
+            );
             let failure = flight.wait().await.operation_result().unwrap_err();
+            assert!(flight.startup.deadline().deadline().is_some());
+            previous = flight;
             for _ in 0..2 {
                 assert_eq!(
                     fixture.manager.load(&session.id, None).await.unwrap_err(),
                     failure
                 );
             }
-            assert_eq!(mcp.control.lists.load(Ordering::SeqCst), attempt + 2);
+            assert_eq!(
+                mcp.control.lists.load(Ordering::SeqCst),
+                1,
+                "recovery can reuse the qualified catalog"
+            );
+            assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.provider.request_bodies(), [] as [String; 0]);
         }
-        *mcp.control.name.lock().unwrap() = TOOL;
+        replace_late_catalog(&fixture, &mcp, TOOL);
         super::super::super::protocol::call(
             &connection,
             31,
@@ -251,7 +271,8 @@ async fn submitted_failure_before_attach_is_terminal_until_an_explicit_new_submi
         )
         .await;
         first_request(&fixture, &session, &[TOOL]).await;
-        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 4);
+        assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
+        assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
         fixture.close().await;
         mcp.close().await;
     })
@@ -339,7 +360,7 @@ async fn terminal_submission_failure_preserves_cold_history_and_trace_detail_wit
             panic!("committed cold trace detail");
         };
         assert_eq!(before_detail.total, 1);
-        *mcp.control.name.lock().unwrap() = "missing_selected_tool";
+        replace_late_catalog(&fixture, &mcp, "missing_selected_tool");
         call(
             &connection,
             13,
@@ -468,7 +489,7 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                 .filter_map(|entry| entry.completed_response.clone())
                 .next_back()
                 .unwrap();
-            *mcp.control.name.lock().unwrap() = "missing_selected_tool";
+            replace_late_catalog(&fixture, &mcp, "missing_selected_tool");
             call(
                 &connection,
                 11,
@@ -510,7 +531,7 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
             }
             assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 2);
             assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 2);
-            *mcp.control.name.lock().unwrap() = TOOL;
+            replace_late_catalog(&fixture, &mcp, TOOL);
             let MethodResult::SessionTransition { session: b, .. } = call(
                 &connection,
                 13,
@@ -703,8 +724,9 @@ async fn cold_branch_after_terminal_submission_failure_loads_the_selected_node_w
                         .active_node,
                     b.active_node
                 );
-                assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 4);
-                assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 4);
+                // Explicit A recovery uses the catalog qualified by B's load.
+                assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 3);
+                assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 3);
                 assert_eq!(mcp.control.calls.load(Ordering::SeqCst), 0);
                 assert_eq!(fixture.provider.request_bodies().len(), 1);
                 fixture
@@ -776,7 +798,7 @@ async fn terminal_submission_failure_releases_residency_and_all_recovery_paths_r
                         .unload(reloaded.conversation_id())
                         .await
                         .unwrap();
-                    *mcp.control.name.lock().unwrap() = TOOL;
+                    replace_late_catalog(&fixture, &mcp, TOOL);
                 }
                 let result = match recovery {
                     "retry" => {
@@ -878,7 +900,7 @@ async fn committed_creation_durability_warning_keeps_the_loading_flight_and_send
         fixture.sessions.push(session.clone());
         mcp.control.gate.entered().await;
         mcp.control.gate.release();
-        first_request(&fixture, &session, &[TOOL]).await;
+        first_request(&fixture, &session, ALL_TOOLS).await;
         assert_eq!(startup.deadline().deadline(), deadline);
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
@@ -906,7 +928,7 @@ async fn first_model_request_can_use_cached_declaration_without_live_mcp_readine
             .unwrap();
 
         mcp.control.gate.arm();
-        first_request(&fixture, &session, &[TOOL]).await;
+        first_request(&fixture, &session, ALL_TOOLS).await;
         assert_eq!(fixture.provider.request_bodies().len(), 1);
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);
@@ -970,7 +992,7 @@ async fn bound_session_first_submission_admits_the_configured_mcp_sources() {
             .await,
             MethodResult::SubmissionIntentAccepted {}
         ));
-        first_request(&fixture, &session, &[TOOL]).await;
+        first_request(&fixture, &session, ALL_TOOLS).await;
         assert!(marker.exists());
         assert_eq!(mcp.control.discovers.load(Ordering::SeqCst), 1);
         assert_eq!(mcp.control.lists.load(Ordering::SeqCst), 1);

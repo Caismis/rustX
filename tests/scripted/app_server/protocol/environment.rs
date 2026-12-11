@@ -1463,10 +1463,15 @@ pub(crate) async fn mcp_capacity_scenario() {
         fixture::streamable_http::{HttpFixture, HttpFixtureControl},
         test_sync::CloseProbe,
     };
+    use std::fmt::Write as _;
+
     let fixture = Fixture::with_session_count(None, 0).await;
     let independent = Fixture::with_session_count(None, 0).await;
     let native = HttpFixture::start(HttpFixtureControl::default()).await;
-    let text = format!("[mcp_servers.held]\nurl = {:?}\n", native.endpoint);
+    let mut text = String::new();
+    for id in 1..=5 {
+        writeln!(text, "[mcp_servers.held_{id}]\nurl = {:?}", native.endpoint).unwrap();
+    }
     for instance in [&fixture, &independent] {
         let root = instance
             .manager
@@ -1476,10 +1481,12 @@ pub(crate) async fn mcp_capacity_scenario() {
         std::fs::write(root.join("mcp.toml"), &text).unwrap();
     }
     let revision = crate::local_runtime::settings::revision(Some(text.as_bytes()));
-    let method = || Method::McpProbe {
+    // Concurrent observations of one source share an acquisition gate. Use
+    // distinct sources to occupy all four physical probe slots.
+    let method = |source| Method::McpProbe {
         execution_session: None,
         target: SourceTarget::User,
-        id: crate::runtime::identity::McpServerId::new("held"),
+        id: crate::runtime::identity::McpServerId::new(format!("held_{source}")),
         expected_revision: revision.clone(),
     };
     let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
@@ -1492,19 +1499,32 @@ pub(crate) async fn mcp_capacity_scenario() {
             close.clone(),
         );
         let worker = connection.clone();
-        let method = method();
+        let method = method(id);
         let completion = tokio::spawn(async move { call(&worker, id, method).await });
         bounded(close.wait_entered()).await;
         active.push((close, completion));
     }
+    // Resource inventory uses the same physical capacity and rejects overload
+    // immediately. Tool catalog misses may wait for a slot under their deadline.
     assert_eq!(
-        rejected(&connection, 5, method()).await,
+        rejected(
+            &connection,
+            5,
+            Method::McpCatalog {
+                target: SourceTarget::User,
+                execution_session: None,
+                id: crate::runtime::identity::McpServerId::new("held_5"),
+                expected_revision: revision.clone(),
+                kind: crate::tools::mcp::catalog::CatalogKind::Resources,
+            },
+        )
+        .await,
         ErrorData::InvalidParams
     );
     let other = AppServerConnection::new(independent.host.clone());
     initialize(&other).await;
     assert!(
-        matches!(call(&other, 6, method()).await, MethodResult::McpProbe { result }
+        matches!(call(&other, 6, method(1)).await, MethodResult::McpProbe { result }
         if result.outcome == crate::local_runtime::mcp_probe::McpProbeOutcome::Reachable)
     );
     for (close, completion) in active {
@@ -1512,7 +1532,7 @@ pub(crate) async fn mcp_capacity_scenario() {
         bounded(completion).await.unwrap();
     }
     assert!(
-        matches!(call(&connection, 7, method()).await, MethodResult::McpProbe { result }
+        matches!(call(&connection, 7, method(5)).await, MethodResult::McpProbe { result }
         if result.outcome == crate::local_runtime::mcp_probe::McpProbeOutcome::Reachable)
     );
     connection.close();

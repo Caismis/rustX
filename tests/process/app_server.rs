@@ -570,7 +570,7 @@ async fn stdio_mcp_session_runs_and_publishes_from_the_client_mount_view() {
             "approval_mode".into(), toml::Value::String("full_access".into())
         );
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(), toml::from_str("overflow = ['echo']").unwrap()
+            "sources".into(), toml::from_str("overflow = { exposure = 'direct', selection = ['echo'] }").unwrap()
         );
         authored["agent"].as_table_mut().unwrap().insert(
             "skills".into(), toml::Value::String("all".into())
@@ -832,7 +832,7 @@ exec '{}' --offline "$@"
             toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
             "sources".into(),
-            toml::from_str("'python:diagnostic' = ['ping']").unwrap(),
+            toml::from_str("'python:diagnostic' = { exposure = 'direct', selection = ['ping'] }").unwrap(),
         );
         std::fs::write(&config, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let source = workspace.join(".agents/tools/diagnostic");
@@ -965,7 +965,7 @@ async fn managed_python_store_for_client(isolated_mount: bool) {
         let mut authored: toml::Value = toml::from_str(&raw).unwrap();
         authored.as_table_mut().unwrap().insert("approval_mode".into(), "full_access".into());
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
-            "sources".into(), toml::from_str("'python:echo' = ['echo']").unwrap()
+            "sources".into(), toml::from_str("'python:echo' = { exposure = 'direct', selection = ['echo'] }").unwrap()
         );
         std::fs::write(settings, toml::to_string_pretty(&authored).unwrap()).unwrap();
         let launcher = bin.path().join("rustx-execution-client");
@@ -1177,7 +1177,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         );
         authored["agent"]["tools"].as_table_mut().unwrap().insert(
             "sources".to_owned(),
-            toml::from_str("overflow = ['echo']").unwrap(),
+            toml::from_str("overflow = { exposure = 'direct', selection = ['echo'] }").unwrap(),
         );
         std::fs::write(catalog, toml::to_string_pretty(&authored).unwrap()).unwrap();
         std::fs::create_dir_all(home.join("rustx/.agents")).unwrap();

@@ -408,6 +408,18 @@ fn configure(fixture: &Fixture, sources: &[(&str, &McpFixture)]) {
     std::fs::write(config, document).unwrap();
 }
 
+fn replace_late_catalog(fixture: &Fixture, mcp: &McpFixture, name: &'static str) {
+    *mcp.control.name.lock().unwrap() = name;
+    // These cold peers have no live connection to report a catalog change.
+    // Use the same invalidation boundary as an authored MCP definition edit.
+    fixture.manager.configuration.invalidate_mcp_catalog(
+        &crate::local_runtime::configuration::settings::SourceTarget::Workspace {
+            directory: fixture.workspaces[0].clone(),
+        },
+        &McpServerId::new("late"),
+    );
+}
+
 async fn wait_runtime_catalog(
     runtime: &crate::runtime::ConversationRuntime,
     publications: &mut tokio::sync::watch::Receiver<u64>,
@@ -1541,7 +1553,7 @@ async fn failed_initialization_receipt_cannot_follow_retry_and_resurrect_after_u
             .await
             .unwrap();
         assert!(fixture.manager.is_empty());
-        *mcp.control.name.lock().unwrap() = TOOL;
+        replace_late_catalog(&fixture, &mcp, TOOL);
         fixture.load(0).await.unwrap().unwrap();
         fixture
             .manager

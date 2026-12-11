@@ -13,7 +13,7 @@
 
 The official Rust SDK for the [Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28). Build MCP servers that expose tools, resources, and prompts to AI assistants — or build clients that connect to them.
 
-For **getting started**, **usage guides**, and **full MCP feature documentation** (resources, prompts, sampling, roots, logging, completions, subscriptions, etc.), see the [main README](../../README.md).
+For **getting started**, **usage guides**, and **full MCP feature documentation** (resources, prompts, sampling, roots, logging, completions, subscriptions, etc.), see the [main README](https://github.com/Caismis/rust-sdk/blob/53f7aaef44d40d769ab1c274819019c6c457eead/README.md).
 
 ## Feature Flags
 
@@ -21,7 +21,7 @@ For **getting started**, **usage guides**, and **full MCP feature documentation*
 |---------|-------------|---------|
 | `server` | Server functionality and the tool system | ✅ |
 | `client` | Client functionality | |
-| `macros` | `#[tool]` / `#[prompt]` macros (re-exports [`rmcp-macros`](../rmcp-macros)) | ✅ |
+| `macros` | `#[tool]` / `#[prompt]` macros (re-exports [`rmcp-macros`](https://docs.rs/rmcp-macros)) | ✅ |
 | `schemars` | JSON Schema generation for tool definitions | |
 | `auth` | OAuth 2.0 authentication support | |
 | `elicitation` | Elicitation support | |
@@ -51,16 +51,16 @@ The transport layer is pluggable. Two built-in pairs cover the most common cases
 
 | | Client | Server |
 |:-:|:-:|:-:|
-| **stdio** | [`TokioChildProcess`](crate::transport::TokioChildProcess) | [`stdio`](crate::transport::stdio) |
-| **Streamable HTTP** | [`StreamableHttpClientTransport`](crate::transport::StreamableHttpClientTransport) | `StreamableHttpService` |
+| **stdio** | [`TokioChildProcess`](https://docs.rs/rmcp/3.2.0/rmcp/transport/child_process/struct.TokioChildProcess.html) | [`stdio`](https://docs.rs/rmcp/3.2.0/rmcp/transport/io/fn.stdio.html) |
+| **Streamable HTTP** | [`StreamableHttpClientTransport`](https://docs.rs/rmcp/3.2.0/rmcp/transport/streamable_http_client/type.StreamableHttpClientTransport.html) | `StreamableHttpService` |
 
-Any type that implements the [`Transport`](crate::transport::Transport) trait can be used. The [`IntoTransport`](crate::transport::IntoTransport) helper trait provides automatic conversions from:
+Any type that implements the [`Transport`](https://docs.rs/rmcp/3.2.0/rmcp/transport/trait.Transport.html) trait can be used. The [`IntoTransport`](https://docs.rs/rmcp/3.2.0/rmcp/transport/trait.IntoTransport.html) helper trait provides automatic conversions from:
 
 1. `(Sink, Stream)` or a combined `Sink + Stream`
 2. `(AsyncRead, AsyncWrite)` or a combined `AsyncRead + AsyncWrite`
-3. A [`Worker`](crate::transport::worker::Worker) implementation
-4. A [`Transport`](crate::transport::Transport) implementation directly
+3. A [`Worker`](https://docs.rs/rmcp/3.2.0/rmcp/transport/worker/trait.Worker.html) implementation
+4. A [`Transport`](https://docs.rs/rmcp/3.2.0/rmcp/transport/trait.Transport.html) implementation directly
 
 ## License
 
-This project is licensed under the terms specified in the repository's [LICENSE](../../LICENSE) file.
+This project is licensed under the terms specified in the repository's [LICENSE](LICENSE) file.

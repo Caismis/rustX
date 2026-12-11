@@ -361,7 +361,17 @@ fn base_only_capability_setup_is_structurally_independent_of_python_storage() {
         .prepare_base_only_candidate()
         .expect("base-only preparation must not depend on Python storage");
     let snapshot = coordinator.commit(candidate).expect("base-only commit");
-    assert_eq!(snapshot.revision().get(), 0, "an empty base set is a no-op");
+    assert_eq!(
+        snapshot.tool_registry().definitions(),
+        [] as [rustx::tools::ToolDefinition; 0]
+    );
+    assert_eq!(snapshot.available_tools().tools(), []);
+    let repeated = coordinator.prepare_base_only_candidate().unwrap();
+    assert_eq!(
+        coordinator.commit(repeated).unwrap().revision(),
+        snapshot.revision(),
+        "reapplying the same empty profile is a no-op"
+    );
     assert!(
         coordinator.availability().is_empty(),
         "base-only preparation evaluates no optional source"

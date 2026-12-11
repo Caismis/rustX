@@ -3600,11 +3600,17 @@ fn receipts_never_carry_authored_identities_keys_or_tool_names() {
         "[models.\"zsecretz-provider/zsecretz-model\".profiles.\"zsecretz-profile\"]",
         "request_params = '{\"zsecretz_param\":\"zsecretz-value\"}'",
         "ZSECRETZ_ENV = \"zsecretz-value\"",
-        "\"mcp:zsecretz-source\" = [\"zsecretz_search\"]",
         "builtin = [\"read\"]",
     ] {
         assert!(repaired.contains(kept), "{kept} was lost:\n{repaired}");
     }
+    let document: toml::Value = repaired.parse().unwrap();
+    let source = &document["agent"]["tools"]["sources"]["mcp:zsecretz-source"];
+    assert_eq!(source["exposure"].as_str(), Some("direct"));
+    assert_eq!(
+        source["selection"].as_array().unwrap(),
+        &[toml::Value::from("zsecretz_search")]
+    );
     assert!(
         !repaired.contains("mcp_tool_policies"),
         "obsolete overlay survived:\n{repaired}"

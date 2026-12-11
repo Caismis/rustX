@@ -607,7 +607,7 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
         matches!(
             native_state,
             crate::capabilities::CapabilitySourceState::Unavailable { reason }
-            if reason.contains("invalid or duplicate MCP catalog declarations")
+            if reason.contains("workflow_output") && reason.contains("reserved for Workflow Agent terminalization")
         ),
         "unexpected native outcome: {native_state:?}"
     );

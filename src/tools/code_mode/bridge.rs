@@ -219,11 +219,10 @@ impl Run<'_> {
             self.write_pending,
         ));
         let mut requests = FuturesUnordered::new();
-        let started = queue_start(&reply_tx, &bytes, self.code, deadline);
-        let mut request_id = 0_u32;
-        let terminal = if let Err(error) = started {
+        let terminal = if let Err(error) = queue_start(&reply_tx, &bytes, self.code, deadline) {
             Stop::Failed(error)
         } else {
+            let mut request_id = 0_u32;
             loop {
                 tokio::select! {
                     biased;
