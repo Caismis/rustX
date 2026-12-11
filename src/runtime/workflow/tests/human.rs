@@ -119,7 +119,7 @@ pub(super) fn review_node(timeout_ms: u64) -> Value {
 fn human_context(
     plane: &WorkflowTestPlane,
     owner: Arc<InteractionCoordinator>,
-) -> crate::runtime::subagent::NativeExecutionContext {
+) -> crate::runtime::workflow::WorkflowExecutionContext {
     context_with_registration(
         plane,
         crate::tools::native::test_ask_user_registration(),
@@ -368,7 +368,7 @@ async fn human_wait_uses_outer_manual_deadline_and_never_synthesizes_business_re
         let (owner, audit, mut published) = owner(&plane);
         let mut context = human_context(&plane, owner.clone());
         let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
-        Arc::make_mut(context.native.as_mut().unwrap()).clock = clock.clone();
+        Arc::make_mut(&mut context.native).clock = clock.clone();
         let (_, cancellation) = workflow_cancellation();
         let task = tokio::spawn(run_outer(
             workflow_runtime(&plane),

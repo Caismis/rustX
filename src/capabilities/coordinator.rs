@@ -4906,6 +4906,9 @@ mod mcp_race_tests {
                 registered_origin: None,
                 todos: None,
                 subagent: None,
+                native: None,
+                canonical_occurrence: None,
+                programmatic_output: None,
                 bound_mutation: None,
             },
         )

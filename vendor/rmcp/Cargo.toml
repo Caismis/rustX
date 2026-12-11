@@ -1,0 +1,199 @@
+[package]
+name = "rmcp"
+license = "Apache-2.0"
+version = "3.2.0"
+edition = "2024"
+rust-version = "1.88"
+repository = "https://github.com/modelcontextprotocol/rust-sdk/"
+homepage = "https://github.com/modelcontextprotocol/rust-sdk"
+readme = "README.md"
+description = "Rust SDK for Model Context Protocol"
+documentation = "https://docs.rs/rmcp"
+
+[lints.clippy]
+exhaustive_structs = "warn"
+exhaustive_enums = "warn"
+
+[package.metadata.docs.rs]
+features = [
+  "auth",
+  "auth-client-credentials-jwt",
+  "base64",
+  "client",
+  "client-side-sse",
+  "elicitation",
+  "macros",
+  "request-state",
+  "reqwest",
+  "reqwest-native-tls",
+  "reqwest-tls-no-provider",
+  "schemars",
+  "server",
+  "server-side-http",
+  "tower",
+  "transport-async-rw",
+  "transport-child-process",
+  "transport-io",
+  "transport-streamable-http-client",
+  "transport-streamable-http-client-reqwest",
+  "transport-streamable-http-client-unix-socket",
+  "transport-streamable-http-server",
+  "transport-streamable-http-server-session",
+  "transport-worker",
+  "uuid",
+]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+async-trait = { version = "0.1.89", optional = true }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
+futures = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+tracing = { version = "0.1" }
+tokio-util = { version = "0.7" }
+pin-project-lite = "0.2"
+pastey = { version = "0.2.0", optional = true }
+# oauth2 support
+oauth2 = { version = "5.0", optional = true, default-features = false }
+# JWT signing for client credentials (private_key_jwt)
+jsonwebtoken = { version = "11", optional = true, features = ["aws_lc_rs"] }
+
+# for auto generate schema
+schemars = { version = "1.0", optional = true, features = ["chrono04"] }
+
+# for image encoding
+base64 = { version = "0.23", optional = true }
+
+# for SEP-2322 requestState integrity sealing (opt-in via the `request-state` feature)
+hmac = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
+zeroize = { version = "1", optional = true }
+
+# for HTTP client
+reqwest = { version = "0.13.2", default-features = false, features = [
+  "json",
+  "stream",
+], optional = true }
+
+sse-stream = { version = "0.2.4", optional = true }
+
+http = { version = "1", optional = true }
+url = { version = "2.4", optional = true }
+
+# For tower compatibility
+tower-service = { version = "0.3", optional = true }
+
+# for child process transport
+process-wrap = { version = "9.0", features = ["tokio1"], optional = true }
+
+# for cross-platform executable path resolution
+which = { version = "8", optional = true }
+
+# for ws transport
+# tokio-tungstenite ={ version = "0.26", optional = true }
+
+# for http-server transport
+rand = { version = "0.10", optional = true }
+tokio-stream = { version = "0.1", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+http-body = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
+
+# for unix socket transport
+hyper = { version = "1", features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+
+# macro
+rmcp-macros = { git = "https://github.com/Caismis/rust-sdk.git", rev = "53f7aaef44d40d769ab1c274819019c6c457eead", optional = true }
+[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
+chrono = { version = "0.4.38", default-features = false, features = ["serde", "now"] }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+chrono = { version = "0.4.38", default-features = false, features = [
+  "serde",
+  "clock",
+  "std",
+  "oldtime",
+] }
+
+[features]
+default = ["base64", "macros", "server"]
+local = ["rmcp-macros?/local"]
+client = ["dep:tokio-stream"]
+server = ["transport-async-rw", "schemars", "dep:pastey", "uuid"]
+macros = ["dep:rmcp-macros", "dep:pastey"]
+elicitation = ["dep:url"]
+
+# SEP-2322 requestState integrity helper (HMAC-SHA256 seal/open codec)
+request-state = ["dep:hmac", "dep:sha2", "dep:zeroize", "base64"]
+
+# reqwest http client
+__reqwest = ["dep:reqwest"]
+
+reqwest = ["__reqwest", "reqwest?/rustls"]
+
+reqwest-tls-no-provider = ["__reqwest", "reqwest?/rustls-no-provider"]
+
+reqwest-native-tls = ["__reqwest", "reqwest?/native-tls"]
+
+server-side-http = [
+  "uuid",
+  "dep:rand",
+  "dep:tokio-stream",
+  "dep:http",
+  "dep:http-body",
+  "dep:http-body-util",
+  "dep:bytes",
+  "dep:sse-stream",
+  "tower",
+  "base64",
+]
+
+transport-worker = ["dep:tokio-stream"]
+
+# SSE stream parsing utilities (used by streamable HTTP client for SSE-formatted responses)
+client-side-sse = ["dep:sse-stream", "dep:http", "dep:bytes", "base64"]
+
+# Streamable HTTP client
+transport-streamable-http-client = ["client-side-sse", "transport-worker"]
+transport-streamable-http-client-reqwest = ["transport-streamable-http-client", "__reqwest"]
+transport-streamable-http-client-unix-socket = [
+  "transport-streamable-http-client",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:http-body-util",
+  "dep:http",
+  "dep:bytes",
+  "tokio/net",
+]
+
+transport-async-rw = ["tokio/io-util", "tokio-util/codec"]
+transport-io = ["transport-async-rw", "tokio/io-std"]
+transport-child-process = [
+  "transport-async-rw",
+  "tokio/process",
+  "dep:process-wrap",
+]
+which-command = [
+  "transport-child-process",
+  "dep:which",
+]
+transport-streamable-http-server = [
+  "transport-streamable-http-server-session",
+  "server-side-http",
+  "transport-worker",
+]
+transport-streamable-http-server-session = [
+  "transport-async-rw",
+  "dep:async-trait",
+  "dep:tokio-stream",
+]
+# transport-ws = ["transport-io", "dep:tokio-tungstenite"]
+tower = ["dep:tower-service"]
+auth = ["dep:async-trait", "dep:oauth2", "__reqwest", "dep:url"]
+auth-client-credentials-jwt = ["auth", "dep:jsonwebtoken", "uuid"]
+schemars = ["dep:schemars"]

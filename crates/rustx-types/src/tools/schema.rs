@@ -92,14 +92,26 @@ pub fn validate_canonical_schema(schema: &Value) -> Result<(), SchemaError> {
     envelope::validate_declaration(schema)
 }
 
-/// Compiles an owner-supplied, self-contained definition and its frozen
-/// canonical validator. Compilation, observation and calls do no schema I/O.
-pub fn compile_tool_contract(
+/// Compiles the original business schema without constructing a model envelope.
+///
+/// # Errors
+/// Returns an error for invalid schemas, non-object roots, or unresolved references.
+pub fn compile_business_validator(schema: &Value) -> Result<Validator, SchemaError> {
+    validate_root_shape(schema)?;
+    build_validator(schema).map_err(|error| SchemaError::InvalidSchema(error.to_string()))
+}
+
+/// Compiles the provider-neutral invocation envelope without changing the
+/// authored business contract.
+///
+/// # Errors
+/// Returns a schema compilation error before registration can commit.
+pub fn compile_model_definition(
     definition: &ToolDefinition,
     supports_elevation: bool,
-) -> Result<(ModelToolDefinition, Validator), SchemaError> {
+) -> Result<ModelToolDefinition, SchemaError> {
     validate_root_shape(&definition.input_schema)?;
-    let business = envelope::compile_business_resources(&definition.input_schema)?;
+    let business = envelope::compile_model_resources(&definition.input_schema)?;
     let mut properties = json!({"arguments": business.schema});
     let mut description = format!(
         "{}\n\nPass business tool inputs inside the required arguments object.",
@@ -128,27 +140,12 @@ pub fn compile_tool_contract(
     }
     build_validator(&input_schema)
         .map_err(|error| SchemaError::InvalidSchema(error.to_string()))?;
-    Ok((
-        ModelToolDefinition {
-            id: definition.id.clone(),
-            name: definition.name.clone(),
-            description,
-            input_schema: Arc::new(input_schema),
-        },
-        business.validator,
-    ))
-}
-
-/// Compiles the provider-neutral invocation envelope without changing the
-/// authored business contract.
-///
-/// # Errors
-/// Returns a schema compilation error before registration can commit.
-pub fn compile_model_definition(
-    definition: &ToolDefinition,
-    supports_elevation: bool,
-) -> Result<ModelToolDefinition, SchemaError> {
-    compile_tool_contract(definition, supports_elevation).map(|(model, _)| model)
+    Ok(ModelToolDefinition {
+        id: definition.id.clone(),
+        name: definition.name.clone(),
+        description,
+        input_schema: Arc::new(input_schema),
+    })
 }
 
 /// Decodes the strict invocation envelope. Flat calls are not accepted.

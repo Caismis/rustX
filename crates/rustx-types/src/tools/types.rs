@@ -268,6 +268,12 @@ pub enum ToolInvocationId {
         #[serde(default, skip_serializing_if = "is_first_call")]
         retry: u32,
     },
+    /// A leaf admitted by a program running inside one canonical Tool occurrence.
+    Programmatic {
+        attempt_id: crate::runtime::identity::AttemptId,
+        parent: crate::message::types::ToolCallOccurrenceRef,
+        child_sequence: u32,
+    },
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference.
@@ -281,7 +287,7 @@ impl ToolInvocationId {
     pub fn canonical_call_id(&self) -> Option<&ToolCallId> {
         match self {
             Self::Agent { call_id } => Some(call_id),
-            Self::Workflow { .. } => None,
+            Self::Workflow { .. } | Self::Programmatic { .. } => None,
         }
     }
 }

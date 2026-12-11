@@ -4490,7 +4490,6 @@ dependencies = [
 [[package]]
 name = "rmcp"
 version = "3.2.0"
-source = "git+https://github.com/Caismis/rust-sdk.git?rev=53f7aaef44d40d769ab1c274819019c6c457eead#53f7aaef44d40d769ab1c274819019c6c457eead"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

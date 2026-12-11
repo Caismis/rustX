@@ -136,13 +136,10 @@ impl AvailableToolCatalog {
     /// deterministic registration order. This projection performs no I/O.
     #[must_use]
     pub(crate) fn new(registrations: Vec<ValidatedToolRegistration>) -> Self {
-        let mut registrations: Vec<_> = registrations
+        let registrations: Vec<_> = registrations
             .into_iter()
             .map(ValidatedToolRegistration::into_registration)
             .collect();
-        for registration in &mut registrations {
-            registration.bind_schema();
-        }
         Self {
             tools: registrations
                 .iter()

@@ -1,8 +1,25 @@
 //! Caller-independent foreground execution and physical settlement authority.
 //!
-//! Callers own admission, identity, and publication. This owner consumes exactly
-//! one executor handle and returns execution truth; it cannot commit history or
-//! advance a Workflow graph.
+//! Fixed callers submit through one native leaf boundary. Their orchestration
+//! and publication remain outside the driver.
+
+mod leaf;
+mod programmatic;
+
+pub(crate) use leaf::{
+    InvocationControlFailure, LeafInvocationError, LeafInvocationEvent, NativeInvocationScope,
+    invoke_fixed_leaf,
+};
+#[cfg(test)]
+pub(crate) use programmatic::MAX_PROGRAMMATIC_RESULT_BYTES;
+#[allow(
+    unused_imports,
+    reason = "the Code Mode bridge is integrated separately"
+)]
+pub(crate) use programmatic::ProgrammaticInvocationScope;
+pub(crate) use programmatic::{
+    ProgrammaticOutput, ProgrammaticResultContent, programmatic_result_fits,
+};
 
 use crate::runtime::MonotonicClock;
 use crate::tools::deadline::{
@@ -168,6 +185,7 @@ pub(crate) struct ForegroundInvocation<'a> {
     pub policy: ToolExecutionDeadlinePolicy,
     pub registration: crate::tools::deadline::ForegroundPolicy,
     pub handoff: Option<&'a ForegroundHandoff>,
+    pub on_control_failure: Option<&'a (dyn Fn(&str) + Send + Sync)>,
     #[cfg(test)]
     pub deadline_armed: Option<&'a (dyn Fn(u64) + Send + Sync)>,
     #[cfg(test)]
@@ -206,6 +224,7 @@ pub(crate) struct InvocationOutcome {
     pub result: ToolExecutionResult,
     pub facts: Vec<InvocationFact>,
     pub physical_settlement: Option<ToolSettlementCertainty>,
+    pub control_failure: Option<String>,
 }
 
 enum Winner {
@@ -243,8 +262,8 @@ impl ForegroundInvocation<'_> {
         context: ToolExecutionContext<'_>,
     ) -> InvocationOutcome {
         let descendants = context
-            .subagent_context()
-            .and_then(|context| context.native.as_ref())
+            .native
+            .as_ref()
             .map(|services| services.descendants.clone());
         let ingress = tokio::time::Instant::now();
         let started = self.clock.now_millis();
@@ -351,6 +370,7 @@ impl ForegroundInvocation<'_> {
                     result,
                     facts,
                     physical_settlement,
+                    control_failure: None,
                 };
             }
             Winner::Cancellation(cause) => cause,
@@ -398,6 +418,7 @@ impl ForegroundInvocation<'_> {
                     result,
                     facts: Vec::new(),
                     physical_settlement: None,
+                    control_failure: None,
                 };
             }
             Some(ToolSettlement::Confirmed(mut result)) => {
@@ -426,13 +447,25 @@ impl ForegroundInvocation<'_> {
                 facts.push(InvocationFact::SettlementControlFailed {
                     reason: reason.clone(),
                 });
-                (unknown(reason), ToolSettlementCertainty::Unconfirmed)
+                if let Some(failed) = self.on_control_failure {
+                    failed(&reason);
+                    // Keep the original owner and its permits until local cleanup
+                    // returns. The already-raised control failure is absorbing.
+                    let _ = settlement.as_mut().await;
+                }
+                return InvocationOutcome {
+                    result: unknown(reason.clone()),
+                    facts,
+                    physical_settlement: None,
+                    control_failure: Some(reason),
+                };
             }
         };
         InvocationOutcome {
             result,
             facts,
             physical_settlement: Some(physical_settlement),
+            control_failure: None,
         }
     }
 }

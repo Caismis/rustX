@@ -1528,27 +1528,32 @@ impl AgentExecution<'_> {
         // resources, so a reload that commits a newer generation mid-attempt
         // cannot be observed by this invocation.
         let context = match &self.subagent_context {
-            Some(subagent) => {
-                let mut subagent = subagent.clone();
-                subagent.native = Some(Arc::new(
-                    crate::tools::invocation::NativeInvocationServices {
-                        task: self.permission_task.clone(),
-                        lifecycle: self.lifecycle.clone(),
-                        runtime: self.tool_runtime.clone(),
-                        clock: self.monotonic_clock.clone(),
-                        leaf_policy: self.tool_deadline_policy,
-                        execution: crate::runtime::interaction::InteractionExecution::Attempt {
-                            attempt_id: self.request.attempt_id.clone(),
-                            turn: self.turn,
-                        },
-                        scheduling: Arc::new(tokio::sync::RwLock::new(())),
-                        descendants: crate::tools::invocation::NativeChildScope::default(),
-                    },
-                ));
-                context.with_subagent_context(subagent)
-            }
+            Some(subagent) => context.with_subagent_context(subagent.clone()),
             None => context,
         };
+        let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
+        let mut context = context;
+        if matches!(
+            registration,
+            crate::tools::deadline::ForegroundPolicy::Composite { .. }
+        ) {
+            context.canonical_occurrence = Some(occurrence);
+            context.native = Some(Arc::new(
+                crate::tools::invocation::NativeInvocationServices {
+                    task: self.permission_task.clone(),
+                    lifecycle: self.lifecycle.clone(),
+                    runtime: self.tool_runtime.clone(),
+                    clock: self.monotonic_clock.clone(),
+                    leaf_policy: self.tool_deadline_policy,
+                    execution: crate::runtime::interaction::InteractionExecution::Attempt {
+                        attempt_id: self.request.attempt_id.clone(),
+                        turn: self.turn,
+                    },
+                    scheduling: Arc::new(tokio::sync::RwLock::new(())),
+                    descendants: crate::tools::invocation::NativeChildScope::default(),
+                },
+            ));
+        }
 
         #[cfg(test)]
         let armed = |deadline| {
@@ -1566,7 +1571,6 @@ impl AgentExecution<'_> {
         let cancellation_won = || self.park_after_tool_cancellation_settlement();
         #[cfg(test)]
         let completion_won = || self.park_after_tool_physical_settlement();
-        let registration = self.tool_registry().foreground_policy(&invocation.tool_id);
         let mut invocation_to_execute = invocation.clone();
         let handoff = if is_native_bash(prepared) {
             let explicit_timeout = explicit_bash_timeout(&invocation_to_execute.arguments);
@@ -1596,6 +1600,7 @@ impl AgentExecution<'_> {
             policy: self.tool_deadline_policy,
             registration,
             handoff: handoff.as_ref().map(|executor| &executor.handoff),
+            on_control_failure: None,
             #[cfg(test)]
             deadline_armed: Some(&armed),
             #[cfg(test)]

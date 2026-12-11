@@ -7,31 +7,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use referencing::{Draft, Registry, Resolved, Resolver, Resource};
 use serde_json::{Map, Value, json};
 
-use super::{SchemaError, build_validator};
+use super::SchemaError;
+#[cfg(test)]
+use super::{build_validator, compile_business_validator};
 
 mod compact;
 
-/// A canonical validator and its closed model-facing resource graph.
-pub(super) struct CompiledBusiness {
+/// The closed resource graph embedded in a model-facing declaration.
+pub(super) struct ModelBusinessResources {
     pub schema: Value,
     pub resources: Value,
     pub dialect: &'static str,
-    pub validator: jsonschema::Validator,
 }
 
-/// Validate the owner-supplied business document and freeze its bundled resources.
-///
-/// The caller places `resources` in the envelope's root `$defs` object and
-/// places `schema` inside `arguments`. Business validation uses the returned
-/// unchanged canonical validator. Both use only resource bytes supplied in the
-/// document. Missing resources fail without file or network access, including
-/// during registration; URI contents cannot grant host resource authority.
-pub(super) fn compile_business_resources(
+/// Close the business schema for embedding under the model invocation envelope.
+/// References resolve only against resources supplied by the schema owner.
+pub(super) fn compile_model_resources(
     canonical: &Value,
-) -> Result<CompiledBusiness, SchemaError> {
-    // Validate the unchanged document, including structural errors in siblings
-    // ignored by legacy $ref evaluation. Both compilations are strictly no-I/O.
-    let validator = build_validator(canonical).map_err(invalid_schema)?;
+) -> Result<ModelBusinessResources, SchemaError> {
+    validate_declaration(canonical)?;
     let resource = Resource::from_contents(canonical.clone());
     let root_uri = referencing::ResourceRef::new(resource.contents(), resource.draft())
         .id()
@@ -56,17 +50,16 @@ pub(super) fn compile_business_resources(
     graph.ensure_resource(&resolver)?;
     graph.close_dynamic_anchors()?;
     let (schema, resources, dialect) = graph.finish(&root_uri)?;
-    Ok(CompiledBusiness {
+    Ok(ModelBusinessResources {
         schema,
         resources,
         dialect,
-        validator,
     })
 }
 
 /// Validate a declaration's schema structure without resolving its references.
-/// Catalog observation uses this check; admitting an executable registration
-/// additionally compiles the complete business contract above.
+/// Catalog observation uses this check. Executable admissions also compile the
+/// business validator to check active references.
 pub(super) fn validate_declaration(schema: &Value) -> Result<(), SchemaError> {
     // Generated draft validators check the declaration only. They do not resolve
     // external resources, so this path cannot retain bundled meta-schema trees
@@ -263,11 +256,9 @@ impl<'a> ResourceGraph<'a> {
                 let (contents, target_resolver, draft) = resolved_parts(target);
                 self.reference(contents, &target_resolver, draft)
             }
-            // The unchanged canonical validator has already accepted this
-            // document. An unresolved ref can therefore occur only where the
-            // engine does not execute it, such as `if` without then/else and
-            // without an observing unevaluated collector. Retain the original
-            // ref in the same resource and let the engine keep that decision.
+            // Preserve unresolved refs in the same resource. The validators
+            // decide whether a ref is active under this schema's dialect and
+            // applicators, including unevaluated collectors observing `if`.
             Err(_) => Ok(json!({"$ref": reference})),
         }
     }
@@ -282,8 +273,7 @@ impl<'a> ResourceGraph<'a> {
         // the emitted engine must choose each invocation's override itself.
         let lexical = self.resolver_at(resolver.base_uri().as_str())?;
         let Ok(target) = lexical.lookup(reference) else {
-            // As with a static ref, canonical compilation has already proved
-            // that an unresolved dynamic ref is not executed.
+            // Leave unresolved refs for the validators to check in context.
             return Ok(());
         };
         let (contents, target_resolver, draft) = resolved_parts(target);
@@ -533,14 +523,12 @@ mod tests {
     use super::*;
 
     fn envelope(canonical: &Value) -> Value {
-        envelope_for(
-            &compile_business_resources(canonical).unwrap_or_else(|error| {
-                panic!("business resources do not close: {canonical}: {error:?}")
-            }),
-        )
+        envelope_for(&compile_model_resources(canonical).unwrap_or_else(|error| {
+            panic!("business resources do not close: {canonical}: {error:?}")
+        }))
     }
 
-    fn envelope_for(business: &CompiledBusiness) -> Value {
+    fn envelope_for(business: &ModelBusinessResources) -> Value {
         json!({
             "$schema": business.dialect,
             "$id": "urn:rustx:envelope-test",
@@ -870,7 +858,7 @@ mod tests {
                 "$ref": uri, "definitions": {"captured": target},
             });
             let original = build_validator(&canonical).expect("valid owner-supplied bundle");
-            let business = compile_business_resources(&canonical).unwrap();
+            let business = compile_model_resources(&canonical).unwrap();
             let compiled = envelope_for(&business);
             let validator = build_validator(&compiled).unwrap();
             for value in [
@@ -888,7 +876,6 @@ mod tests {
                     valid,
                     "canonical: {target}, {value}"
                 );
-                assert_eq!(business.validator.is_valid(&value), valid);
                 assert_eq!(
                     validator.is_valid(&json!({"arguments": value})),
                     valid,
@@ -918,13 +905,14 @@ mod tests {
         let canonical = json!({"type": "object", "allOf": [
             {"$ref": file_uri}, {"$ref": http_uri},
         ], "$defs": {"file": file_resource, "http": http_resource}});
-        let business = compile_business_resources(&canonical).expect("compile captured resources");
+        let business = compile_model_resources(&canonical).expect("compile captured resources");
+        let canonical_validator = super::super::compile_business_validator(&canonical).unwrap();
         let compiled = envelope_for(&business);
         // Mutating and removing the original has no effect on either artifact.
         std::fs::write(&path, r#"{"type":"object","required":["replacement"]}"#).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(business.validator.is_valid(&json!({"command": "status"})));
-        assert!(!business.validator.is_valid(&json!({"command": 1})));
+        assert!(canonical_validator.is_valid(&json!({"command": "status"})));
+        assert!(!canonical_validator.is_valid(&json!({"command": 1})));
         for _ in 0..2 {
             let validator = build_validator(&compiled).expect("closed envelope validates");
             assert!(validator.is_valid(&json!({"arguments": {"command": "status"}})));
@@ -948,7 +936,7 @@ mod tests {
             let canonical = json!({"type": "object", "$ref": uri});
             // Catalog structure is observable without authorizing this resource.
             validate_declaration(&canonical).unwrap();
-            let error = compile_business_resources(&canonical)
+            let error = compile_model_resources(&canonical)
                 .err()
                 .expect("URI is not resource-read authority");
             assert!(error.to_string().contains("does not fetch resources"));
@@ -1063,8 +1051,10 @@ mod tests {
                 "$schema": dialect, "type": "object",
                 "if": {"$ref": "#/missing"}, "unevaluatedProperties": false,
             });
-            assert!(build_validator(&invalid).is_err());
-            assert!(compile_business_resources(&invalid).is_err());
+            assert!(matches!(
+                compile_business_validator(&invalid),
+                Err(SchemaError::InvalidSchema(_))
+            ));
         }
     }
 
@@ -1110,7 +1100,7 @@ mod tests {
         });
         // Registry discovery can resolve declarations before evaluation. An
         // inactive reference still cannot confer permission to retrieve bytes.
-        let error = compile_business_resources(&canonical)
+        let error = compile_model_resources(&canonical)
             .err()
             .expect("uncaptured declaration must not read the host");
         assert!(error.to_string().contains("does not fetch resources"));
@@ -1130,7 +1120,7 @@ mod tests {
             },
         });
         let original = build_validator(&canonical).unwrap();
-        let business = compile_business_resources(&canonical).unwrap();
+        let business = compile_model_resources(&canonical).unwrap();
         let model_schema = envelope_for(&business);
         assert!(!model_schema.to_string().contains(marker));
         let compiled = build_validator(&model_schema).unwrap();
@@ -1193,7 +1183,7 @@ mod tests {
     fn malformed_reference_returns_schema_error() {
         let canonical = json!({"type": "object", "$ref": "#/missing"});
         assert!(matches!(
-            compile_business_resources(&canonical),
+            compile_business_validator(&canonical),
             Err(SchemaError::InvalidSchema(_))
         ));
         let ignored_invalid_sibling = json!({
@@ -1202,7 +1192,7 @@ mod tests {
             "properties": [], "definitions": {"body": {"type": "object"}},
         });
         assert!(matches!(
-            compile_business_resources(&ignored_invalid_sibling),
+            compile_model_resources(&ignored_invalid_sibling),
             Err(SchemaError::InvalidSchema(_)),
         ));
     }

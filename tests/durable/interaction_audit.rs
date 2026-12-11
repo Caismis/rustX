@@ -1072,6 +1072,48 @@ fn the_approval_subject_pins_the_exact_canonical_arguments() {
 }
 
 #[test]
+fn programmatic_approval_requires_the_canonical_parent_occurrence() {
+    use rustx::message::types::{ContentBlockIndex, ToolCallOccurrenceRef};
+    use rustx::tools::types::ToolInvocationId;
+
+    let store = policy_boundary_store();
+    let generation = Generation::first();
+    let parent =
+        |index| ToolCallOccurrenceRef::new(generation.message_id(), ContentBlockIndex::new(index));
+    let subject = |attempt_id, parent| InteractionSubject::Approval {
+        invocation_id: ToolInvocationId::Programmatic {
+            attempt_id,
+            parent,
+            child_sequence: 1,
+        },
+        tool_id: ToolId::new("mcp-example-lookup"),
+        tool_name: "lookup".into(),
+        arguments_digest: interaction_arguments_digest(&serde_json::json!({"query":"example"})),
+        reason: "exact programmatic child".into(),
+    };
+    assert!(matches!(
+        store.append_interaction_audit(requested(&interaction_id(), subject(attempt(), parent(1)))),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+    assert!(matches!(
+        store.append_interaction_audit(requested(
+            &interaction_id(),
+            subject(AttemptId::new("other"), parent(0))
+        )),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+    let valid = subject(attempt(), parent(0));
+    store
+        .append_interaction_audit(requested(&interaction_id(), valid.clone()))
+        .unwrap();
+    assert!(matches!(
+        store
+            .append_interaction_audit(requested(&InteractionId::for_attempt(&attempt(), 2), valid)),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+}
+
+#[test]
 fn workflow_approval_pins_prepared_native_identity_without_a_canonical_leaf_call() {
     use rustx::runtime::workflow::{
         WorkflowBlockInstance, WorkflowDefinitionPath, WorkflowId, WorkflowNodeInstance,

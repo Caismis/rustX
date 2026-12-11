@@ -2147,6 +2147,9 @@ async fn read_page_in_session(
         registered_origin: None,
         todos: None,
         subagent: None,
+        native: None,
+        canonical_occurrence: None,
+        programmatic_output: None,
         bound_mutation: None,
     };
     registry

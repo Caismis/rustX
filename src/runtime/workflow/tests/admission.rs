@@ -180,6 +180,7 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
     let r2 = cfg274_admit_child(program(), &agents, &available(&["c"]), &ready, &skills);
     let frozen = |catalog: &WorkflowCatalog| {
         context
+            .agent
             .bind_workflow_agent(
                 catalog
                     .executable(&WorkflowId::parse("review").unwrap())
@@ -268,7 +269,8 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
     let source = Arc::new(compile_test(source).unwrap());
     let context = context.with_test_workflow(&source);
     let before = plane.registry.listing(false, 100);
-    let expected = serde_json::to_value(cfg274_reasons(context.resources().workflows())).unwrap();
+    let expected =
+        serde_json::to_value(cfg274_reasons(context.agent.resources().workflows())).unwrap();
     for call in ["first", "second"] {
         let (_, cancellation) = workflow_cancellation();
         let error = runtime
@@ -287,6 +289,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
         assert_eq!(serde_json::to_value(diagnostics).unwrap(), expected);
     }
     let expected_status = context
+        .agent
         .resources()
         .workflows()
         .executable(source.id())
@@ -296,7 +299,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
     crate::tools::native::register_workflow_tools(
         &mut registrations,
         &runtime,
-        context.resources().workflows(),
+        context.agent.resources().workflows(),
     )
     .unwrap();
     assert!(
@@ -384,6 +387,7 @@ fn cfg274_child_skills_use_merged_catalog_explicitly_and_remain_lazy() {
     let context = workflow_test_context(&plane);
     let frozen = |catalog: &WorkflowCatalog| {
         context
+            .agent
             .bind_workflow_agent(
                 catalog
                     .executable(&WorkflowId::parse("review").unwrap())
@@ -448,7 +452,7 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     )
     .with_test_workflow(&source);
     assert_eq!(
-        r1.resources().capability().tool_registry().names(),
+        r1.agent.resources().capability().tool_registry().names(),
         [] as [&str; 0]
     );
     let mut started = probe.started.subscribe();
@@ -471,16 +475,34 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     });
     started.wait_for(|count| *count == 1).await.unwrap();
     let r2 = workflow_test_context(&plane).with_test_workflow(&source);
-    assert_eq!(cfg274_reasons(r2.resources().workflows()).len(), 1);
-    assert!(r1.resources().workflows().executable(source.id()).is_ok());
+    assert_eq!(cfg274_reasons(r2.agent.resources().workflows()).len(), 1);
+    assert!(
+        r1.agent
+            .resources()
+            .workflows()
+            .executable(source.id())
+            .is_ok()
+    );
     release.notify_one();
     assert_eq!(running.await.unwrap().unwrap(), json!({"passed":true}));
     assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
     // Recovery admits a new frozen program without mutating R2's decision.
     let r3 = context(&plane, probe, crate::agent::AttemptLifecycle::default())
         .with_test_workflow(&source);
-    assert!(r3.resources().workflows().executable(source.id()).is_ok());
-    assert!(r2.resources().workflows().executable(source.id()).is_err());
+    assert!(
+        r3.agent
+            .resources()
+            .workflows()
+            .executable(source.id())
+            .is_ok()
+    );
+    assert!(
+        r2.agent
+            .resources()
+            .workflows()
+            .executable(source.id())
+            .is_err()
+    );
 }
 
 #[test]
@@ -493,7 +515,7 @@ fn cfg274_model_exposure_requires_agent_selection_and_enabled_admission() {
         crate::agent::AttemptLifecycle::default(),
     )
     .with_test_workflow(&source);
-    let catalog = context.resources().workflows();
+    let catalog = context.agent.resources().workflows();
     let workflow =
         crate::tools::native::workflow_definition(catalog.executable(source.id()).unwrap());
     let mut root_registry = ToolRegistry::new();
@@ -774,6 +796,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
     );
     let bind = |catalog: &WorkflowCatalog| {
         context
+            .agent
             .bind_workflow_agent(
                 catalog
                     .executable(&WorkflowId::parse("review").unwrap())
