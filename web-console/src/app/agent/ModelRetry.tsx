@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted ModelRetryItem; see PROVENANCE.md. */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity';
 import type { ModelRetryChain, ModelRetryEntry } from '../../../../protocol/app-server/v88';
 import { modelStepMessageId, retryMessageId } from '../../bindings/model-retry';
@@ -33,21 +33,21 @@ export function useModelRetryFeedback(chains: ReadonlyMap<string, ModelRetryChai
   return { messages, attempts, messageSteps };
 }
 
+/** Whole seconds left before a locally anchored deadline, re-read on each second boundary. */
 function useRetryCountdown(deadline: number | undefined) {
-  const [countdown, setCountdown] = useState<{ deadline: number; seconds: number }>();
-  useEffect(() => {
-    if (deadline === undefined) return;
-    let timer: ReturnType<typeof setTimeout>;
+  const subscribe = useCallback((notify: () => void) => {
+    if (deadline === undefined) return () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = () => {
-      const remaining = Math.max(0, deadline - performance.now());
-      const seconds = Math.ceil(remaining / 1000);
-      setCountdown({ deadline, seconds });
-      if (seconds > 0) timer = setTimeout(tick, remaining - (seconds - 1) * 1000);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return notify();
+      timer = setTimeout(() => { notify(); tick(); }, remaining % 1000 || 1000);
     };
     tick();
     return () => clearTimeout(timer);
   }, [deadline]);
-  return countdown?.deadline === deadline ? countdown?.seconds : undefined;
+  const seconds = () => deadline === undefined ? undefined : Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+  return useSyncExternalStore(subscribe, seconds, seconds);
 }
 
 function RetryNotice({ entries, latest, attached, deadline, anchor, open, onToggle }: {
