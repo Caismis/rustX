@@ -2737,13 +2737,11 @@ ownership commits. Global invocation policies remain global, not profile prose.
   degradation, and it happens before the child answers `Ready` — therefore
   before any durable ownership commit. The child starts with exactly the
   authority it was authorized with or it does not start.
-- **Resource authority is frozen independently of ordinary Tools.** A selected
-  resource-only source contributes its typed identity and exact binding even
-  when it contributes zero ordinary Tools. Child preparation verifies negotiated
-  Resources support on its own required runtime before composing the native
-  helpers. Missing bindings or removed support fail admission and settle all
-  prepared siblings; an `Exact` Tool selection cannot inherit resource access
-  from a parent or another selected source.
+- **The child materializes its frozen Resource grants.** An enabled `All` grant
+  carries its typed source identity and exact execution binding even when it
+  contributes zero ordinary Tools. A missing required binding fails child
+  admission and settles prepared siblings. The child's own frozen selection
+  governs access, with negotiated support checked when it invokes a helper.
 
 ### MCP cross-process identity
 
@@ -3495,20 +3493,22 @@ Discovery does not hash or watch package payloads.
   concurrently; ToolResults commit in original call order; domain owners keep
   their own barriers. All origins use the canonical Agent Loop, progress,
   cancellation, and background paths.
-- **MCP Resources have a negotiated zero-or-three Tool contract.** Only a ready
-  source with negotiated Resources support and the profile's `All` selection
-  enters that profile's resource authority. `Exact` selection, configured or
-  pending source hints, and Workflow-only demand grant none. One or more eligible
-  sources compose exactly one group of `list_mcp_resources`,
-  `list_mcp_resource_templates`, and `read_mcp_resource`; zero compose none.
-  A resource-only peer is valid without an ordinary Tools catalog. Helper names
-  are reserved native identities and cannot be supplied by a remote catalog.
-- **Resource facts and authority publish atomically with the capability
-  snapshot.** Negotiated support and exact runtime bindings follow the existing
-  catalog epoch, candidate validation, last-good and adoption boundaries. A
-  changed authorized source set is a real capability change even when helper
-  names and schemas remain identical. Resource-only authorized sources retain
-  manifest provenance; attempts keep their captured authority and runtimes.
+- **MCP Resources have a zero-or-three Tool contract.** An enabled `All`
+  selection in the frozen Agent Profile grants Resources for that source when
+  it has an admitted execution binding, including a lazy Code Mode binding.
+  One or more grants compose exactly one group of `list_mcp_resources`,
+  `list_mcp_resource_templates`, and `read_mcp_resource`. Zero grants compose
+  none. `Exact`, disabled selection, configuration hints, and Workflow-only or
+  hook-only demand confer no Resource authority. Resource-only peers can serve
+  these helpers without an ordinary Tools catalog. Helper names are reserved
+  native identities.
+- **Resource grants and bindings publish with the capability snapshot.** A
+  changed authorized source set is a capability change even when the helper
+  names and schemas stay the same. Resource-only grants contribute source
+  provenance to the manifest. Attempts retain their captured grants and runtime
+  bindings. Each Resource request checks support on its own transport before
+  dispatch. A transport without negotiated Resources yields `unsupported` for
+  that source. Negotiation leaves the frozen grant and helper set intact.
 - **Resource discovery never injects content into Context.** Capability
   preparation does not fetch resource lists or bodies. Only an explicit helper
   call reads resource data, through the ordinary Tool execution, cancellation,
@@ -3569,9 +3569,7 @@ Discovery does not hash or watch package payloads.
   requires complete discovery. Direct Exact rejects a missing selected name
   before the first model request. Code Mode Exact checks every selected name
   when the source first binds. Workflow Tool nodes and MCP hooks retain their
-  own live preparation requirements. Resources helpers come from enabled All
-  grants with an execution binding. Each Resource request checks the
-  negotiated capability on its own transport before dispatch.
+  own live preparation requirements.
 - **One initial batch has one submission-triggered budget.** Mere preparation,
   Session creation and client attachment do not start an owner-level elapsed-time timer.
   Native captures the first submission intent's monotonic receipt before any
