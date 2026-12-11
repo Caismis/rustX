@@ -1421,7 +1421,7 @@ Additional files studied as behavioral/type references (no new copied source):
 - `packages/client/ui-primitives/src/Toast.tsx`;
 - `packages/client/ui-workspace/src/client/session-actions/{RenameSession,ArchiveSession}.tsx`.
 
-See [the ownership report](../docs/issue-406/conversation-surface.md) for semantic
+See [the archived ownership report](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-406/conversation-surface.md) for semantic
 differences. Native deletion is not upstream archiving; native uncertainty is
 never discarded as a transient notice. Earlier provenance sections describe
 their historical changes, not a competing current conversation implementation.
@@ -1644,9 +1644,9 @@ No build or runtime downloads upstream code or follows a floating branch.
 
 This replaces the previous extract-and-rewrite shell. See
 [SHELL-ARCHITECTURE.md](SHELL-ARCHITECTURE.md) for the A/B/C classification and
-[RESET-345-VALIDATION.md](RESET-345-VALIDATION.md) for shell acceptance;
+[archived RESET-345-VALIDATION.md](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/web-console/RESET-345-VALIDATION.md) for shell acceptance;
 [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) and
-[RESET-346-VALIDATION.md](RESET-346-VALIDATION.md) cover the completed Agent integration.
+[archived RESET-346-VALIDATION.md](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/web-console/RESET-346-VALIDATION.md) cover the completed Agent integration.
 
 ## Actual source closure
 
@@ -2222,7 +2222,7 @@ production dependency notices and artifact checks include both. Existing TanStac
 Virtual, React Aria Tabs, Markdown, Shiki, JSON/artifact and authorization primitives
 remain the only corresponding engines. No diff UI framework or new state machine.
 
-See [acceptance record](../docs/trajectory-convergence-validation.md) for concrete
+See [archived acceptance record](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/trajectory-convergence-validation.md) for concrete
 T1/X tests, commands and browser evidence. Browser control uses the repository's
 pinned Playwright container: agent-browser is unavailable in this environment and
 no Browser plugin is installed; the container is also the CI screenshot authority.
@@ -2516,7 +2516,7 @@ The current generated imports and local dependency closure use mandatory App Ser
 ## #431 explicit delivery reference audit
 
 The approved read-only pin `639ed015397290b3745d163aafe02ffee4aa3f84` was inspected;
-[file inventory and exclusions](../docs/issue-431-reference-audit.md) records the
+[archived file inventory and exclusions](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-431-reference-audit.md) records the
 actual files. Explicit declaration, canonical action coordinates, and one shared
 preview seat informed the design. No new Harness source was copied/adapted at that
 pin, so no conceptual-only source records are added. The existing attributed
@@ -5792,7 +5792,7 @@ all lifecycle and installation authority.
 The Inspector adds native bounded Call/physical-request metadata and its exact
 committed checkpoint header through App Server v82 / Runtime Client v89.
 No intermediate summary, trusted input or reasoning text becomes a Chat
-summary. [The reference map, hashes, visual evidence and validation](../docs/compaction-presentation/README.md)
+summary. [The archived reference map, hashes, visual evidence and validation](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/compaction-presentation/README.md)
 describe the adapters and necessary native differences, including separate
 primary occupancy and Auxiliary usage. Web notices retain the DeepSeek MIT
 notice; the terminal adaptation carries Pi's separate notice in `tui`.

@@ -1,5 +1,5 @@
 /** Paired production-function benchmark. Run from the repository root:
- * node --experimental-transform-types --expose-gc web-console/scripts/geometry-source-benchmark.ts --output docs/issue-534/source-reading.json
+ * node --experimental-transform-types --expose-gc web-console/scripts/geometry-source-benchmark.ts --output /tmp/geometry-source-reading.json
  * --smoke uses 8 MiB, one pair and 0/1 ms controlled delay; it is not final evidence.
  */
 import fs from 'node:fs';

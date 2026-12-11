@@ -1,8 +1,8 @@
 # TUI and App Server configuration
 
-The TUI is a projection/control client of App Server protocol v87. It does not parse
+The TUI is a projection/control client of App Server protocol v88. It does not parse
 TOML, resolve overlays or discover resources. Generated contracts live in
-[`protocol/app-server/v87.ts`](../protocol/app-server/v87.ts).
+[`protocol/app-server/v88.ts`](../protocol/app-server/v88.ts).
 
 Initial MCP preparation is native-owned. Early attachment remains asynchronous
 and the editor stays usable. On the first nonempty submission, the TUI sends
@@ -238,7 +238,7 @@ See [the lifecycle contract](jobs-and-agents.md) and [TUI commands](../tui/READM
 Initial `--model` intent is passed as `session/create.settings.model`; without it,
 creation omits the override and the native default owner decides. Attachment reads
 that established state. TUI startup does not issue an initialization `setModel`;
-later explicit model changes remain supported. See [#419](issue-419/ownership.md).
+later explicit model changes remain supported. See [archived #419](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-419/ownership.md).
 
 ## Incremental projection (App Server v35)
 

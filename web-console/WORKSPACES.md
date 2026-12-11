@@ -78,7 +78,7 @@ publishes a client-owned Session continuation before navigation. The Conversatio
 uses the native identity directly, before catalog refresh; attach/readiness gates
 upload and admission. Unrelated navigation prevents further dispatch, retains
 acknowledged facts and pending input, and never hijacks a newer route. See
-[startup ownership](../docs/issue-419/ownership.md).
+[startup ownership](AGENT-ARCHITECTURE.md#startup-ownership-and-draft-continuation).
 
 ## Configuration authority
 

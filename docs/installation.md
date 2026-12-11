@@ -166,9 +166,7 @@ python3 release/conformance.py /absolute/path/to/packages/*.tar.gz \
   --browser-proof --process-harness /absolute/path/to/process-test-executable --mount-proof
 ```
 
-See the [installed-product evidence](exec-04-evidence.md) for tested boundaries
-and outstanding acceptance gates. Its Linux execution I/O measurements record
-an older wire revision. The [machine-level Client ADR](execution-client-machine-model.md)
+The [machine-level Client ADR](execution-client-machine-model.md)
 includes the current directory RPC benchmark.
 
 The macOS packager builds the optimized Server with 16 Cargo codegen units

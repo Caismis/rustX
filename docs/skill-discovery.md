@@ -218,8 +218,7 @@ contention counts as ordinary waiting and can end with `TimedOut` or
 `Interrupted`.
 
 The real-Client cold/hit measurement is separate from background fingerprint
-and discovery-only benchmarks. Its scenario, exact timing boundary and raw
-repeated results are recorded in [the eager bind evidence](skill-discovery/eager-bind.md).
+and discovery-only benchmarks.
 
 Losing the data connection releases the synchronization lock and discards
 the unpublished stage and provisional pins. Completed catalog leases survive
@@ -352,13 +351,11 @@ done
 Baseline revision: `eae92389c01abb2b214c0222070dabd84f38ba2f`.
 Copy the same harness into that isolated baseline checkout and use separate Cargo
 target directories for the two revisions.
-Raw JSON and time outputs are under [measurements](skill-discovery/measurements).
 These are local debug-build observations, not a portable fixed speedup claim.
 Structural counters and syscall traces establish zero asset reads independently
 of hardware timing. Configuration revision and child-copy boundaries are proved
 by their dedicated tests and deleted call paths, rather than extrapolated from
-this discovery-only benchmark. See the [validation report](skill-discovery/validation.md) for completed commands,
-counts, comparison data and CI status.
+this discovery-only benchmark.
 
 ## Pi parity and removal map
 

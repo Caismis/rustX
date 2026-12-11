@@ -245,7 +245,5 @@ security owners remain in their existing layers.
 
 The pinned Harness source was inspected for Session-local surfaces, occurrence
 retirement, same-tree fullscreen, measured bounded split and close focus. No new
-Harness source was copied. The exact inspected files and excluded docking/plugin/
-registry/default-document machinery are in [issue-441-validation.md](issue-441-validation.md).
-Only hashes/dependencies/treatment of already attributed local presentation files
+Harness source was copied. Only hashes/dependencies/treatment of already attributed local presentation files
 were refreshed in the provenance inventory.
