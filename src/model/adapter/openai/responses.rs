@@ -18,7 +18,7 @@ use crate::message::types::AssistantContentBlock;
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
 use crate::model::adapter::gateway_headers::GatewaySessionId;
-use crate::model::adapter::openai::client::OpenAiTransport;
+use crate::model::adapter::openai::client::{OpenAiSseFrame, OpenAiSseStream, OpenAiTransport};
 use crate::model::adapter::openai::config::OpenAiAdapterConfig;
 use crate::model::adapter::openai::mapping::{
     is_explicit_format_rejection, normalize_error, normalize_error_for_format,
@@ -228,7 +228,7 @@ async fn responses_phase_next(phase: ResponsesPhase) -> Option<(ModelStreamItem,
 /// Pulls provider wire events into `pending` until at least one stream item is
 /// ready or the invocation is over.
 async fn responses_pull(
-    stream: &mut async_openai::types::stream::StreamResponse<serde_json::Value>,
+    stream: &mut OpenAiSseStream,
     normalizer: &mut ResponsesNormalizer,
     cancellation: &CancellationSignal,
     pending: &mut VecDeque<ModelStreamItem>,
@@ -244,7 +244,10 @@ async fn responses_pull(
             }
         };
         match item {
-            Some(Ok(event)) => match normalizer.push(&event) {
+            Some(Ok(OpenAiSseFrame::Liveness)) => {
+                pending.push_back(ModelStreamItem::Progress(ModelStreamProgress::Liveness));
+            }
+            Some(Ok(OpenAiSseFrame::Json(event))) => match normalizer.push(&event) {
                 Ok(events) => pending.extend(events),
                 Err(error) => {
                     pending.push_back(ModelStreamItem::Event(ModelEvent::Failed { error }));
@@ -301,7 +304,7 @@ enum ResponsesPhase {
         cancellation: CancellationSignal,
     },
     Streaming {
-        stream: async_openai::types::stream::StreamResponse<serde_json::Value>,
+        stream: OpenAiSseStream,
         normalizer: ResponsesNormalizer,
         cancellation: CancellationSignal,
         pending: VecDeque<ModelStreamItem>,
