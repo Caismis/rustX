@@ -321,6 +321,17 @@ impl CatalogPublication {
         }
     }
 
+    pub(crate) fn eligible(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn get(&self) -> Option<Arc<McpCatalogSnapshot>> {
+        let mut store = store().lock().expect("MCP catalog store");
+        self.eligible()
+            .then(|| store.get(self.key, Instant::now()))
+            .flatten()
+    }
+
     pub(crate) fn begin(&self) -> Option<CatalogTicket> {
         let mut store = store().lock().expect("MCP catalog store");
         if self.revoked.load(Ordering::Relaxed) {
@@ -374,7 +385,7 @@ pub(crate) fn invalidate_definition(
         .remove(&source)
         .and_then(|authority| authority.upgrade())
     {
-        authority.store(true, Ordering::Relaxed);
+        authority.store(true, Ordering::Release);
     }
     store.tickets.retain(|key, _| key.source != source);
     store.entries.retain(|(key, _)| key.source != source);

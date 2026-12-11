@@ -252,15 +252,26 @@ impl CapabilityCoordinator {
         let mut advanced = std::collections::BTreeSet::new();
         for generation in &state.mcp_runtimes {
             let id = generation.server_id();
+            retained.insert(id.clone(), generation.binding());
             let Some(source) = inputs
                 .source_demand
                 .sources
                 .iter()
                 .find(|source| crate::tools::mcp::source_server_id(source) == *id)
             else {
+                let source = ToolSourceId::Mcp(id.clone());
+                if state.snapshot.resource_sources().contains(&source) {
+                    resource_bindings.insert(
+                        source,
+                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                            .with_permissions(
+                                bindings[id].permissions,
+                                bindings[id].tool_permissions.clone(),
+                            ),
+                    );
+                }
                 continue;
             };
-            retained.insert(id.clone(), generation.binding());
             if state.snapshot.resource_sources().contains(source) {
                 resource_bindings.insert(
                     source.clone(),
@@ -440,6 +451,10 @@ impl CapabilityCoordinator {
                         .with_permissions(binding.permissions, binding.tool_permissions.clone()),
                 );
             }
+            if !inputs.source_demand.sources.contains(&source) {
+                retained_mcp.insert(id.clone(), generation.binding());
+                continue;
+            }
             if let Some((epoch, discovery)) = live_catalogs.remove(id) {
                 changed |= snapshot.resource_sources().contains(&source)
                     != discovery.capabilities.resources;
@@ -562,6 +577,7 @@ fn reserved_model_names(
     let mut reserved: std::collections::BTreeSet<String> = crate::tools::mcp::RESOURCE_TOOL_NAMES
         .iter()
         .map(|name| (*name).to_owned())
+        .chain(std::iter::once(crate::tools::code_mode::NAME.to_owned()))
         .collect();
     reserved.extend(
         base.iter()

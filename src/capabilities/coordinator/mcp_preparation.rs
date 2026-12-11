@@ -44,7 +44,7 @@ pub(super) struct McpPreparationResources {
     /// or uv unit to its physical settlement proof before the owner
     /// releases its counted lifecycle admission.
     pub(super) preparation_cancellation: crate::runtime::cancellation::CancellationSignal,
-    pub(super) source_preparation_slots: tokio::sync::Semaphore,
+    pub(super) source_preparation_slots: Arc<tokio::sync::Semaphore>,
     /// Composition creates the lifecycle before any source ownership begins.
     pub(super) preparation_lifecycle: Mutex<Option<ConversationLifecycle>>,
     /// Test-only: parks the next conversation-owned MCP connect at the
@@ -76,9 +76,9 @@ impl McpPreparationOwner {
                 #[cfg(test)]
                 connect_ownership_pause: Mutex::new(None),
                 preparation_cancellation: CancellationSignal::new(),
-                source_preparation_slots: tokio::sync::Semaphore::new(
+                source_preparation_slots: Arc::new(tokio::sync::Semaphore::new(
                     SOURCE_PREPARATION_CONCURRENCY,
-                ),
+                )),
                 preparation_lifecycle: Mutex::new(None),
                 mcp_invalidation: Arc::new(McpInvalidationState::new()),
                 mcp_retirements: McpRuntimeRetirementRegistry::new(),
@@ -141,6 +141,32 @@ impl McpPreparationOwner {
             });
         }
         Ok(prepared)
+    }
+
+    pub(super) fn lazy_mcp_generation(
+        &self,
+        server: &McpServerId,
+        binding: &crate::tools::mcp::McpServerBinding,
+    ) -> Result<McpRuntimeGeneration, CapabilityPreparationError> {
+        let counted = self
+            .preparation_lifecycle()
+            .map(|lifecycle| lifecycle.try_enter_preparation())
+            .transpose()
+            .map_err(|_| CapabilityPreparationError::ConversationInactive)?;
+        let connection = crate::tools::mcp::McpConnection::lazy(
+            server.clone(),
+            binding.clone(),
+            self.workspace.clone(),
+            self.mcp_invalidation.clone(),
+            self.preparation_cancellation.child(),
+        );
+        Ok(McpRuntimeGeneration::from_connection(
+            server.clone(),
+            connection,
+            counted,
+            tokio::runtime::Handle::current(),
+            &self.mcp_retirements,
+        ))
     }
 
     pub(super) async fn prepare_startup_mcp_server(

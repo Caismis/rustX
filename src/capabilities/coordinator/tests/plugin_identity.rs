@@ -522,6 +522,7 @@ async fn plug641_p2_child_verifies_remote_contract_and_freezes_parent_alias() {
     let frozen_alias = "mcp__cad__tools__search__0123456789".to_owned();
     let plan = SelectedCapabilityPlan {
         resource_sources: std::collections::BTreeSet::new(),
+        code_sources: std::collections::BTreeSet::new(),
         source_tools: vec![SelectedSourceTool {
             source_id: ToolSourceId::Mcp(cad_id.clone()),
             raw_name: RAW_TOOL.to_owned(),

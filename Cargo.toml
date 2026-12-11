@@ -165,6 +165,7 @@ rustx-execution-protocol = { path = "crates/execution-protocol" }
 rustx-execution-server = { path = "crates/execution-server" }
 rustx-execution-transport = { path = "crates/execution-transport" }
 rustx-process-supervisor = { path = "crates/process-supervisor" }
+rustx-code-mode-protocol = { path = "crates/rustx-code-mode-protocol" }
 rustx-text-edit = { path = "crates/text-edit" }
 biodivine-lib-bdd = "0.6.3"
 minijinja = { version = "=2.24.0", features = ["fuel", "json", "unstable_machinery"] }

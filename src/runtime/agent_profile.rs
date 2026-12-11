@@ -228,6 +228,7 @@ pub(crate) fn is_profile_composed(definition: &ToolDefinition) -> bool {
     definition.origin == ToolOrigin::Builtin
         && (crate::tools::native::is_agent_control(&definition.name)
             || crate::tools::mcp::is_resource_tool(&definition.name)
+            || definition.name == crate::tools::code_mode::NAME
             || definition
                 .id
                 .as_str()
@@ -279,13 +280,20 @@ fn select_resource_sources(
 ) -> BTreeSet<crate::capabilities::ToolSourceId> {
     selections
         .iter()
-        .filter_map(AgentToolSelection::resource_source)
-        .filter(|source| {
-            authority.tools.resource_sources().contains(*source)
-                && matches!(
-                    authority.availability.get(*source),
-                    Some(crate::capabilities::CapabilitySourceState::Ready)
-                )
+        .filter_map(|selection| {
+            let source = selection.resource_source()?;
+            let state = authority.availability.get(source)?;
+            let authorized = match selection {
+                AgentToolSelection::CodeMode { .. } => !matches!(
+                    state,
+                    crate::capabilities::CapabilitySourceState::Unavailable { .. }
+                ),
+                _ => {
+                    authority.tools.resource_sources().contains(source)
+                        && matches!(state, crate::capabilities::CapabilitySourceState::Ready)
+                }
+            };
+            authorized.then_some(source)
         })
         .cloned()
         .collect()

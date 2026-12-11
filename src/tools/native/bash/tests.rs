@@ -129,6 +129,7 @@ async fn run_with_control(
         subagent: None,
         native: None,
         canonical_occurrence: None,
+        code_mode: None,
         programmatic_output: None,
         bound_mutation: None,
     };

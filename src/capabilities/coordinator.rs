@@ -198,6 +198,7 @@ struct CoordinatorInner {
     /// Keep retirement supervision alive while published generations in
     /// `state` retire during field destruction.
     mcp_owner: mcp_preparation::McpPreparationOwner,
+    instance_code_directory: std::sync::OnceLock<crate::tools::code_mode::Directory>,
     /// The read-only state observer, installed by the owning runtime client
     /// boundary (Issue #37). It fires while the coordinator lock is held.
     observer: Mutex<Option<Arc<dyn CapabilityObserver>>>,
@@ -313,6 +314,7 @@ fn allocate_plugin_aliases(
     let mut reserved: std::collections::BTreeSet<String> = crate::tools::mcp::RESOURCE_TOOL_NAMES
         .iter()
         .map(|name| (*name).to_owned())
+        .chain(std::iter::once(crate::tools::code_mode::NAME.to_owned()))
         .collect();
     reserved.extend(
         inputs
@@ -825,6 +827,7 @@ impl CapabilityCoordinator {
                     base_environment: config.base_environment.clone(),
                 }),
                 mcp_owner: mcp_preparation::McpPreparationOwner::new(config.workspace.clone()),
+                instance_code_directory: std::sync::OnceLock::new(),
                 python_store_root,
                 #[cfg(test)]
                 python_store: Mutex::new(None),
@@ -1480,6 +1483,51 @@ impl CapabilityCoordinator {
         let mut mcp_epochs = BTreeMap::new();
         let mut mcp_runtimes = Vec::new();
         let mut resource_bindings = BTreeMap::new();
+        let code_resources: std::collections::BTreeSet<_> = inputs
+            .agent_activation
+            .profile
+            .tools
+            .selectors()
+            .iter()
+            .filter_map(|selection| match selection {
+                super::selection::AgentToolSelection::CodeMode {
+                    source_id,
+                    selection: super::selection::SourceToolSelection::All,
+                } => Some(source_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let code_sources = inputs
+            .agent_activation
+            .profile
+            .tools
+            .selectors()
+            .into_iter()
+            .filter_map(|selector| match selector {
+                super::selection::AgentToolSelection::CodeMode { source_id, .. } => Some(source_id),
+                _ => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        for source in &code_sources {
+            let server = crate::tools::mcp::source_server_id(source);
+            let unavailable = prepared_mcp
+                .get(&server)
+                .and_then(|outcome| outcome.as_ref().err())
+                .cloned();
+            let missing = || format!("Code Mode source {source} has no prepared execution binding");
+            if let Some(reason) =
+                unavailable.or_else(|| (!effective_mcp_servers.contains_key(&server)).then(missing))
+            {
+                retire_candidate_runtimes(
+                    prepared_mcp
+                        .into_values()
+                        .filter_map(|result| result.ok().map(|(_, generation, _)| generation))
+                        .collect(),
+                )
+                .await;
+                return Err(CapabilityPreparationError::Mcp(reason));
+            }
+        }
         // `BTreeMap` iteration is the deterministic identity order.
         for (server_id, binding) in &effective_mcp_servers {
             let source_id = python_source_bindings
@@ -1487,6 +1535,23 @@ impl CapabilityCoordinator {
                 .cloned()
                 .unwrap_or_else(|| ToolSourceId::Mcp(server_id.clone()));
             if !inputs.source_demand.sources.contains(&source_id) {
+                if code_sources.contains(&source_id) {
+                    let generation = self
+                        .inner
+                        .mcp_owner
+                        .lazy_mcp_generation(server_id, binding)?;
+                    if code_resources.contains(&source_id) {
+                        resource_bindings.insert(
+                            source_id.clone(),
+                            crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                                .with_permissions(
+                                    binding.permissions,
+                                    binding.tool_permissions.clone(),
+                                ),
+                        );
+                    }
+                    mcp_runtimes.push(generation);
+                }
                 availability.insert(source_id, CapabilitySourceState::Unprepared);
                 continue;
             }
@@ -1496,7 +1561,7 @@ impl CapabilityCoordinator {
             {
                 Ok((epoch, generation, discovery)) => {
                     mcp_epochs.insert(server_id.clone(), epoch);
-                    if discovery.capabilities.resources {
+                    if discovery.capabilities.resources || code_resources.contains(&source_id) {
                         resource_bindings.insert(
                             source_id.clone(),
                             crate::tools::mcp::McpResourceBinding::new(generation.binding())
@@ -1709,6 +1774,47 @@ impl CapabilityCoordinator {
         *slot = Some(store.clone());
         drop(slot);
         Ok(store)
+    }
+
+    pub(crate) fn freeze_code_directory_for_instance(&self) {
+        let snapshot = self.current_snapshot();
+        self.inner
+            .instance_code_directory
+            .get_or_init(|| self.build_code_directory(&snapshot));
+    }
+
+    fn build_code_directory(
+        &self,
+        snapshot: &CapabilitySnapshot,
+    ) -> crate::tools::code_mode::Directory {
+        let selectors = snapshot
+            .resolved_profile()
+            .into_iter()
+            .flat_map(|profile| &profile.tool_selection);
+        let grants = selectors.filter_map(|selector| {
+            let super::selection::AgentToolSelection::CodeMode {
+                source_id,
+                selection,
+            } = selector
+            else {
+                return None;
+            };
+            let server = crate::tools::mcp::source_server_id(source_id);
+            let binding = snapshot.mcp_servers().get(&server)?;
+            let runtime = snapshot.hook_mcp_binding(&server)?;
+            Some((
+                source_id.clone(),
+                selection.clone(),
+                binding.clone(),
+                runtime,
+            ))
+        });
+        crate::tools::code_mode::Directory::new(
+            grants,
+            self.inner.source_preparation_slots.clone(),
+            self.mcp_catalog_isolation(),
+            &self.inner.workspace,
+        )
     }
 
     fn mcp_catalog_isolation(&self) -> &Path {
@@ -1958,10 +2064,30 @@ impl CapabilityCoordinator {
         let mut mcp_runtimes: Vec<McpRuntimeGeneration> = Vec::new();
         let mut mcp_epochs = BTreeMap::new();
         let mut resource_bindings = BTreeMap::new();
-        let required = plan.required_sources();
+        let mut required = plan.required_sources();
+        required.extend(
+            plan.code_sources
+                .iter()
+                .filter(|source| matches!(source, ToolSourceId::ManagedPython(_)))
+                .cloned(),
+        );
+        let lazy: Vec<_> = plan
+            .code_sources
+            .iter()
+            .filter(|source| {
+                !matches!(source, ToolSourceId::ManagedPython(_))
+                    && !plan
+                        .source_tools
+                        .iter()
+                        .any(|tool| &tool.source_id == *source)
+            })
+            .collect();
+        for source in &lazy {
+            required.remove(*source);
+        }
         // Validate the entire frozen binding set before starting external work.
         let mut bindings = Vec::with_capacity(required.len());
-        for source_id in &required {
+        for source_id in required.iter().chain(lazy.iter().copied()) {
             let server_id = crate::tools::mcp::source_server_id(source_id);
             let Some(binding) = inputs.mcp_servers.get(&server_id) else {
                 return Err(CapabilityPreparationError::Mcp(format!(
@@ -1969,7 +2095,25 @@ impl CapabilityCoordinator {
                      child was not given a binding for"
                 )));
             };
-            bindings.push((server_id, binding.clone()));
+            if required.contains(source_id) {
+                bindings.push((server_id, binding.clone()));
+            } else {
+                let generation = self
+                    .inner
+                    .mcp_owner
+                    .lazy_mcp_generation(&server_id, binding)?;
+                if plan.resource_sources.contains(source_id) {
+                    resource_bindings.insert(
+                        source_id.clone(),
+                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                            .with_permissions(
+                                binding.permissions,
+                                binding.tool_permissions.clone(),
+                            ),
+                    );
+                }
+                mcp_runtimes.push(generation);
+            }
         }
         check_stdio_generation(bindings.iter().map(|(_, binding)| binding), 0)?;
         let outcomes = self
@@ -1986,7 +2130,7 @@ impl CapabilityCoordinator {
                 }
             };
             if plan.resource_sources.contains(source_id) {
-                if !discovery.capabilities.resources {
+                if !discovery.capabilities.resources && !plan.code_sources.contains(source_id) {
                     failure.get_or_insert(
                         super::selected::SelectedMaterializationError::SourceResourcesUnsupported {
                             source_id: source_id.clone(),
@@ -2058,7 +2202,8 @@ impl CapabilityCoordinator {
                 .chain(crate::tools::mcp::resource_definitions(
                     resource_bindings.clone(),
                 ))
-                .chain(self.inner.extension_tools.registrations().iter().cloned()),
+                .chain(self.inner.extension_tools.registrations().iter().cloned())
+                .chain((!plan.code_sources.is_empty()).then(crate::tools::code_mode::registration)),
         ) {
             Ok(registry) => registry,
             Err(error) => {
@@ -2645,6 +2790,7 @@ impl CapabilityCoordinator {
         state.active_attempts += 1;
         AttemptCapabilityLease {
             inner: self.inner.clone(),
+            code_directory: std::sync::OnceLock::new(),
             mcp_leases: snapshot
                 .acquire_mcp_leases()
                 .expect("a current MCP generation must accept an attempt lease"),
@@ -2674,6 +2820,7 @@ impl CapabilityCoordinator {
             inner: self.inner.clone(),
             snapshot,
             mcp_leases,
+            code_directory: std::sync::OnceLock::new(),
         }
     }
 
@@ -3015,6 +3162,7 @@ pub struct AttemptCapabilityLease {
     inner: Arc<CoordinatorInner>,
     snapshot: Arc<CapabilitySnapshot>,
     mcp_leases: McpRuntimeLeaseSet,
+    code_directory: std::sync::OnceLock<crate::tools::code_mode::Directory>,
 }
 
 impl AttemptCapabilityLease {
@@ -3028,6 +3176,17 @@ impl AttemptCapabilityLease {
     #[must_use]
     pub fn revision(&self) -> CapabilityRevision {
         self.snapshot.revision()
+    }
+
+    pub(crate) fn code_directory(&self) -> &crate::tools::code_mode::Directory {
+        self.inner.instance_code_directory.get().unwrap_or_else(|| {
+            self.code_directory.get_or_init(|| {
+                CapabilityCoordinator {
+                    inner: self.inner.clone(),
+                }
+                .build_code_directory(&self.snapshot)
+            })
+        })
     }
 
     /// Clones the explicit physical MCP leases captured for this attempt.
@@ -4908,6 +5067,7 @@ mod mcp_race_tests {
                 subagent: None,
                 native: None,
                 canonical_occurrence: None,
+                code_mode: None,
                 programmatic_output: None,
                 bound_mutation: None,
             },

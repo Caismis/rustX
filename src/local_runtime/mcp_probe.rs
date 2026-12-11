@@ -155,7 +155,7 @@ impl McpProbeRegistry {
                 let discovered = tokio::select! {
                     biased;
                     outcome = &mut cancelled => Err(outcome),
-                    result = runtime.discover_metadata(read.binding.plugin.is_some()) => result.map_err(|_| O::ListFailed),
+                    result = runtime.discover_metadata() => result.map_err(|_| O::ListFailed),
                 };
                 if runtime.close().await.is_err() {
                     (Err(O::SettlementFailed), Some(runtime))

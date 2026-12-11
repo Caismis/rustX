@@ -495,7 +495,7 @@ def stage_binary_beside(source: Path, dest_dir: Path) -> None:
 # the Execution Client's own tests spawn `bash-supervisor` directly, so its
 # harnesses stage the supervisor helpers too.
 COMPANION_PACKAGES = {
-    "rustx": ("rustx-execution-client", "rustx-process-supervisor"),
+    "rustx": ("rustx-execution-client", "rustx-process-supervisor", "rustx-code-mode-worker"),
     "rustx-execution-client": ("rustx-process-supervisor",),
 }
 

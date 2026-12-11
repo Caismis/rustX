@@ -261,6 +261,8 @@ impl ForegroundInvocation<'_> {
         progress_capability: ToolProgressCapability,
         context: ToolExecutionContext<'_>,
     ) -> InvocationOutcome {
+        let code_control = context.code_mode.map(|code| code.control_failure);
+        let programmatic = context.programmatic_output;
         let descendants = context
             .native
             .as_ref()
@@ -355,6 +357,10 @@ impl ForegroundInvocation<'_> {
         let mut facts = Vec::new();
         let cause = match winner {
             Winner::Physical(mut result) => {
+                if let Some(reason) = code_control.and_then(std::sync::OnceLock::get)
+                    .or_else(|| programmatic.and_then(crate::tools::invocation::programmatic::ProgrammaticOutput::terminality_failure)) {
+                    return failed_control(facts, reason.clone());
+                }
                 if let ToolExecutionStatus::Cancelled { phase, .. } = &mut result.status {
                     *phase = ToolCancellationPhase::DuringExecution;
                 }
@@ -407,6 +413,13 @@ impl ForegroundInvocation<'_> {
             evidence = settlement.as_mut() => Some(evidence),
             () = guard_wait => None,
         };
+        if let Some(reason) = code_control.and_then(std::sync::OnceLock::get).or_else(|| {
+            programmatic.and_then(
+                crate::tools::invocation::programmatic::ProgrammaticOutput::terminality_failure,
+            )
+        }) {
+            return failed_control(facts, reason.clone());
+        }
         let (result, physical_settlement) = match evidence {
             Some(ToolSettlement::Confirmed(result))
                 if self.handoff.is_some_and(ForegroundHandoff::transferred) =>
@@ -444,21 +457,13 @@ impl ForegroundInvocation<'_> {
             }
             None => {
                 let reason = "the executor's settlement control plane did not return within the guard window after the cancellation request; this is an executor settlement-contract violation, not proof about the physical operation".to_owned();
-                facts.push(InvocationFact::SettlementControlFailed {
-                    reason: reason.clone(),
-                });
                 if let Some(failed) = self.on_control_failure {
                     failed(&reason);
                     // Keep the original owner and its permits until local cleanup
                     // returns. The already-raised control failure is absorbing.
                     let _ = settlement.as_mut().await;
                 }
-                return InvocationOutcome {
-                    result: unknown(reason.clone()),
-                    facts,
-                    physical_settlement: None,
-                    control_failure: Some(reason),
-                };
+                return failed_control(facts, reason);
             }
         };
         InvocationOutcome {
@@ -467,6 +472,18 @@ impl ForegroundInvocation<'_> {
             physical_settlement: Some(physical_settlement),
             control_failure: None,
         }
+    }
+}
+
+fn failed_control(mut facts: Vec<InvocationFact>, reason: String) -> InvocationOutcome {
+    facts.push(InvocationFact::SettlementControlFailed {
+        reason: reason.clone(),
+    });
+    InvocationOutcome {
+        result: unknown(reason.clone()),
+        facts,
+        physical_settlement: None,
+        control_failure: Some(reason),
     }
 }
 

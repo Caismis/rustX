@@ -68,6 +68,15 @@ impl McpConnection {
             .map(|catalog| catalog.tools.tools.clone())
     }
 
+    pub(crate) async fn discover_programmatic(
+        &self,
+        cancellation: &crate::runtime::cancellation::ExecutionCancellation,
+    ) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
+        self.discover_owned(Some(cancellation), true)
+            .await
+            .map(|catalog| catalog.tools)
+    }
+
     /// Initial preparation already owns an acquired transport. Discovery may
     /// use only that transport: replacing it here would create another physical
     /// connect owner inside the caller's cancellable listing future.
@@ -83,7 +92,7 @@ impl McpConnection {
             }
         }
         let _discovery = self.catalog.discovery.lock().await;
-        self.discover_transport_catalog(transport, None)
+        self.discover_transport_catalog(transport, None, false)
             .await
             .map(|catalog| catalog.tools)
     }
@@ -107,6 +116,14 @@ impl McpConnection {
     pub(super) async fn discover_catalog_owned(
         &self,
         context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
+    ) -> Result<DiscoveredCatalog, McpError> {
+        self.discover_owned(context, false).await
+    }
+
+    async fn discover_owned(
+        &self,
+        context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
+        retry_incomplete: bool,
     ) -> Result<DiscoveredCatalog, McpError> {
         let _discovery = match context {
             Some(context) => tokio::select! {
@@ -135,7 +152,8 @@ impl McpConnection {
                 return Err(error);
             }
         };
-        self.discover_transport_catalog(transport, context).await
+        self.discover_transport_catalog(transport, context, retry_incomplete)
+            .await
     }
 
     /// Called with the connection's discovery guard held. This phase cannot
@@ -145,6 +163,7 @@ impl McpConnection {
         &self,
         transport: Arc<McpConnectionGeneration>,
         context: Option<&dyn crate::tools::mcp::invocation::McpProtocolContext>,
+        retry_incomplete: bool,
     ) -> Result<DiscoveredCatalog, McpError> {
         if let Some(reason) = transport.runtime().reject_unusable_transport().await {
             return Err(McpError::Discovery(format!(
@@ -159,7 +178,9 @@ impl McpConnection {
             .expect("MCP catalog lock")
             .as_ref()
             .filter(|outcome| {
-                outcome.generation == transport.generation() && outcome.epoch == epoch
+                outcome.generation == transport.generation()
+                    && outcome.epoch == epoch
+                    && (!retry_incomplete || outcome.tools.is_ok())
             })
             .map(|outcome| outcome.tools.clone())
         {
@@ -177,7 +198,7 @@ impl McpConnection {
         let result = self.fetch_catalog(&transport, context).await;
         let unavailable = transport.runtime().reject_unusable_transport().await;
         let result = result.and_then(|tools| {
-            Self::validate_catalog(&tools.tools, self.plugin_origin())?;
+            Self::validate_catalog(&tools.tools)?;
             if let Some(reason) = unavailable {
                 return Err(McpError::Discovery(format!(
                     "MCP transport became unavailable during catalog discovery: {reason}"
@@ -244,19 +265,8 @@ impl McpConnection {
         })
     }
 
-    /// Whether this connection serves a plugin-generated registration.
-    ///
-    /// A plugin server is validated against the raw names the peer publishes;
-    /// the model-facing reserved-name rule applies to the exposed alias, which
-    /// is allocated separately and never to the raw routing name.
-    fn plugin_origin(&self) -> bool {
-        self.reconnect
-            .as_ref()
-            .is_some_and(|authority| authority.binding.plugin.is_some())
-    }
-
-    fn validate_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> Result<(), McpError> {
-        if !valid_catalog(tools, plugin) {
+    fn validate_catalog(tools: &[CanonicalMcpTool]) -> Result<(), McpError> {
+        if !valid_catalog(tools) {
             return Err(McpError::Discovery(
                 "invalid or duplicate MCP catalog declarations".into(),
             ));
@@ -336,12 +346,11 @@ impl McpConnection {
     }
 }
 
-pub(crate) fn valid_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> bool {
+pub(crate) fn valid_catalog(tools: &[CanonicalMcpTool]) -> bool {
     let mut names = std::collections::BTreeSet::new();
     tools.iter().all(|tool| {
         names.insert(&tool.name)
             && !tool.name.is_empty()
-            && (plugin || crate::tools::executor::validate_model_facing_name(&tool.name).is_ok())
             && crate::tools::schema::validate_canonical_schema(&tool.input_schema).is_ok()
     })
 }

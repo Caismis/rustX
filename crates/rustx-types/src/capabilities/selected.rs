@@ -33,6 +33,8 @@ pub struct SelectedCapabilityPlan {
     pub source_tools: Vec<SelectedSourceTool>,
     /// Source-wide Resources authority, frozen independently of ordinary Tools.
     pub resource_sources: std::collections::BTreeSet<ToolSourceId>,
+    /// Sources granted exclusively to the Code Mode wrapper.
+    pub code_sources: std::collections::BTreeSet<ToolSourceId>,
 }
 
 impl SelectedCapabilityPlan {
@@ -51,7 +53,9 @@ impl SelectedCapabilityPlan {
     /// Whether this plan needs any externally sourced execution plane.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.source_tools.is_empty() && self.resource_sources.is_empty()
+        self.source_tools.is_empty()
+            && self.resource_sources.is_empty()
+            && self.code_sources.is_empty()
     }
 }
 

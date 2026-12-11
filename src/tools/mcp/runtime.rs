@@ -223,12 +223,9 @@ impl McpServerRuntime {
         })
     }
 
-    pub(crate) async fn discover_metadata(
-        &self,
-        plugin: bool,
-    ) -> Result<McpDiscoveryOutcome, McpError> {
+    pub(crate) async fn discover_metadata(&self) -> Result<McpDiscoveryOutcome, McpError> {
         let discovery = self.discover().await?;
-        if !super::connection::catalog::valid_catalog(&discovery.tools, plugin) {
+        if !super::connection::catalog::valid_catalog(&discovery.tools) {
             return Err(McpError::Discovery(
                 "invalid or duplicate MCP catalog declarations".into(),
             ));

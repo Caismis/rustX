@@ -170,6 +170,7 @@ pub struct ToolExecutionContext<'a> {
     pub(crate) subagent: Option<crate::runtime::subagent::NativeExecutionContext>,
     pub(crate) native: Option<Arc<crate::tools::invocation::NativeInvocationServices>>,
     pub(crate) canonical_occurrence: Option<&'a crate::message::types::ToolCallOccurrenceRef>,
+    pub(crate) code_mode: Option<crate::tools::code_mode::InvocationContext<'a>>,
     pub(crate) programmatic_output: Option<&'a crate::tools::invocation::ProgrammaticOutput>,
     /// Bound Write/Edit mutation target authorized for this invocation.
     /// Absent for non-mutation tools; Write/Edit fail closed when missing.
@@ -209,6 +210,7 @@ impl<'a> ToolExecutionContext<'a> {
             subagent: self.subagent.clone(),
             native: self.native.clone(),
             canonical_occurrence: self.canonical_occurrence,
+            code_mode: self.code_mode,
             programmatic_output: self.programmatic_output,
             bound_mutation: self.bound_mutation.clone(),
         }
@@ -252,6 +254,7 @@ impl<'a> ToolExecutionContext<'a> {
             subagent: None,
             native: None,
             canonical_occurrence: None,
+            code_mode: None,
             programmatic_output: None,
             #[cfg(test)]
             workspace_changes: None,
@@ -1152,11 +1155,20 @@ impl ToolRegistry {
         {
             contract
         } else {
-            let model = compile_model_definition(
-                definition,
-                crate::runtime::permission::supports_elevation(definition),
-            )
-            .map_err(schema_error)?;
+            let model = if crate::tools::code_mode::is_wrapper(definition) {
+                ModelToolDefinition {
+                    id: definition.id.clone(),
+                    name: definition.name.clone(),
+                    description: definition.description.clone(),
+                    input_schema: definition.input_schema.clone(),
+                }
+            } else {
+                compile_model_definition(
+                    definition,
+                    crate::runtime::permission::supports_elevation(definition),
+                )
+                .map_err(schema_error)?
+            };
             Arc::new(ModelToolContract {
                 definition: definition.clone(),
                 model,
@@ -1371,6 +1383,17 @@ impl ToolRegistry {
                 ),
             });
         }
+        if crate::tools::code_mode::is_wrapper(&entry.definition) {
+            return Ok(Self::prepare_arguments(
+                entry,
+                crate::tools::types::ToolInvocationId::Agent {
+                    call_id: call.id.clone(),
+                },
+                crate::tools::types::ToolInvocationMode::Foreground,
+                None,
+                &call.arguments,
+            ));
+        }
         let (mode, elevation_reason, stripped) = match resolve_invocation_metadata(
             &entry.definition,
             &call.arguments,
@@ -1423,16 +1446,24 @@ impl ToolRegistry {
                 };
             }
         };
-        if let Err(error) = validate_with(
-            validator,
-            &entry.definition.input_schema,
-            &normalized,
-            elevation_reason.as_deref(),
-        ) {
+        let invalid = if crate::tools::code_mode::is_wrapper(&entry.definition) {
+            (!validator.is_valid(&normalized))
+                .then(|| "code_mode requires an object with one string field, code".to_owned())
+        } else {
+            validate_with(
+                validator,
+                &entry.definition.input_schema,
+                &normalized,
+                elevation_reason.as_deref(),
+            )
+            .err()
+            .map(|error| error.to_string())
+        };
+        if let Some(error) = invalid {
             return PreflightOutcome::Rejected {
                 tool_id: entry.definition.id.clone(),
                 origin: entry.definition.origin.clone(),
-                error: error.to_string(),
+                error,
             };
         }
         PreflightOutcome::Ready(PreparedInvocation {
@@ -1617,6 +1648,28 @@ mod tests {
         definition: ToolDefinition,
     ) -> Result<(), ToolRegistryError> {
         registry.register(definition, std::sync::Arc::new(StubExecutor::success()))
+    }
+
+    #[test]
+    fn code_mode_has_one_flat_schema_and_rejects_the_native_envelope() {
+        let mut registry = ToolRegistry::new();
+        let registration = crate::tools::code_mode::registration();
+        let id = registration.definition.id.clone();
+        registry.register_registration(registration).unwrap();
+        let models = registry.model_definitions();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].input_schema["required"], json!(["code"]));
+        let code = json!({"code":"return 42"});
+        let mut requested = call(id.as_str(), crate::tools::code_mode::NAME, code.clone());
+        assert!(matches!(
+            registry.preflight(&requested),
+            Ok(PreflightOutcome::Rejected { .. })
+        ));
+        requested.arguments = code.clone();
+        let PreflightOutcome::Ready(prepared) = registry.preflight(&requested).unwrap() else {
+            panic!("flat Code Mode call was not admitted");
+        };
+        assert_eq!(prepared.invocation.arguments, code);
     }
 
     /// Duplicate tool ids are rejected.
@@ -2177,6 +2230,7 @@ mod tests {
             subagent: None,
             native: None,
             canonical_occurrence: None,
+            code_mode: None,
             programmatic_output: None,
             bound_mutation: None,
             workspace_changes: None,

@@ -38,7 +38,6 @@ pub(crate) fn programmatic_result_fits(result: &ProgrammaticInvocationResult) ->
 
 /// One caller-owned program. The input registrations are the frozen programmatic
 /// selection. Callers keep all polled leaf futures owned and drain them on stop.
-#[allow(dead_code, reason = "the Code Mode bridge is integrated separately")]
 pub(crate) struct ProgrammaticInvocationScope<'a> {
     context: &'a ToolExecutionContext<'a>,
     attempt: &'a AttemptId,
@@ -49,7 +48,6 @@ pub(crate) struct ProgrammaticInvocationScope<'a> {
     cancellation: ExecutionCancellation,
 }
 
-#[allow(dead_code, reason = "the Code Mode bridge is integrated separately")]
 impl<'a> ProgrammaticInvocationScope<'a> {
     /// Derives program authority from a real foreground composite execution.
     pub(crate) fn new(context: &'a ToolExecutionContext<'a>) -> Option<Self> {
@@ -68,6 +66,10 @@ impl<'a> ProgrammaticInvocationScope<'a> {
             stop,
             cancellation,
         })
+    }
+
+    pub(crate) fn cancellation(&self) -> &ExecutionCancellation {
+        &self.cancellation
     }
 
     pub(crate) fn stop(&self, cause: ToolCancellationCause) {
@@ -175,12 +177,23 @@ fn closed() -> LeafInvocationError {
 
 /// Rust-only return channel. Neither the model result nor a Journal fact owns it.
 #[derive(Default)]
-pub(crate) struct ProgrammaticOutput(Mutex<Option<(Option<bool>, ProgrammaticResultContent)>>);
+pub(crate) struct ProgrammaticOutput {
+    value: Mutex<Option<(Option<bool>, ProgrammaticResultContent)>>,
+    terminality_failure: std::sync::OnceLock<String>,
+}
 
 impl ProgrammaticOutput {
+    pub(crate) fn report_terminality_failure(&self, reason: &str) {
+        let _ = self.terminality_failure.set(reason.to_owned());
+    }
+
+    pub(crate) fn terminality_failure(&self) -> Option<&String> {
+        self.terminality_failure.get()
+    }
+
     pub(crate) fn publish(&self, is_error: Option<bool>, output: ProgrammaticResultContent) {
         let replaced = self
-            .0
+            .value
             .lock()
             .expect("programmatic result channel")
             .replace((is_error, output));
@@ -189,7 +202,7 @@ impl ProgrammaticOutput {
 
     fn finish(self, settled: SettledLeaf) -> ProgrammaticInvocationResult {
         let (is_error, output) = self
-            .0
+            .value
             .into_inner()
             .expect("programmatic result channel")
             .unwrap_or((None, ProgrammaticResultContent::Unavailable));

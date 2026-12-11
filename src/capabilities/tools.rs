@@ -372,7 +372,19 @@ pub(crate) fn select_tools(
                 .filter(|registration| plugin_tools.contains(&registration.definition.name))
                 .cloned(),
         )
-        .chain(resource_tools);
+        .chain(resource_tools)
+        .chain(
+            profile
+                .tool_selection
+                .iter()
+                .any(|selector| {
+                    matches!(
+                        selector,
+                        super::selection::AgentToolSelection::CodeMode { .. }
+                    )
+                })
+                .then(crate::tools::code_mode::registration),
+        );
     let active = ToolRegistry::from_registrations(registrations)
         .map_err(|error| format!("active Tool selection is invalid: {error}"))?;
     Ok((available_catalog, active, profile))

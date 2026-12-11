@@ -4773,6 +4773,7 @@ dependencies = [
  "rustix",
  "rustx-bounded-file",
  "rustx-bounded-json",
+ "rustx-code-mode-protocol",
  "rustx-confined-fs",
  "rustx-conversation",
  "rustx-document-reader",

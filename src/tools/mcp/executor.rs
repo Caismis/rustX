@@ -221,6 +221,12 @@ impl ToolExecutor for McpToolExecutor {
                 };
                 let (generation, catalog_epoch) = match resolved {
                     Ok(generation) => generation,
+                    Err(McpError::PhysicalSettlement(reason)) => {
+                        if let Some(output) = context.programmatic_output {
+                            output.report_terminality_failure(&reason);
+                        }
+                        return pre_dispatch_failure(&reason, &context, started);
+                    }
                     Err(error) => {
                         let facts = self.connection.recent_diagnostic();
                         return pre_dispatch_failure(
@@ -327,14 +333,10 @@ pub(crate) fn definitions_owned(
         .map(|tool| {
             let executor = Arc::new(McpToolExecutor::new_owned(binding.clone(), tool.clone()));
             let id = ToolId::new(mcp_tool_id(server_id, &tool.name));
-            let exposed = if origin.is_some() {
-                aliases
-                    .and_then(|table| table.get(&(server_id.clone(), tool.name.clone())))
-                    .expect("every admitted plugin MCP tool has an allocated alias")
-                    .clone()
-            } else {
-                tool.name.clone()
-            };
+            let exposed = aliases
+                .and_then(|table| table.get(&(server_id.clone(), tool.name.clone())))
+                .cloned()
+                .unwrap_or_else(|| tool.name.clone());
             let definition = ToolDefinition {
                 id,
                 name: exposed,

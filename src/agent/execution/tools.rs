@@ -1555,6 +1555,30 @@ impl AgentExecution<'_> {
             ));
         }
 
+        let code_control_failure = std::sync::OnceLock::new();
+        let emit_native =
+            |id: &crate::tools::types::ToolInvocationId,
+             tool_id: &crate::runtime::identity::ToolId,
+             fact: crate::tools::invocation::NativeInvocationFact| {
+                self.emit_shared(RuntimeEvent::NativeToolInvocation {
+                    invocation_id: id.clone(),
+                    tool_id: tool_id.clone(),
+                    fact,
+                })
+                .map_err(crate::tools::invocation::InvocationControlFailure::Authority)
+            };
+        let is_code_mode = crate::tools::code_mode::is_wrapper_id(&invocation.tool_id);
+        if is_code_mode {
+            context.code_mode = Some(crate::tools::code_mode::InvocationContext {
+                directory: self.capability.code_directory(),
+                emit: &emit_native,
+                control_failure: &code_control_failure,
+            });
+        }
+        let retain_code_control_failure = |reason: &str| {
+            let _ = code_control_failure.set(reason.to_owned());
+        };
+
         #[cfg(test)]
         let armed = |deadline| {
             if let Some(signal) = self
@@ -1600,7 +1624,7 @@ impl AgentExecution<'_> {
             policy: self.tool_deadline_policy,
             registration,
             handoff: handoff.as_ref().map(|executor| &executor.handoff),
-            on_control_failure: None,
+            on_control_failure: is_code_mode.then_some(&retain_code_control_failure),
             #[cfg(test)]
             deadline_armed: Some(&armed),
             #[cfg(test)]

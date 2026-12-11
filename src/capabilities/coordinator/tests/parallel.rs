@@ -290,6 +290,7 @@ fn coordinator(
 fn selected_plan(fixtures: &[Fixture]) -> SelectedCapabilityPlan {
     SelectedCapabilityPlan {
         resource_sources: std::collections::BTreeSet::new(),
+        code_sources: std::collections::BTreeSet::new(),
         source_tools: fixtures
             .iter()
             .map(|fixture| {
