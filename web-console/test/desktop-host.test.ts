@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopAdapter, macOSDesktop, desktopEnvironment, launchDesktop, type DesktopProcess, type DesktopSystem } from '../host/desktop';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
-import type { DesktopTarget } from '../src/workspaces/desktop';
+import type { DesktopTarget } from '../shared/workspaces/desktop';
 const directories: string[] = [];
 afterEach(() => { directories.splice(0).forEach(path => rmSync(path, { recursive: true, force: true })); });
 const target: DesktopTarget = { session_id: 'session-one', active_node: 'node-one' };

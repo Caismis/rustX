@@ -162,8 +162,7 @@ def install_ui(source: Path, target: Path, revision: str) -> None:
     shutil.copytree(source / "web-console/host", web / "host",
                     ignore=shutil.ignore_patterns("workspace-fs"))
     native = "host/workspace-fs/build/Release/workspace_fs.node"
-    for path in ("browser-session.ts", "scripts/installed-carrier.ts", "src/workspaces/endpoint.ts",
-                 "src/workspaces/host.ts", native):
+    for path in ("scripts/installed-carrier.ts", native):
         copy(source / "web-console" / path, web / path)
     runtime_modules(source, "dev", ["open"], target / "dev/node_modules")
     runtime_modules(source, "tui", ["@earendil-works/pi-tui", "ajv", "ajv-formats"], target / "tui/node_modules")
@@ -215,7 +214,7 @@ def package(product: str, target: Path, server: Path, client: Path, revision: st
         if product == "rustx":
             install_ui(Path(scratch) / "ui-source", directory / "share/rustx", revision)
         copy(ROOT / "LICENSE", directory / "share/LICENSE")
-        for document in ("installation.md", "execution-protocol.md", "execution-client-machine-model.md", "exec-04-evidence.md"):
+        for document in ("installation.md", "execution-protocol.md", "execution-client-machine-model.md"):
             copy(ROOT / "docs" / document, directory / "share" / document)
         files = {}
         for path in sorted(directory.rglob("*")):

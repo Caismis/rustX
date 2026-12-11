@@ -1,8 +1,8 @@
 import { WorkspaceAuthority, type WorkspaceAuthorityObservation } from './authority';
 import type { AppServerClient } from '../client/app-server';
 import type { ClientView } from '../client/contracts';
-import { endpointIdentity, sameEndpoint } from './endpoint';
-import { validateLocations, type SessionLocation, type WorkspaceAuthorityScope, type WorkspaceCatalog } from './host';
+import { endpointIdentity, sameEndpoint } from '../../shared/workspaces/endpoint';
+import { validateLocations, type SessionLocation, type WorkspaceAuthorityScope, type WorkspaceCatalog } from '../../shared/workspaces/host';
 
 export type AssociationStatus = 'pending' | 'refreshing' | 'ready' | 'unavailable' | 'disconnected' | 'revoked';
 /** Display evidence deliberately has no authorized field. */

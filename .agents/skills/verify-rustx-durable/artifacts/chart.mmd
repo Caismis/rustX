@@ -1,0 +1,61 @@
+---
+title: "Final Model Settlement (settle_model_turn_native)"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: idle
+    lg1: staging
+    lg2: settled
+    lg3: recovered
+  }
+  class lg0 blue
+  class lg1 yellow
+  class lg2 teal
+  class lg3 purple
+  s0: Unsettled on disk
+  s1: Tx started
+  s2: Staged provider completion (P)
+  s3: Staged publication terminal (U)
+  s4: Rolled back after fault
+  s5: Staged canonical output (C)
+  s6: Ready for SQLite COMMIT
+  s7: Committed (continuation)
+  s8: Committed (terminal)
+  s9: Reopened after commit (terminal)
+  s10: Reopened after commit (continuation)
+  s11: Settled (continuation), retry blocked
+  s12: Settled (terminal), retry blocked
+  [*] --> s0
+  s0 --> s1: open settlement transaction
+  s1 --> s0: crash rolls back uncommitted tx
+  s1 --> s2: stage provider completion (P)
+  s2 --> s0: crash rolls back uncommitted tx
+  s2 --> s3: stage publication terminal (U)
+  s2 --> s4: fault rolls back transaction
+  s3 --> s0: crash rolls back uncommitted tx
+  s3 --> s4: fault rolls back transaction
+  s3 --> s5: stage canonical assistant (C)
+  s4 --> s1: open settlement transaction
+  s5 --> s0: crash rolls back uncommitted tx
+  s5 --> s4: fault rolls back transaction
+  s5 --> s6: stage turn boundary
+  s6 --> s0: crash rolls back uncommitted tx
+  s6 --> s7: SQLite COMMIT (continuation)
+  s6 --> s8: SQLite COMMIT (terminal)
+  s7 --> s10: process crash and reopen
+  s7 --> s11: duplicate settlement rejected
+  s8 --> s9: process crash and reopen
+  s8 --> s12: duplicate settlement rejected
+  s9 --> s12: duplicate settlement rejected
+  s10 --> s11: duplicate settlement rejected
+  class s0 blue
+  class s1 yellow
+  class s2 yellow
+  class s3 yellow
+  class s4 blue
+  class s5 yellow
+  class s6 yellow
+  class s7 teal
+  class s8 teal
+  class s9 purple
+  class s10 purple

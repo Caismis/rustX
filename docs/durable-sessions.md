@@ -229,7 +229,7 @@ namespace. Initialization that failed or died before completion, visible residue
 and retry do not permit inferring successful completion from directory existence.
 A successful reservation survives process death and ordinary restart on the same
 healthy filesystem. Tests exercise that fault model, not physical power loss.
-See the [finite synchronization audit](issue-480/durability.md).
+See the [archived finite synchronization audit](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-480/durability.md).
 
 ### Result and retained state on persistence failure (C)
 
@@ -267,9 +267,7 @@ recreates the Sessions, and rustX never deletes or reinterprets old data.
 ## Schema
 
 The local-root reservation boundary is independent of the catalog document; the
-catalog carries independent generated-title metadata. See
-[Issue #387 validation](issue-387-validation.md) for the R01-R14 mapping and
-measurements.
+catalog carries independent generated-title metadata.
 
 The catalog document holds the Session-owned upload registry, frozen historical
 workspace roots and private copy-preparation cleanup claims. It keeps no

@@ -5,7 +5,7 @@ import { useTranslation } from '../../../locale/react';
 import { catalogCss } from '../../../presentation/catalog/catalogCss';
 import { Menu } from '../../../presentation/primitives/Menu';
 import { IconFolderClose16 } from '../../../presentation/primitives/icons';
-import type { ProductHostWorkspace } from '../../../workspaces/host';
+import type { ProductHostWorkspace } from '../../../../shared/workspaces/host';
 
 export function ResourceScopeControls({ tab, setTab, workspaces, workspace, pick, controlsRef }: {
   tab: 'workspace' | 'global'; setTab: (tab: 'workspace' | 'global') => void;

@@ -1,8 +1,6 @@
 # Trajectory semantic ledger contract
 
-Current repair and validation: [PR #424 contract and CI repair](pr-424-validation.md).
-Only that record describes validation of the repaired generation (Runtime Client 53 /
-App Server 28). The dated validation sections below are historical evidence for
+The dated validation sections below are historical evidence for
 older commits, not evidence that the current HEAD passes.
 
 The Harness ledger alignment of 2026-10-06 supersedes every Step chrome, Step

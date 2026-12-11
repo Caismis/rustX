@@ -6,7 +6,7 @@ import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import { FilePreviewCoordinator } from '../src/client/session-files';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import type { AppServerClient } from '../src/client/app-server';
-import { WorkspaceHostError, type ProductHostWorkspaces } from '../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { DocumentRequest } from '../shared/documents';
 import { FILE_PREVIEW_LIMITS } from '../shared/file-preview';
 function gate<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }

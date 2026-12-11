@@ -4,7 +4,7 @@ import { domainReceipt, compactReceipt, settingsReceipt } from './fixture';
 import { localeController } from '../src/locale/controller';
 import { translator } from '../src/locale/translation';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
-import type { ProductHostWorkspaces } from '../src/workspaces/host';
+import type { ProductHostWorkspaces } from '../shared/workspaces/host';
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';

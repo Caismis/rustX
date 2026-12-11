@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted recentWorkspace selection; see PROVENANCE.md. */
 import type { ClientView } from '../client/contracts';
 import type { AssociationSnapshot } from './associations';
-import { sameEndpoint } from './endpoint';
+import { sameEndpoint } from '../../shared/workspaces/endpoint';
 
 /** Current Session first, then the Host preference, browser memory, and native activity.
  * Host order breaks ties when no selection or activity exists.

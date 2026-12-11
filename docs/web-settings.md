@@ -198,11 +198,11 @@ stdio. Ordinary edits preserve that authored omission and retained credentials.
 
 ## Browser evidence
 
-These captures come from the real App Server/provider-emulator acceptance suite:
+These archived captures come from the real App Server/provider-emulator acceptance suite:
 
-- [Provider settings, Chinese dark desktop](images/settings-models.png)
-- [LobeHub provider icon picker, dark desktop](images/settings-provider-icons.png)
-- [Add Model dialog, Chinese dark desktop](images/settings-add-model.png)
+- [Provider settings, Chinese dark desktop](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/images/settings-models.png)
+- [LobeHub provider icon picker, dark desktop](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/images/settings-provider-icons.png)
+- [Add Model dialog, Chinese dark desktop](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/images/settings-add-model.png)
 
 ## Harness integration
 

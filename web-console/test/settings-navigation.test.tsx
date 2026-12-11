@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { App } from '../src/app/App';
 import { AppServerClient } from '../src/client/app-server';
 import type { ConfigurationApplication, SourceTarget } from '../../protocol/app-server/v88';
-import type { ProductHostWorkspaces, WorkspaceCatalog } from '../src/workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceCatalog } from '../shared/workspaces/host';
 import { Server, TOKEN, endpoint } from './fixture';
 import { ConnectionController } from '../src/connection/controller';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';

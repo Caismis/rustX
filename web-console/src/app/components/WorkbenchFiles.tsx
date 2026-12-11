@@ -17,7 +17,7 @@ import type { PreviewObservation } from '../../../shared/file-observation.ts';
 import { FILE_PREVIEW_LIMITS, isFileData, type FilePreviewOperation } from '../../../shared/file-preview';
 import { Button } from '../../presentation/primitives/Button';
 import { useViewScroll } from '../../presentation/right-panel/use-view-scroll';
-import type { WorkbenchRequest, WorkbenchResult } from '../../workspaces/workbench';
+import type { WorkbenchRequest, WorkbenchResult } from '../../../shared/workspaces/workbench';
 import { useTranslation } from '../../locale/react';
 import { FileTypeIcon } from '../../presentation/primitives/FileTypeIcon';
 import { PathLabel } from '../../presentation/primitives/PathLabel';
@@ -26,7 +26,7 @@ import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { Menu } from '../../presentation/primitives/Menu';
 import { IconFolderClose16, IconFolderOpenOutline16, IconRefreshOutline16, IconWrapLinesOutline16, IconCodeOutline16, IconChevronDownOutline14, IconSearchOutline16, IconCloseOutline16 } from '../../presentation/primitives/icons';
 import { workbenchFilesCss } from '../../presentation/right-panel/workbenchFilesCss';
-import type { DesktopApplication } from '../../workspaces/desktop';
+import type { DesktopApplication } from '../../../shared/workspaces/desktop';
 export type WorkbenchCall = ((request: WorkbenchRequest, signal?: AbortSignal) => Promise<WorkbenchResult>) & { nativeStepPreview?: boolean; openPreview?: (path: string, signal: AbortSignal) => Promise<FilePreviewOperation>; observe?: (path: string, changed: () => void, signal: AbortSignal) => Promise<PreviewObservation> };
 /** Logical tab state; only inert layout/view metadata is persisted. */
 export interface FileTabView { line?: number; focusRevision?: number; treeFocus?: string; expanded: Set<string>; levels: Map<string, WorkbenchResult>; cwd: string; revision: number; mode?: Viewer; document?: PreviewViewState; top: number; left: number; wrap: boolean; cache: PreviewContentCache; current(): boolean; preview?: { call: WorkbenchCall; path: string; owner: PreviewContentOwner; dispose(): void } }

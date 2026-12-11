@@ -14,8 +14,8 @@ import { responseRetry, responseRetryReady, userMessageRetry, type ResponseRetry
 import { forkLatestSession } from '../commands/fork-session';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import type { WorkflowSurfaceActor } from '../workflows/machines/surface';
 import type { PluginFocus, ResourceModule } from '../resources/types';
 

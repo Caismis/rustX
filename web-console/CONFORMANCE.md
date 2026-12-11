@@ -54,8 +54,8 @@ is incomplete. No compatibility path for pre-#319 chat artifacts is retained.
 ## Evidence by product boundary
 
 Paths in the Browser column are relative to `test/e2e/`; component paths to `test/`.
-Native paths are relative to the repository root. The full native commands in
-VALIDATION.md execute these existing suites; their evidence is not inferred from
+Native paths are relative to the repository root. The CI verification lanes
+execute these existing suites; their evidence is not inferred from
 what a screenshot happens to show.
 
 | Contract | Browser composition | Deterministic owner / presentation evidence |
@@ -135,9 +135,8 @@ extra E2E runner or parallel provenance inventory is introduced.
 
 ## Integrated Harness Agent (#346)
 
-`RESET-346-VALIDATION.md` records the current commands, results, immutable browser
-authority and intentional reference changes. `agent.spec.ts` adds nine deterministic
-Agent references; the real-server suite runs the same production entry path.
+`agent.spec.ts` adds deterministic Agent references; the real-server suite
+runs the same production entry path.
 
 | Contract | Deterministic evidence |
 | --- | --- |
@@ -199,11 +198,9 @@ observed channel delta and the first unexpected coordinates, and attach the
 actual and diff PNGs under `test-results/`. `test/screenshot-comparison.test.ts`
 holds the contract to the measured noise and to out-of-region, large-area,
 whole-image, budget, delta, layout, missing-element and dimension regressions.
-The composer exception covers exactly 16 measured sites in four disjoint
-one-pixel rows, with channel bounds 14/18/11/13. Identical complete DOM/style/
-geometry/focus probes produced both the baseline and CI variant under the same
-pinned browser. The evidence and negative regressions are recorded in
-[`docs/issue-444-web-conformance.md`](../docs/issue-444-web-conformance.md).
+The composer exception covers 16 measured sites in four disjoint one-pixel
+rows, with channel bounds 14/18/11/13, verified under the pinned Playwright
+container.
 
 Baseline updates are an explicit intentional action. An intentional UI change
 is reviewed, then `pnpm --dir web-console test:e2e:update` — the whole browser

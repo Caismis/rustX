@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "pnpm build:host && vite --host 127.0.0.1",
+    "lint": "biome lint && node scripts/boundaries.ts && node scripts/effects.ts",
     "typecheck": "tsc --noEmit",
     "test": "pnpm build:host && vitest run",
     "build": "pnpm build:host && vite build && node scripts/provenance.ts --artifact && node scripts/geometry-runtime.ts --artifact",
@@ -117,6 +118,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.13.0",
+    "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.63.0",
     "@testing-library/react": "16.3.3",
     "@types/mdast": "4.0.4",

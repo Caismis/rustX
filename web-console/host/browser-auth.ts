@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE, BROWSER_SESSION_PATTERN } from '../browser-session.ts';
+import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE, BROWSER_SESSION_PATTERN } from '../shared/browser-session.ts';
 import { requestAuthority } from './request-authority.ts';
 
 export interface WebBootstrapConfig { appServerEndpoint: string; transportTokenFile: string; browserLaunchToken: string }

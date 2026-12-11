@@ -628,7 +628,7 @@ projection. Creation sends only explicit choice or browser preference; omission
 lets the native creation owner capture its current default. There is no post-create
 initial-model mutation or repair snapshot. Later intentional model changes remain
 native operations. Catalog membership invalidation independently refreshes the
-existing catalog. See [startup ownership and evidence](../docs/issue-419/ownership.md).
+existing catalog. See [startup ownership](AGENT-ARCHITECTURE.md#startup-ownership-and-draft-continuation).
 
 Composer model choices come only from the Workspace read's native
 `session_models` catalog, the one the created Session serves from `session/models`.
@@ -643,13 +643,20 @@ the existing transaction coordinator. A confirmation gates elevation. The source
 controls future admission; an already-admitted Attempt remains frozen. Composer
 model intent is different: it never authors the Workspace default model.
 
-App Server v76 / Runtime Client v81 project one `turn_process` owner on exact
-canonical Assistant and Tool members. Native Journal identities, whole-process
-counts and an immutable control cursor survive unsuccessful settlement and
-bounded paging. Failed/stopped processes stay open; successful final-answer,
-inline-reasoning and TurnTail contracts remain unchanged. Agent Status retains
-its independent native anchor. See [terminal process ownership](../docs/issue-406/terminal-process-ownership.md)
-for control placement, reconstruction and the deliberate selective lineage policy.
+The runtime projects one `TurnProcessView` owner keyed by original
+`(ConversationId, AttemptId)` on exact canonical Assistant and Tool members
+(Tool results bind via `(assistant_message_id, block_index)`, never display
+name or provider call ID). Native Journal identities, whole-process
+message/tool counts, start/end clocks, and an immutable `control_cursor`
+(immediately before the minimum committed Assistant transcript cursor, or the
+terminal event cursor for content-free terminal Turns) survive unsuccessful
+settlement and bounded paging. Failed, cancelled, timed-out, and
+limit-exceeded controls stay open and disabled; settled live execution without
+a native terminal projection never manufactures historical failure. Successful
+final-answer, inline-reasoning, and `TurnTail` contracts remain owned by
+`CompletedResponseView`, and Agent Status retains its independent native
+anchor. See [conversation reading](../docs/conversation-reading.md) for
+interrupted-turn lineage provenance.
 
 Reasoning uses the compact variant of the existing Markdown renderer; ordinary
 answers use normal Markdown. Parsing, streaming and sanitization are shared.

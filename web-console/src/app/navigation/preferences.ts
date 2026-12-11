@@ -1,5 +1,5 @@
 import type { ClientView } from '../../client/contracts';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import type { ShellNavigationContext, ShellRoute } from './machine';
 
 export type SavedRoute = Exclude<ShellRoute, { kind: 'session-draft' | 'settings' }>;

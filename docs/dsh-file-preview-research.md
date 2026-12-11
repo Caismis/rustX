@@ -113,7 +113,7 @@ multipart framing or PDF.js rendering. See [Office ownership and budgets](https:
 ## Implications for rustX
 
 The inspected rustX checkout is `3c355f152d405a201482d53b6e45497df4f44a7f`.
-Its [Session reader](../src/tools/session_files.rs),
+Its [Session reader](https://github.com/Caismis/rustX/blob/3c355f152d405a201482d53b6e45497df4f44a7f/src/tools/session_files.rs),
 [private native adapter](../web-console/host/file-read.ts),
 [browser coordinator](../web-console/src/client/session-files.ts), and
 [document conversion](../web-console/host/documents/operation.ts) jointly enforce

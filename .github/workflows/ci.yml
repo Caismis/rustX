@@ -623,6 +623,7 @@ jobs:
           name: rust-contracts-shard-${{ matrix.shard }}
           path: shard-report/
           if-no-files-found: ignore
+          overwrite: true
 
   # The one contracts verdict: every inventoried test ran exactly once and
   # every selected shard succeeded.
@@ -811,6 +812,7 @@ jobs:
           name: rust-boundaries-shard-${{ matrix.shard }}
           path: shard-report/
           if-no-files-found: ignore
+          overwrite: true
 
   # The one boundaries verdict: every inventoried test ran exactly once and
   # every selected shard succeeded.
@@ -1036,8 +1038,8 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['rust-platform-boundaries']
     runs-on: macos-15
     # Run 43460497372 spent 80m building; 100m cut off the test/coverage tail.
-    # Allow the full execution/coverage tail plus runner variance; see
-    # docs/issue-480/ci-budget.md. Individual test deadlines stay unchanged.
+    # Allow the full execution/coverage tail plus runner variance.
+    # Individual test deadlines stay unchanged.
     timeout-minutes: 150
     env:
       VERIFICATION_PROFILE: full
@@ -1515,6 +1517,9 @@ jobs:
         run: uv sync --frozen
       # Native client tests exec the real App Server and PTY supervisor.
       - uses: ./.github/actions/browser-inputs
+      - name: Lint and architecture boundaries
+        working-directory: web-console
+        run: pnpm lint
       - name: Typecheck
         working-directory: web-console
         run: pnpm typecheck
@@ -1659,6 +1664,7 @@ jobs:
             web-console/shard-report/
             web-console/blob-report/
           if-no-files-found: ignore
+          overwrite: true
       - name: Browser evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -1666,6 +1672,7 @@ jobs:
           name: browser-evidence-shard-${{ matrix.shard }}
           path: web-console/test-results/
           if-no-files-found: ignore
+          overwrite: true
 
   # The one browser verdict. It runs whenever preparation succeeded, so a
   # failed or cancelled shard still yields the merged report, and passes only

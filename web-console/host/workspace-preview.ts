@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, read, type BigIntStats } from 'node:fs';
 import { type WorkspaceRoot, openWorkspacePath } from './workbench.ts';
-import { WorkspaceHostError } from '../src/workspaces/host.ts';
+import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 import { FILE_PREVIEW_LIMITS, PreviewCancelled, validateFileRead, type FileBytes, type FileReadOptions } from '../shared/file-preview.ts';
 const version = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 export const descriptorVersion = (fd: number, stat = fstatSync(fd, { bigint: true })) => version(stat);

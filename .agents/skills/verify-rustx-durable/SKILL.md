@@ -1,0 +1,94 @@
+---
+name: verify-rustx-durable
+description: "Formally verify atomic final model settlement (SqliteConversationStore::settle_model_turn_native) in crates/rustx-durable using TLA+ / TLC and /statechart. Reach for this skill whenever modifying final settlement transactions, publication terminal/canonical ordering, pending steering adoption at turn boundaries, stop-hook reservations, or crash/reopen recovery."
+---
+
+# Verify `rustx-durable` Final Settlement
+
+This skill checks the transaction atomicity, ordering (`C => U => P`), terminal uniqueness, boundary exclusivity, and crash/reopen retry safety of `SqliteConversationStore::settle_model_turn_native` using TLA+ and TLC.
+
+## Coverage & Sync Record
+
+- **syncCommit:** `b672c4e2e8695521c6810c71ba71024bc5681bac`
+- **Covered implementation:**
+  - `crates/rustx-durable/src/sqlite/final_settlement.rs`:
+    - `SqliteConversationStore::settle_model_turn_native` (lines 359–667)
+    - `SqliteConversationStore::final_publication_terminal_tx` / `validate_publication_terminal_tx` / `finish_publication_terminal_tx` (lines 48–121)
+    - `SqliteConversationStore::canonical_publication_tx` (lines 124–230)
+    - `SqliteConversationStore::adopt_pending_tx` (lines 233–354)
+- **Covered Rust regression tests:**
+  - `crates/rustx-durable/src/sqlite/final_settlement_tests.rs::final_model_faults_roll_back_provider_frames_canonical_and_terminal_together`
+  - `crates/rustx-durable/src/sqlite/final_settlement_tests.rs::final_model_settlement_atomicity_survives_faults_reopen_and_duplicate_retry`
+- **Model files:**
+  - `model/FinalSettlement.tla`
+  - `model/FinalSettlement.cfg`
+  - `model/FinalSettlement.view.mjs`
+- **Committed artifacts (from `syncCommit`):**
+  - `artifacts/chart.mmd` (13 chart states, 22 arrows; 133 distinct TLC states, 228 transitions)
+  - `artifacts/report.md`
+  - `artifacts/tlc.out`
+
+Only advance `syncCommit` after verifying that every variable, guard, fault point, and commit boundary in `model/FinalSettlement.tla` still matches the updated Rust code.
+
+## Model-to-Code Correspondence
+
+| TLA+ element | Rust code correspondence |
+| --- | --- |
+| `BeginSettlement(b)` | Entry to `write_batch_without_prefix` + `stream.terminal_sequence` / `stream.settlement` / `prior_completion` / `has_tools == boundary.is_some()` guards (`final_settlement.rs:374-436`) |
+| `WriteProviderP` | `persist_event_tx_with_requests(ModelRequestCompleted)` + `during:model_settlement_provider` (`final_settlement.rs:454-465`) |
+| `WriteTerminalU` | `final_publication_terminal_tx` + `during:model_settlement_frames` (`final_settlement.rs:469-470`) |
+| `WriteCanonicalC` | `canonical_publication_tx` + `during:model_settlement_canonical` (`final_settlement.rs:471-481`) |
+| `WriteBoundary` | Mutually exclusive post-canonical boundary: `AttemptCompleted`, `adopt_pending_tx`, `stop_transition(PendingHooks)`, or `ToolCallRequested` (`final_settlement.rs:484-651`) |
+| `FaultRollback` | Deterministic fault hooks (`fail_publication_terminal_remaining`, `fail_event_remaining`, `fail_adopt_remaining`, `fail_terminal_event_remaining`) aborting the SQLite transaction |
+| `CommitTx` | SQLite `COMMIT` (`before:settle_model_turn` -> `after:settle_model_turn`) flushing staged rows atomically to disk |
+| `CrashAndReopen` | Process death + `SqliteConversationStore::open_existing` at any stage before or after `COMMIT` |
+| `RejectDuplicateRetry` | Re-invoking `settle_model_turn_native` after commit hits `PublicationViolation` without mutating durable state |
+
+## Properties Checked
+
+- **`TypeInvariant`:** every state variable stays within its exact domain.
+- **`ImplicationChain`:** canonical acceptance implies publication terminal, which implies durable provider completion (`C => U => P`).
+- **`AtomicVisibility`:** on disk, provider completion (`P`), publication terminal (`U`), canonical acceptance (`C`), and the turn boundary are all visible together or none is visible.
+- **`TerminalUniqueness`:** at most one `AttemptCompleted` terminal event is committed (`durableTerminalCount <= 1`), and it exists if and only if the committed boundary is `attempt_completed`.
+- **`BoundaryExclusivity`:** tool calls, adopted pending steering, and pending stop hooks never coexist with `AttemptCompleted`.
+- **`NoUncommittedLeak`:** idle, rolled-back, and committed states retain zero uncommitted staged mutations.
+- **`NoDeadlock`:** no reachable non-terminal state gets stuck.
+- **`EventualSettlement`:** under weak fairness of progress steps (with bounded `faultsLeft = 1`, `crashesLeft = 1`), the turn eventually settles durably and rejects duplicate retries.
+
+## How to Run
+
+Check whether covered files changed since `syncCommit`:
+
+```bash
+git diff --stat a05299eb62525090728eccb7dff7ce89e438d2c3..HEAD -- crates/rustx-durable/src/sqlite/final_settlement.rs
+```
+
+Run TLC and regenerate the Mermaid chart and report with the pstack `/statechart` skill against:
+
+- Spec: `.agents/skills/verify-rustx-durable/model/FinalSettlement.tla`
+- Config: `.agents/skills/verify-rustx-durable/model/FinalSettlement.cfg`
+- View: `.agents/skills/verify-rustx-durable/model/FinalSettlement.view.mjs`
+- Output: a fresh scratch directory, then inspect `report.md` and `chart.mmd` before refreshing `artifacts/`.
+
+Run the paired Rust behavior regressions:
+
+```bash
+cargo test -p rustx-durable --all-features --locked final_model_
+```
+
+## Telling a Real Bug from a Modeling Error
+
+1. Read the shortest counterexample path in `/statechart`'s `report.md`.
+2. Replay that exact sequence of steps against `SqliteConversationStore::settle_model_turn_native` in a Rust test (`final_settlement_tests.rs`).
+3. If the Rust code exhibits the violation, it is a **real bug** — never weaken an invariant or hide a branch to make TLC green.
+4. If the Rust code rejects a step that the model allowed, update the model action guard to match the real code and document why.
+
+## Bounds, Assumptions, and What Is Not Covered
+
+- **Bounds:** single conversation turn/stream, `faultsLeft = 1`, `crashesLeft = 1`, 4 mutually exclusive turn branches (`terminal`, `adopted`, `pending_hooks`, `tools`).
+- **Assumptions:** SQLite provides single-transaction ACID rollback on process crash before `COMMIT` and durability after `COMMIT` on a healthy OS/filesystem.
+- **Not covered:** filesystem power-loss/fsync anomalies, SQLite page corruption, live in-memory observer ring buffer publication after commit (`install_model_settlement_observation`), multi-turn tool replay, or Workflow cross-owner staging paths (`publication_terminal_tx` standalone).
+
+## Maintenance
+
+Use `/maintain-formal-verification-skill` to keep `FinalSettlement.tla`, `artifacts/`, and `syncCommit` synchronized whenever `final_settlement.rs` changes.

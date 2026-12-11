@@ -81,9 +81,7 @@ The STEP (200,761,968 bytes in the recorded exporter run) and its SHA-256
 manifest stay outside Git. Exporter timestamps are normalized for repeatable
 authoring. This workload exercises large source parsing with a small final
 tessellation, not a large assembly or many-faceted CAD model. Use a separate
-customer model to certify that class. The browser/native source clocks, final
-geometry equivalence and resource scopes are recorded in
-[`docs/issue-516/step-200mb-validation.md`](../../../../docs/issue-516/step-200mb-validation.md).
+customer model to certify that class.
 
 ## Whole-model LOD assembly
 

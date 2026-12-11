@@ -1612,7 +1612,7 @@ marker is recoverable. `<ProductRoot>/output-retirement/` retains directly
 addressed arena bindings and a publication lock, without an output index or
 scanning. Empty arenas remain shared product infrastructure outside the cascade.
 Forks inherit source references without deletion authority. Archives omit
-auxiliary output. See [the complete storage contract](issue-520/README.md).
+auxiliary output. See [the archived storage contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).
 
 ## Clients and format replacement
 

@@ -1,6 +1,6 @@
 import { carrierFetch } from '../carrier/http';
 import { randomUuid } from '../../../protocol/app-server/random';
-import { WorkspaceHostError, type WorkspaceAuthorityScope } from './host';
+import { WorkspaceHostError, type WorkspaceAuthorityScope } from '../../shared/workspaces/host';
 interface Record { changed(): void; finish(): void; done: Promise<void>; ended: boolean }
 /** A single hint stream avoids the browser's HTTP/1.1 per-origin connection
  * ceiling. Initial probes still have individual settled HTTP acknowledgements. */

@@ -4,7 +4,7 @@ import { GEOMETRY_LIMITS as L } from '../src/app/components/documents/geometry/l
 import type { GeometrySource } from '../shared/geometry-source';
 import { FILE_PREVIEW_LIMITS } from '../shared/file-preview';
 import { readGeometrySource } from '../src/client/geometry-source';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 class StreamWorker {
   static instances: StreamWorker[] = [];
   onmessage: ((event: { data: unknown }) => void) | null = null;

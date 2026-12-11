@@ -1,8 +1,8 @@
 import type { ServerResponse } from 'node:http';
-import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from '../src/workspaces/host.ts';
+import { WorkspaceHostError, type ProductHostWorkspaces, type WorkspaceAuthorityScope } from '../shared/workspaces/host.ts';
 import { NativeFileReadError, validateDeliveryObservation } from './file-read.ts';
-import type { WorkbenchCall } from '../src/workspaces/workbench.ts';
-import type { DeliveryRead } from '../src/workspaces/host.ts';
+import type { WorkbenchCall } from '../shared/workspaces/workbench.ts';
+import type { DeliveryRead } from '../shared/workspaces/host.ts';
 import type { SessionFileReference } from '../../protocol/app-server/v88.ts';
 type Operation = { id: string; channel: string; scope: WorkspaceAuthorityScope; abort: AbortController };
 type Event = { kind: 'changed' | 'ended'; operationId: string };

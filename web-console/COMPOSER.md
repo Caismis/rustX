@@ -4,7 +4,7 @@ WEB-16 uses one resident ConversationComposer/AgentComposer for both the hero
 and native Session. First submission changes an explicit binding without a key
 or remount. Draft/attachment and input-trigger state remain in that composer;
 only explicit navigation resets the draft. See
-[the ownership contract](../docs/issue-406/conversation-surface.md).
+[the ownership contract](AGENT-ARCHITECTURE.md).
 
 The composer column is one stack with a fixed order:
 
@@ -446,7 +446,7 @@ Profiles (no default Profile is named). Only that explicit row clears it —
 choosing the selected Model still keeps the pin.
 `session/setModel` is the dedicated operation for later intentional Session model changes.
 Initial explicit intent belongs to `thread/start.settings.model`; a projected
-native default is omitted. See [startup ownership](../docs/issue-419/ownership.md).
+native default is omitted. See [startup ownership](AGENT-ARCHITECTURE.md#startup-ownership-and-draft-continuation).
 The later model-change operation prepares a
 complete binding and commits through the idle/admission gate and model baseline
 fence. Acknowledged or uncertain model changes require authoritative reads before

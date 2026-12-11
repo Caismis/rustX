@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { LocalWorkspaceHost } from '../host/workspaces';
 import { workspaceHandler } from '../host/http';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import { WorkspaceHostError, type WorkspaceAuthorityScope } from '../src/workspaces/host';
+import { WorkspaceHostError, type WorkspaceAuthorityScope } from '../shared/workspaces/host';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import { workspaceRequest, type ClientWorkspace } from '../host/workspace-picker';
 

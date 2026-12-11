@@ -3,8 +3,8 @@ import { constants, openSync, closeSync, fstatSync, readSync, existsSync } from 
 import { createRequire } from 'node:module';
 import { terminalProcess, type TerminalProcess } from './terminal-process.ts';
 import type { ClientWorkspace } from './workspace-picker.ts';
-import { WorkspaceHostError } from '../src/workspaces/host.ts';
-import type { WorkbenchRequest, WorkbenchResult, WorkbenchTarget } from '../src/workspaces/workbench.ts';
+import { WorkspaceHostError } from '../shared/workspaces/host.ts';
+import type { WorkbenchRequest, WorkbenchResult, WorkbenchTarget } from '../shared/workspaces/workbench.ts';
 export const workspaceDescriptors = createRequire(import.meta.url)('./workspace-fs/build/Release/workspace_fs.node') as {
   openChild(fd: number, name: string, directory: boolean): number;
   entries(fd: number): { name: Buffer; directory: boolean; link: boolean }[];

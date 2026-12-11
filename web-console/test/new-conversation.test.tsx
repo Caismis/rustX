@@ -7,7 +7,7 @@ import { ConversationComposer } from '../src/app/new-conversation/ConversationCo
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { routeFixture } from './shell-navigation-fixture';
 import { RpcFailure } from '../src/client/errors';
-import { WorkspaceHostError, type ProductHostWorkspaces } from '../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v88';
 import { cfg3Source } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';

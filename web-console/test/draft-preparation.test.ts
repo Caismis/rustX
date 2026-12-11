@@ -8,7 +8,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { Server, endpoint, snapshot } from './fixture';
 import { routeFixture } from './shell-navigation-fixture';
 import { userSettingsTarget } from '../src/app/settings/projection';
-import type { ProductHostWorkspaces, WorkspaceCatalog } from '../src/workspaces/host';
+import type { ProductHostWorkspaces, WorkspaceCatalog } from '../shared/workspaces/host';
 const disposals: (() => void)[] = [];
 afterEach(() => disposals.splice(0).forEach(dispose => dispose()));
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }

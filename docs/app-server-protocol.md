@@ -33,7 +33,17 @@ in the finite Compaction inspection header. The native operation's completion
 must exist through that header's frozen journal cut and match its checkpoint
 and activation identity. Ready and future commits provide no checkpoint here.
 The existing bounded Call and physical-request readers retain their frozen
-source/cut authority. See [compaction presentation](compaction-presentation/README.md).
+source/cut authority. Normative compaction presentation rules: Web reads one
+metadata page of 16 activations plus the active head and opens immutable
+disclosures via Enter/Space/pointer across reconnect without borrowing across a
+changed authority/node/checkpoint; TUI displays the boxed `[compaction]`
+indicator, retains at most 32 visited heads plus one explicit
+`/context history [after-activation]` page, and toggles via
+`/expand compaction [<checkpoint-id>]`; `/compact [instructions]` enforces the
+4,096-byte UTF-8 bound during idle maintenance, while detached background
+generation has no client Escape cancellation. Historical reference map and
+visual evidence are preserved in
+[compaction presentation](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/compaction-presentation/README.md).
 
 Independent compaction status separates generating/retrying, ready, foreground waiting
 and terminal outcomes by OperationId and admission generation. Ready is not a
@@ -453,7 +463,8 @@ ownership without browser adjacency inference. Failed/stopped processes remain
 open across reconstruction and paging. `CompletedResponseView` retains finalized
 answer/TurnTail provenance and actions. Lineage remains selective: finalized
 completed-response provenance may cross into children; unsuccessful source
-execution outcomes do not. See [the ownership contract](issue-406/terminal-process-ownership.md).
+execution outcomes do not. See [the Web Chat boundary contract](../web-console/CHAT.md)
+and [archived terminal-process ownership notes](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-406/terminal-process-ownership.md).
 Only App Server v88 / Runtime Client v92 are supported. Earlier peers are rejected without compatibility paths.
 
 The earlier v22/v49 revision introduced native whole-conversation Turn/Step
@@ -2432,7 +2443,7 @@ summary. Every membership visibility commit publishes invalidation independently
 of attachment or deletion cleanup. The sequence coalescer preserves an unobserved membership change even
 when a newer preview change arrives for that Session. Catalog reads must not gate
 attach or first admission. v88 is mandatory; no earlier-version decoder or compatibility path
-is retained. See [ownership and evidence](issue-419/ownership.md).
+is retained. See [archived ownership and evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-419/ownership.md).
 
 
 ## Bounded Tool presentation (v52)

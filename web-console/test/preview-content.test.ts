@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { PreviewContentCache, PreviewContentOwner, type PreviewTextPage, type PreviewBytes } from '../src/client/preview-content';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 it.each([[false, false], [true, false], [true, true]])('interrupted geometry reauthorization retains its completed copy (observe=%s, hidden hint=%s)', async (observe, hint) => {
   const f = fixture(observe, false); f.owner.activate(); f.owner.ensure('geometry');
   await f.waitCall(() => f.documents.length === 1);

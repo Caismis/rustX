@@ -1,4 +1,4 @@
-import { endpointIdentity } from './endpoint';
+import { endpointIdentity } from '../../shared/workspaces/endpoint';
 import { randomUuid } from '../../../protocol/app-server/random';
 
 const KEY = 'rustx-workspace-selection-v1';

@@ -1,7 +1,7 @@
 import { createActor, type Actor, type Subscription } from 'xstate';
 import type { AppServerClient } from '../../../client/app-server';
 import type { ClientView } from '../../../client/contracts';
-import type { ProductHostWorkspaces } from '../../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { settingsTargetKey, type SettingsTarget } from '../projection';
 import { createConfigurationPort } from './port';
 import { createSessionConfigurationPort, sessionConfigurationMachine, sessionTransport } from './session-configuration';

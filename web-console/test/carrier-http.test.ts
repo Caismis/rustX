@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { carrierFetch } from '../src/carrier/http';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
-import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../browser-session';
+import { BROWSER_SESSION_HEADER, BROWSER_SESSION_STORAGE } from '../shared/browser-session';
 afterEach(() => { sessionStorage.clear(); vi.unstubAllGlobals(); });
 it('proof goes only to same-origin bootstrap/Host calls, never redirects or external bases', async () => {
   const proof = 'P'.repeat(43); sessionStorage.setItem(BROWSER_SESSION_STORAGE, proof);

@@ -4,8 +4,8 @@ import type { ScheduleCommand, ScheduleTiming, SessionModelConfig } from '../../
 import type { AppServerClient } from '../../client/app-server';
 import type { OperationAdmission } from '../../client/contracts';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';
-import { sameEndpoint } from '../../workspaces/endpoint';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { parseCronExpression } from './cron';
 import { schedulerModel, type TaskRef } from './model';
 

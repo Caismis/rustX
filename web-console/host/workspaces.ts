@@ -8,15 +8,15 @@ import { OfficeSettlementError } from './documents/office-cgroup.ts';
 import { readFileSync, writeFileSync, renameSync, statSync, fstatSync, existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { sameEndpoint } from '../src/workspaces/endpoint.ts';
-import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceLaunchFailure } from '../src/workspaces/host.ts';
-import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../src/workspaces/host.ts';
+import { sameEndpoint } from '../shared/workspaces/endpoint.ts';
+import { settlementFailureKind, WorkspaceHostError, WorkspaceRegisteredElsewhere, type WorkspaceLaunchFailure } from '../shared/workspaces/host.ts';
+import type { ProductHostWorkspaces, WorkspaceAuthorityScope, WorkspaceCatalog,  SessionLocation, WorkspaceConfigurationOperation, WorkspaceConfigurationResult, WorkspaceConfigurationReread, WorkspacePluginOperation, WorkspacePluginResult, WorkflowHostOperation, WorkflowHostResult, WorkflowReread } from '../shared/workspaces/host.ts';
 import { AppServerClient, AppServerRequestError } from '../../tui/src/app-server/client.ts';
 import { WebSocketTransport } from '../../tui/src/app-server/websocket-transport.ts';
 import { DesktopAdapter } from './desktop.ts';
 import { readDesktopSession } from './desktop-session.ts';
-import type { DesktopAppId, DesktopTarget, DesktopCatalog } from '../src/workspaces/desktop.ts';
-import type { WorkbenchCall, WorkbenchResult } from '../src/workspaces/workbench.ts';
+import type { DesktopAppId, DesktopTarget, DesktopCatalog } from '../shared/workspaces/desktop.ts';
+import type { WorkbenchCall, WorkbenchResult } from '../shared/workspaces/workbench.ts';
 import { NativeFileReadError, readNativeDelivery, readNativeSource, openNativeDeliveryPreview, validDeliveryLocator, validateDeliveryRead, validateDeliveryObservation } from './file-read.ts';
 
 import type { DocumentRequest, DocumentResult } from '../shared/documents.ts';
@@ -26,7 +26,7 @@ import { sameSessionFile } from '../shared/session-file-identity.ts';
 import { readWorkspacePreview, openWorkspaceBytePreview } from './workspace-preview.ts';
 import { observeNativeDelivery } from './native-file-observation.ts';
 import { workspaceRequest, type ClientWorkspace } from './workspace-picker.ts';
-import type { ClientBrowseInfo, ClientDirectory } from '../src/workspaces/host.ts';
+import type { ClientBrowseInfo, ClientDirectory } from '../shared/workspaces/host.ts';
 import { NativeStepPreview, type StepPreviewConverterConfig } from './step-preview.ts';
 
 export interface LocalHostConfig {
@@ -197,10 +197,10 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     }));
   }
   /** Only currently registered Workspaces authorize an initial or historical file read. */
-  async readDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, signal?: AbortSignal): Promise<import('../src/workspaces/host.ts').DeliveryBytes> {
+  async readDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, signal?: AbortSignal): Promise<import('../shared/workspaces/host.ts').DeliveryBytes> {
     return this.readFile(scope, read, FILE_PREVIEW_LIMITS.fileBytes, signal);
   }
-  async openDeliveryPreview(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, signal: AbortSignal): Promise<FilePreviewOperation> {
+  async openDeliveryPreview(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, signal: AbortSignal): Promise<FilePreviewOperation> {
     this.mutationScope(scope); validateDeliveryRead(read);
     if (!this.config.productHostToken) throw new Error('Product Host native file mapping unavailable');
     return this.openPreviewOwner(scope, signal, async (active, acquire) => {
@@ -327,7 +327,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       throw error;
     }
   }
-  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v88.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
+  async observeDelivery(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, file: import('../../protocol/app-server/v88.ts').SessionFileReference, changed: () => void, signal: AbortSignal) {
     this.mutationScope(scope); validateDeliveryObservation(read, file);
     if (this.config.nativeFilesystem !== 'shared') throw new Error('Native filesystem observation unavailable on this Product Host');
     const probe = async (signal: AbortSignal) => {
@@ -399,7 +399,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
       return { version: observation.version, done, close: async () => { operation.abort(); await Promise.all([observation.close(), native?.close()]); await done; } };
     } catch (error) { await native?.close(); release(); throw error; }
   }
-  private async readFile(scope: WorkspaceAuthorityScope, read: import('../src/workspaces/host.ts').DeliveryRead, maxBytes: number, signal?: AbortSignal): Promise<import('../src/workspaces/host.ts').DeliveryBytes> {
+  private async readFile(scope: WorkspaceAuthorityScope, read: import('../shared/workspaces/host.ts').DeliveryRead, maxBytes: number, signal?: AbortSignal): Promise<import('../shared/workspaces/host.ts').DeliveryBytes> {
     this.mutationScope(scope);
     validateDeliveryRead(read);
     if (!this.config.productHostToken) throw new Error('Product Host native file mapping unavailable');
@@ -644,7 +644,7 @@ export class LocalWorkspaceHost implements ProductHostWorkspaces {
     rows.splice(before ? rows.findIndex(row => row.id === before) : rows.length, 0, row);
     this.commit(rows);
   }
-  async selectWorkspace(scope: WorkspaceAuthorityScope, id: string, intent: import('../src/workspaces/host.ts').WorkspaceSelectionIntent) {
+  async selectWorkspace(scope: WorkspaceAuthorityScope, id: string, intent: import('../shared/workspaces/host.ts').WorkspaceSelectionIntent) {
     this.mutationScope(scope); this.registered(id);
     if (!intent || typeof intent.client !== 'string' || !/^[a-f0-9-]{36}$/.test(intent.client)
       || !Number.isSafeInteger(intent.sequence) || intent.sequence < 1) throw new Error('Invalid Workspace selection');
