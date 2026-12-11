@@ -1,5 +1,32 @@
 # §14 MCP Code Mode benchmark report
 
+## Verification after catalog invalidation fixes
+
+At `79d704eeb540e80ffa729caee04a5349791fdc9a`, the first model request came earlier with Code Mode, but a single cold query finished later. For 16 tools, the median time to the first request was 341.1 ms with Code Mode and 396.8 ms with Direct. With 64 tools it was 323.5 and 450.2 ms respectively. The two unused-source scenarios, including `sources()`, sent zero MCP requests in all trials.
+
+All 210 Attempts completed against the same `17f4e494f` baseline used below. Every comparable task matched on business request count, per-key payload hashes and final answer. Four parallel calls returned `[84, 85, 86, 87]` in each variant. The final result messages totaled 54,908 bytes with Direct and 28 with Code Mode. Increasing the fixture width from 16 to 64 raised current Direct model definitions from 20 to 68. Code Mode kept four definitions at both widths.
+
+The table gives phase-to-settlement P50 / P95 in milliseconds. Five repetitions make the nearest-rank P95 the slowest sample. The shared host also ran regression tests. One-minute load ranged from 3.81 to 6.27 at width 16 and 3.91 to 5.20 at width 64. The slowest 16-tool Direct serial and parallel trials spent 8,661 and 11,306 ms respectively before the first model request. Both delays preceded the first MCP listing. The captures do not establish the cause or predict production tail latency.
+
+| Width and task | Base Direct | Current Direct | Current Code Mode |
+| --- | ---: | ---: | ---: |
+| 16 cold small | 489.9 / 538.5 | 495.4 / 516.4 | 654.9 / 689.0 |
+| 16 warm small | 247.0 / 398.7 | 251.6 / 282.2 | 414.2 / 445.3 |
+| 16 reload small | 251.5 / 261.7 | 285.7 / 1216.8 | 431.8 / 436.2 |
+| 16 warm serial | 370.1 / 391.8 | 393.5 / 8883.0 | 447.5 / 475.8 |
+| 16 warm parallel | 482.9 / 486.6 | 470.0 / 11653.0 | 502.0 / 551.2 |
+| 16 restart small | 575.1 / 580.5 | 572.2 / 584.5 | 732.2 / 817.4 |
+| 64 cold small | 548.5 / 4745.3 | 568.2 / 1023.0 | 636.8 / 1145.5 |
+| 64 warm small | 319.7 / 801.3 | 323.6 / 764.2 | 413.9 / 790.9 |
+| 64 reload small | 329.3 / 414.2 | 332.9 / 349.6 | 437.4 / 465.8 |
+| 64 warm serial | 458.0 / 985.1 | 465.6 / 957.6 | 456.8 / 486.5 |
+| 64 warm parallel | 537.0 / 2690.4 | 537.0 / 1033.1 | 485.5 / 513.7 |
+| 64 restart small | 613.8 / 617.9 | 621.4 / 773.0 | 712.7 / 729.8 |
+
+The [16-tool](verified-16.json.gz) and [64-tool](verified-64.json.gz) captures include each observation, timing boundary and executable hash. The current Server SHA-256 was `5a18e6f222a782acac9ab7c8482ecd950f8ecc2fb0315113e3d36e40a36d3d26`. The separate process and catalog diagnostics below describe the earlier build only.
+
+## Earlier comparison at `c09d7d645`
+
 **Production latency remains inconclusive.** In the matched dev builds, Code Mode reached the first provider request earlier at the median for a cold small query, then took longer to settle it. With 16 tools at the used source, integrated Direct took 488.0 ms at P50 and Code Mode took 680.1 ms. Code Mode deferred discovery until after the first model response, kept its model schema at four tool definitions at both tested catalog widths, and reduced provider-visible bytes for the parallel task from 54,908 to 28. Every compared business payload and final answer matched. The serial and parallel timings varied with catalog width and host load.
 
 ## Revisions and evidence
