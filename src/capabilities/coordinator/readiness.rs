@@ -535,7 +535,7 @@ fn source_definitions<'a>(
         .collect()
 }
 
-type LiveCatalogs = BTreeMap<McpServerId, (u64, crate::tools::mcp::McpDiscoveryOutcome)>;
+type LiveCatalogs = BTreeMap<McpServerId, (u64, Arc<crate::tools::mcp::McpDiscoveryOutcome>)>;
 
 fn live_mcp_catalogs(state: &super::CoordinatorState) -> LiveCatalogs {
     state

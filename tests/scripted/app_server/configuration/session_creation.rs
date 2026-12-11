@@ -3552,6 +3552,7 @@ async fn bound_workspace_mcp_catalog_uses_client_definitions_and_rejects_server_
                 execution_session: Some(fixture.sessions[0].id.clone()),
                 source: Some("inventory".into()),
                 cursor: None,
+                refresh: false,
                 expected_scope: Some(crate::runtime::resources::SourceScope::Workspace),
             },
         )
@@ -3699,7 +3700,7 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         assert_eq!(catalog.page.unwrap().tools.len(), 5);
         let MethodResult::WorkflowToolCatalog { catalog } = call(&connection, 703, Method::WorkflowToolCatalog {
             target, execution_session: Some(fixture.sessions[0].id.clone()),
-            source: Some("inventory".into()), cursor: None,
+            source: Some("inventory".into()), cursor: None, refresh: false,
             expected_scope: Some(crate::runtime::resources::SourceScope::Workspace),
         }).await else { panic!("Client-scoped Workflow MCP catalog"); };
         assert_eq!(catalog.sources[0].state, crate::local_runtime::workflow_tools::WorkflowToolSourceState::Listed);

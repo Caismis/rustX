@@ -1085,6 +1085,7 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
             target: target.clone(),
             source: Some("github".into()),
             cursor: None,
+            refresh: false,
             expected_scope: Some(crate::runtime::resources::SourceScope::User),
         },
     ));
@@ -1098,9 +1099,13 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
                     kind: crate::local_runtime::workflow_tools::WorkflowToolSourceKind::Mcp,
                     scope: crate::runtime::resources::SourceScope::User,
                     state: crate::local_runtime::workflow_tools::WorkflowToolSourceState::Listed,
+                    capabilities: Some(crate::tools::mcp::McpNegotiatedCapabilities { tools: true, resources: false }),
+                    server: None,
                     tools: vec![crate::runtime::workflow::WorkflowToolChoice {
                         name: "search_issues".into(),
                         description: "Search issues.".into(),
+                        title: None,
+                        icons: Vec::new(),
                         input_schema: serde_json::json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}).into(),
                         result: crate::runtime::workflow::WorkflowToolResult::Text {},
                     }],

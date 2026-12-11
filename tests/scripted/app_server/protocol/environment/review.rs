@@ -532,6 +532,29 @@ pub(crate) async fn catalog_credentials() {
                         projected.contains("<redacted>"),
                         "peer must actually echo the received credential"
                     );
+                    if kind == CatalogKind::Tools {
+                        let response = call(
+                            &connection,
+                            2,
+                            Method::WorkflowToolCatalog {
+                                execution_session: (!http).then(|| fixture.sessions[0].id.clone()),
+                                target: SourceTarget::User,
+                                source: Some("echo".into()),
+                                cursor: None,
+                                refresh: false,
+                                expected_scope: None,
+                            },
+                        )
+                        .await;
+                        let MethodResult::WorkflowToolCatalog { catalog } = response else {
+                            panic!("shared catalog response")
+                        };
+                        assert_eq!(
+                            catalog.sources[0].state,
+                            crate::local_runtime::workflow_tools::WorkflowToolSourceState::ListFailed,
+                        );
+                        assert!(!serde_json::to_string(&catalog).unwrap().contains(secret));
+                    }
                     if kind == CatalogKind::Tools && *option != Some("e") {
                         let properties = page.tools[0].input_schema.get("properties").unwrap();
                         assert!(

@@ -4,6 +4,102 @@ use super::{McpError, McpServerRuntime};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpIcon {
+    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<McpIconTheme>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum McpIconTheme {
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerDisplay {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<McpIcon>,
+}
+
+impl McpServerDisplay {
+    pub(super) fn from_peer(
+        info: &rmcp::model::Implementation,
+        credentials: &crate::credentials::SourceCredentials,
+    ) -> Self {
+        let mut title = display_text(info.title.as_deref());
+        let mut icons = display_icons(info.icons.as_deref());
+        omit_sensitive_display(&mut title, &mut icons, credentials);
+        let name = display_text(Some(&info.name))
+            .filter(|name| credentials.redact(name) == *name)
+            .unwrap_or_default();
+        Self { name, title, icons }
+    }
+}
+
+pub(super) fn display_text(text: Option<&str>) -> Option<String> {
+    text.filter(|text| text.len() <= 1024).map(str::to_owned)
+}
+
+pub(super) fn display_icons(icons: Option<&[rmcp::model::Icon]>) -> Vec<McpIcon> {
+    use rmcp::model::IconTheme;
+    icons
+        .unwrap_or_default()
+        .iter()
+        .filter(|icon| {
+            icon.src.len() <= 4096
+                && icon.mime_type.as_ref().is_none_or(|mime| mime.len() <= 128)
+                && icon.sizes.as_ref().is_none_or(|sizes| {
+                    sizes.len() <= 8 && sizes.iter().all(|size| size.len() <= 32)
+                })
+        })
+        .take(4)
+        .map(|icon| McpIcon {
+            src: icon.src.clone(),
+            mime_type: icon.mime_type.clone(),
+            sizes: icon.sizes.clone(),
+            theme: icon.theme.as_ref().and_then(|theme| match theme {
+                IconTheme::Light => Some(McpIconTheme::Light),
+                IconTheme::Dark => Some(McpIconTheme::Dark),
+                _ => None,
+            }),
+        })
+        .collect()
+}
+
+pub(super) fn omit_sensitive_display(
+    title: &mut Option<String>,
+    icons: &mut Vec<McpIcon>,
+    credentials: &crate::credentials::SourceCredentials,
+) {
+    if title
+        .as_ref()
+        .is_some_and(|title| credentials.redact(title) != *title)
+    {
+        *title = None;
+    }
+    let safe = |text: &str| credentials.redact(text) == text;
+    icons.retain(|icon| {
+        safe(&icon.src)
+            && icon.mime_type.as_deref().is_none_or(safe)
+            && icon
+                .sizes
+                .as_ref()
+                .is_none_or(|sizes| sizes.iter().all(|size| safe(size)))
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogKind {
@@ -32,6 +128,8 @@ pub struct TemplateDescriptor {
 pub struct CatalogPage {
     pub capabilities: super::McpNegotiatedCapabilities,
     pub kind: CatalogKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<McpServerDisplay>,
     pub tools: Vec<super::CanonicalMcpTool>,
     pub resources: Vec<ResourceDescriptor>,
     pub templates: Vec<TemplateDescriptor>,
@@ -42,6 +140,9 @@ impl McpServerRuntime {
         &self,
         kind: CatalogKind,
     ) -> Result<CatalogPage, McpError> {
+        if kind == CatalogKind::Tools {
+            return tools_inventory(self.discover().await?, &self.credentials);
+        }
         let _gate = self.call_gate.read().await;
         if self.closed.load(Ordering::Acquire) || self.unusable_reason().is_some() {
             return Err(McpError::Discovery("MCP connection unavailable".into()));
@@ -49,6 +150,7 @@ impl McpServerRuntime {
         let mut page = CatalogPage {
             capabilities: self.capabilities,
             kind,
+            server: Some(self.server_display.clone()),
             tools: Vec::new(),
             resources: Vec::new(),
             templates: Vec::new(),
@@ -61,20 +163,6 @@ impl McpServerRuntime {
             let params = Some(parameters);
             let next;
             match kind {
-                CatalogKind::Tools if self.capabilities.tools => {
-                    let result = self
-                        .peer
-                        .list_tools(params)
-                        .await
-                        .map_err(|_| McpError::Discovery("MCP catalog unavailable".into()))?;
-                    next = result.next_cursor;
-                    let tools = result
-                        .tools
-                        .into_iter()
-                        .map(super::CanonicalMcpTool::try_from)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    page.tools.extend(tools);
-                }
                 CatalogKind::Resources if self.capabilities.resources => {
                     let result = self.peer.list_resources(params).await.map_err(|_| {
                         McpError::Discovery("MCP resource catalog unavailable".into())
@@ -143,7 +231,31 @@ impl McpServerRuntime {
         Ok(page)
     }
 }
-// Project the same data returned by catalog_inventory; keep native DTO fields.
+pub(crate) fn tools_inventory(
+    discovery: super::McpDiscoveryOutcome,
+    credentials: &crate::credentials::SourceCredentials,
+) -> Result<CatalogPage, McpError> {
+    if !discovery.capabilities.tools {
+        return Err(McpError::Unsupported(
+            "MCP catalog capability unavailable".into(),
+        ));
+    }
+    let mut page = CatalogPage {
+        capabilities: discovery.capabilities,
+        kind: CatalogKind::Tools,
+        server: Some(discovery.server),
+        tools: discovery.tools,
+        resources: Vec::new(),
+        templates: Vec::new(),
+    };
+    project_catalog(&mut page, credentials)?;
+    if !rustx_bounded_file::json_fits(&page, 65_536) {
+        return Err(McpError::Discovery("MCP inventory exceeds bounds".into()));
+    }
+    Ok(page)
+}
+
+// Preserve the diagnostic surface's credential projection.
 fn project_catalog(
     page: &mut CatalogPage,
     credentials: &crate::credentials::SourceCredentials,
@@ -221,6 +333,8 @@ mod tests {
         let tool = CanonicalMcpTool {
             name: "inventory".into(),
             description: "object".into(),
+            title: None,
+            icons: Vec::new(),
             input_schema: schema,
             output_schema: Some(json!({"type": ["object", "null"]})),
         };
@@ -230,6 +344,7 @@ mod tests {
                 resources: false,
             },
             kind: super::CatalogKind::Tools,
+            server: None,
             tools: vec![tool],
             resources: vec![],
             templates: vec![],
@@ -298,9 +413,12 @@ mod tests {
                 resources: false,
             },
             kind: super::CatalogKind::Tools,
+            server: None,
             tools: vec![CanonicalMcpTool {
                 name: "inventory".into(),
                 description: String::new(),
+                title: None,
+                icons: Vec::new(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {"type": {"type": "string", "const": "type", "default": {"type": "type"}}},
@@ -357,9 +475,12 @@ mod tests {
                 resources: false,
             },
             kind: super::CatalogKind::Tools,
+            server: None,
             tools: vec![CanonicalMcpTool {
                 name: "inventory".into(),
                 description: String::new(),
+                title: None,
+                icons: Vec::new(),
                 input_schema: json!({"$schema": "http://json-schema.org/draft-07/schema#", "prefixItems": [{"type": "object"}]}),
                 output_schema: Some(
                     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"type": "object"}]}),
@@ -420,9 +541,12 @@ mod tests {
                 resources: false,
             },
             kind: super::CatalogKind::Tools,
+            server: None,
             tools: vec![CanonicalMcpTool {
                 name: "inventory".into(),
                 description: String::new(),
+                title: None,
+                icons: Vec::new(),
                 input_schema: json!({"$schema": draft7, "$ref": "#/definitions/result",
                     "definitions": {"result": {"type": "object", "const": "object"}},
                     "type": "object"}),

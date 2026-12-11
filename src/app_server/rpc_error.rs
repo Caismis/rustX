@@ -174,6 +174,8 @@ pub(super) fn domain(data: ErrorData) -> RpcError {
                 "Session file read failed"
             }
         },
+        ErrorData::CatalogExpired => "Tool catalog expired; request its first page",
+        ErrorData::CatalogItemTooLarge => "Tool declaration exceeds the catalog response limit",
         ErrorData::ObservationCancelled => "Child conversation observation was cancelled",
         ErrorData::DeliveryCancelled => "Delivery request was cancelled before publication",
         ErrorData::AgentNotDelivered { .. } => "Agent input was not delivered",
@@ -263,6 +265,8 @@ pub(super) fn source_error(
             ErrorData::InvalidParams
         }
         SettingsError::ExecutionUnavailable => ErrorData::ExecutionUnavailable,
+        SettingsError::CatalogExpired => ErrorData::CatalogExpired,
+        SettingsError::CatalogItemTooLarge => ErrorData::CatalogItemTooLarge,
         SettingsError::InvalidWorkflow(diagnostic) => ErrorData::WorkflowInvalid { diagnostic },
         SettingsError::TransferRejected(reason) => ErrorData::ResourceTransferRejected { reason },
         SettingsError::Io(_) => ErrorData::OperationFailed,

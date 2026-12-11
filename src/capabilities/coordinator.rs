@@ -49,7 +49,7 @@ type McpPreparationOutcome = Result<
     (
         u64,
         McpRuntimeGeneration,
-        crate::tools::mcp::McpDiscoveryOutcome,
+        Arc<crate::tools::mcp::McpDiscoveryOutcome>,
     ),
     String,
 >;
@@ -1355,6 +1355,13 @@ impl CapabilityCoordinator {
                 &mut availability,
                 cancellation,
                 |server_id, binding| async move {
+                    let publication = crate::tools::mcp::catalog_store::CatalogKey::for_source(
+                        self.mcp_catalog_isolation(),
+                        &server_id,
+                        &binding,
+                        &self.inner.mcp_owner.workspace,
+                    )
+                    .and_then(crate::tools::mcp::catalog_store::CatalogPublication::capture);
                     // Environment construction keeps its own policy. Once it
                     // hands off a prepared package, its MCP continuation joins
                     // the same first-submission clock without taking a new slot.
@@ -1367,6 +1374,7 @@ impl CapabilityCoordinator {
                                 &server_id,
                                 &binding,
                                 Some(&cancellation),
+                                publication,
                             );
                             let outcome = Box::pin(startup::settle_by_deadline(
                                 preparation,
@@ -1379,7 +1387,7 @@ impl CapabilityCoordinator {
                         None => {
                             self.inner
                                 .mcp_owner
-                                .prepare_mcp_server(&server_id, &binding, cancellation)
+                                .prepare_mcp_server(&server_id, &binding, cancellation, publication)
                                 .await
                         }
                     };
@@ -1517,7 +1525,7 @@ impl CapabilityCoordinator {
                             server_id,
                             binding.policy,
                             &generation.binding(),
-                            discovery.tools,
+                            discovery.tools.clone(),
                             binding.plugin.as_ref(),
                             plugin_aliases.as_ref(),
                         )
@@ -1716,6 +1724,21 @@ impl CapabilityCoordinator {
         Ok(store)
     }
 
+    fn mcp_catalog_isolation(&self) -> &Path {
+        let environment = self
+            .inner
+            .python_store_root
+            .parent()
+            .expect("Python store parent");
+        // Production composition places each conversation's mutable store at
+        // <product>/environments/<conversation>. Catalog authority is product-wide.
+        environment
+            .parent()
+            .filter(|parent| parent.ends_with("environments"))
+            .and_then(Path::parent)
+            .unwrap_or(environment)
+    }
+
     async fn prepare_mcp_bindings(
         &self,
         bindings: Vec<(McpServerId, crate::tools::mcp::McpServerBinding)>,
@@ -1729,10 +1752,9 @@ impl CapabilityCoordinator {
         }
         let parent = cancellation.unwrap_or(&self.inner.preparation_cancellation);
         let cancellation = parent.child();
-        let preparation = self.inner.mcp_owner.prepare_sources(
-            bindings,
-            &cancellation,
-            |(server_id, mut binding)| {
+        let isolation = self.mcp_catalog_isolation();
+        let preparation =
+            futures_util::future::join_all(bindings.into_iter().map(|(server_id, mut binding)| {
                 let cancellation = &cancellation;
                 async move {
                     let owner = &self.inner.mcp_owner;
@@ -1746,33 +1768,24 @@ impl CapabilityCoordinator {
                     {
                         return (server_id, Err("MCP preparation was cancelled".into()));
                     }
-                    let key = startup_live_mcp.and_then(|required| {
-                        let key = crate::tools::mcp::declaration_cache::DeclarationKey::for_source(
-                            &self.inner.python_store_root,
+                    let key = crate::tools::mcp::catalog_store::CatalogKey::for_source(
+                        isolation,
+                        &server_id,
+                        &binding,
+                        &owner.workspace,
+                    );
+                    let require_live = startup_live_mcp.is_none_or(|required| {
+                        required.contains(&ToolSourceId::Mcp(server_id.clone()))
+                    });
+                    let outcome = owner
+                        .prepare_startup_mcp_server(
                             &server_id,
                             &binding,
-                            &owner.workspace,
-                        )?;
-                        Some((
+                            cancellation,
                             key,
-                            required.contains(&ToolSourceId::Mcp(server_id.clone())),
-                        ))
-                    });
-                    let outcome = if let Some((key, require_live)) = key {
-                        owner
-                            .prepare_startup_mcp_server(
-                                &server_id,
-                                &binding,
-                                cancellation,
-                                key,
-                                require_live,
-                            )
-                            .await
-                    } else {
-                        owner
-                            .prepare_mcp_server(&server_id, &binding, Some(cancellation))
-                            .await
-                    };
+                            require_live,
+                        )
+                        .await;
                     let outcome = match deadline {
                         Some(deadline) => {
                             startup::finish_source_before_deadline(outcome, deadline).await
@@ -1785,27 +1798,13 @@ impl CapabilityCoordinator {
                     }
                     (server_id, outcome)
                 }
-            },
-        );
-        let outcomes = match deadline {
+            }));
+        match deadline {
             Some(deadline) => {
                 startup::settle_by_deadline(preparation, deadline, &cancellation).await
             }
             None => preparation.await,
-        };
-        outcomes
-            .into_iter()
-            .map(|outcome| {
-                outcome.unwrap_or_else(|(server_id, _)| {
-                    let reason = if deadline.is_some_and(startup::McpStartupDeadline::has_expired) {
-                        startup::MCP_PREPARATION_TIMEOUT
-                    } else {
-                        "MCP preparation cancelled before source admission"
-                    };
-                    (server_id, Err(reason.to_owned()))
-                })
-            })
-            .collect()
+        }
     }
 
     /// Prepares the **base-only** candidate of a subagent child runtime

@@ -41,6 +41,8 @@ pub struct McpNegotiatedCapabilities {
 pub struct McpDiscoveryOutcome {
     /// Negotiated server capabilities, never inferred from catalog contents.
     pub capabilities: McpNegotiatedCapabilities,
+    /// Display metadata from the negotiated handshake.
+    pub server: super::catalog::McpServerDisplay,
     /// Zero or more ordinary remote tools.
     pub tools: Vec<CanonicalMcpTool>,
 }
@@ -70,7 +72,12 @@ impl CatalogPages {
             ));
         }
         for tool in page.tools {
-            let canonical = CanonicalMcpTool::try_from(tool)?;
+            let mut canonical = CanonicalMcpTool::try_from(tool)?;
+            super::catalog::omit_sensitive_display(
+                &mut canonical.title,
+                &mut canonical.icons,
+                credentials,
+            );
             // A live declaration is used for discovery and exact invocation
             // identity. Reject it before publication instead of rewriting it.
             super::diagnostics::check_tool_client_grants(&canonical, credentials)?;
@@ -117,6 +124,7 @@ pub struct McpServerRuntime {
     pub(super) server_id: McpServerId,
     pub(super) protocol_version: ProtocolVersion,
     pub(super) capabilities: McpNegotiatedCapabilities,
+    pub(super) server_display: super::catalog::McpServerDisplay,
     /// Whether this peer advertised the SEP-2663 Tasks extension in its
     /// negotiated server capabilities (Issue #243).
     ///
@@ -146,6 +154,7 @@ pub struct McpServerRuntime {
     /// back into capability invalidation after physical/runtime settlement.
     pub(super) subscription: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(super) invalidation: Arc<McpInvalidationState>,
+    pub(super) catalog_publication: Option<super::catalog_store::CatalogPublication>,
     pub(super) change_notify: Arc<tokio::sync::Notify>,
     /// The generic stdio protocol-corruption observation seam: a confirmed
     /// structurally invalid peer message recorded by the transport tee.
@@ -212,8 +221,22 @@ impl McpServerRuntime {
     pub async fn discover(&self) -> Result<McpDiscoveryOutcome, McpError> {
         Ok(McpDiscoveryOutcome {
             capabilities: self.capabilities,
+            server: self.server_display.clone(),
             tools: self.list_tools().await?,
         })
+    }
+
+    pub(crate) async fn discover_metadata(
+        &self,
+        plugin: bool,
+    ) -> Result<McpDiscoveryOutcome, McpError> {
+        let discovery = self.discover().await?;
+        if !super::connection::catalog::valid_catalog(&discovery.tools, plugin) {
+            return Err(McpError::Discovery(
+                "invalid or duplicate MCP catalog declarations".into(),
+            ));
+        }
+        Ok(discovery)
     }
 
     /// The proven reason this transport generation can no longer serve MCP

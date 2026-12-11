@@ -1,7 +1,7 @@
 //! Live catalog validation belongs to one stable, conversation-owned connection.
 
 use super::{McpConnection, McpConnectionGeneration};
-use crate::tools::mcp::declaration_cache;
+use crate::tools::mcp::catalog_store::CatalogPublication;
 use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome, McpError};
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,7 @@ pub(super) struct ConnectionCatalog {
 struct CatalogOutcome {
     generation: u64,
     epoch: u64,
-    tools: Result<McpDiscoveryOutcome, String>,
+    tools: Result<Arc<McpDiscoveryOutcome>, String>,
 }
 
 /// One full catalog and the exact transport authority that produced it.
@@ -31,7 +31,7 @@ struct CatalogOutcome {
 pub(super) struct DiscoveredCatalog {
     transport: Arc<McpConnectionGeneration>,
     epoch: u64,
-    tools: McpDiscoveryOutcome,
+    tools: Arc<McpDiscoveryOutcome>,
 }
 
 impl McpConnection {
@@ -41,7 +41,9 @@ impl McpConnection {
             .map_or(0, |authority| authority.invalidation.epoch(&self.server_id))
     }
     /// A completed live observation, fenced by the current invalidation epoch.
-    pub(crate) fn catalog_snapshot(&self) -> Option<(u64, Result<McpDiscoveryOutcome, String>)> {
+    pub(crate) fn catalog_snapshot(
+        &self,
+    ) -> Option<(u64, Result<Arc<McpDiscoveryOutcome>, String>)> {
         let completed = self.catalog.completed.lock().expect("MCP catalog lock");
         let outcome = completed.as_ref()?;
         let current_epoch = self.catalog_epoch();
@@ -63,7 +65,7 @@ impl McpConnection {
     pub(crate) async fn discover_catalog(&self) -> Result<Vec<CanonicalMcpTool>, McpError> {
         self.discover_catalog_owned(None)
             .await
-            .map(|catalog| catalog.tools.tools)
+            .map(|catalog| catalog.tools.tools.clone())
     }
 
     /// Initial preparation already owns an acquired transport. Discovery may
@@ -72,7 +74,7 @@ impl McpConnection {
     pub(crate) async fn discover_acquired_catalog(
         &self,
         transport: Arc<McpConnectionGeneration>,
-    ) -> Result<McpDiscoveryOutcome, McpError> {
+    ) -> Result<Arc<McpDiscoveryOutcome>, McpError> {
         #[cfg(test)]
         {
             let pause = self.catalog.acquired_discovery_pause.lock().unwrap().take();
@@ -169,10 +171,9 @@ impl McpConnection {
                 })
                 .map_err(McpError::Discovery);
         }
-        let observation = self
-            .declaration_key
-            .get()
-            .map(|key| (*key, declaration_cache::begin(*key)));
+        let observation = context
+            .and(self.catalog_publication.get())
+            .and_then(CatalogPublication::begin);
         let result = self.fetch_catalog(&transport, context).await;
         let unavailable = transport.runtime().reject_unusable_transport().await;
         let result = result.and_then(|tools| {
@@ -188,20 +189,12 @@ impl McpConnection {
                     "MCP tool catalog changed during discovery".into(),
                 ));
             }
-            Ok(tools)
+            Ok(Arc::new(tools))
         });
-        // Only the newest validation may publish, and a notification clears
-        // its in-flight stamp as well as any previously cached declaration.
-        if let Some((key, stamp)) = observation
-            && !context.is_some_and(|context| context.cancellation().is_cancelled())
-        {
-            declaration_cache::complete(
-                key,
-                stamp,
-                result
-                    .as_ref()
-                    .ok()
-                    .map(|catalog| (catalog, &transport.runtime().credentials)),
+        if let (Some(ticket), Ok(catalog)) = (observation, &result) {
+            ticket.publish(
+                transport.runtime().metadata_snapshot(catalog.clone()),
+                || context.is_some_and(|context| context.cancellation().is_cancelled()),
             );
         }
         // One invocation's cancellation is not a terminal directory outcome
@@ -247,6 +240,7 @@ impl McpConnection {
         }?;
         Ok(McpDiscoveryOutcome {
             capabilities: transport.runtime().negotiated_capabilities(),
+            server: transport.runtime().server_display.clone(),
             tools,
         })
     }
@@ -316,7 +310,14 @@ impl McpConnection {
             )));
         }
         let validated = transport.runtime().change_epoch() == epoch
-            && tools.tools.iter().any(|tool| tool == expected);
+            && tools
+                .tools
+                .binary_search_by(|tool| tool.name.cmp(&expected.name))
+                .is_ok_and(|index| {
+                    let tool = &tools.tools[index];
+                    tool.input_schema == expected.input_schema
+                        && tool.output_schema == expected.output_schema
+                });
         if !validated {
             // The newly discovered catalog remains valid for native publication.
             // A mismatch revokes this frozen invocation, not the live observation.
@@ -336,7 +337,7 @@ impl McpConnection {
     }
 }
 
-fn valid_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> bool {
+pub(crate) fn valid_catalog(tools: &[CanonicalMcpTool], plugin: bool) -> bool {
     let mut names = std::collections::BTreeSet::new();
     tools.iter().all(|tool| {
         names.insert(&tool.name)

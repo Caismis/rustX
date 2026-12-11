@@ -652,6 +652,7 @@ fn settings_error_name(error: &SettingsError) -> &'static str {
         SettingsError::TransferRejected(_) => "rejected",
         SettingsError::InvalidHookSource { .. } => "hooks",
         SettingsError::InvalidWorkflow(_) => "workflow",
+        SettingsError::CatalogExpired | SettingsError::CatalogItemTooLarge => "catalog",
     }
 }
 

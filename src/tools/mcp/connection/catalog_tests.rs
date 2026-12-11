@@ -342,7 +342,7 @@ async fn schema_mismatch_preserves_new_live_catalog_for_native_publication() {
         epoch,
         "frozen mismatch does not revoke the live capture"
     );
-    let adopted = catalog.unwrap().tools.remove(0);
+    let adopted = catalog.unwrap().tools[0].clone();
     assert_eq!(adopted.input_schema["properties"]["id"]["type"], "integer");
     assert!(matches!(
         fixture.execute(connection.clone(), adopted).await.status,

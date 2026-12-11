@@ -1368,7 +1368,9 @@ impl UserConfigManager {
                 | SettingsError::Invalid
                 | SettingsError::InvalidHookSource { .. }
                 | SettingsError::InvalidWorkflow(_)
-                | SettingsError::TransferRejected(_),
+                | SettingsError::TransferRejected(_)
+                | SettingsError::CatalogExpired
+                | SettingsError::CatalogItemTooLarge,
             ) => {
                 return RepairOutcome::Superseded;
             }

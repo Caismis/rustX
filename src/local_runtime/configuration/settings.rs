@@ -406,6 +406,8 @@ pub enum SettingsError {
         reason: String,
     },
     ExecutionUnavailable,
+    CatalogExpired,
+    CatalogItemTooLarge,
     /// A Workflow candidate the native parser or compiler rejected, with its
     /// bounded diagnostic. Nothing was staged.
     InvalidWorkflow(Box<super::super::workflow_authoring::WorkflowDiagnostic>),
@@ -1915,6 +1917,10 @@ impl UserConfigManager {
         } else {
             source
         };
+        let mcp_id = match &mutation {
+            SourceMutation::Mcp { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         let committed_revision;
         {
             let _lock = source.lock(name).map_err(|error| {
@@ -1990,14 +1996,21 @@ impl UserConfigManager {
                 }
             };
             committed_revision = revision(candidate.as_deref());
-            self.publish_locked(
+            let publication = self.publish_locked(
                 &source,
                 name,
                 scope,
                 expected,
                 candidate.as_deref(),
                 original.is_some(),
-            )?;
+            );
+            if let Some(id) = &mcp_id
+                && committed_revision != actual
+                && (publication.is_ok() || matches!(publication, Err(SettingsError::Committed)))
+            {
+                self.invalidate_mcp_catalog(target, id);
+            }
+            publication?;
         }
         if authors_config {
             // A committed edit may have resolved an unresolved repair.
@@ -2006,6 +2019,18 @@ impl UserConfigManager {
         #[cfg(test)]
         self.test_hooks.reach("after_source_commit");
         Ok(committed_revision)
+    }
+
+    pub(in crate::local_runtime) fn invalidate_mcp_catalog(
+        &self,
+        target: &SourceTarget,
+        id: &McpServerId,
+    ) {
+        crate::tools::mcp::catalog_store::invalidate_definition(
+            self.runtime_root(),
+            id,
+            target.workspace(),
+        );
     }
 
     /// The one native source publication primitive. Ordinary authoring and

@@ -1222,10 +1222,9 @@ pub enum Method {
         #[serde(default)]
         expected_revision: Option<String>,
     },
-    /// The MCP servers and Managed Python packages a Workflow of this scope
-    /// can choose Tools from, unlisted; or one `source` connected once,
-    /// listed and closed. Executes no Tool.
-    #[serde(rename = "workflow/toolCatalog")]
+    /// Enumerate sources, read a source snapshot, continue it, or refresh it.
+    /// This request never executes a Tool.
+    #[serde(rename = "tools/catalog")]
     WorkflowToolCatalog {
         target: crate::local_runtime::configuration::settings::SourceTarget,
         /// Exact Session authorized to list executable Client sources.
@@ -1235,6 +1234,8 @@ pub enum Method {
         source: Option<String>,
         #[serde(default)]
         cursor: Option<crate::local_runtime::workflow_tools::WorkflowToolCatalogCursor>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_scope: Option<crate::runtime::resources::SourceScope>,
     },
@@ -1577,6 +1578,8 @@ pub enum ErrorData {
     ContentSourceUnavailable,
     InvalidRange,
     ReadCutExpired,
+    CatalogExpired,
+    CatalogItemTooLarge,
     ObservationCapacityExceeded,
     ObservationInUse,
     ResponseTooLarge,

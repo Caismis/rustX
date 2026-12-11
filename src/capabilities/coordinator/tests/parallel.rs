@@ -991,7 +991,7 @@ async fn cancelled_catalog_reconnect_retains_ownership_until_physical_settlement
     let generation = coordinator
         .inner
         .mcp_owner
-        .connect_conversation_owned(&server_id, &binding, None)
+        .connect_conversation_owned(&server_id, &binding, None, None)
         .await
         .unwrap();
     generation

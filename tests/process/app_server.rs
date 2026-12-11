@@ -4363,7 +4363,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
                 .iter()
                 .any(|tool| tool.name == "echo")
         );
-        assert_eq!(catalog_reads(), 2);
+        assert_eq!(catalog_reads(), 1, "tool inventory reuses the probe snapshot");
         assert!(!pending());
 
         let workflow_tools = |source, expected_scope| Method::WorkflowToolCatalog {
@@ -4372,6 +4372,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             source,
             cursor: None,
             expected_scope,
+            refresh: false,
         };
         let MethodResult::WorkflowToolCatalog { catalog } =
             result(&client, workflow_tools(None, None)).await
@@ -4384,7 +4385,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             assert_eq!(source.scope, SourceScope::Workspace);
             assert_eq!(source.state, WorkflowToolSourceState::Pending);
         }
-        assert_eq!(catalog_reads(), 2, "source discovery does not connect");
+        assert_eq!(catalog_reads(), 1, "source discovery does not connect");
         assert!(!pending());
 
         let list = |id, name: &str| {
@@ -4395,7 +4396,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             reply = &mut first => panic!("slow source completed before reaching its peer: {reply:?}"),
             entered = first_request.wait_for(|started| *started) => { entered.unwrap(); }
         }
-        assert_eq!(catalog_reads(), 2, "source discovery started no additional MCP calls");
+        assert_eq!(catalog_reads(), 1, "source discovery started no additional MCP calls");
         allow.send_replace(true);
         let first = first.await;
         let second = list(102, "inventory").await;
@@ -4412,7 +4413,7 @@ async fn installed_web_discovers_workspace_mcp_and_workflow_tools_before_creatin
             assert_eq!(source.scope, SourceScope::Workspace);
             assert!(source.tools.iter().any(|tool| tool.name == "echo"));
         }
-        assert_eq!(catalog_reads(), 4);
+        assert_eq!(catalog_reads(), 2, "only the uncached source connects");
         assert!(!pending());
 
         client.close().await;
@@ -7990,6 +7991,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                     source: None,
                     cursor: None,
                     expected_scope: None,
+                    refresh: false,
                 },
                 Method::McpProbe {
                     target: target.clone(),
@@ -8071,6 +8073,7 @@ async fn server_sigkill_keeps_prior_client_binding_unavailable_after_restart() {
                 source: Some("decoy".into()),
                 cursor: None,
                 expected_scope: None,
+                refresh: false,
             }])
         {
             let Response::Failure(refused) = rpc(&composed_driver, 72, method).await else {

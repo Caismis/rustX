@@ -346,7 +346,11 @@ impl PythonToolPackage {
         Some(McpServerBinding {
             credentials: crate::credentials::SourceCredentials::default(),
             transport: McpTransportConfig::ManagedPython {
-                source: crate::tools::mcp::ManagedPythonSource::retain(source.clone()),
+                source: crate::tools::mcp::ManagedPythonSource::retain(
+                    source.clone(),
+                    self.root.clone(),
+                    self.source_digest.clone(),
+                ),
             },
             policy: ToolInvocationPolicy::default(),
             permissions: self.permissions,

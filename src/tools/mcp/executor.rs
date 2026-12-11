@@ -29,6 +29,12 @@ pub struct CanonicalMcpTool {
     pub name: String,
     /// Remote description, normalized to a string.
     pub description: String,
+    /// Display title supplied by the peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Bounded display metadata supplied by the peer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<super::catalog::McpIcon>,
     /// Canonical JSON schema.
     pub input_schema: serde_json::Value,
     /// The declared schema of the tool's `structuredContent`, when it has one.
@@ -50,6 +56,8 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
             description: tool
                 .description
                 .map_or_else(String::new, std::borrow::Cow::into_owned),
+            title: super::catalog::display_text(tool.title.as_deref()),
+            icons: super::catalog::display_icons(tool.icons.as_deref()),
             input_schema,
             output_schema: tool
                 .output_schema

@@ -7,6 +7,7 @@ use crate::runtime::cancellation::CancellationSignal;
 use crate::runtime::identity::McpServerId;
 use crate::runtime::types::ConversationLifecycle;
 use crate::tools::executor::ToolRegistry;
+use crate::tools::mcp::catalog_store::{self, CatalogKey, CatalogPublication};
 use crate::tools::mcp::{
     McpInvalidationState, McpRuntimeGeneration, McpRuntimeRetirementRegistry, McpServerBindings,
     McpServerRuntime,
@@ -114,23 +115,43 @@ impl McpPreparationOwner {
         &self,
         server_id: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
-        preparation_cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        preparation_cancellation: Option<&CancellationSignal>,
+        publication: Option<CatalogPublication>,
     ) -> McpPreparationOutcome {
-        if preparation_cancellation
-            .is_some_and(crate::runtime::cancellation::CancellationSignal::is_cancelled)
+        if self.preparation_cancellation.is_cancelled()
+            || preparation_cancellation.is_some_and(CancellationSignal::is_cancelled)
         {
             return Err("MCP preparation cancelled".to_owned());
         }
+        let ticket = publication.as_ref().and_then(CatalogPublication::begin);
         #[cfg(test)]
         self.inner.mcp_preparations.fetch_add(1, Ordering::Relaxed);
         let generation = self
-            .connect_conversation_owned(server_id, binding, preparation_cancellation)
+            .connect_conversation_owned(
+                server_id,
+                binding,
+                preparation_cancellation,
+                publication.clone(),
+            )
             .await
             .map_err(|error| error.to_string())?;
+        if let Some(publication) = publication {
+            generation.connection().configure_catalog_store(publication);
+        }
         let (epoch, generation, discovery) = self
             .prepare_mcp_generation(server_id, generation, preparation_cancellation)
             .await?;
-        Self::validate_registrations(server_id, binding, epoch, generation, discovery).await
+        let prepared =
+            Self::validate_registrations(server_id, binding, epoch, generation, discovery).await?;
+        if let Some(ticket) = ticket
+            && let Some(runtime) = prepared.1.connection().published_runtime()
+        {
+            ticket.publish(runtime.metadata_snapshot(prepared.2.clone()), || {
+                preparation_cancellation.is_some_and(CancellationSignal::is_cancelled)
+                    || self.preparation_cancellation.is_cancelled()
+            });
+        }
+        Ok(prepared)
     }
 
     pub(super) async fn prepare_startup_mcp_server(
@@ -138,54 +159,70 @@ impl McpPreparationOwner {
         server: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
         cancellation: &CancellationSignal,
-        key: crate::tools::mcp::declaration_cache::DeclarationKey,
+        key: Option<CatalogKey>,
         require_live: bool,
     ) -> McpPreparationOutcome {
-        use crate::tools::mcp::{McpConnection, declaration_cache};
+        use crate::tools::mcp::McpConnection;
         if cancellation.is_cancelled() || self.preparation_cancellation.is_cancelled() {
             return Err("MCP preparation cancelled".to_owned());
         }
-        if !require_live && let Some(declarations) = declaration_cache::get(key) {
-            let counted = self
-                .preparation_lifecycle()
-                .map(|lifecycle| lifecycle.try_enter_preparation())
-                .transpose()
-                .map_err(|_| "MCP preparation cancelled".to_owned())?;
-            let connection = McpConnection::lazy(
-                server.clone(),
-                binding.clone(),
-                self.workspace.clone(),
-                self.mcp_invalidation.clone(),
-                self.preparation_cancellation.child(),
-            );
-            connection.configure_declaration_cache(key);
-            let generation = McpRuntimeGeneration::from_connection(
-                server.clone(),
-                connection,
-                counted,
-                tokio::runtime::Handle::current(),
-                &self.mcp_retirements,
-            );
-            return Self::validate_registrations(
-                server,
-                binding,
-                self.mcp_invalidation.epoch(server),
-                generation,
-                declarations,
-            )
-            .await;
+        let publication = key.and_then(CatalogPublication::capture);
+        let mut acquisition = None;
+        if let Some(key) = key.filter(|_| !require_live) {
+            let epoch = self.mcp_invalidation.epoch(server);
+            let mut cached = catalog_store::get(key);
+            if cached.is_none() {
+                acquisition = Some(tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => return Err("MCP preparation cancelled".into()),
+                    () = self.preparation_cancellation.cancelled() => return Err("MCP preparation cancelled".into()),
+                    guard = catalog_store::acquire(key) => guard.map_err(|error| error.to_string())?,
+                });
+                cached = catalog_store::get(key);
+            }
+            if let Some(cached) = cached {
+                if cancellation.is_cancelled() || self.preparation_cancellation.is_cancelled() {
+                    return Err("MCP preparation cancelled".into());
+                }
+                let counted = self
+                    .preparation_lifecycle()
+                    .map(|lifecycle| lifecycle.try_enter_preparation())
+                    .transpose()
+                    .map_err(|_| "MCP preparation cancelled".to_owned())?;
+                let connection = McpConnection::lazy(
+                    server.clone(),
+                    binding.clone(),
+                    self.workspace.clone(),
+                    self.mcp_invalidation.clone(),
+                    self.preparation_cancellation.child(),
+                );
+                if let Some(publication) = publication {
+                    connection.configure_catalog_store(publication);
+                }
+                let generation = McpRuntimeGeneration::from_connection(
+                    server.clone(),
+                    connection,
+                    counted,
+                    tokio::runtime::Handle::current(),
+                    &self.mcp_retirements,
+                );
+                return Self::validate_registrations(
+                    server,
+                    binding,
+                    epoch,
+                    generation,
+                    cached.discovery.clone(),
+                )
+                .await;
+            }
         }
-        #[cfg(test)]
-        self.mcp_preparations.fetch_add(1, Ordering::Relaxed);
-        let generation = self
-            .connect_conversation_owned(server, binding, Some(cancellation))
+        let _acquisition = acquisition;
+        let _permit = self
+            .source_permit(cancellation)
             .await
-            .map_err(|error| error.to_string())?;
-        generation.connection().configure_declaration_cache(key);
-        let (epoch, generation, discovery) = self
-            .prepare_mcp_generation(server, generation, Some(cancellation))
-            .await?;
-        Self::validate_registrations(server, binding, epoch, generation, discovery).await
+            .ok_or_else(|| "MCP preparation cancelled before source admission".to_owned())?;
+        self.prepare_mcp_server(server, binding, Some(cancellation), publication)
+            .await
     }
 
     async fn validate_registrations(
@@ -193,7 +230,7 @@ impl McpPreparationOwner {
         binding: &crate::tools::mcp::McpServerBinding,
         epoch: u64,
         generation: McpRuntimeGeneration,
-        discovery: crate::tools::mcp::McpDiscoveryOutcome,
+        discovery: Arc<crate::tools::mcp::McpDiscoveryOutcome>,
     ) -> McpPreparationOutcome {
         // This per-server validation happens before the catalog-wide exposed
         // names exist. A plugin registration is validated under provisional
@@ -393,6 +430,7 @@ impl McpPreparationOwner {
         server_id: &McpServerId,
         binding: &crate::tools::mcp::McpServerBinding,
         preparation_cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        publication: Option<CatalogPublication>,
     ) -> Result<McpRuntimeGeneration, CapabilityPreparationError> {
         let lifecycle = self.preparation_lifecycle();
         // The owner's own counted admission, acquired before any process is
@@ -434,7 +472,8 @@ impl McpPreparationOwner {
                 &inner.workspace,
                 inner.mcp_invalidation.clone(),
                 cancellation.clone(),
-            );
+            )
+            .with_catalog_publication(publication);
             #[cfg(test)]
             let request = request.with_ownership_pause(ownership_pause);
             let outcome = {
@@ -526,27 +565,7 @@ impl McpPreparationOwner {
             .map(|(index, source)| {
                 let prepare = &prepare;
                 async move {
-                    let mut acquire = std::pin::pin!(self.inner.source_preparation_slots.acquire());
-                    #[cfg(test)]
-                    let mut reported_wait = false;
-                    let acquire = std::future::poll_fn(|context| {
-                        let outcome = acquire.as_mut().poll(context);
-                        #[cfg(test)]
-                        if outcome.is_pending() && !reported_wait {
-                            reported_wait = true;
-                            if let Some(waiting) = &*self.inner.source_waiting.lock().unwrap() {
-                                let _ = waiting.send(());
-                            }
-                        }
-                        outcome
-                    });
-                    let permit = tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => None,
-                        permit = acquire => Some(
-                            permit.expect("source preparation semaphore is never closed")
-                        ),
-                    };
+                    let permit = self.source_permit(cancellation).await;
                     let outcome = match permit {
                         Some(_permit) => Ok(prepare(source).await),
                         None => Err(source),
@@ -559,6 +578,32 @@ impl McpPreparationOwner {
             .await;
         outcomes.sort_by_key(|(index, _)| *index);
         outcomes.into_iter().map(|(_, outcome)| outcome).collect()
+    }
+
+    async fn source_permit(
+        &self,
+        cancellation: &CancellationSignal,
+    ) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        let mut acquire = std::pin::pin!(self.source_preparation_slots.acquire());
+        #[cfg(test)]
+        let mut reported_wait = false;
+        let acquire = std::future::poll_fn(|context| {
+            let outcome = acquire.as_mut().poll(context);
+            #[cfg(test)]
+            if outcome.is_pending() && !reported_wait {
+                reported_wait = true;
+                if let Some(waiting) = &*self.source_waiting.lock().unwrap() {
+                    let _ = waiting.send(());
+                }
+            }
+            outcome
+        });
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => None,
+            () = self.preparation_cancellation.cancelled() => None,
+            permit = acquire => Some(permit.expect("source preparation semaphore is never closed")),
+        }
     }
 }
 
@@ -649,7 +694,7 @@ impl McpPreparation {
                 let worker = &worker;
                 async move {
                     let outcome = worker
-                        .prepare_mcp_server(&id, &binding, Some(cancellation))
+                        .prepare_mcp_server(&id, &binding, Some(cancellation), None)
                         .await;
                     let outcome =
                         super::startup::finish_source_before_deadline(outcome, deadline).await;

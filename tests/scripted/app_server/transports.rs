@@ -191,18 +191,18 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario(uv: std::path::Pat
         let (_, package) = frozen.packages().iter().next().unwrap();
         package.as_ref().unwrap().prepare_on_client(&crate::runtime::CancellationSignal::new()).await.unwrap().unwrap();
         let catalog_execution = crate::local_runtime::session_runtime_manager::SourceCatalogExecution::Session(Some(session.clone()));
-        let catalog = fixture.manager.workflow_tool_catalog(target.clone(), catalog_execution, Some("python:demo".into()), None, None).await.unwrap();
+        let catalog = fixture.manager.workflow_tool_catalog(target.clone(), catalog_execution, crate::local_runtime::workflow_tools::ToolCatalogQuery { source: Some("python:demo".into()), cursor: None, expected_scope: None, refresh: false }, ()).await.unwrap();
         assert_eq!(catalog.sources[0].tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["hello"]);
         let installed = sandbox.path().join(".local/share/rustx/environments/python-tools/packages");
         assert_eq!(std::fs::read_dir(&installed).unwrap().count(), 1);
         std::fs::write(sandbox.path().join("arm"), b"one uv probe").unwrap();
-        let listings = crate::local_runtime::workflow_tools::listings_for_test();
+        let listings = &fixture.manager.mcp_probes.capacity;
         let _other_listings = listings.acquire_many(3).await.unwrap();
         let connection = Arc::new(AppServerConnection::new(fixture.host.clone()));
         super::protocol::initialize(&connection).await;
         let (mut input, reader) = tokio::io::duplex(65_536);
         let serving = tokio::spawn(stdio::serve(connection.clone(), reader, tokio::io::sink(), CancellationToken::new()));
-        let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, execution_session: Some(session), source: Some("python:demo".into()), cursor: None, expected_scope: None } };
+        let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, execution_session: Some(session), source: Some("python:demo".into()), cursor: None, expected_scope: None, refresh: true } };
         input.write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes()).await.unwrap();
         let (mut parked_probe, _) = listener.accept().await.unwrap();
         let mut operations = fixture.host.request_operations();
@@ -328,6 +328,7 @@ async fn workflow_tool_catalog_rejects_replaced_source_owner_before_connecting()
             source,
             expected_scope,
             cursor: None,
+            refresh: false,
         };
         let refused = |id, call| {
             let connection = &connection;

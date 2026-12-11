@@ -36,6 +36,10 @@ pub(super) fn eligible(definition: &ToolDefinition) -> bool {
 pub struct WorkflowToolChoice {
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<crate::tools::mcp::catalog::McpIcon>,
     pub input_schema: std::sync::Arc<Value>,
     /// The fixed result a node of this Tool commits.
     pub result: WorkflowToolResult,
@@ -152,6 +156,8 @@ pub fn selectable_builtin_tools() -> Vec<WorkflowToolChoice> {
             ),
             name: definition.name,
             description: definition.description,
+            title: None,
+            icons: Vec::new(),
             input_schema: definition.input_schema,
         }
     })

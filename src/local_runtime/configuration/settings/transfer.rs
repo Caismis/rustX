@@ -55,6 +55,31 @@ pub enum TransferRejection {
 }
 
 impl ResourceTransfer {
+    fn finish_catalog_write(
+        &self,
+        manager: &UserConfigManager,
+        target: &SourceTarget,
+        destination_write: bool,
+        result: Result<(), SettingsError>,
+    ) -> Result<(), SettingsError> {
+        if let Self::Mcp {
+            source,
+            destination,
+        } = self
+            && (result.is_ok() || matches!(result, Err(SettingsError::Committed)))
+        {
+            manager.invalidate_mcp_catalog(
+                target,
+                if destination_write {
+                    destination
+                } else {
+                    source
+                },
+            );
+        }
+        result
+    }
+
     fn path(
         &self,
         manager: &UserConfigManager,
@@ -421,18 +446,21 @@ impl UserConfigManager {
                 user_bytes.is_some(),
             )
         };
-        if to_workspace {
-            write_project(Some(&candidate))?;
+        let written = if to_workspace {
+            write_project(Some(&candidate))
         } else {
-            write_user(Some(&candidate))?;
-        }
+            write_user(Some(&candidate))
+        };
+        resource.finish_catalog_write(self, target, true, written)?;
         if moving {
-            let retired = if to_workspace {
-                write_user(remainder.as_deref())
+            let (source_target, retired) = if to_workspace {
+                (&user, write_user(remainder.as_deref()))
             } else {
-                write_project(remainder.as_deref())
+                (&workspace, write_project(remainder.as_deref()))
             };
-            retired.map_err(|_| SettingsError::Committed)?;
+            resource
+                .finish_catalog_write(self, source_target, false, retired)
+                .map_err(|_| SettingsError::Committed)?;
         }
         Ok(revision(Some(&candidate)))
     }
@@ -780,26 +808,29 @@ impl UserConfigManager {
                 actual,
             });
         }
-        self.publish_locked(
+        let written = self.publish_locked(
             &destination,
             destination_name,
             destination_target.scope(),
             &revision(existing.as_deref()),
             Some(&candidate),
             existing.is_some(),
-        )?;
+        );
+        resource.finish_catalog_write(self, destination_target, true, written)?;
         if moving {
             // The destination is durable. Keep both definitions if the source
             // changed or deletion could not be confirmed, and require a reread.
-            self.publish_locked(
+            let retired = self.publish_locked(
                 &source,
                 source_name,
                 from,
                 expected,
                 remainder.as_deref(),
                 true,
-            )
-            .map_err(|_| SettingsError::Committed)?;
+            );
+            resource
+                .finish_catalog_write(self, source_target, false, retired)
+                .map_err(|_| SettingsError::Committed)?;
         }
         Ok(revision(Some(&candidate)))
     }
