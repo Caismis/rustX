@@ -768,12 +768,6 @@
         "hash": "54e6ff6c9539"
       }
     ],
-    "src/app/resources/mcp/McpServerDetail.tsx": [
-      {
-        "owner": "useToolListing",
-        "hash": "4a9c890826d8"
-      }
-    ],
     "src/app/resources/mcp/useMcpProbes.ts": [
       {
         "owner": "useMcpProbes",
@@ -798,12 +792,6 @@
       {
         "owner": "usePluginCatalog",
         "hash": "f14c5f1fa667"
-      }
-    ],
-    "src/app/resources/shared/AvailabilityDetail.tsx": [
-      {
-        "owner": "ToolChoices",
-        "hash": "b7e13fe6a1b6"
       }
     ],
     "src/app/resources/shared/ResourceBrowser.tsx": [
@@ -1358,12 +1346,6 @@
       {
         "owner": "LinkBar",
         "hash": "072770c28ad3"
-      }
-    ],
-    "src/app/workflows/ui/editor/panels/ToolPanel.tsx": [
-      {
-        "owner": "ToolPanel",
-        "hash": "bb9f933971d6"
       }
     ],
     "src/app/workflows/ui/library/Library.tsx": [

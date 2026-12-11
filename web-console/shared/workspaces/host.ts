@@ -1,4 +1,4 @@
-import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, Request1, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v88.ts';
+import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v88.ts';
 import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v88.ts';
 import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v88.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
@@ -7,17 +7,14 @@ import type { FileBytes, FileReadOptions } from '../file-preview.ts';
 export interface DeliveryRead { agent_id?: string; target: AttachmentTarget; locator: CanonicalContentLocator; delivery_index: number; read?: FileReadOptions }
 export interface DeliveryBytes extends FileBytes { file: SessionFileReference }
 export type ResourceTransferMutation = Extract<SourceMutation, { kind: 'resource_transfer' }>;
-type PluginConfigMutation = Extract<Extract<SourceMutation, { kind: 'config' }>['mutation'], { unit: `plugin_${string}` }>;
+type PluginConfigMutation = Extract<Extract<SourceMutation, { kind: 'config' }>['mutation'], { unit: `plugin_${string}` | 'source_tools' }>;
 export type PluginSourceMutation = Extract<SourceMutation, { kind: 'plugin_directory' }> | { kind: 'config'; mutation: PluginConfigMutation };
-export type PluginMcpCatalog = Omit<Extract<Request1, { method: 'mcp/catalog' }>['params'], 'target' | 'execution_session'>;
 export type WorkspacePluginOperation = ({
   kind: 'plugin_list'; query: Omit<PluginList, 'target'>;
 } | {
   kind: 'plugin_refresh'; refresh: Omit<PluginRefresh, 'target'>;
 } | {
   kind: 'plugin_write'; expected_revision: string; mutation: PluginSourceMutation;
-} | {
-  kind: 'plugin_mcp_catalog'; query: PluginMcpCatalog;
 }) & { scope: WorkspaceAuthorityScope; native: string; expected_directory?: string; execution_session?: string };
 export type WorkspaceConfigurationOperation =
   | (({ kind: 'read' } | { kind: 'reconcile' } | { kind: 'mcp_probe'; id: string; expected_revision: string } | { kind: 'model_probe'; model: string; source: ModelProbeSource } | { kind: 'write'; expected_revision: string; mutation: SourceMutation }) & { expected_directory?: string })
@@ -40,8 +37,7 @@ export interface WorkspaceConfigurationCommit {
 export type WorkspacePluginResult =
   | { kind: 'plugin_list'; page: PluginInventoryPage }
   | { kind: 'plugin_refresh'; result: PluginRefreshResult }
-  | { kind: 'plugin_write'; revision: string; diagnostics?: PluginDiagnostic[] }
-  | { kind: 'plugin_mcp_catalog'; result: McpProbeResult };
+  | { kind: 'plugin_write'; revision: string; diagnostics?: PluginDiagnostic[] };
 export type WorkspaceConfigurationResult =
   | { kind: 'transfer' }
   | { kind: 'mcp_probe'; result: McpProbeResult }
@@ -54,7 +50,7 @@ export type WorkflowHostOperation =
   | { kind: 'list' }
   | { kind: 'read'; id: string }
   | { kind: 'model_choices'; query: WorkflowModelChoicesQuery; expected_revision?: string | null }
-  | { kind: 'tool_catalog'; source?: string | null; cursor?: WorkflowToolCatalogCursor | null; expected_scope?: SourceScope | null; expected_directory?: string; execution_session?: { id: string; cwd: string } }
+  | { kind: 'tool_catalog'; source?: string | null; cursor?: WorkflowToolCatalogCursor | null; expected_scope?: SourceScope | null; refresh?: boolean; expected_directory?: string; execution_session?: { id: string; cwd: string } }
   | { kind: 'enable'; id: string; expected_revision: string; enabled: boolean }
   | { kind: 'analyze'; id: string; document: WorkflowFileDocument; generation: string; query?: WorkflowAnalysisQuery }
   | { kind: 'check'; id: string; document: WorkflowFileDocument }

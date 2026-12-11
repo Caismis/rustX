@@ -1,5 +1,6 @@
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v88';
+import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';
 import { UnitForm } from '../../settings/forms/bridge';
@@ -46,7 +47,7 @@ export function McpToolCard({ tool, server, authored, revision }: {
         const effective = selected ?? authored.definition.permissions ?? blankResourcePermissions;
         return <>
           <div className={mcpCss.toolCardHeading}>
-            <strong className={mcpCss.toolCardName}>{tool.name}</strong>
+            <strong className={`${mcpCss.toolCardName} inline-flex items-center gap-2`}><CatalogIcon icons={tool.icons} />{tool.name}</strong>
             <Badge variant={selected !== null ? 'info' : 'secondary'} size="sm" data-overridden={selected !== null || undefined}>
               {tx(selected === null ? 'resources:mcp.rule-inherited' : 'resources:mcp.rule-overridden')}
             </Badge>

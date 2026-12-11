@@ -132,8 +132,9 @@ max_output_tokens = 2048
       writeFileSync(join(agents, 'mcp.toml'), `[mcp_servers.image_fixture]\ntype = "stdio"\ncommand = "python3"\nargs = [${[resolve(root, 'web-console/test/e2e/image-mcp.py'), String(options.handshakeSeconds ?? 0)].map(arg => JSON.stringify(arg)).join(', ')}]\n`);
     }
     const imageSource = imageMcp ? `
-[agent.tools.sources]
-image_fixture = ["render_image"]
+[agent.tools.sources.image_fixture]
+exposure = "direct"
+selection = ["render_image"]
 ` : ['web_composer_context', 'web_harness_convergence'].includes(scenario) ? `
 [agent.plugins.todo]
 enabled = true
@@ -166,7 +167,7 @@ timezone = "UTC"
     }
     if (['web_agent_continuation', 'web_child_capabilities'].includes(scenario)) {
       mkdirSync(join(workspaceA, '.agents/agents'), { recursive: true });
-      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nbuiltin = ["read", "write", "present"]\n[tools.sources]\nimage_fixture = ["render_image"]\n' : ''));
+      writeFileSync(join(workspaceA, '.agents/agents/reviewer.toml'), 'description = "Continuable reviewer"\ninstructions = "Review requests carefully."\n' + (scenario === 'web_child_capabilities' ? '[tools]\nbuiltin = ["read", "write", "present"]\n[tools.sources.image_fixture]\nexposure = "direct"\nselection = ["render_image"]\n' : ''));
       // Lifecycle/UI fixtures are not permission tests: Full Access lets the
       // elevated tool calls proceed without hanging on an unanswered Ask.
       writeFileSync(join(workspaceA, 'rustx.toml'), 'approval_mode = "full_access"\n[agent]\nagents = ["reviewer"]\n');

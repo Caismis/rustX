@@ -6,7 +6,7 @@ const fixture = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}/
 const nativeRequests = (page: Page) => page.evaluate(() =>
   (window as unknown as { rustxNativeRequests: () => Request[] }).rustxNativeRequests());
 const listRequests = async (page: Page) => (await nativeRequests(page)).flatMap(request =>
-  request.method === 'workflow/toolCatalog' ? [request.params] : []);
+  request.method === 'tools/catalog' ? [request.params] : []);
 
 for (const width of [1440, 390]) test(`MCP server cards and exact tool access at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 950 });
@@ -34,6 +34,9 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await page.evaluate(() => (window as unknown as { rustxReleaseTools: () => void }).rustxReleaseTools());
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Find notes that match a text query.', { exact: true })).toBeVisible();
+  const catalogImages = surface.getByRole('tabpanel', { name: 'Tools' }).locator('img[src^="data:image/"]');
+  await expect(catalogImages).toHaveCount(2);
+  await expect.poll(() => catalogImages.evaluateAll(images => images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
   expect(await surface.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.screenshot({ path: `/tmp/rustx-mcp-tools-${width}.png` });
 
@@ -44,14 +47,15 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   const permissionsTab = surface.getByRole('tab', { name: 'Permissions', exact: true });
   await expect(permissionsTab).toBeFocused();
   await expect(permissionsTab).toHaveAttribute('aria-selected', 'true');
-  const selection = surface.getByRole('form', { name: 'Tools: notes' });
+  const selection = surface.getByRole('region', { name: 'Root Agent tool availability' });
+  await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
   await expect(selection.getByRole('checkbox', { name: 'previous_tool', exact: true })).toBeChecked();
   const readNote = selection.getByRole('checkbox', { name: 'read_note', exact: true });
   await readNote.check();
   await expect.poll(async () => (await nativeRequests(page)).flatMap(request =>
     request.method === 'configuration/sourceWrite' ? [request.params] : [])).toMatchObject([{
     target: { kind: 'user' },
-    mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: ['previous_tool', 'read_note'] } },
+    mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'notes', authored: { exposure: 'direct', selection: ['previous_tool', 'read_note'] } } },
   }]);
   await expect(readNote).toBeChecked();
   await page.screenshot({ path: `/tmp/rustx-mcp-permissions-${width}.png` });
@@ -61,6 +65,8 @@ for (const width of [1440, 390]) test(`MCP server cards and exact tool access at
   await back.click();
   await surface.getByRole('button', { name: 'Permissions notes', exact: true }).click();
   await expect(surface.getByRole('tab', { name: 'Permissions', exact: true })).toHaveAttribute('aria-selected', 'true');
+  expect(await listRequests(page)).toHaveLength(1);
+  await selection.getByRole('button', { name: 'Tool selection for notes' }).click();
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).toBeChecked();
   const approval = surface.getByRole('form', { name: 'Permissions', exact: true });
   await choose(approval, 'Plan', 'Ask');
@@ -83,7 +89,8 @@ test('MCP tools distinguish an empty server from a failed listing and retry only
   await expect(surface.getByRole('tabpanel', { name: 'Tools' }).getByText('Read the selected note.', { exact: true })).toBeVisible();
   expect((await listRequests(page)).map(request => request.source)).toEqual(['empty', 'retry', 'retry']);
   await surface.getByRole('tab', { name: 'Permissions', exact: true }).click();
-  const selection = surface.getByRole('form', { name: 'Tools: retry' });
+  const selection = surface.getByRole('region', { name: 'Root Agent tool availability' });
+  await selection.getByRole('button', { name: 'Tool selection for retry' }).click();
   await choose(selection, 'Selection', 'Selected tools');
   await expect(selection.getByRole('checkbox', { name: 'read_note', exact: true })).not.toBeChecked();
   await expect(selection.getByRole('button', { name: 'Save tool availability' })).toHaveCount(0);

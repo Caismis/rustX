@@ -13,9 +13,10 @@ import { resourceCapability } from '../../settings/capability';
 import type { CatalogView } from '../../../presentation/catalog/CatalogControls';
 import { documentAuthoring } from '../../settings/projection';
 import { extensionEntries, type ExtensionEntry } from '../shared/inventory';
-import { ResourceAvailability } from '../shared/ResourceAvailability';
+import { AvailabilityDetail } from '../shared/AvailabilityDetail';
+import type { McpCatalog } from '../../tool-catalog';
 import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
-import type { LoadMcpTools, McpFocus, PluginFocus } from '../types';
+import type { McpFocus, PluginFocus } from '../types';
 import { PluginProvenanceLink } from '../plugins/PluginProvenanceLink';
 import type { ProbeState } from './useMcpProbes';
 import { McpStatusIcon } from './McpStatusIcon';
@@ -44,10 +45,10 @@ export function McpActions({ disabled, onFocus }: { disabled: boolean; onFocus: 
   </div>;
 }
 
-export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDisabled = false, onClose, loadMcpTools, listingAuthority, listingAvailable, openPlugin }: {
+export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDisabled = false, onClose, mcpCatalog, listingAuthority, listingAvailable, openPlugin }: {
   source: SourceSettings; scope: SourceScope; revision?: string; focus: McpFocus;
   scopeControl: ReactNode; bodyDisabled?: boolean; onClose: () => void;
-  loadMcpTools: LoadMcpTools; listingAuthority: string; listingAvailable: boolean; openPlugin?: (focus: PluginFocus) => void;
+  mcpCatalog: McpCatalog; listingAuthority: string; listingAvailable: boolean; openPlugin?: (focus: PluginFocus) => void;
 }) {
   const tx = useTranslation();
   const guard = useNavigationGuard();
@@ -59,16 +60,19 @@ export function McpDetail({ source, scope, revision, focus, scopeControl, bodyDi
     toolbar={<Badge variant="outline" size="sm">{scopeControl}</Badge>} footer={entry?.plugin ? null : <PageTransactionFooter cancelAlwaysEnabled={!focus.name} />}>
     {entry?.diagnostics.map((message, index) => <p role="alert" className={mcpCss.error} key={index}>{message}</p>)}
     <div className={mcpCss.page}>
-      {entry?.plugin ? <PluginProvenanceLink provenance={entry.plugin} open={openPlugin} /> : focus.name ? <McpServerDetail key={`${scope}:${focus.name}`} source={source} scope={scope} revision={revision}
+      {entry?.plugin ? <><PluginProvenanceLink provenance={entry.plugin} open={openPlugin} />
+        <AvailabilityDetail source={source} scope={scope} revision={revision} family="mcp" name={entry.name}
+          mcpCatalog={listingAvailable ? mcpCatalog : undefined} definitionOwner={entry.owner} />
+      </> : focus.name ? <McpServerDetail key={`${scope}:${focus.name}`} source={source} scope={scope} revision={revision}
         focus={{ ...focus, name: focus.name }} scopeControl={scopeControl} onClose={onClose}
-        loadMcpTools={loadMcpTools} listingAuthority={listingAuthority} listingAvailable={listingAvailable} />
+        mcpCatalog={mcpCatalog} listingAuthority={listingAuthority} listingAvailable={listingAvailable} />
         : <McpEditor key={`new:${focus.mode ?? 'form'}`} source={source} scope={scope} focus={focus}
           scopeControl={scopeControl} close={onClose} />}
     </div>
   </SettingsPageShell>;
 }
 
-export function McpPage({ source, workspaceDocument, scope, revision, onFocus, query, view, group, probeStates = {}, testConnection, probeAvailable = false, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride, pluginDefinitions, pluginsTruncated, openPlugin }: {
+export function McpPage({ source, workspaceDocument, scope, revision, onFocus, query, view, group, probeStates = {}, testConnection, probeAvailable = false, onTransfer, transferDisabled, workspaceAvailability, canOverride, onOverride, pluginDefinitions, pluginsTruncated, openPlugin, mcpCatalog, listingAuthority }: {
   probeStates?: Record<string, ProbeState>;
   testConnection?: (id: string) => void; probeAvailable?: boolean;
   source?: SourceSettings; workspaceDocument?: SourceSettings['user_mcp']; scope: SourceScope; revision?: string;
@@ -78,6 +82,7 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
   workspaceAvailability?: (name: string, valid?: boolean) => ReactNode;
   transferDisabled?: boolean; pluginDefinitions?: readonly ResourceDefinition[]; pluginsTruncated?: boolean;
   openPlugin?: (focus: PluginFocus) => void;
+  mcpCatalog?: McpCatalog; listingAuthority?: string;
 }) {
   const tx = useTranslation();
   const sourceDocument = source && (scope === 'user' ? source.user_mcp : source.workspace_mcp);
@@ -100,9 +105,12 @@ export function McpPage({ source, workspaceDocument, scope, revision, onFocus, q
     return {...entry, description};
   }).filter(entry => `${entry.name} ${entry.description} ${entry.path}`.toLocaleLowerCase().includes(needle));
   const renderCard = (entry: typeof matches[number]) => <ResourceCard key={entry.name}
-    name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} />}
+    name={entry.name} label={tx('settings:extension-detail.mcp-value',{p0:entry.name})} icon={<McpStatusIcon entry={entry} probe={probeStates[entry.name]} scope={scope} mcpCatalog={mcpCatalog} />}
     description={entry.description} diagnostic={entry.diagnostics[0]} onOpen={!entry.plugin && onFocus ? () => onFocus({kind:'mcp', name:entry.name}) : undefined}
-    availability={!entry.plugin && (workspaceAvailability?.(entry.name, entry.valid) ?? (source && revision && <ResourceAvailability family="mcp" name={entry.name} valid={entry.valid} source={source} scope={scope} revision={revision} />))}
+    details={workspaceAvailability?.(entry.name, entry.valid) ?? (source && revision && <AvailabilityDetail
+      key={JSON.stringify([listingAuthority, viewDocument?.revision])} family="mcp" name={entry.name} definitionOwner={entry.owner}
+      source={source} scope={scope} revision={revision}
+      mcpCatalog={entry.valid === false ? undefined : mcpCatalog} />)}
     menu={!entry.plugin && onFocus && <CardMenu label={tx('resources:card.actions', { p0: entry.name })}
       items={[{ id: 'edit', label: tx('resources:card.edit'), icon: <IconEditOutline16 /> },
         ...(canOverride?.(entry.name) ? [{ id: 'override', label: tx('resources:card.override'), icon: <IconEditOutline16 /> }] : []),

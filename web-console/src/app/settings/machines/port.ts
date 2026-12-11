@@ -5,6 +5,7 @@ import type { ClientView } from '../../../client/contracts';
 import type { ProductHostWorkspaces, WorkspaceConfigurationReread } from '../../../../shared/workspaces/host';
 import { WorkspaceHostError } from '../../../../shared/workspaces/host';
 import { applicationScope } from '../projection';
+import { mcpConnectionIdentity } from '../../../bindings/mcp';
 
 /** One confirmed native mutation and, where the authority owns one, the
  * authoritative reread it performed after the commit. The two stay separate
@@ -77,6 +78,16 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
   host: () => ProductHostWorkspaces | undefined;
   identified: () => void;
 }): ConfigurationPort {
+  let observedMcp: SourceSettings['user_mcp'] | undefined;
+  const catalogCommitted = (expected: string, mutation: SourceMutation) => {
+    if (mutation.kind === 'mcp' && observedMcp?.revision === expected && mutation.authored) {
+      const previous = observedMcp.authored?.[mutation.id];
+      // The successful CAS confirms the credentials this edit retained. Keep
+      // the open catalog forms mounted when only tool or server rules changed.
+      if (previous && mcpConnectionIdentity(previous) === mcpConnectionIdentity(mutation.authored)) return;
+    }
+    client.toolCatalog.configurationCommitted(mutation);
+  };
   const workspace = () => {
     const owner = host();
     const configure = owner?.configureWorkspace;
@@ -88,8 +99,10 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
     const scope = applicationScope(target);
     const readSource = async () => {
       const generation = client.getSnapshot().generation;
-      return readSourceSettings(async()=>(await client.request({ method: 'configuration/sourcesRead', params: { target } }, 'source_settings')).projection, async (reference, offset) => (await client.request({ method: 'configuration/sourceValueRead', params: { target, reference, offset, max_bytes: 65_536 } }, 'source_value_chunk')).chunk,
+      const source = await readSourceSettings(async()=>(await client.request({ method: 'configuration/sourcesRead', params: { target } }, 'source_settings')).projection, async (reference, offset) => (await client.request({ method: 'configuration/sourceValueRead', params: { target, reference, offset, max_bytes: 65_536 } }, 'source_value_chunk')).chunk,
         () => client.getSnapshot().generation === generation);
+      observedMcp = source.user_mcp;
+      return source;
     };
     return {
       ownsReread: false,
@@ -97,6 +110,7 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
       read: readSource,
       write: async (expected_revision, mutation) => {
         const acknowledgement = await client.request({ method: 'configuration/sourceWrite', params: { target, expected_revision, mutation } }, 'sources_written');
+        catalogCommitted(expected_revision, mutation);
         return { acknowledgement: { revision: acknowledgement.revision } };
       },
       reconcile: async () => { await client.request({ method: 'configuration/reconcile', params: { target } }, 'configuration_receipt'); },
@@ -144,6 +158,7 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
       }
       if (result.kind !== 'read') throw new Error('Workspace Host returned a non-read result for a read');
       observe(result.projection);
+      observedMcp = result.projection.workspace_mcp ?? undefined;
       return result.projection;
     },
     write: async (expected_revision, mutation) => {
@@ -151,12 +166,16 @@ export function createConfigurationPort({ client, endpoint, workspaceId, host, i
       const result = await workspace()(workspaceId, endpoint, { kind: 'write', expected_revision, mutation, expected_directory: directory });
       if (result.kind !== 'write') throw new Error('Workspace Host returned a non-write result for a write');
       const { acknowledgement, reread } = result.commit;
+      catalogCommitted(expected_revision, mutation);
       // Preserve a definitive commit even if an inconsistent Host returns a
       // reread for some other directory. That projection cannot be adopted.
-      const observed = reread.status === 'observed' ? reread.projection.target : undefined;
-      return { acknowledgement, reread: acknowledgement.target.kind !== 'workspace' || acknowledgement.target.directory !== directory
-        || observed && (observed.kind !== 'workspace' || observed.directory !== directory)
-        ? { status: 'failed', error: changed() } : reread };
+      const observed = reread.status === 'observed' ? reread.projection : undefined;
+      if (acknowledgement.target.kind !== 'workspace' || acknowledgement.target.directory !== directory ||
+        observed && (observed.target.kind !== 'workspace' || observed.target.directory !== directory)) {
+        return { acknowledgement, reread: { status: 'failed', error: changed() } };
+      }
+      observedMcp = observed?.workspace_mcp ?? undefined;
+      return { acknowledgement, reread };
     },
     reconcile: async () => {
       if (directory === undefined) throw changed();

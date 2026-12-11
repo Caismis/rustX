@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { SourceScope, SourceSettings, SourceToolSelection } from '../../../../../protocol/app-server/v88';
+import type { SourceScope, SourceSettings, AgentSkillSelection } from '../../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Switch } from '@/components/ui/switch';
@@ -9,7 +9,7 @@ import { subagentsCss } from './subagentsCss';
 
 export function AgentSkillFields({ client, source, scope, active, executionSession, value, change }: {
   client?: AppServerClient; source: SourceSettings; scope: SourceScope; active: boolean; executionSession?: string;
-  value: SourceToolSelection; change: (next: SourceToolSelection) => void;
+  value: AgentSkillSelection; change: (next: AgentSkillSelection) => void;
 }) {
   const tx = useTranslation();
   const heading = useId();

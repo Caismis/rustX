@@ -1,9 +1,10 @@
+import { ToolCatalogReads } from '../src/client/tool-catalog';
 import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail';
 import {ResourceAvailability} from '../src/app/resources/shared/ResourceAvailability';
 import { changeJson, readJson, jsonValidity } from './json-editor-helpers';
 import { sourceReceipt } from './fixture';
 // @vitest-environment jsdom
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { cfg3Client } from './cfg3-fixture';
 import { userSettingsTarget } from '../src/app/settings/projection';
@@ -255,12 +256,12 @@ it('does not expose obsolete native or MCP execution-policy authoring', async ()
   expect(screen.queryByRole('button', { name: 'Advanced Tool policies' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'bash policy' })).toBeNull();
   expect(screen.queryByRole('form', { name: 'MCP policy search' })).toBeNull();
-  expect(screen.getByRole('form', { name: 'Tools: search' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Root Agent exposure for search' })).toBeTruthy();
 });
 
 it('round-trips an independent Agent profile with guidance and model', async () => {
   const source = cfg3Source();
-  const authored = { description: 'Review', instructions: 'Inspect', workflows: ['audit'], model: { model: 'main', profile: 'deep', max_output_tokens: { mode: 'catalog_default' as const }, auxiliary: { mode: 'session' as const }, request_params: { temperature: .5, nested: [null] } }, tools: { builtin: ['read'], sources: { 'python:analysis': 'all' as const, search: [] } }, skills: 'all' as const, agents_md: { inherit: false }, timeout_ms: '30000', plugins: { todo: { enabled: true }, goal: { enabled: false }, agent_status: { enabled: true, time: { enabled: false }, background: { enabled: true } } } };
+  const authored = { description: 'Review', instructions: 'Inspect', workflows: ['audit'], model: { model: 'main', profile: 'deep', max_output_tokens: { mode: 'catalog_default' as const }, auxiliary: { mode: 'session' as const }, request_params: { temperature: .5, nested: [null] } }, tools: { builtin: ['read'], sources: { 'python:analysis': { exposure: 'direct' as const, selection: 'all' as const }, search: { exposure: 'disabled' as const, selection: ['lookup'] as [string] } } }, skills: 'all' as const, agents_md: { inherit: false }, timeout_ms: '30000', plugins: { todo: { enabled: true }, goal: { enabled: false }, agent_status: { enabled: true, time: { enabled: false }, background: { enabled: true } } } };
   source.agents = [{ name: 'reviewer', scope: 'workspace', source: { path: '/workspace/.agents/agents/reviewer.toml', revision: 'agent-r1', authored } }];
   const { writes: write } = await renderEditor(<AgentEditor source={source} target={{ kind: "workspace", id: "A", displayName: "A" }} onClose={() => {}} models={['main']} profiles={{}} name="reviewer" />, { source, context: source });
   // Opening an authored profile authors nothing new, so a no-op Save is
@@ -272,18 +273,44 @@ it('round-trips an independent Agent profile with guidance and model', async () 
   await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored }, 'agent-r1'));
 });
 
-it.each(['search', 'python:analysis'])('keeps all, none and exact Tool selection distinct for %s', async id => {
-  const source = workspaceSource();
-  source.target = { kind: 'user' };
-  const document: RuntimeLayer = { agent: { tools: { sources: { [id]: [] } } } };
-  const { writes: write } = await renderEditor(id==='search'?<AvailabilityDetail source={{...source,user:{...source.user,authored:document}}} scope="user" revision="tools-r1" family="mcp" name="search"/>:toolsPage(source, document, 'user', 'tools-r1'), { source, context: source });
-  const form = within(screen.getByRole('form', { name: `Tools: ${id}` }));
-  for (const mode of ['all', 'none', 'exact'] as const) {
-    await chooseOption('Selection', mode === 'all' ? 'All' : mode === 'none' ? 'None' : 'Exact identities', form);
-    if (mode === 'exact') fireEvent.change(form.getByRole('textbox', { name: `${id} names 1` }), { target: { value: 'inspect' } });
-    fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).pop()!);
-    await waitFor(() => expect(write).toHaveBeenLastCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id, authored: mode === 'all' ? 'all' : mode === 'none' ? [] : ['inspect'] } }, 'tools-r1'));
-  }
+it.each(['search', 'python:analysis'])('Re-enables %s with the saved exact selection', async id => {
+  const source = cfg3Source();
+  const document: RuntimeLayer = { agent: { tools: { sources: { [id]: { exposure: 'disabled', selection: ['inspect'] } } } } };
+  source.user.authored = document;
+  const editor = id === 'search'
+    ? <AvailabilityDetail source={source} scope="user" revision="tools-r1" family="mcp" name="search"/>
+    : toolsPage(source, document, 'user', 'tools-r1');
+  const { writes: write } = await renderEditor(editor, { source, context: source });
+  await chooseOption(`Root Agent exposure for ${id}`, 'Code Mode');
+  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'config', mutation: { unit: 'source_tools', id,
+    authored: { exposure: 'code_mode', selection: ['inspect'] } } }, 'tools-r1'));
+});
+
+it('opens only the expanded Named Agent catalog and disables a last exact selection without erasing it', async () => {
+  const source = cfg3Source();
+  const id = 'plugin:cad:tools';
+  source.user_mcp.authored = { search: { definition: { type: 'stdio', command: 'search' }, retained_env: [], retained_headers: [] } };
+  source.prospective_resources = { ...cfg3Effective().resources, definitions: [
+    { family: 'mcp', name: id, valid: true, location: { scope: 'user', path: '/plugins/cad/mcp.toml' } },
+  ] };
+  source.agents = [{ name: 'reviewer', scope: 'user', source: { path: '/user/.agents/agents/reviewer.toml', revision: 'agent-r1',
+    authored: { tools: { sources: { [id]: { exposure: 'code_mode', selection: ['measure'] } } } } } }];
+  const load = vi.fn(async () => ({ sources: [{ source_id: id, kind: 'mcp' as const, scope: 'user' as const, state: 'listed' as const,
+    tools: [{ name: 'measure', description: 'Measure a drawing', input_schema: { type: 'object' }, result: { type: 'text' as const } }] }] }));
+  const reads = new ToolCatalogReads();
+  const catalog = reads.scope('user', load);
+  const { writes: write } = await renderEditor(<AgentEditor source={source} target={userSettingsTarget} onClose={noop}
+    models={[]} profiles={{}} name="reviewer" mcpCatalog={(_, name, owner) => catalog.source(name, owner)} />, { source, context: source });
+  fireEvent.click(screen.getByRole('tab', { name: 'Tools & skills' }));
+  const card = within(screen.getByRole('region', { name: id }));
+  expect(load).not.toHaveBeenCalled();
+  fireEvent.click(card.getByRole('button', { name: `Tool selection for ${id}` }));
+  await waitFor(() => expect(load).toHaveBeenCalledExactlyOnceWith(id, undefined, 'user', expect.any(AbortSignal), undefined));
+  fireEvent.click(await card.findByRole('checkbox', { name: 'measure' }));
+  fireEvent.click(screen.getAllByRole('button', { name: /^Save$/ }).find(button => button.closest('[data-settings-footer]'))!);
+  await waitFor(() => expect(write).toHaveBeenCalledWith({ kind: 'agent', name: 'reviewer', authored: { tools: { sources: {
+    [id]: { exposure: 'disabled', selection: ['measure'] },
+  } } } }, 'agent-r1'));
 });
 
 it('replaces default model intent on the Models page', async () => {

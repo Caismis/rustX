@@ -35,6 +35,7 @@ import type {
 import { transferUpload } from '../../../protocol/app-server/upload';
 import { refreshTranscript, replaceTranscript, type TurnSelection } from './transcript';
 import { RequestPipeline } from './request-pipeline';
+import { ToolCatalogReads } from './tool-catalog';
 import { RequestAdmissionDeferred, RequestNotDispatched, RpcFailure, isOutcomeUncertain } from './errors';
 import { interactionKey, type CancellationTarget, type ClientView, type ConnectionState, type OperationAdmission, type SessionView, type SessionSummary, type Socket, type SocketFactory, type Submission } from './contracts';
 
@@ -59,6 +60,7 @@ export class AppServerClient {
         error: error instanceof Error ? error.message : String(error) };
     }
   });
+  readonly toolCatalog = new ToolCatalogReads();
   readonly attachmentIntakes = new AttachmentIntakes();
   /** Final client lifetime ends only explicitly, never on a component unmount. */
   dispose() { this.attachmentIntakes.dispose(); for (const listener of [...this.disposeListeners]) listener(); this.disposeListeners.clear(); this.scheduleListeners.clear(); return this.disconnect(); }
@@ -560,6 +562,7 @@ export class AppServerClient {
     this.models.disconnect();
     this.uploads.retireAll();
     for (const chain of this.observationChains.values()) chain.retire(); this.observationChains.clear();
+    this.toolCatalog.invalidate();
     this.refreshes.clear(); this.traces.disconnect(); this.reading.disconnect(); this.acquiring.clear(); this.dirty.clear(); this.resubscribe.clear();
     const operations = { ...this.state.interactionOperations };
     for (const [key, operation] of Object.entries(operations)) operations[key] = {...operation,status:'uncertain'};
@@ -609,6 +612,7 @@ export class AppServerClient {
     if(value.method==='thread/status/resyncRequired'){void this.repairThreadStatuses();return;}
     if (value.method === 'configuration/changed') { this.configurations.changed(value.params.application, generation); return; }
     if (value.method === 'configuration/sourceRepairChanged') {
+      this.toolCatalog.invalidate();
       // Source-scoped (Issue #464): it addresses a configuration source, never
       // a Session, and never changes runtime application or conversation state.
       const { target } = value.params;

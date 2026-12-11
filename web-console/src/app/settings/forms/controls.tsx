@@ -2,7 +2,6 @@ import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Choice } from '../primitives/aria';
 import { settingsContentCss } from '../../../presentation/settings/settingsContentCss';
 
 const fieldLabel = 'flex flex-col gap-1.5 min-w-0 text-[13px] font-medium text-foreground';
@@ -32,21 +31,6 @@ export function Names({ label, value, change }: { label: string; value: string[]
       <Button variant="outline" size="coss-sm" onClick={() => change([...value, ''])}>{tx('settings:extensions-page.add')}{' '}{label}</Button>
     </div>
     {!value.length && <p className={settingsContentCss.hintCls}>{tx('settings:controls.empty-list-no-entries')}</p>}
-  </fieldset>;
-}
-
-/** The native `all` / exact-identities / explicit-none selection.
- *
- * The three are distinct native values and are never collapsed: `all` is not
- * "every identity currently known", an explicit empty list is an authored
- * decision to select none, and an absent unit is neither. */
-export function Selection({ label, value, change }: { label: string; value: 'all' | string[]; change: (value: 'all' | string[]) => void }) {
-  const tx = useTranslation();
-  const mode = value === 'all' ? 'all' : value.length ? 'exact' : 'none';
-  return <fieldset className={fieldGroup}><legend className={fieldLegend}>{label}</legend>
-    <Choice label={tx('settings:controls.selection')} value={mode} options={[['none', tx('settings:copy.none')], ['all', tx('settings:copy.all')], ['exact', tx('settings:copy.exact-identities')]]}
-      onChange={next => change(next === 'all' ? 'all' : next === 'exact' ? [''] : [])} />
-    {Array.isArray(value) && value.length > 0 && <Names label={tx('settings:controls.value-identities', { p0: label })} value={value} change={change} />}
   </fieldset>;
 }
 

@@ -19,5 +19,6 @@ export function bindResourceTransfer(client: AppServerClient, host: () => Produc
       expected_directory: directory, expected_revision: revision, mutation,
     });
     if (result.kind !== 'transfer') throw new WorkspaceHostError('Unexpected resource transfer outcome', undefined, true);
+    client.toolCatalog.configurationCommitted(mutation);
   };
 }

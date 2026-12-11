@@ -22,7 +22,7 @@ import { SettingsScopeMenu } from '../../settings/SettingsScopeMenu';
 import type { SettingsTarget } from '../../settings/projection';
 import type { ProductHostWorkspaces } from '../../../../shared/workspaces/host';
 import { extensionEntries } from '../shared/inventory';
-import type { LoadMcpTools } from '../types';
+import type { McpCatalog } from '../../tool-catalog';
 import { subagentsCss } from './subagentsCss';
 import { AgentToolFields, ManagedToolSelections } from './AgentToolFields';
 import { AgentSkillFields } from './AgentSkillFields';
@@ -34,14 +34,15 @@ interface Props {
   source: SourceSettings; target: SettingsTarget; host?: ProductHostWorkspaces; name?: string;
   models: string[]; profiles: ModelProfiles; initialDraft?: AgentDraft;
   client?: AppServerClient; executionSession?: string; discover?: boolean; editable?: boolean;
-  loadMcpTools?: LoadMcpTools;
+  mcpCatalog?: McpCatalog;
+  listingAuthority?: string;
   onScopeChange?: (target: SettingsTarget, draft: AgentDraft) => void;
   onClose: () => void;
 }
 
 export function AgentEditor({
   source, target, host, name, models, profiles, initialDraft, client, executionSession,
-  discover = true, editable = true, loadMcpTools, onScopeChange, onClose,
+  discover = true, editable = true, mcpCatalog, listingAuthority, onScopeChange, onClose,
 }: Props) {
   const tx = useTranslation();
   const scope = target.kind;
@@ -284,9 +285,11 @@ export function AgentEditor({
                   <AgentToolFields
                     source={source}
                     scope={resourceScope}
+                    agent={identity || title}
                     value={value}
                     change={update}
-                    loadMcpTools={discover && unit.writable ? loadMcpTools : undefined}
+                    listingAuthority={listingAuthority}
+                    mcpCatalog={discover && unit.writable ? mcpCatalog : undefined}
                   />
                   <div className={subagentsCss.section}>
                     <AgentSkillFields
@@ -300,7 +303,7 @@ export function AgentEditor({
                     />
                   </div>
                   {Object.keys(value.tools?.sources ?? {}).some(id => id.startsWith('python:')) && <div className={subagentsCss.section}>
-                    <ManagedToolSelections tools={value.tools} change={tools => update({ tools })} />
+                    <ManagedToolSelections agent={identity || title} tools={value.tools} change={tools => update({ tools })} />
                   </div>}
                 </fieldset>}
               </TabsPanel>

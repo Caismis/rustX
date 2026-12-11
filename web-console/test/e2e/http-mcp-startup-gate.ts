@@ -190,7 +190,7 @@ export async function mcpHttpStartupGate(workspace: string, signal: AbortSignal,
   try {
     mkdirSync(join(workspace, '.agents'), { recursive: true });
     writeFileSync(join(workspace, '.agents/mcp.toml'), `[mcp_servers.startup]\nurl = "${peer.url}"\n`);
-    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\nbuiltin = []\n[agent.tools.sources]\nstartup = [${JSON.stringify(toolName)}]\n`);
+    writeFileSync(join(workspace, 'rustx.toml'), `[agent.tools]\nbuiltin = []\n[agent.tools.sources.startup]\nexposure = "direct"\nselection = [${JSON.stringify(toolName)}]\n`);
     return peer;
   } catch (error) {
     await peer.close(error);

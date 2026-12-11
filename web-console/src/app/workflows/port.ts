@@ -1,8 +1,11 @@
+import type { ToolCatalogPage } from '../../../../protocol/app-server/tool-catalog';
 import { checkWorkflowDocument, readWorkflowSource, withWorkflowDocument, withWorkflowOperation, type WorkflowRequest } from '../../../../protocol/app-server/workflow-documents.ts';
-import type { ErrorData, SourceScope, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowDiagnostic, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor, WorkflowToolSource } from '../../../../protocol/app-server/v88';
+import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowDiagnostic, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../../../protocol/app-server/v88';
 import type { WorkflowEdit, WorkflowSource } from '../../../../protocol/app-server/workflow-documents.ts';
 import { analysisMatches } from '../../../../protocol/app-server/workflow-analysis';
 import type { AppServerClient } from '../../client/app-server';
+import type { CatalogScope } from '../../client/tool-catalog';
+import { bindToolCatalog } from '../tool-catalog';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../../client/errors';
 import type { WorkspaceAuthorityObservation } from '../../workspaces/authority';
 import { sameEndpoint } from '../../../shared/workspaces/endpoint';
@@ -93,11 +96,8 @@ export interface WorkflowScopePort {
   /** Bounded registered Model/Profile choices from this exact source scope.
    * A continuation is bound to the first page's native source revision. */
   modelChoices(query: WorkflowModelChoicesQuery, expectedRevision?: string): Promise<WorkflowModelChoices>;
-  /** The scope's MCP servers and Managed Python packages, unlisted; or one
-   * `source` connected, listed and closed. Global sees User sources, a
-   * Workspace also its own. Supply the expected owner when listing a source
-   * from a previously observed definition. */
-  toolCatalog(source?: string, cursor?: WorkflowToolCatalogCursor | null, expectedScope?: SourceScope, signal?: AbortSignal): Promise<WorkflowToolCatalog>;
+  toolCatalog: ToolCatalogPage;
+  catalog?: CatalogScope;
   /** Check the exact candidate. A Workspace file's dependencies are
    * checked in its own Workspace; a Global file's are not checked. */
   check(id: string, document: WorkflowFileDocument): Promise<WorkflowCheckReport>;
@@ -107,30 +107,6 @@ export interface WorkflowScopePort {
   /** Enable or disable one file for this scope's Sessions, against the
    * revision of the scope's `rustx.toml` its listing was read at. */
   enable(id: string, expectedRevision: string, enabled: boolean): Promise<void>;
-}
-
-/** Each page belongs to one unchanged catalog. A source becomes listed only
- * after every page has arrived through the same captured authority. */
-export async function readToolCatalog(port: Pick<WorkflowScopePort, 'toolCatalog'>, source?: string, expectedScope?: SourceScope,
-  { owns = () => true, signal }: { owns?: () => boolean; signal?: AbortSignal } = {}) {
-  const sources: WorkflowToolSource[] = [];
-  let cursor: WorkflowToolCatalogCursor | undefined;
-  do {
-    if (!owns()) throw new Error('Tool catalog request superseded');
-    signal?.throwIfAborted();
-    const catalog = await port.toolCatalog(source, cursor, expectedScope, signal);
-    signal?.throwIfAborted();
-    if (!owns()) throw new Error('Tool catalog request superseded');
-    for (const item of catalog.sources) {
-      const prior = source && sources.find(prior => prior.source_id === item.source_id);
-      if (prior) prior.tools.push(...item.tools);
-      else sources.push({ ...item, tools: [...item.tools] });
-    }
-    const next = catalog.next ?? undefined;
-    if (next && cursor && (next.offset <= cursor.offset || next.digest !== cursor.digest)) throw new Error('Invalid Tool catalog continuation');
-    cursor = next;
-  } while (cursor);
-  return { sources };
 }
 
 const replaced = (write: boolean) => new WorkflowOperationError(write ? { kind: 'uncertain', message: 'server_replaced' } : { kind: 'unavailable', message: 'server_replaced' });
@@ -158,7 +134,8 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
   expectedWorkspaceDirectory?: string;
   executionSession?: { id: string; cwd: string };
 }): WorkflowScopePort {
-  const catalogSession = executionSession && { id: executionSession.id, cwd: executionSession.cwd };
+  const { scope: catalog, toolCatalog: toolPage } = bindToolCatalog({ client, host, hostAuthority,
+    workspaceId: scope.kind === 'workspace' ? scope.workspaceId : undefined, expectedDirectory: expectedWorkspaceDirectory, executionSession });
   // The native authority is the `initialize` identity already observed;
   // it is never filled in later from another connection.
   const { endpoint = '', authorityRevision, authorityId: native } = client.getSnapshot();
@@ -195,17 +172,17 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     };
     // Admit before the HTTP body is encoded. Multiple ports for the same
     // browser connection share this queue; a source listing keeps its own lane.
-    return operation.kind === 'tool_catalog' ? dispatch() : withWorkflowOperation(client, dispatch, owns);
+    return withWorkflowOperation(client, dispatch, owns);
   };
+  const toolCatalog: ToolCatalogPage = (...query) => read(() => toolPage(...query));
   if (scope.kind === 'workspace') {
     const { workspaceId } = scope;
     return {
-      endpoint, scope,
+      endpoint, scope, catalog, toolCatalog,
       transferResource: bindResourceTransfer(client, host, hostAuthority, workspaceId),
       list: () => read(async () => (await viaHost(workspaceId, { kind: 'list' })).library),
       read: id => read(async () => (await viaHost(workspaceId, { kind: 'read', id })).source),
       modelChoices: (query, expected_revision) => read(async () => (await viaHost(workspaceId, { kind: 'model_choices', query, expected_revision })).choices),
-      toolCatalog: (source, cursor, expected_scope, signal) => read(async () => (await viaHost(workspaceId, { kind: 'tool_catalog', source, cursor, expected_scope, expected_directory: expectedWorkspaceDirectory, execution_session: catalogSession }, undefined, signal)).catalog),
       analyze: (id, document, generation, query, owns) => read(async () => {
         if (owns && !owns()) throw new Error('Workflow analysis request superseded');
         return (await viaHost(workspaceId, { kind: 'analyze', id, document, generation, query }, owns)).report;
@@ -225,11 +202,10 @@ export function createWorkflowPort({ client, host, hostAuthority, scope, expecte
     return result;
   };
   return {
-    endpoint, scope,
+    endpoint, scope, catalog, toolCatalog,
     list: () => read(async () => (await client.request({ method: 'workflow/list', params: { target } }, 'workflow_library')).library),
     read: id => read(() => readWorkflowSource(client, request, target, id)),
     modelChoices: (query, expected_revision) => read(async () => (await client.request({ method: 'workflow/modelChoices', params: { target, query, expected_revision } }, 'workflow_model_choices')).choices),
-    toolCatalog: (source, cursor, expected_scope, signal) => read(async () => (await client.request({ method: 'workflow/toolCatalog', params: { target, source, cursor, expected_scope, execution_session: executionSession?.id } }, 'workflow_tool_catalog', undefined, () => current() && !signal?.aborted)).catalog),
     analyze: (id, document, generation, query, owns) => read(async () => {
       const { report } = await withWorkflowDocument(client, request, target, document, reference => client.request({ method: 'workflow/analyze', params: { target, id, document: reference, generation, query } }, 'workflow_analysis'), owns);
       if (!analysisMatches(report, target, id, generation, query)) throw new Error('Mismatched Workflow analysis target or query');

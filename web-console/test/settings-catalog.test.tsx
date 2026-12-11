@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userSettingsTarget } from '../src/app/settings/projection';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
-import { openResourceRow, openSettingsPage, settingsReady, SettingsSurface } from './settings-harness';
+import { chooseOption, openResourceRow, openSettingsPage, settingsReady, SettingsSurface } from './settings-harness';
 afterEach(cleanup);
 
 const writes = (s: ReturnType<typeof cfg3Client>) => s.request.mock.calls.flatMap(([op]) => op.method === 'configuration/sourceWrite' ? [op.params] : []);
@@ -22,9 +22,9 @@ it('catalog search filters by command and quick availability submits only the cu
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no-match' } });
   expect(screen.queryByRole('listitem', { name: 'search' })).toBeNull();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'search-server' } });
-  fireEvent.click(within(screen.getByRole('listitem', { name: 'search' })).getByRole('switch'));
+  await chooseOption('Root Agent exposure for search', 'Direct');
   await waitFor(() => expect(writes(s)).toHaveLength(1));
-  expect(writes(s)[0]).toMatchObject({ target: { kind: 'user' }, expected_revision: 'user-1', mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: 'all' } } });
+  expect(writes(s)[0]).toMatchObject({ target: { kind: 'user' }, expected_revision: 'user-1', mutation: { kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'direct', selection: 'all' } } } });
 });
 
 it('scope menu preserves the resource category, and leaving a definition draft takes an explicit discard', async () => {
@@ -46,17 +46,14 @@ it('scope menu preserves the resource category, and leaving a definition draft t
   expect(writes(s)).toHaveLength(0);
 });
 
-it('disabling a partially granted MCP source explicitly revokes that source', async () => {
+it('disabling a partially granted MCP source preserves the tool selection', async () => {
   const s = cfg3Client();
-  s.source.user.authored!.agent = { tools: { sources: { search: ['lookup'] } } };
+  s.source.user.authored!.agent = { tools: { sources: { search: { exposure: 'direct', selection: ['lookup'] } } } };
   await catalog(s);
   const card = within(screen.getByRole('listitem', { name: 'search' }));
-  expect(card.queryByRole('button', { name: 'Manage selection' })).toBeNull();
-  const toggle = card.getByRole('switch') as HTMLButtonElement;
-  expect(toggle.getAttribute('aria-disabled')).not.toBe('true');
-  fireEvent.click(toggle);
-  await waitFor(()=>expect(writes(s)).toHaveLength(1));
-  expect(writes(s)[0]).toMatchObject({mutation:{kind:'config',mutation:{unit:'source_tools',id:'search',authored:[]}}});
+  await chooseOption('Root Agent exposure for search', 'Disabled', card);
+  await waitFor(() => expect(writes(s)).toHaveLength(1));
+  expect(writes(s)[0]?.mutation).toEqual({ kind: 'config', mutation: { unit: 'source_tools', id: 'search', authored: { exposure: 'disabled', selection: ['lookup'] } } });
 });
 
 it.each(['skill', 'agent'] as const)('%s quick selection preserves other names and writes the workspace override', async family => {
@@ -73,13 +70,14 @@ it.each(['skill', 'agent'] as const)('%s quick selection preserves other names a
   expect(writes(s)[0]).toMatchObject({ target: { kind: 'workspace', directory: '/workspace/A' }, expected_revision: 'workspace-1', mutation: { kind: 'config', mutation: { unit, authored: ['existing', 'helper'] } } });
 });
 
-it('a rejected MCP toggle exposes the failure and cannot blindly retry', async () => {
+it('a rejected MCP exposure change exposes the failure and cannot blindly retry', async () => {
   const s = cfg3Client(async op => { if (op.method === 'configuration/sourceWrite') throw new Error('catalog rejected'); });
   await catalog(s);
-  fireEvent.click(within(screen.getByRole('listitem', { name: 'search' })).getByRole('switch'));
+  const label = 'Root Agent exposure for search';
+  await chooseOption(label, 'Code Mode');
   await screen.findByText(/catalog rejected/);
-  expect(within(screen.getByRole('listitem', {name:'search'})).getByRole('switch').getAttribute('aria-disabled')).toBe('true');
-  expect(screen.queryByRole('button', {name:'Manage selection'})).toBeNull();
+  expect(screen.getByRole('combobox', { name: label })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   expect(writes(s)).toHaveLength(1);
 });
 

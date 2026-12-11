@@ -7,6 +7,7 @@ import { ConfigUnavailable } from '../../settings/forms/ConfigUnavailable';
 import { ResourcePermissionFields, blankResourcePermissions } from '../../settings/forms/ResourcePermissionFields';
 import { mcpCss } from '../mcp/mcpCss';
 import { AvailabilityDetail } from './AvailabilityDetail';
+import type { SourceCatalogRead } from './SourcePolicyFields';
 
 function permissionsCleared(permissions: ResourcePermissionSet | null | undefined): boolean {
   if (permissions == null) return true;
@@ -26,6 +27,7 @@ export function McpPermissionDetail({
   revision,
   name,
   tools,
+  catalog,
   embedded = false,
 }: {
   source: SourceSettings;
@@ -33,6 +35,7 @@ export function McpPermissionDetail({
   revision?: string;
   name: string;
   tools?: readonly WorkflowToolChoice[];
+  catalog?: SourceCatalogRead;
   embedded?: boolean;
 }) {
   const tx = useTranslation();
@@ -67,11 +70,11 @@ export function McpPermissionDetail({
           ? <p className={mcpCss.hintCls}>{tx('resources:mcp.approval-rules-inherited')}</p>
           : <ConfigUnavailable />}
       </section>
-      {revision !== undefined && (
-        <AvailabilityDetail source={source} scope={scope} revision={revision} family="mcp" name={name}
-          tools={tools} heading={tx('resources:mcp.availability')} saveLabel={tx('resources:mcp.save-availability')}
-          help={tx('resources:mcp.availability-help')} />
-      )}
+      {revision !== undefined && <div className={mcpCss.serverRules}>
+        <h4 className="m-0 text-sm font-semibold text-foreground">{tx('resources:mcp.availability')}</h4>
+        <p className={mcpCss.hintCls}>{tx('resources:mcp.availability-help')}</p>
+        <AvailabilityDetail source={source} scope={scope} revision={revision} family="mcp" name={name} tools={tools} catalog={catalog} />
+      </div>}
     </section>
   );
 }

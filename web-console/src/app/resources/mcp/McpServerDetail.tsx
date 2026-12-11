@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import type { SourceScope, SourceSettings, WorkflowToolSource } from '../../../../../protocol/app-server/v88';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { SourceScope, SourceSettings } from '../../../../../protocol/app-server/v88';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs';
 import { CatalogSearch } from '../../../presentation/catalog/CatalogControls';
 import { documentAuthoring } from '../../settings/projection';
-import type { LoadMcpTools, McpFocus } from '../types';
+import type { McpFocus } from '../types';
 import { McpPermissionDetail } from '../shared/McpPermissionDetail';
+import { useCatalogRead, useMcpCatalog, type McpCatalog } from '../../tool-catalog';
+import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { McpEditor } from './McpEditor';
 import { McpToolCard } from './McpToolCard';
 import { mcpCss } from './mcpCss';
@@ -20,53 +22,50 @@ interface Props {
   focus: McpFocus & { name: string };
   scopeControl: ReactNode;
   onClose: () => void;
-  loadMcpTools: LoadMcpTools;
+  mcpCatalog: McpCatalog;
   listingAuthority: string;
   listingAvailable: boolean;
 }
 
-function useToolListing({ enabled, name, scope, authority, load }: {
-  enabled: boolean; name: string; scope: SourceScope; authority: string; load: LoadMcpTools;
-}) {
-  const [attempt, setAttempt] = useState(0);
-  const requestKey = JSON.stringify([name, scope, authority, attempt]);
-  const [listing, setListing] = useState<{ key: string; result?: WorkflowToolSource }>();
-  const current = listing?.key === requestKey ? listing : undefined;
-  useEffect(() => {
-    if (!enabled || current) return;
-    const controller = new AbortController();
-    void load(scope, name, scope, controller.signal).then(result => {
-      if (!controller.signal.aborted) setListing({ key: requestKey, result: result?.kind === 'mcp' && result.scope === scope && result.source_id === name ? result : undefined });
-    }, () => {
-      if (!controller.signal.aborted) setListing({ key: requestKey });
-    });
-    return () => controller.abort();
-  }, [enabled, current, load, name, requestKey, scope]);
-  return { current: enabled ? current : undefined, refresh: () => setAttempt(value => value + 1) };
-}
-
-export function McpServerDetail({ source, scope, revision, focus, scopeControl, onClose, loadMcpTools, listingAuthority, listingAvailable }: Props) {
+export function McpServerDetail({ source, scope, revision, focus, scopeControl, onClose, mcpCatalog, listingAuthority, listingAvailable }: Props) {
   const tx = useTranslation();
   const initialSection = focus.mode === 'permissions' ? 'permissions' : focus.mode === 'connection' ? 'connection' : 'tools';
   const [section, setSection] = useState<Section>(initialSection);
   const [openedConnection, setOpenedConnection] = useState(initialSection === 'connection');
-  const [openedListing, setOpenedListing] = useState(initialSection !== 'connection');
   const [query, setQuery] = useState('');
-  const { current, refresh } = useToolListing({
-    enabled: listingAvailable && openedListing, name: focus.name, scope, authority: listingAuthority, load: loadMcpTools,
-  });
-  const tools = current?.result?.state === 'listed' ? current.result.tools : undefined;
+  const catalog = useMcpCatalog(listingAvailable ? mcpCatalog : undefined, scope, focus.name);
+  const listing = useCatalogRead(catalog);
+  const initialListing = useRef(initialSection === 'tools');
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (catalog && initialListing.current) {
+      const controller = new AbortController();
+      request.current = controller;
+      catalog.load(false, controller.signal);
+    }
+    return () => request.current?.abort();
+  }, [catalog]);
+  const list = (refresh = false) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    catalog?.load(refresh, controller.signal);
+  };
+  const result = listing.status === 'ready' ? listing.value : undefined;
+  const tools = result?.state === 'listed' ? result.tools : undefined;
   const mcp = documentAuthoring(scope === 'user' ? source.user_mcp : source.workspace_mcp);
   const authored = mcp.state === 'structured' && Object.hasOwn(mcp.document, focus.name) ? mcp.document[focus.name] : undefined;
   const normalized = query.trim().toLocaleLowerCase();
   const filtered = tools?.filter(tool => !normalized || [tool.name, tool.description].some(value => value?.toLocaleLowerCase().includes(normalized)));
-  const loading = listingAvailable && openedListing && !current;
+  const loading = listing.status === 'loading';
 
   return (
-    <Tabs value={section} onValueChange={key => {
-      const next = key as Section;
+    <Tabs value={section} onValueChange={next => {
       if (next === 'connection') setOpenedConnection(true);
-      else setOpenedListing(true);
+      else if (next === 'tools') list();
+      else if (next !== 'permissions') return;
+      initialListing.current = false;
+      if (next !== 'tools') request.current?.abort();
       setSection(next);
     }}>
       {/* Automatic activation matches the pre-refactor react-aria Tabs behavior: arrow keys move focus and activate the tab at once. */}
@@ -77,16 +76,18 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
       </TabsList>
       <TabsPanel value="tools" className={mcpCss.serverPanel}>
         <div className={mcpCss.sectionHead}>
-          <h4 className={mcpCss.sectionTitle}>{tools ? tx('resources:mcp.tools-count', { count: tools.length }) : tx('resources:mcp.tools')}</h4>
+          <h4 className={`${mcpCss.sectionTitle} flex items-center gap-2`}><CatalogIcon icons={result?.server?.icons} />{tools ? tx('resources:mcp.tools-count', { count: tools.length }) : tx('resources:mcp.tools')}</h4>
           {tools && <div className={mcpCss.toolToolbar}>
             {tools.length > 0 && <CatalogSearch label={tx('resources:mcp.find-tools')} value={query} onChange={setQuery} />}
-            <Button size="coss-sm" variant="outline" onClick={refresh}>{tx('resources:refresh')}</Button>
+            <Button size="coss-sm" variant="outline" onClick={() => list(true)}>{tx('resources:refresh')}</Button>
           </div>}
         </div>
         {loading ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-loading')}</p>
           : !tools ? <div className={mcpCss.toolFeedback}>
-            <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-failed')}</p>
-            <Button size="coss-sm" variant="outline" onClick={refresh}>{tx('resources:mcp.tools-retry')}</Button>
+            {listing.status !== 'idle' && <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-failed')}</p>}
+            <Button size="coss-sm" variant="outline" disabled={!catalog} onClick={() => list(listing.status !== 'idle')}>
+              {tx(listing.status === 'idle' ? 'resources:plugins.load-tools' : 'resources:mcp.tools-retry')}
+            </Button>
           </div>
           : tools.length === 0 ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-empty')}</p>
           : filtered?.length === 0 ? <p role="status" className={mcpCss.hintCls}>{tx('resources:mcp.tools-no-match')}</p>
@@ -95,7 +96,8 @@ export function McpServerDetail({ source, scope, revision, focus, scopeControl, 
           </ul>}
       </TabsPanel>
       <TabsPanel value="permissions" className={mcpCss.serverPanel} keepMounted>
-        <McpPermissionDetail embedded={openedConnection} source={source} scope={scope} revision={revision} name={focus.name} tools={tools} />
+        <McpPermissionDetail key={listingAuthority} embedded={openedConnection} source={source} scope={scope} revision={revision} name={focus.name} tools={tools}
+          catalog={catalog} />
       </TabsPanel>
       {openedConnection && <TabsPanel value="connection" className={mcpCss.serverPanel} keepMounted>
         <McpEditor key={`${scope}:${focus.name}`} source={source} scope={scope} focus={focus} scopeControl={scopeControl} close={onClose} />

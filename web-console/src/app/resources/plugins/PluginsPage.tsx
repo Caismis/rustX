@@ -11,8 +11,10 @@ import { IconPluginPinwheelOutline16 } from '../../../presentation/primitives/ic
 import { CatalogListSkeleton } from '../../../presentation/primitives/Skeleton';
 import { clientCatalogWorkspace, type WorkspaceAssociations } from '../../../workspaces/associations';
 import type { WorkspaceAuthority } from '../../../workspaces/authority';
+import { bindToolCatalog } from '../../tool-catalog';
+import type { CatalogScope } from '../../../client/tool-catalog';
 import { sameEndpoint } from '../../../../shared/workspaces/endpoint';
-import type { PluginMcpCatalog, PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../../shared/workspaces/host';
+import type { PluginSourceMutation, ProductHostWorkspaces, WorkspacePluginOperation } from '../../../../shared/workspaces/host';
 import { ResourceCard, ResourceGroup } from '../shared/ResourceCards';
 import { ResourceScopeControls } from '../shared/ResourceScopeControls';
 import type { PluginFocus } from '../types';
@@ -88,6 +90,12 @@ export function PluginsPage({ visible, client, host, authority, associations, in
   const directTarget = useMemo<PluginListTarget | undefined>(() => scope === 'global' ? user
     : clientOnly && bound ? { kind: 'workspace', directory: bound.cwd, execution_session: bound.id } : undefined,
   [scope, clientOnly, bound?.id, bound?.cwd]);
+  const toolCatalog = useMemo(() => {
+    if (awaiting || scope === 'workspace' && !id) return;
+    return bindToolCatalog({ client, host: () => host, hostAuthority: authority.capture(),
+      workspaceId: scope === 'workspace' ? id : undefined, expectedDirectory: bound?.cwd,
+      executionSession: scope === 'workspace' ? bound : execution, clientDirectory: clientOnly ? bound?.cwd : undefined }).scope;
+  }, [client, host, authority, scope, state.generation, awaiting, id, location, hostId, bound?.id, bound?.cwd, execution?.id, execution?.cwd, clientOnly]);
   const read = useMemo<List | undefined>(() => {
     if (awaiting) return;
     if (directTarget) return pluginList(client, directTarget);
@@ -111,7 +119,7 @@ export function PluginsPage({ visible, client, host, authority, associations, in
   };
   const scopeLabel = scope === 'global' ? tx('resources:scope.global') : workspace?.displayName ?? tx('resources:scope.workspace');
   return <PluginInventory key={JSON.stringify([scope, scope === 'workspace' ? [hostId, id, location] : null, endpoint, state.authorityRevision])}
-    client={client} visible={visible} read={read} hostCall={hostCall} directTarget={directTarget} scope={scope}
+    client={client} visible={visible} read={read} hostCall={hostCall} directTarget={directTarget} toolCatalog={toolCatalog} scope={scope}
     scopeLabel={scopeLabel} clientSource={clientSource} focus={focus} setFocus={setFocus} awaiting={awaiting}
     scopeControls={<ResourceScopeControls tab={scope} setTab={changeScope} workspaces={catalog?.workspaces ?? []} workspace={workspace}
       controlsRef={focusControls} pick={id => {
@@ -122,8 +130,8 @@ export function PluginsPage({ visible, client, host, authority, associations, in
     openGlobal={binding => { setScope('global'); setFocus({ scope: 'user', binding }); }} />;
 }
 
-function PluginInventory({ client, visible, read, hostCall, directTarget, scope, scopeLabel, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
-  client: AppServerClient; visible: boolean; read?: List; hostCall?: HostCall; directTarget?: PluginListTarget;
+function PluginInventory({ client, visible, read, hostCall, directTarget, toolCatalog, scope, scopeLabel, clientSource, focus, setFocus, scopeControls, openGlobal, awaiting }: {
+  client: AppServerClient; visible: boolean; read?: List; hostCall?: HostCall; directTarget?: PluginListTarget; toolCatalog?: CatalogScope;
   scope: Scope; scopeLabel: string; clientSource?: PluginClientSource; focus?: PluginFocus; setFocus: (focus: PluginFocus | undefined) => void;
   scopeControls: React.ReactNode; openGlobal: (binding: string) => void; awaiting: boolean;
 }) {
@@ -158,10 +166,14 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
     return catalog.run(async current => {
       if (hostCall && page.target.kind === 'workspace') {
         const result = await hostCall({ kind: 'plugin_write', expected_directory: page.target.directory, expected_revision: revision, mutation }, current);
-        if (result.kind === 'plugin_write') return result.diagnostics ?? [];
+        if (result.kind === 'plugin_write') {
+          client.toolCatalog.configurationCommitted(mutation);
+          return result.diagnostics ?? [];
+        }
       } else if (directTarget && directTarget.kind !== 'session') {
         const { execution_session, ...target } = directTarget.kind === 'workspace' ? directTarget : { ...directTarget, execution_session: undefined };
         const result = await client.request({ method: 'configuration/sourceWrite', params: { target, execution_session, expected_revision: revision, mutation } }, 'sources_written', undefined, current);
+        client.toolCatalog.configurationCommitted(mutation);
         return result.diagnostics ?? [];
       }
       throw new Error(tx('resources:scope.unavailable'));
@@ -179,18 +191,10 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
         return result.changed;
       }
       throw new Error(tx('resources:scope.unavailable'));
-    }, changed => setNotice(changed ? 'refreshed' : 'same-version'));
-  };
-  const loadTools = async (query: PluginMcpCatalog) => {
-    if (hostCall && page?.target.kind === 'workspace') {
-      const result = await hostCall({ kind: 'plugin_mcp_catalog', expected_directory: page.target.directory, query }, () => editable);
-      if (result.kind === 'plugin_mcp_catalog') return result.result;
-    } else if (directTarget && directTarget.kind !== 'session') {
-      const { execution_session, ...target } = directTarget.kind === 'workspace' ? directTarget : { ...directTarget, execution_session: clientSource?.session };
-      const { result } = await client.request({ method: 'mcp/catalog', params: { ...query, target, execution_session } }, 'mcp_probe');
-      return result;
-    }
-    throw new Error(tx('resources:scope.unavailable'));
+    }, changed => {
+      if (changed || force) client.toolCatalog.invalidate();
+      setNotice(changed ? 'refreshed' : 'same-version');
+    });
   };
   const messages = <>
     {!catalog.connected && <p role="status" className={catalogCss.banner}>{tx('resources:plugins.disconnected')}</p>}
@@ -218,7 +222,7 @@ function PluginInventory({ client, visible, read, hostCall, directTarget, scope,
         remove={() => entry.installation_revision ? directory({ kind: 'remove', binding: entry.binding, expected_installation: entry.installation_revision }, () => {
           setNotice('removed'); back();
         }) : Promise.resolve(false)}
-        back={back} global={openGlobal} loadTools={loadTools}>{messages}</PluginDetail>
+        back={back} global={openGlobal} toolCatalog={visible ? toolCatalog : undefined}>{messages}</PluginDetail>
     </div> : <div className={catalogCss.library}>
       <header className={clsx(catalogCss.pageHead, 'flex-wrap')}>
         <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className={catalogCss.pageTitle}>{title}</h1><p className={catalogCss.muted}>{tx('resources:plugins.description')}</p></div>

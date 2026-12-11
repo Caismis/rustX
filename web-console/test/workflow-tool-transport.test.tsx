@@ -13,6 +13,7 @@ import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { createWorkflowPort } from '../src/app/workflows/port';
 import { ToolCatalogProvider, useToolCatalog } from '../src/app/workflows/ui/editor/toolCatalog';
 import type { AppServerClient } from '../src/client/app-server';
+import { ToolCatalogReads } from '../src/client/tool-catalog';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
@@ -24,10 +25,11 @@ vi.mock('../../tui/src/app-server/websocket-transport.ts', () => ({ WebSocketTra
 
 function CatalogButton() {
   const catalog = useToolCatalog();
-  return <button onClick={catalog.load}>Load tools</button>;
+  return <><button onClick={catalog.load}>Load tools</button>{catalog.sources.map(({ source }) =>
+    <button key={source.source_id} onClick={() => catalog.loadSource(source.source_id)}>{source.source_id}</button>)}</>;
 }
 
-type CatalogParams = Extract<Request1, { method: 'workflow/toolCatalog' }>['params'];
+type CatalogParams = Extract<Request1, { method: 'tools/catalog' }>['params'];
 interface ToolTransport {
   root: string;
   endpoint: string;
@@ -60,7 +62,7 @@ async function withToolTransport(sources: WorkflowToolSource[], test: (fixture: 
         reply({ type: 'initialized', authority_id: authorityId, protocol_version: 88, capabilities });
         return;
       }
-      expect(request.method).toBe('workflow/toolCatalog');
+      expect(request.method).toBe('tools/catalog');
       const { source } = request.params;
       if (source == null) {
         reply({ type: 'workflow_tool_catalog', catalog: { sources } });
@@ -120,21 +122,27 @@ function toolSources(scopeAt: (index: number) => WorkflowToolSource['scope']): W
   }));
 }
 
-it('uses one Host request and native connection for eight sources and retires the batch when the editor closes', async () => {
+it('reads only the requested Workflow sources and retires a listing when the editor closes', async () => {
   await withToolTransport(toolSources(() => 'workspace'), async ({ http, endpoint, authorityId, rtl, listings, requests, active, peak }) => {
     const { fireEvent, render, waitFor } = rtl;
     const authority = await new WorkspaceAuthority(http).observe();
     const client = {
-      getSnapshot: () => ({ endpoint, authorityId, authorityRevision: 1 }),
+      getSnapshot: () => ({ endpoint, authorityId, authorityRevision: 1, connection: 'connected', generation: 1 }),
+      toolCatalog: new ToolCatalogReads(),
     } as unknown as AppServerClient;
     const port = createWorkflowPort({ client, host: () => http, hostAuthority: authority,
       scope: { kind: 'workspace', workspaceId: authority.catalog.workspaces[0].id } });
-    const editor = render(<ToolCatalogProvider port={port}><CatalogButton /></ToolCatalogProvider>);
+    const editor = render(<ToolCatalogProvider catalog={port.catalog}><CatalogButton /></ToolCatalogProvider>);
     fireEvent.click(editor.getByRole('button', { name: 'Load tools' }));
+    const first = await editor.findByRole('button', { name: /^source-0$/ });
+    expect(requests).toEqual([]);
+    fireEvent.click(first);
     await waitFor(() => expect(listings.has('source-0')).toBe(true));
     expect(requests.map(request => request.source)).toEqual(['source-0']);
     await expect(http.listWorkspaces()).resolves.toMatchObject({ authorityId: authority.scope.authorityId });
     listings.get('source-0')!();
+    await waitFor(() => expect(active()).toEqual([0, 0]));
+    fireEvent.click(editor.getByRole('button', { name: /^source-1$/ }));
     await waitFor(() => expect(listings.has('source-1')).toBe(true));
     editor.unmount();
     await waitFor(() => expect(active()).toEqual([0, 0]));
@@ -172,14 +180,14 @@ it('opens the Agent tool list without discovery and cancels an explicit read whe
     fireEvent.click(form.getByRole('tab', { name: 'Tools & skills' }));
     expect(await form.findByText('source-7')).toBeDefined();
     expect(requests).toEqual([]);
-    fireEvent.click(form.getByRole('button', { name: 'Load tool catalog for source-0' }));
+    fireEvent.click(form.getByRole('button', { name: 'Tool selection for source-0' }));
     await waitFor(() => expect(listings.has('source-0')).toBe(true));
     expect(active()).toEqual([1, 1]);
     await expect(http.listWorkspaces()).resolves.toMatchObject({ authorityId: catalog.authorityId });
     listings.get('source-0')!();
     await form.findByText('This server returned no tools.');
     expect(requests.map(request => request.source)).toEqual(['source-0']);
-    fireEvent.click(form.getByRole('button', { name: 'Load tool catalog for source-1' }));
+    fireEvent.click(form.getByRole('button', { name: 'Tool selection for source-1' }));
     await waitFor(() => expect(listings.has('source-1')).toBe(true));
     fireEvent.click(resources.getByRole('button', { name: 'Subagents' }));
     expect(resources.queryByRole('form', { name: 'New subagent' })).toBeNull();

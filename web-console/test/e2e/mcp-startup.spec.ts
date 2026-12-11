@@ -1,3 +1,4 @@
+import { selectCossOption } from './coss-select';
 import { expect, test } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -91,12 +92,13 @@ test('MCP and Agent catalogs open without a Session or discovery until a source 
     const agents = await openResourceModule(page, 'subagents', 'Workspace A');
     const form = await newSubagent(agents, 'catalog-reader');
     await form.getByRole('tab', { name: 'Tools & skills' }).click();
-    const load = form.getByRole('button', { name: 'Load tool catalog for startup', exact: true });
+    const load = form.getByRole('button', { name: 'Tool selection for startup', exact: true });
     await expect(load).toBeVisible();
     expect(gate.counts).toMatchObject({ sessions: 0, initializations: 0, lists: 0 });
     expect(wire.requests.filter(row => row.method === 'thread/start')).toHaveLength(0);
 
     await load.click();
+    await selectCossOption(form.getByRole('combobox', { name: 'Selection', exact: true }), 'exact');
     await startupWait(() => gate.reached, cancellation.signal);
     gate.release();
     await expect(form.getByRole('checkbox', { name: 'startup_echo', exact: true })).toBeVisible();

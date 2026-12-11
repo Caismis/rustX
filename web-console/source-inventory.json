@@ -2010,15 +2010,14 @@
       "retained_dependencies": [
         "../../../../../protocol/app-server/v88",
         "../../../locale/react",
-        "../../../presentation/settings/settingsContentCss",
         "../../settings/capability",
         "../../settings/forms/ConfigUnavailable",
         "../../settings/forms/bridge",
-        "../../settings/forms/controls",
-        "../../settings/primitives/aria",
-        "../subagents/ScopedChoices",
-        "../subagents/subagentsCss",
-        "react"
+        "../../settings/projection",
+        "../../tool-catalog",
+        "./ResourceAvailability",
+        "./SourcePolicyFields",
+        "@/components/ui/button"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
@@ -2059,7 +2058,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "f3a89c60c7217476b4e2ee226ade2c8606b56dab9fac949b0ae26c644ac2d397"
+      "local_sha256": "c5c9b6f557f062e038a1d763730cfca64e9eefe8d6c26f0b20561c89321844eb"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2074,7 +2073,8 @@
         "../../settings/forms/bridge",
         "../../settings/projection",
         "../mcp/mcpCss",
-        "./AvailabilityDetail"
+        "./AvailabilityDetail",
+        "./SourcePolicyFields"
       ],
       "excluded_dependencies": [
         "Cordis and dynamic plugin runtime",
@@ -2090,7 +2090,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "0bae6c53b20ba065eb02c66fc132d4703bd7ddb557d7a6c6166ab8b2a46d86ce"
+      "local_sha256": "2ae2a4c4424f16e01d51283da12fe15e315137174d8d590bccb35beef7e12eed"
     },
     {
       "upstream": "packages/client/ui-settings-plugin-inventory/src/client/PluginInventorySettingsTab.tsx",
@@ -2113,8 +2113,8 @@
         "../../settings/models/ModelsPage",
         "../../settings/primitives/aria",
         "../../settings/projection",
+        "../../tool-catalog",
         "../shared/inventory",
-        "../types",
         "./AgentIcon",
         "./AgentSkillFields",
         "./AgentToolFields",
@@ -2166,7 +2166,7 @@
         }
       ],
       "commit": "c291e7961a515f6d7af9304e7fd1d257929aef26",
-      "local_sha256": "2f8ee9d4c1e36b0625c740200113c2d7431b6c81b5262d83ae482632704e85ac"
+      "local_sha256": "c37063ce2c05602311cc254268234590f7657f5b91664bb294dbba817ac52e54"
     },
     {
       "commit": "22ddee3792402c3e70ec5f86a63c3e3e895a2f60",
@@ -3389,7 +3389,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "a754feeb686e5c229f21f7640e7d6ebbeed302c58cbef077a7f21fbcee581c79"
+      "local_sha256": "c6a7153b62f00f73e841173d7aeea5c476a67f19a817fbd121bbd41d9a17208b"
     },
     {
       "upstream": "packages/client/ui-sidebar/src/client/locales.ts",
