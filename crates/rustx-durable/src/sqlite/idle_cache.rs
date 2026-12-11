@@ -1,4 +1,3 @@
-//! Connection-local cache maintenance. Neither evidence owners nor stored facts change.
 use std::sync::TryLockError;
 use std::time::{Duration, Instant};
 
@@ -72,6 +71,11 @@ impl ConnectionOwner {
             .release_memory()
             .map_err(|error| storage(format!("release idle SQLite cache: {error}")))?;
         slot.reclaimed = target;
+        if target == Reclaimed::Statements {
+            let predecessor = slot.primary_input.take();
+            drop(slot);
+            drop(predecessor);
+        }
         Ok(true)
     }
 }

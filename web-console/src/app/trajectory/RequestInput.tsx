@@ -2,7 +2,7 @@ import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { requestInputMessage } from '../../../../protocol/app-server/request-input';
 import { canonicalLocatorKey, checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
 import { traceAttemptKey, traceCanonicalLocator } from '../../../../protocol/app-server/trace-identity';
-import type { CheckpointPage, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v88';
+import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v88';
 import { readRequestField, readTracePage, readTraceValue } from '../../client/trace-content';
 import { isComposedTraceId, originalTraceId, traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { useTranslation } from '../../locale/react';
@@ -129,7 +129,7 @@ function Message({ message, ordinal, source }: { message: TraceRequestMessage; o
     const page = await source.page(field, offset);
     return { items: page.items, next: page.next_offset == null ? undefined : Number(page.next_offset) };
   }}>{items => items.map(item => renderBlock(item.deferred ? undefined : item.value as TraceContentBlock, Number(item.offset)))}</Pages> : undefined;
-  return <section data-input-ordinal={ordinal} data-input-role={message.role} className="py-1">
+  return <>
     <strong>{message.compaction_summary ? `${tx('trajectory:kind.context')} · ${tx('trajectory:input.summary')}` : tx(`trajectory:kind.${message.role}`)}</strong>
     {full ? message.compaction_summary ? full : <Disclosure label={tx('trajectory:input.body')}>{full}</Disclosure>
       : message.blocks.map(renderBlock)}
@@ -138,25 +138,45 @@ function Message({ message, ordinal, source }: { message: TraceRequestMessage; o
       <Value value={{ role: message.role, source: message.source, occurrence: message.request_occurrence }} />
       {source ? <Read load={() => source.item('messages', ordinal, ['provenance'])} partial>{value => <Value value={value}/>}</Read> : <Value value={message.provenance} />}
     </Disclosure>
-  </section>;
+  </>;
 }
 
-type InputItem = { message: TraceRequestMessage; ordinal: number };
+type InputItem = { ordinal: number } & ({ message: TraceRequestMessage } | { deferred: CheckpointPageItem } | { error: string });
+
+function inputItem(item: CheckpointPageItem, request: TraceRequestSummary): InputItem {
+  const ordinal = Number(item.offset);
+  if (item.deferred && item.value == null && item.identity === `messages.${ordinal}`) return { ordinal, deferred: item };
+  try { return { ordinal, message: requestInputMessage(item, request) }; }
+  catch (error) { return { ordinal, error: String(error) }; }
+}
+
+function InputRow({ item, source, request }: { item: InputItem; source?: Source; request: TraceRequestSummary }) {
+  const tx = useTranslation();
+  if ('message' in item) return <Message ordinal={item.ordinal} message={item.message} source={source} />;
+  if ('error' in item || !source) return <ReadError partial error={'error' in item ? item.error : undefined} />;
+  return <Disclosure label={tx('trajectory:input.body')}><Read partial load={async () => {
+    const value = await source.item('messages', item.ordinal);
+    return requestInputMessage({ ...item.deferred, value }, request);
+  }}>{message => <div data-input-role={message.role}><Message ordinal={item.ordinal} message={message} /></div>}</Read></Disclosure>;
+}
+
 function MessageGroups({ items, source, request, history }: { items: InputItem[]; source?: Source; request: TraceRequestSummary; history: ReadonlySet<string> }) {
   const tx = useTranslation();
   const relation = request.input_relation;
   const groups: { retained: boolean; items: InputItem[] }[] = [];
   for (const item of items) {
-    const message = item.message;
-    const provenance = message.provenance;
-    const retainedSource = provenance.type === 'original' && provenance.locator && history.has(canonicalLocatorKey(provenance.locator));
-    const retained = !message.compaction_summary && (relation.action === 'reuse' || relation.action === 'append' && item.ordinal < relation.start_ordinal || Boolean(retainedSource));
+    const message = 'message' in item ? item.message : undefined;
+    const provenance = message?.provenance;
+    const retainedSource = provenance?.type === 'original' && provenance.locator && history.has(canonicalLocatorKey(provenance.locator));
+    const retained = message !== undefined && !message.compaction_summary && (relation.action === 'reuse' || relation.action === 'append' && item.ordinal < relation.start_ordinal || Boolean(retainedSource));
     const last = groups.at(-1);
     if (last?.retained === retained) last.items.push(item);
     else groups.push({ retained, items: [item] });
   }
   return groups.map(group => {
-    const rows = group.items.map(item => <Message key={`${request.request_id ?? ''}:${item.ordinal}`} {...item} source={source} />);
+    const rows = group.items.map(item => <section key={`${request.request_id ?? ''}:${item.ordinal}`} data-input-ordinal={item.ordinal} data-input-role={'message' in item ? item.message.role : undefined} className="py-1">
+      <InputRow item={item} source={source} request={request} />
+    </section>);
     return group.retained ? <Disclosure key={group.items[0]!.ordinal} label={tx('trajectory:input.history', { count: rows.length })}>{rows}</Disclosure> : rows;
   });
 }
@@ -206,7 +226,7 @@ function BoundInput({ record, records, cut, reader, inline }: InputProps) {
     })}</Pages> : <Value value={inline!.tools} />}</Disclosure>
     {source ? <Pages load={async offset => {
       const page = await source.page('messages', offset);
-      return { items: page.items.map(item => ({ message: requestInputMessage(item, request), ordinal: Number(item.offset) })), next: page.next_offset == null ? undefined : Number(page.next_offset) };
+      return { items: page.items.map(item => inputItem(item, request)), next: page.next_offset == null ? undefined : Number(page.next_offset) };
     }}>{items => <MessageGroups items={items} source={source} request={request} history={history} />}</Pages>
       : <MessageGroups items={inline!.messages.map((message, ordinal) => ({ message, ordinal }))} request={request} history={history} />}
     {!source && inline && (inline.messages_truncated || inline.tools_truncated || inline.effective_system_prompt.truncated) && <ReadError partial />}

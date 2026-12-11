@@ -41,6 +41,47 @@ it('pins pages to the opened request cut, retries only the missing range and pre
   expect(reader.value).not.toHaveBeenCalled();
 });
 
+it.each(['wrong occurrence', 'malformed block'])('keeps readable occurrences in a mixed page with a %s and opens only the selected deferred input', async corruption => {
+  const request = { ...record.request!, input_relation: { action: 'independent', reason: 'unconfirmed' } as const };
+  const message = (ordinal: number, text: string): TraceRequestMessage => ({
+    role: 'assistant', provenance: { type: 'request_only' }, message_id: 'duplicate',
+    request_occurrence: { request_id: 'request-5', item_index: ordinal },
+    blocks: [{ type: 'text', text: { text, truncated: false } }], truncated: false,
+  });
+  const invalid = corruption === 'wrong occurrence' ? message(8, 'foreign occurrence')
+    : { ...message(2, 'broken input'), blocks: [{ type: 'text', text: null }] };
+  const rows = [message(0, 'repeated input'), undefined, invalid, message(3, 'repeated input')];
+  const page = vi.fn<TraceFieldReader['page']>(async (owner, domain) => ({
+    read_cut: owner, cursor: owner.revision, domain, total: '4',
+    items: rows.map((value, i) => ({ identity: `messages.${i}`, offset: String(i), value, content: [], deferred: value === undefined })),
+  }));
+  const exact = message(1, 'full deferred text');
+  exact.blocks.push({ type: 'refusal', text: { text: 'second block', truncated: false } });
+  const value = vi.fn<TraceFieldReader['value']>(async (owner, field, offset) => {
+    const body = JSON.stringify(exact);
+    return { cut: owner, ...field, offset, readable_end: body.length, bytes_base64: btoa(body), representation: 'canonical_json_v1' };
+  });
+  value.mockRejectedValueOnce(Error('Frozen range unavailable'));
+  const view = render(<RequestInput record={{ ...record, request }} records={[record]} cut={cut} reader={{ page, value, content: vi.fn() }} retry={vi.fn()} />);
+  expect(await screen.findAllByText('repeated input')).toHaveLength(2);
+  expect(screen.queryByText('foreign occurrence')).toBeNull();
+  expect(screen.getByText('Some input is unavailable')).toBeTruthy();
+  expect(value).not.toHaveBeenCalled();
+  const open = screen.getByText('View content');
+  fireEvent.click(open);
+  fireEvent.click(await screen.findByRole('button', { name: /retry/i }));
+  expect(await screen.findByText('second block')).toBeTruthy();
+  const positions = [...view.container.querySelectorAll('section[data-input-ordinal]')];
+  expect(positions.map(el => el.getAttribute('data-input-role') ?? el.querySelector('[data-input-role]')?.getAttribute('data-input-role'))).toEqual(['assistant', 'assistant', undefined, 'assistant']);
+  expect(positions.map(el => el.getAttribute('data-input-ordinal'))).toEqual(['0', '1', '2', '3']);
+  expect(positions[1]!.textContent).toMatch(/ASSISTANT.*full deferred text.*second block/s);
+  expect(positions[2]!.textContent).toContain('Some input is unavailable');
+  fireEvent.click(open);
+  fireEvent.click(open);
+  const range = [cut, { domain: 'trace.records.5.detail.request.messages', item_offset: 1, path: [] }, 0];
+  expect(value.mock.calls.map(([owner, field, offset]) => [owner, field, offset])).toEqual([range, range]);
+});
+
 it('reads the adopted request only after explicit inspection and leaves an unconfirmed relation unmarked', async () => {
   const adopted = { ...record, request: { ...record.request!, compaction_adoption: { checkpoint_id: 'checkpoint', summary_ordinal: 0 } } };
   const next = traceRecord(6);

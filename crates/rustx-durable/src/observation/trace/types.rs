@@ -287,6 +287,14 @@ pub enum TraceRequestInputRelation {
     Independent { reason: TraceIndependentInputReason },
 }
 
+impl Default for TraceRequestInputRelation {
+    fn default() -> Self {
+        Self::Independent {
+            reason: TraceIndependentInputReason::Unconfirmed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceIndependentInputReason {

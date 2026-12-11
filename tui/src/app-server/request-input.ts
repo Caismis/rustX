@@ -23,10 +23,11 @@ export async function requestChoices(port: SessionReadPort, before?: string) {
   if (port.epoch() !== epoch || port.released() || port.serverClosed() || !sameTarget(target, port.target())) throw Error('Request history unavailable.');
   if (page.next_cursor != null && page.next_cursor === before) throw Error('Request history did not advance.');
   const choices: InputSelection[] = [];
-  for (const record of page.records.toReversed()) {
+  for (let index = page.records.length - 1; index >= 0; index--) {
+    const record = page.records[index]!;
     if (record.kind !== 'request' || !record.request) continue;
     const cut = page.record_cuts?.[record.id] ?? page.read_cut;
-    const prior = page.records.slice(0, page.records.indexOf(record));
+    const prior = page.records.slice(0, index);
     const owner = record.location.attempt_id;
     const turn = owner && prior.find(row => row.kind === 'attempt' && row.location.attempt_id === owner);
     const title = [turn && `Turn ${requestTime(turn).slice(0, 8)}`, record.location.step_id && `Step ${record.location.step_id}`, record.timing.started_at.replace('T', ' ').slice(0, 19), record.request.retry_number > 0 && `Retry ${record.request.retry_number}`].filter(Boolean).join(' · ');

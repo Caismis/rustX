@@ -1,10 +1,28 @@
 import type { CheckpointPageItem, TraceRequestMessage, TraceRequestSummary } from './v88.ts';
 
+function object(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+function readableBlock(block: unknown): boolean {
+  if (!object(block)) return false;
+  switch (block.type) {
+    case 'text': case 'refusal': case 'reasoning': return object(block.text) && typeof block.text.text === 'string';
+    case 'json': return object(block.value) && 'value' in block.value;
+    case 'tool_call': return typeof block.name === 'string' && object(block.arguments) && 'value' in block.arguments;
+    case 'tool_result': return Array.isArray(block.blocks) && block.blocks.every(readableBlock);
+    case 'image': case 'file': return object(block.artifact) && (block.artifact.name == null || typeof block.artifact.name === 'string') && (block.alt == null || typeof block.alt === 'string');
+    case 'upload': return typeof block.name === 'string';
+    default: return false;
+  }
+}
+
 /** The native ordinal is always usable, including when a long request ID is deferred. */
 export function requestInputMessage(item: CheckpointPageItem, request: TraceRequestSummary): TraceRequestMessage {
   const value = item.value;
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !('role' in value)
-    || !['user', 'assistant', 'tool'].includes(String(value.role)) || !('blocks' in value) || !Array.isArray(value.blocks)
+  if (!object(value) || (value.role !== 'user' && value.role !== 'assistant' && value.role !== 'tool')
+    || typeof value.truncated !== 'boolean' || !object(value.provenance)
+    || (value.provenance.type !== 'original' && value.provenance.type !== 'derived' && value.provenance.type !== 'request_only')
+    || !Array.isArray(value.blocks) || !value.blocks.every(readableBlock)
     || item.identity !== `messages.${item.offset}`) throw Error('Frozen request message is unavailable.');
   const message = value as unknown as TraceRequestMessage;
   const occurrence = message.request_occurrence;

@@ -121,6 +121,52 @@ fn request_input_relation_is_frozen_at_each_primary_start() {
 }
 
 #[test]
+fn long_idle_releases_predecessor_evidence_until_the_next_start() {
+    use std::time::{Duration, Instant};
+
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let mut current = selected(&store, "active");
+    start(&store, &current);
+    for _ in 0..2 {
+        let owner = {
+            let slot = store.conn.available.lock().unwrap();
+            Arc::downgrade(slot.primary_input.as_ref().unwrap())
+        };
+        assert!(
+            store
+                .conn
+                .reclaim_idle_cache(Instant::now() + Duration::from_secs(31))
+                .unwrap()
+        );
+        assert!(owner.upgrade().is_some());
+        let active = retry(&current);
+        start(&store, &active);
+        assert_eq!(relation(&store, &active), json!({"action":"reuse"}));
+        let latest = {
+            let slot = store.conn.available.lock().unwrap();
+            Arc::downgrade(slot.primary_input.as_ref().unwrap())
+        };
+        assert!(
+            store
+                .conn
+                .reclaim_idle_cache(Instant::now() + Duration::from_secs(121))
+                .unwrap()
+        );
+        assert!(
+            latest.upgrade().is_none(),
+            "long idle retained the predecessor"
+        );
+        current = retry(&active);
+        start(&store, &current);
+        assert_eq!(
+            relation(&store, &current),
+            json!({"action":"independent","reason":"unconfirmed"})
+        );
+    }
+}
+
+#[test]
 fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("conversation.sqlite");
@@ -149,6 +195,23 @@ fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
         .unwrap();
     assert!(document(&store, &before).unwrap()["summary"]["compaction_adoption"].is_null());
     let abandoned = selected(&store, "abandoned");
+    let mut missing_summary = selected(&store, "same-activation-omitted-summary");
+    let tail = store.load_messages(&[MessageId::new("c")]).unwrap();
+    let mut model = missing_summary.reconstruct_from_canonical(&tail).unwrap();
+    assert_eq!(model.messages.len(), 2);
+    let scope = store.conversation_id();
+    let selected_tail = SelectedInputManifest::from_messages(scope, model.messages.iter().skip(1));
+    model.messages = selected_tail.messages();
+    missing_summary
+        .freeze_selected_input(scope, &model, &selected_tail)
+        .unwrap();
+    assert!(missing_summary.selected_fingerprint_matches());
+    assert_eq!(missing_summary.history_cut, abandoned.history_cut);
+    assert!(
+        matches!(store.commit_model_turn_start(&[], &missing_summary, Utc::now()),
+        Err(ConversationStoreError::InvalidReference(reason)) if reason.contains("selection omits or adds historical/core items"))
+    );
+    assert!(document(&store, &missing_summary).is_none());
     assert!(document(&store, &abandoned).is_none());
     store.arm_request_start_fault_script([RequestStartFaultOperation::AfterSnapshotInsert]);
     assert!(
