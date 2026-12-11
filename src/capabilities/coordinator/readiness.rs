@@ -283,20 +283,6 @@ impl CapabilityCoordinator {
                 );
             }
             if let Some((epoch, discovery)) = live_catalogs.remove(id) {
-                let resources_changed = state.snapshot.resource_sources().contains(source)
-                    != discovery.capabilities.resources;
-                if discovery.capabilities.resources {
-                    resource_bindings.insert(
-                        source.clone(),
-                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
-                            .with_permissions(
-                                bindings[id].permissions,
-                                bindings[id].tool_permissions.clone(),
-                            ),
-                    );
-                } else {
-                    resource_bindings.remove(source);
-                }
                 let live = live_registrations(
                     source,
                     generation,
@@ -312,7 +298,6 @@ impl CapabilityCoordinator {
                     .as_ref(),
                 );
                 if authority.mcp_epochs.get(id) != Some(&epoch)
-                    || resources_changed
                     || source_definitions(&authority.snapshot, source)
                         != live
                             .iter()
@@ -456,20 +441,6 @@ impl CapabilityCoordinator {
                 continue;
             }
             if let Some((epoch, discovery)) = live_catalogs.remove(id) {
-                changed |= snapshot.resource_sources().contains(&source)
-                    != discovery.capabilities.resources;
-                if discovery.capabilities.resources {
-                    resource_bindings.insert(
-                        source.clone(),
-                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
-                            .with_permissions(
-                                binding.permissions,
-                                binding.tool_permissions.clone(),
-                            ),
-                    );
-                } else {
-                    resource_bindings.remove(&source);
-                }
                 let live = crate::tools::mcp::definitions_owned_for_source(
                     &source,
                     id,

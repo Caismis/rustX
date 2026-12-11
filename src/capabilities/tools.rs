@@ -156,7 +156,7 @@ impl AvailableToolCatalog {
         self
     }
 
-    /// Negotiated Resources support from this exact validated generation.
+    /// Sources with validated execution bindings eligible for a Resources grant.
     #[must_use]
     pub fn resource_sources(&self) -> &BTreeSet<super::ToolSourceId> {
         &self.resource_sources
@@ -210,7 +210,7 @@ fn validate_root_selection(
     // Root MCP selection is optional availability, not a frozen child's
     // exact executable contract. Keep its typed diagnostic and frozen intent
     // while failed sources contribute no declarations. Undefined
-    // selections, live-confirmed missing exact tools and other profile errors
+    // selections, missing exact tools in a complete catalog, and other profile errors
     // remain fatal. An enabled Workflow that is not admitted is off.
     if let Some(diagnostic) = profile.diagnostics.iter().find(|diagnostic| {
         !matches!(

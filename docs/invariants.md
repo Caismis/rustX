@@ -3557,38 +3557,21 @@ Discovery does not hash or watch package payloads.
   a subscription, or a published tool. There is no user-facing knob for
   selecting a revision: protocol compatibility is not session product
   configuration.
-- **rustX's committed capability snapshot is the only semantic cache of MCP
-  tool availability.** Ordinary discovery follows `remote peer -> fresh protocol
-  response -> adapter translation -> prepared candidate -> invalidation-epoch
-  validation -> capability commit -> canonical tool snapshot`. The MCP SDK is
-  transport and protocol machinery inside that chain, never a second
-  capability store: rmcp 3.x caches list results per peer whenever a server
-  supplies a positive SEP-2549 `ttlMs`, and by default serves an expired
-  entry when a re-fetch fails, and either behavior would decide what a
-  `tools/list` refresh returns. rustX therefore disables the SDK response
-  cache outright — not merely its stale-on-error mode — at the single
-  connection-construction seam every generation is born from
-  (`start_client_service`), on the running peer before any semantic request
-  crosses it. Every connection generation inherits the policy by
-  construction, replacement generations from bounded reconnection included;
-  there is no rustX configuration switch, feature flag, or compatibility mode
-  that re-enables it, and no `tools/list` call site clears or reconfigures an
-  SDK response cache. A positive `ttlMs` therefore never suppresses the next
-  refresh's request, and a failed refresh is always observed as the failure
-  it is — which is precisely the fact the capability plane needs to retain
-  the exact old configuration generation, including source bindings, policies
-  and successfully validated empty catalogs.
-- **Initial MCP declarations require live readiness.** Only the finite selected
-  Root/enabled-Workflow source-demand closure starts preparation, with the shared
-  four-source concurrency bound. Every successful source has negotiated the
-  protocol, discovered every tool page, passed canonical registration validation
-  and retained a stable invalidation epoch. A fresh Conversation owns its own
-  connections. There is no process-wide catalog-hint cache, speculative tool
-  advertisement, or cached Connecting state. A valid empty catalog is successful.
-  Pending discovery is never evidence that an exact selected name is absent;
-  live-confirmed absence and duplicate identities retain ordinary validation.
-  Optional Root terminal failures preserve healthy siblings and native tools;
-  affected Workflows are disabled with diagnostics; frozen child contracts remain strict.
+- **MCP discovery publishes immutable directory snapshots.** Only a complete
+  observation can be published to the process-wide catalog store. An explicit
+  refresh revokes the old shared snapshot when the refresh starts. Already
+  bound execution scopes keep their frozen declarations and validate each
+  business invocation against the current Session transport. rustX disables
+  the SDK response cache in `start_client_service` for every connection
+  generation, so a remote `ttlMs` does not suppress an explicit refresh.
+- **Direct admission requires complete declarations.** A qualified catalog
+  hit supplies declarations without opening a Session connection. A miss
+  requires complete discovery. Direct Exact rejects a missing selected name
+  before the first model request. Code Mode Exact checks every selected name
+  when the source first binds. Workflow Tool nodes and MCP hooks retain their
+  own live preparation requirements. Resources helpers come from enabled All
+  grants with an execution binding. Each Resource request checks the
+  negotiated capability on its own transport before dispatch.
 - **One initial batch has one submission-triggered budget.** Mere preparation,
   Session creation and client attachment do not start an owner-level elapsed-time timer.
   Native captures the first submission intent's monotonic receipt before any

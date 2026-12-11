@@ -651,7 +651,7 @@ async fn selected_required_failure_settles_every_parallel_source_before_returnin
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn resource_capability_mismatch_settles_required_siblings_before_returning() {
+async fn resource_grant_does_not_short_circuit_required_siblings() {
     let dir = tempfile::tempdir().unwrap();
     let handshakes = watch::channel(Handshakes::default()).0;
     let mut fixtures = Vec::new();
@@ -678,19 +678,21 @@ async fn resource_capability_mismatch_settles_required_siblings_before_returning
     fixtures[0].release_listing();
     assert!(
         !worker.is_finished(),
-        "a Resource mismatch cannot abandon the pending sibling"
+        "a Resource grant cannot abandon a pending Direct sibling"
     );
     fixtures[1].release_listing();
-    let error = tokio::time::timeout(WAIT, worker)
+    let candidate = tokio::time::timeout(WAIT, worker)
         .await
         .unwrap()
         .unwrap()
-        .unwrap_err();
+        .unwrap();
     assert!(
-        matches!(error, crate::capabilities::CapabilityPreparationError::SelectedMaterialization(
-        crate::capabilities::selected::SelectedMaterializationError::SourceResourcesUnsupported { source_id }
-    ) if source_id == resource_source)
+        candidate
+            .available_tools()
+            .resource_sources()
+            .contains(&resource_source)
     );
+    candidate.retire_uncommitted().await;
     assert_eq!(*fixtures[2].peer.handshake_calls.borrow(), 0);
     assert_eq!(coordinator.pending_mcp_retirements(), 0);
     tokio::time::timeout(WAIT, lifecycle.wait_for_no_admissions())
@@ -701,7 +703,7 @@ async fn resource_capability_mismatch_settles_required_siblings_before_returning
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn negotiated_resource_changes_wait_for_the_existing_catalog_adoption_boundary() {
+async fn all_grant_keeps_resource_helpers_across_live_capability_changes() {
     let dir = tempfile::tempdir().unwrap();
     let handshakes = watch::channel(Handshakes::default()).0;
     let fixture = Fixture::start("resources", &handshakes, false).await;
@@ -734,7 +736,7 @@ async fn negotiated_resource_changes_wait_for_the_existing_catalog_adoption_boun
     fixture.release_listing();
     let initial = worker.await.unwrap().unwrap();
     let tools_only = coordinator.commit(initial).unwrap();
-    assert_eq!(helpers(&tools_only), 0);
+    assert_eq!(helpers(&tools_only), 3);
     assert!(
         !tools_only.available_tools().tools().is_empty(),
         "cached Tools do not prove Resources support"
@@ -742,7 +744,7 @@ async fn negotiated_resource_changes_wait_for_the_existing_catalog_adoption_boun
     let connection = coordinator.inner.state.lock().unwrap().mcp_runtimes[0]
         .connection()
         .clone();
-    for (enabled, before, after) in [(true, 0, 3), (false, 3, 0)] {
+    for enabled in [true, false] {
         let frozen = coordinator.current_snapshot();
         let old = connection.acquire().await.unwrap();
         fixture
@@ -752,30 +754,21 @@ async fn negotiated_resource_changes_wait_for_the_existing_catalog_adoption_boun
         old.runtime().close().await.unwrap();
         let replacement = connection.acquire().await.unwrap();
         assert!(replacement.generation() > old.generation());
-        assert_eq!(helpers(&coordinator.current_snapshot()), before);
+        assert_eq!(helpers(&coordinator.current_snapshot()), 3);
         connection
             .discover_acquired_catalog(replacement)
             .await
             .unwrap();
-        assert_eq!(
-            helpers(&coordinator.current_snapshot()),
-            before,
-            "live observations alone do not mutate the published Attempt"
-        );
-        let candidate = coordinator.capture_runtime_catalogs().unwrap().unwrap();
-        assert_eq!(helpers(&coordinator.current_snapshot()), before);
-        let adopted = coordinator.commit(candidate).unwrap();
-        assert_eq!(helpers(&adopted), after);
-        assert_eq!(
-            helpers(&frozen),
-            before,
-            "previous declarations remain immutable"
-        );
-        assert_eq!(
+        if let Some(candidate) = coordinator.capture_runtime_catalogs().unwrap() {
+            coordinator.commit(candidate).unwrap();
+        }
+        let adopted = coordinator.current_snapshot();
+        assert_eq!(helpers(&adopted), 3);
+        assert_eq!(helpers(&frozen), 3);
+        assert!(
             adopted
                 .resource_sources()
-                .contains(&ToolSourceId::Mcp(id.clone())),
-            enabled
+                .contains(&ToolSourceId::Mcp(id.clone()))
         );
     }
     coordinator.retire_current_mcp_runtimes();

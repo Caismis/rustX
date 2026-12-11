@@ -194,8 +194,8 @@ impl CapabilitySnapshot {
         &self.available_tools
     }
 
-    /// Validated Resources capability facts available to independent profile
-    /// selection. The resolved profile carries this Agent's actual entitlement.
+    /// Execution bindings available to independent profile selection for MCP
+    /// Resources. The resolved profile carries this Agent's actual entitlement.
     #[must_use]
     pub fn resource_sources(
         &self,

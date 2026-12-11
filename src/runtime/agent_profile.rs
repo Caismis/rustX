@@ -288,10 +288,7 @@ fn select_resource_sources(
                     state,
                     crate::capabilities::CapabilitySourceState::Unavailable { .. }
                 ),
-                _ => {
-                    authority.tools.resource_sources().contains(source)
-                        && matches!(state, crate::capabilities::CapabilitySourceState::Ready)
-                }
+                _ => authority.tools.resource_sources().contains(source),
             };
             authorized.then_some(source)
         })
@@ -404,7 +401,7 @@ mod tests {
     use crate::runtime::identity::{McpServerId, ToolId};
 
     #[test]
-    fn resource_authority_requires_source_wide_selection_and_ready_negotiated_facts() {
+    fn resource_authority_requires_source_wide_selection_and_an_execution_binding() {
         use crate::capabilities::selection::SourceToolSelection;
 
         let all = ToolSourceId::Mcp(McpServerId::new("all"));
@@ -415,17 +412,10 @@ mod tests {
         let unprepared = ToolSourceId::Mcp(McpServerId::new("unprepared"));
         let python = ToolSourceId::ManagedPython("package".into());
         let catalog = available().with_resource_sources(
-            [
-                &all,
-                &exact,
-                &unselected,
-                &unavailable,
-                &unprepared,
-                &python,
-            ]
-            .into_iter()
-            .cloned()
-            .collect(),
+            [&all, &exact, &unselected, &tools_only, &python]
+                .into_iter()
+                .cloned()
+                .collect(),
         );
         let availability = [
             (all.clone(), CapabilitySourceState::Ready),
@@ -458,7 +448,7 @@ mod tests {
             ])
             .collect();
         let resolved = resolve(&root, &catalog, &availability, AgentScope::Root);
-        assert_eq!(resolved.resource_sources, [all, python].into());
+        assert_eq!(resolved.resource_sources, [all, tools_only, python].into());
         assert!(resolved.frozen_selection().tools.iter().any(|selector| matches!(selector, AgentToolSelection::CodeMode { source_id, .. } if source_id == &exact)));
         assert!(
             resolved.tools.is_empty(),

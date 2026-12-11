@@ -274,22 +274,21 @@ impl McpConnection {
         Ok(())
     }
 
-    /// Reuses the one complete catalog observation to validate Resource
-    /// support. A replacement's capabilities become visible through the
-    /// existing candidate/adoption boundary, including capability removal.
+    /// Checks the capability negotiated by the live transport. A Resource
+    /// request does not need the peer's ordinary tool catalog.
     pub(in crate::tools::mcp) async fn validate_resources(
         &self,
-        context: &dyn crate::tools::mcp::invocation::McpProtocolContext,
+        cancellation: &crate::runtime::ExecutionCancellation,
     ) -> Result<Arc<McpConnectionGeneration>, McpError> {
-        let catalog = self.discover_catalog_owned(Some(context)).await?;
-        if !catalog.tools.capabilities.resources {
+        let transport = self.acquire_owned(Some(cancellation)).await?;
+        if !transport.runtime().negotiated_capabilities().resources {
             return Err(McpError::Unsupported(format!(
                 "server '{}' did not advertise resources on connection generation {}",
                 self.server_id,
-                catalog.transport.generation()
+                transport.generation()
             )));
         }
-        Ok(catalog.transport)
+        Ok(transport)
     }
 
     /// Verifies the exact frozen declaration against the current live

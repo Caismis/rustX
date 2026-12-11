@@ -65,11 +65,6 @@ impl SelectedCapabilityPlan {
 /// answers `Ready` and therefore long before any durable ownership commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedMaterializationError {
-    /// The connected source no longer advertises the frozen Resources capability.
-    SourceResourcesUnsupported {
-        /// The source whose Resources authority the parent froze.
-        source_id: ToolSourceId,
-    },
     /// The server no longer publishes a tool of that name.
     SourceToolMissing {
         /// The server that was connected.
@@ -94,11 +89,6 @@ pub enum SelectedMaterializationError {
 impl core::fmt::Display for SelectedMaterializationError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::SourceResourcesUnsupported { source_id } => write!(
-                formatter,
-                "ToolSource {source_id} no longer advertises the frozen Resources capability; \
-                 the child refuses to start weaker than it was authorized"
-            ),
             Self::SourceToolMissing { source_id, name } => write!(
                 formatter,
                 "ToolSource {source_id} no longer publishes the frozen tool {name:?}; the \

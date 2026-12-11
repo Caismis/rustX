@@ -1559,16 +1559,14 @@ impl CapabilityCoordinator {
             {
                 Ok((epoch, generation, discovery)) => {
                     mcp_epochs.insert(server_id.clone(), epoch);
-                    if discovery.capabilities.resources || code_resources.contains(&source_id) {
-                        resource_bindings.insert(
-                            source_id.clone(),
-                            crate::tools::mcp::McpResourceBinding::new(generation.binding())
-                                .with_permissions(
-                                    binding.permissions,
-                                    binding.tool_permissions.clone(),
-                                ),
-                        );
-                    }
+                    resource_bindings.insert(
+                        source_id.clone(),
+                        crate::tools::mcp::McpResourceBinding::new(generation.binding())
+                            .with_permissions(
+                                binding.permissions,
+                                binding.tool_permissions.clone(),
+                            ),
+                    );
                     mcp_tools.extend(
                         crate::tools::mcp::definitions_owned_for_source(
                             &source_id,
@@ -2121,16 +2119,6 @@ impl CapabilityCoordinator {
                 }
             };
             if plan.resource_sources.contains(source_id) {
-                if !discovery.capabilities.resources && !plan.code_sources.contains(source_id) {
-                    failure.get_or_insert(
-                        super::selected::SelectedMaterializationError::SourceResourcesUnsupported {
-                            source_id: source_id.clone(),
-                        }
-                        .into(),
-                    );
-                    mcp_runtimes.push(generation);
-                    continue;
-                }
                 resource_bindings.insert(
                     source_id.clone(),
                     crate::tools::mcp::McpResourceBinding::new(generation.binding())
