@@ -3919,8 +3919,6 @@
       "treatment": "Issue #402: pinned presentation adapted to rustX native authority. No Harness runtime, stores, command writer, provider semantics or output-text inference. Native opaque Read/Search output carries no fabricated coordinates/counts; Terminal lifecycle is supplied explicitly; Diff shows requested changes. Issue #406: Turn-local clock, duration and terminal vocabulary adapted to native Attempt timestamps and outcomes. Issue #410: browser-owned subscribed locale presentation, stable semantic IDs and untranslated native facts. Repair: immutable incomplete-at-cut historical process has no live timer.",
       "license": "MIT — Copyright (c) 2026 DeepSeek",
       "retained_dependencies": [
-        "../../../../protocol/app-server/v88",
-        "../../bindings/model-retry",
         "../../locale/react",
         "../primitives/icons"
       ],
@@ -3929,7 +3927,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "a671792f09958e8b967a3e933b42eb6736aaaa239d87ce79f9c4770b17916ad0",
+      "local_sha256": "bd4623c120fc4a42c152f4cffdc095d9da9b8078ef590061f02197a7a9072932",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",

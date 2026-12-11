@@ -1,16 +1,14 @@
-import type { TurnProcessView } from '../../../../protocol/app-server/v88';
-import { stoppedTurn } from '../../bindings/model-retry';
 import { useTranslation } from '../../locale/react';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted TurnProcessNodeView; see PROVENANCE.md. */
 import { IconChevronDownOutline14 } from '../primitives/icons';
-export function TurnProcess({ id, open, toggle, tools, messages, start, end, outcome, cancellationReason, failure, durationMs }: { id: string; open: boolean; toggle?: () => void; tools: number; messages: number; start?: string; end?: string; outcome?: TurnProcessView['outcome']; cancellationReason?: TurnProcessView['cancellation_reason']; failure?: TurnProcessView['failure']; durationMs?: number }) {
+export function TurnProcess({ id, open, toggle, tools, messages, start, end, outcome, stopped, durationMs }: { id: string; open: boolean; toggle?: () => void; tools: number; messages: number; start?: string; end?: string; outcome?: string; stopped?: boolean; durationMs?: number }) {
  const tx = useTranslation();
  // Running work has one status at the tail. The duration header appears only
  // after native settlement, without a second clock above streaming content.
  if (outcome === 'running') return null;
  const seconds = outcome === 'incomplete_at_cut' ? undefined : durationMs !== undefined ? Math.max(1, Math.floor(durationMs / 1000)) : start && end ? Math.max(1, Math.floor((Date.parse(end) - Date.parse(start)) / 1000)) : undefined;
  const duration = seconds === undefined ? undefined : seconds < 60 ? tx('agent:duration.seconds', { n: seconds }) : tx('agent:duration.minutes-seconds', { m: Math.floor(seconds / 60), s: seconds % 60 });
- const status = stoppedTurn(outcome, cancellationReason, failure) ? tx('agent:turn-process.stopped')
+ const status = stopped ? tx('agent:turn-process.stopped')
  : outcome === 'cancelled' ? tx('agent:turn-process.cancelled') : outcome === 'incomplete_at_cut' ? tx('agent:turn-process.incomplete')
  : outcome && outcome !== 'completed' ? tx('agent:turn-process.failed') : tx('agent:turn-process.worked');
  const label = (!outcome || outcome === 'completed') && duration ? tx('agent:copy.took-value', { p0: duration }) : status;

@@ -13,7 +13,7 @@ import { toolCard } from '../../bindings/tools';
 import { useConversationPreferences } from '../conversation-preferences';
 import { useTranslation } from '../../locale/react';
 import { cloneElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { modelRecovery, retryMessageId, stoppedDraft } from '../../bindings/model-retry';
+import { modelRecovery, retryMessageId, stoppedDraft, stoppedTurn } from '../../bindings/model-retry';
 import { useModelRetryFeedback } from './ModelRetry';
 import { turnPresentation } from '../../bindings/turn-presentation';
 import { compactionPlacement } from '../../bindings/compaction-placement';
@@ -533,7 +533,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
     if ((owner.outcome !== 'completed' && process.attempts.has(key)) || !firstHeader(key)) return null;
     if (process.groups.has(key)) return disclosure(key);
     return <><TurnProcess id={key} open tools={owner.tool_call_count} messages={owner.message_count}
-      outcome={owner.outcome} cancellationReason={owner.cancellation_reason} failure={owner.failure} start={owner.started_at ?? undefined} end={owner.ended_at ?? undefined}/>
+      outcome={owner.outcome} stopped={stoppedTurn(owner.outcome, owner.cancellation_reason, owner.failure)} start={owner.started_at ?? undefined} end={owner.ended_at ?? undefined}/>
       {requestFeedback.attempts.get(key)}</>;
   };
   const descriptorCollapsed = (descriptor: RuntimeClientMessageDescriptor) => {
@@ -668,7 +668,7 @@ export function AgentTranscript({ snapshot, history, accepted = [], retrying = f
       }
       if (node.kind === 'process' && node.process.outcome === 'running') return null;
       if (node.kind === 'tail') return <TurnTail key={node.key} text={node.text} response={node.response} forking={!!forking && attemptOwnerKey(forking.origin) === node.key} latest={node.response === latestResponse} onHistorical={onHistorical} disabled={historicalDisabled} lineageSwitchSafe={lineageSwitchSafe}>{deliveryTail(node.key, entries.find(entry => entry.completed_response === node.response)?.cursor, node.response.origin)}</TurnTail>;
-      if (node.kind === 'process') return <div className={chatCss.flowItem} data-chat-flow-kind="turn-process" data-chat-trailing-process={!requestFeedback.attempts.has(attemptOwnerKey(node.process)) || undefined} key={node.key} data-chat-turn-owner={turnAnchor(node.process)} data-chat-anchor-key={entries.some(entry => entry.cursor === node.process.control_cursor) ? turnAnchor(node.process) : undefined}><TurnProcess id={node.key} open tools={node.process.tool_call_count} messages={node.process.message_count} outcome={node.process.outcome} cancellationReason={node.process.cancellation_reason} failure={node.process.failure} start={node.process.started_at ?? undefined} end={node.process.ended_at ?? undefined}/>{requestFeedback?.attempts.get(attemptOwnerKey(node.process))}</div>;
+      if (node.kind === 'process') return <div className={chatCss.flowItem} data-chat-flow-kind="turn-process" data-chat-trailing-process={!requestFeedback.attempts.has(attemptOwnerKey(node.process)) || undefined} key={node.key} data-chat-turn-owner={turnAnchor(node.process)} data-chat-anchor-key={entries.some(entry => entry.cursor === node.process.control_cursor) ? turnAnchor(node.process) : undefined}><TurnProcess id={node.key} open tools={node.process.tool_call_count} messages={node.process.message_count} outcome={node.process.outcome} stopped={stoppedTurn(node.process.outcome, node.process.cancellation_reason, node.process.failure)} start={node.process.started_at ?? undefined} end={node.process.ended_at ?? undefined}/>{requestFeedback?.attempts.get(attemptOwnerKey(node.process))}</div>;
       const entry = node.entry;
       if (entry.item.type === 'attempt_terminal') {
         const turn = entry.item.turn;
