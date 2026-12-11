@@ -418,7 +418,7 @@ pub(super) fn assert_reading_fragment_source(
         assert_eq!(page.next_offset, (end < page.total).then_some(end));
         assert!(end <= page.total);
         for (index, field) in page.fields.into_iter().enumerate() {
-            let ordinal = offset as usize + index;
+            let ordinal = usize::try_from(offset).unwrap() + index;
             assert_eq!(field.path, ["messages".to_owned(), ordinal.to_string()]);
             let chunk = store
                 .request_value_read_at(sequence, sequence, &field.path, 0, 65_536)
