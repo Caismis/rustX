@@ -28,6 +28,7 @@ pub mod openai;
 pub(crate) use rustx_types::model::adapter::profile;
 pub(crate) mod proposal;
 pub(crate) use rustx_types::model::adapter::retry;
+mod sse;
 pub mod structured;
 pub mod traits;
 pub(crate) use rustx_types::model::adapter::transport;

@@ -4,11 +4,18 @@
 
 use async_openai::config::{Config, OpenAIConfig};
 use async_openai::error::{OpenAIError, StreamError};
-use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Response, StatusCode};
 
 use crate::model::adapter::gateway_headers::{GatewaySessionId, apply_gateway_headers};
+use crate::model::adapter::sse::{self, SseFrame};
+
+pub(super) enum OpenAiSseFrame {
+    Json(serde_json::Value),
+    Liveness,
+}
+
+pub(super) type OpenAiSseStream = async_openai::types::stream::StreamResponse<OpenAiSseFrame>;
 
 #[derive(Clone)]
 pub(crate) struct OpenAiTransport {
@@ -44,13 +51,13 @@ impl OpenAiTransport {
             .map_err(|error| OpenAIError::Boxed(Box::new(error)))
     }
 
-    pub(crate) async fn stream(
+    pub(super) async fn stream(
         &self,
         path: &str,
         body: bytes::Bytes,
         response_byte_limit: Option<usize>,
         gateway_session_id: Option<GatewaySessionId>,
-    ) -> Result<async_openai::types::stream::StreamResponse<serde_json::Value>, OpenAIError> {
+    ) -> Result<OpenAiSseStream, OpenAIError> {
         let response = self.send(path, body, gateway_session_id.as_ref()).await?;
         let response = if let Some(limit) = response_byte_limit {
             super::super::response_budget::bounded(response, limit)
@@ -62,16 +69,27 @@ impl OpenAiTransport {
                 HttpFailure::from_response(response).await,
             )));
         }
-        let events = Box::pin(response.bytes_stream().eventsource());
+        let events = sse::decode(response.bytes_stream());
         Ok(Box::pin(futures_util::stream::unfold(
             events,
             |mut events| async move {
                 loop {
                     let item = match events.next().await? {
-                        Ok(event) if event.data == "[DONE]" => return None,
-                        Ok(event) if event.event == "keepalive" => continue,
-                        Ok(event) => serde_json::from_str(&event.data)
-                            .map_err(|error| OpenAIError::JSONDeserialize(error, event.data)),
+                        Ok(SseFrame::Event {
+                            data: Some(data), ..
+                        }) if data == "[DONE]" => {
+                            return None;
+                        }
+                        Ok(SseFrame::Comment) => Ok(OpenAiSseFrame::Liveness),
+                        Ok(SseFrame::Event { name, .. }) if name == "keepalive" => {
+                            Ok(OpenAiSseFrame::Liveness)
+                        }
+                        Ok(SseFrame::Event {
+                            data: Some(data), ..
+                        }) => serde_json::from_str(&data)
+                            .map(OpenAiSseFrame::Json)
+                            .map_err(|error| OpenAIError::JSONDeserialize(error, data)),
+                        Ok(SseFrame::Event { data: None, .. }) => continue,
                         Err(error) => Err(OpenAIError::StreamError(Box::new(
                             StreamError::EventStream(error.to_string()),
                         ))),
