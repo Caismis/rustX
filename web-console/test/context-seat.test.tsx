@@ -2,7 +2,7 @@
 import { compactReceipt } from './fixture';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { ContextSeat } from '../src/app/agent/ContextSeat';
+import { ContextSeat, projectCompactionSeat } from '../src/app/agent/ContextSeat';
 import { Server, snapshot, projectionHead } from './fixture';
 import type { CompactionOperationPhase, RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../protocol/app-server/v88';
 let server: Server;
@@ -20,19 +20,60 @@ const operation = (phase: CompactionOperationPhase, live = true): RuntimeClientC
     phase, accepted_fragments: 2, diagnostic: null },
 });
 
-it('keeps one independent status across Attempt settlement, Ready and committed publication', async () => {
+it('keeps a background summary quiet at the frontier until it commits', async () => {
   const view = render(<ContextSeat client={server.client} sessionId="A"/>);
   await observe({ ...base, compaction_operations: [operation('generating')] });
   expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(1);
+  expect(view.container.querySelector('[data-compaction-periphery]')).toBeTruthy();
   expect(screen.getByRole('status').textContent).toContain('Summarizing previous context');
+  // A quiet indicator, never a disclosure card in the chat reading flow.
   expect(view.container.querySelector('[data-compaction-marker]')).toBeNull();
+  expect(view.container.querySelector('button')).toBeNull();
   await observe({ ...base, compaction_operations: [operation('ready')] });
-  expect(screen.getByRole('status').textContent).toContain('Summary ready');
-  expect(view.container.querySelector('[data-shimmer]')).toBeNull();
-  expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(1);
+  // Ready is scheduler bookkeeping, never Chat copy or a seat.
+  expect(view.container.innerHTML).toBe('');
   await observe({ ...base, projection_head: projectionHead(), compaction_operations: [operation('committed', false)] });
   expect(view.container.innerHTML).toBe('');
   expect(count()).toBe(0);
+});
+
+it('never renders scheduler bookkeeping phases as Chat copy', async () => {
+  const view = render(<ContextSeat client={server.client} sessionId="A"/>);
+  for (const phase of ['ready', 'cancelled', 'superseded', 'no_effect'] as const) {
+    await observe({ ...base, compaction_operations: [operation(phase, false)] });
+    expect(view.container.innerHTML).toBe('');
+  }
+});
+
+it('keeps a non-blocking proactive operation out of the reading flow', async () => {
+  const view = render(<ContextSeat client={server.client} sessionId="A"/>);
+  await observe({ ...base, compaction_in_progress: true, compaction_operations: [operation('generating')],
+    compaction_progress: { operation_id: 'background-operation', mode: 'proactive', accepted_fragments: 1, source_ranges: [], generation: null } });
+  expect(view.container.querySelector('[data-compaction-foreground]')).toBeNull();
+  expect(view.container.querySelector('[data-compaction-periphery]')).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-compaction-operation]')).toHaveLength(1);
+  expect(view.container.querySelector('button')).toBeNull();
+});
+
+it.each(['blocking', 'overflow'] as const)('a %s operation blocking the main request sits in the center', async mode => {
+  const view = render(<ContextSeat client={server.client} sessionId="A"/>);
+  await observe({ ...base, compaction_in_progress: true, compaction_operations: [operation('foreground_waiting')],
+    compaction_progress: { operation_id: 'background-operation', mode, accepted_fragments: 1, source_ranges: [], generation: null } });
+  expect(view.container.querySelector('[data-compaction-foreground]')?.getAttribute('data-compaction-operation')).toBe('background-operation');
+  expect(view.container.querySelector('[data-shimmer]')).toBeTruthy();
+});
+
+it('projects each native fact to exactly one seat', () => {
+  const op = { live: true, status: { operation_id: 'op', admission_generation: '1', phase: 'generating' as const, accepted_fragments: 0, diagnostic: null } };
+  const progress = { operation_id: 'op', mode: 'proactive' as const, accepted_fragments: 0, source_ranges: [], generation: null };
+  const seat = (context: RuntimeClientContextView) => projectCompactionSeat(context, undefined, undefined).map(node => node.placement);
+  expect(seat({ ...base, compaction_operations: [op] })).toEqual(['periphery']);
+  expect(seat({ ...base, compaction_in_progress: true, compaction_operations: [op], compaction_progress: progress })).toEqual(['periphery']);
+  expect(seat({ ...base, compaction_in_progress: true, compaction_operations: [op], compaction_progress: { ...progress, mode: 'blocking' } })).toEqual(['center']);
+  expect(seat({ ...base, compaction_operations: [{ ...op, status: { ...op.status, phase: 'failed', diagnostic: 'x' } }] })).toEqual(['center']);
+  expect(seat({ ...base, compaction_operations: [{ ...op, status: { ...op.status, phase: 'ready' } }] })).toEqual([]);
+  expect(seat({ ...base, compaction_in_progress: true })).toEqual(['center']);
+  expect(projectCompactionSeat({ ...base, compaction_count: 1, projection_head: projectionHead() }, undefined, undefined)).toEqual([]);
 });
 
 it('shows each competing operation once and does not turn repeated chunk progress into Chat markers', async () => {
@@ -52,7 +93,7 @@ it('shows each competing operation once and does not turn repeated chunk progres
 it('does not animate cold historical work and shows its typed failure once', async () => {
   const view = render(<ContextSeat client={server.client} sessionId="A"/>);
   await observe({ ...base, compaction_operations: [operation('generating', false)] });
-  expect(screen.getByRole('status').textContent).toContain('no longer active');
+  expect(view.container.innerHTML).toBe('');
   expect(view.container.querySelector('[data-shimmer]')).toBeNull();
   const failed = operation('failed', false);
   failed.status.diagnostic = 'Exact independent failure';

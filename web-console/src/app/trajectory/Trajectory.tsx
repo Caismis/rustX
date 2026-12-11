@@ -9,7 +9,7 @@ import { WorkflowNodeReadInspector, TrajectoryInspector, inspectorTabs } from '.
 import { TrajectoryLedger, type LedgerHandle } from './TrajectoryLedger';
 import type { TrajectoryRowActions } from './TrajectoryRow';
 import { TrajectoryTimeline } from './TrajectoryTimeline';
-import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
+import { projectTrajectory, trajectoryItems, matchingCalls, matchedRecordIds, visibleItems, displayUniverse, preferredItem, selectionOf, ledgerRows, withHistoryGaps, completeHistoryThrough, rowOwnsKey, isInspectable, isBetweenTurnsItem, type InspectableDisplayItem, type StructuralDisplayItem, type TrajectoryFacet, type TrajectorySelection } from './layout';
 import { searchItems } from './search';
 import { searchRecords, useTraceSearch, type TraceSearch } from './useTraceSearch';
 import type { InFlightAssistantMessage } from '../../../../protocol/app-server/v88';
@@ -115,7 +115,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   // Loaded-window ordinals, like the Turn labels: identity stays native.
   const requestNumbers = useMemo(() => new Map(records.filter(record => record.kind === 'request').map((record, index) => [record.id, index + 1])), [records]);
   const foldableTurns = useMemo(() => new Set(projection.sections.flatMap(section => section.kind === 'turn'
-    && allItems.filter(item => isInspectable(item) && item.record.kind !== 'compaction' && item.type !== 'SystemPromptCell' && item.type !== 'RequestBoundary' && traceAttemptKey(item.record.location) === section.ownerKey).length > 1
+    && allItems.filter(item => isInspectable(item) && !isBetweenTurnsItem(item) && item.type !== 'SystemPromptCell' && item.type !== 'RequestBoundary' && traceAttemptKey(item.record.location) === section.ownerKey).length > 1
     ? [section.ownerKey] : [])), [projection, allItems]);
   // Timeline focus is valid only within the Trace read domain that created it.
   // Within one epoch (prepend, lifecycle refresh) it persists as native record
@@ -193,6 +193,22 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
       && (candidate.type === 'RequestBoundary' || candidate.type === 'RecordRow'));
     if (item) open(item, facet);
   };
+  // Span Link targets: a proactive Compaction names the Turns that triggered or
+  // waited on it, resolved through the loaded projection to their display labels.
+  const turnLabelOf = (attemptId: string) => {
+    const section = projection.sections.find(section => section.kind === 'turn' && section.nativeAttemptId === attemptId);
+    return section?.kind === 'turn' ? tx('trajectory:copy.turn-value', { p0: section.displayOrdinal }) : undefined;
+  };
+  // Activating a Span Link selects the first record of that Turn, which unfolds
+  // and scrolls to it through the ordinary selection path.
+  const focusTurn = (attemptId: string) => {
+    const section = projection.sections.find(section => section.kind === 'turn' && section.nativeAttemptId === attemptId);
+    const ownerKey = section?.kind === 'turn' ? section.ownerKey : undefined;
+    const target = ownerKey === undefined ? undefined : allItems.find((candidate): candidate is InspectableDisplayItem => isInspectable(candidate)
+      && candidate.type !== 'ContextRow' && candidate.type !== 'SystemPromptCell' && candidate.type !== 'RequestBoundary'
+      && traceAttemptKey(candidate.record.location) === ownerKey);
+    if (target) open(target);
+  };
   const runCanvas = useWorkflowRunCanvas();
   const completeWorkflowNodes = useCallback((loaded: import('./workflow').WorkflowNodes | undefined, rootId: string) => {
     const cacheCut = cache.readCuts?.[rootId];
@@ -242,6 +258,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     }, trigger);
   }, [runCanvas, workflowNodes, cache.details, cache.fields, cache.readCuts, completeWorkflowNodes]);
   const actions: TrajectoryRowActions = { select, toggleTurn, toggleCalls, foldableTurns, callOwners, requestNumbers, messageHistory, workflows: workflowMap, openedWorkflows,
+    turnLabel: turnLabelOf,
     openWorkflowNodeCanvas: runCanvas ? openNodeCanvas : undefined,
     openWorkflowRootCanvas: runCanvas ? openRootCanvas : undefined,
     toggleWorkflow: id => {
@@ -251,7 +268,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
   // Harness locates a detail by its section and group: "Turn 2 · Step 1".
   const location = (() => {
     const attempt = selected&&traceAttemptKey(selected.location);
-    if (!attempt || selected?.kind === 'compaction') return undefined;
+    if (!attempt) return undefined;
     const step = traceStepKey(selected.location);
     const turn = allItems.find((item): item is StructuralDisplayItem => item.type === 'TurnHeader' && item.ownerKey === attempt);
     const group = allItems.find((item): item is StructuralDisplayItem => item.type === 'GroupHeader' && item.ownerKey === attempt && item.stepKey === step);
@@ -273,7 +290,7 @@ export function Trajectory({ cache, messageHistory, loadEarlier, searchTrace, fl
     ? <TrajectoryInspector key={`${cache.epoch}:${selection.display_key}`} item={selectedItem} partial={partial} firstOutput={selected?.request?.request_id === requestId || partial ? firstOutput : undefined} liveToolResult={live?.tool_result} detail={selectedDetail?.detail} onLoadEarlier={loadEarlier} detailPage={selectedDetail?.page} detailReader={selectedDetail?.reader} loading={selectedDetail?.loading} stale={selectedDetail?.stale} error={selectedDetail?.error}
       facet={selection.facet} onFacet={setFacet} onLoadDetail={onLoadDetail} onClose={close} location={location}
       records={records} executions={executions} requestNumbers={requestNumbers} completeHistory={completeHistoryThrough(records, selected.id, historyCursor, cache.gaps)} onOpen={openRecord}
-      onOpenWorkflowCanvas={inspectorOpenCanvas} messageHistory={messageHistory} />
+      turnLabel={turnLabelOf} onFocusTurn={focusTurn} onOpenWorkflowCanvas={inspectorOpenCanvas} messageHistory={messageHistory} />
     : unresolvedWorkflow ? <WorkflowNodeReadInspector node={unresolvedWorkflow.instance} error={workflowNodes.get(selection!.owner_record_id)?.error}
       onRetry={() => retryWorkflowNodes(selection!.owner_record_id)} onClose={close} /> : null;
   const splitStyle = toolRequestOffset === null ? undefined : { '--trajectory-tool-request-width': `calc(58cqw - ${toolRequestOffset}px)` } as CSSProperties;

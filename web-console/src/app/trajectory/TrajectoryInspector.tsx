@@ -37,8 +37,8 @@ import { IconCheckOutline16, IconChevronRightOutline14, IconCopyOutline16, IconW
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
 import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { Artifact } from '../components/Artifact';
-import { cellKind, cellLabel, isErrorRecord } from './TrajectoryCell';
-import { isBetweenTurnsItem, isReadyCompaction, recordLabel, type InspectableDisplayItem, type TrajectoryFacet } from './layout';
+import { cellKind, cellLabel, isErrorRecord, CompactionSpanLinks } from './TrajectoryCell';
+import { isBetweenTurnsItem, isReadyCompaction, compactionModeLabel, compactionOwnership, recordLabel, type InspectableDisplayItem, type TrajectoryFacet } from './layout';
 import { formatDurationMillis, formatDurationMs, formatStartedAt, instantMillis, wireCount } from './timeline';
 import { trajectoryCss } from './trajectoryCss';;
 import { useWorkflowNodeContent } from './useWorkflowNodeContent';
@@ -618,6 +618,10 @@ export interface TrajectoryInspectorProps {
   /** Open another loaded record's summary (or a named tab). */
   onOpen: (recordId: string, facet?: TrajectoryFacet) => void;
   onOpenWorkflowCanvas?: (trigger: HTMLElement | null) => void;
+  /** Resolve a Turn attempt to its display label, for Compaction Span Links. */
+  turnLabel?: (attemptId: string) => string | undefined;
+  /** Navigate to a Turn from a Compaction Span Link. */
+  onFocusTurn?: (attemptId: string) => void;
 }
 
 /**
@@ -625,7 +629,7 @@ export interface TrajectoryInspectorProps {
  * @param props - the selected item, its fetched detail and navigation.
  * @returns the details panel contents.
  */
-export function TrajectoryInspector({ detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory }: TrajectoryInspectorProps) {
+export function TrajectoryInspector({ detailPage,detailReader,item, partial, firstOutput, liveToolResult, facet, onFacet, detail, loading,stale,error,onLoadDetail,onLoadEarlier, onClose, location, records, executions, requestNumbers, completeHistory, onOpen, onOpenWorkflowCanvas, messageHistory, turnLabel, onFocusTurn }: TrajectoryInspectorProps) {
   const tx = useTranslation();
   const inspection=detailPage?traceInspectionHead(detailPage,originalTraceId(item.record.id)):undefined;
   const messagesHead=inspection?.content.type==='messages'?inspection.content.page:undefined;
@@ -796,13 +800,24 @@ export function TrajectoryInspector({ detailPage,detailReader,item, partial, fir
       </>;
     }
     if (record.kind === 'compaction') {
+      const mode = compactionModeLabel(tx, record);
+      const ownership = compactionOwnership(record);
+      const calls = inspection?.content.type === 'compaction' ? inspection.content.page.total : undefined;
+      const checkpoint = inspection?.content.type === 'compaction' ? inspection.content.checkpoint?.checkpoint_id : undefined;
       return <>
         <dl className={`${trajectoryCss.overview} ${trajectoryCss.summaryScrollRegion}`} data-summary-scroll-region="">
+          {mode !== undefined && <div><dt>{tx('trajectory:compaction.trigger')}</dt><dd data-compaction-mode={record.compaction?.mode}>{mode}</dd></div>}
+          <div><dt>{tx('trajectory:compaction.ownership')}</dt><dd>
+            {ownership.kind === 'turn' ? (location?.turn ?? tx('trajectory:section.between-turns'))
+              : ownership.kind === 'linked' ? <CompactionSpanLinks record={record} turnLabel={turnLabel} onFocusTurn={onFocusTurn} />
+              : tx('trajectory:section.between-turns')}
+          </dd></div>
           <div><dt>{tx('trajectory:details.status')}</dt>{record.compaction?.outcome != null || isReadyCompaction(record)
             ? <dd className={state === 'error' ? trajectoryCss.error : undefined}>{recordLabel(tx, record)}</dd>
             : <StatusValue state={state} nativeState={record.state} />}</div>
           <div><dt>{tx('trajectory:timing.duration')}</dt><dd>{formatDurationMillis(tx, wireCount(record.timing.duration_ms))}</dd></div>
-          <div><dt>{tx('trajectory:usage.tokens')}</dt><dd>—</dd></div>
+          {calls !== undefined && <div><dt>{tx('trajectory:compaction.calls')}</dt><dd>{BigInt(calls).toLocaleString()}</dd></div>}
+          {checkpoint !== undefined && <div><dt>{tx('trajectory:compaction.checkpoint')}</dt><dd><code>{checkpoint}</code></dd></div>}
         </dl>
         {inspection?.content.type === 'compaction' && detailPage && detailReader
           ? <CompactionInspection initial={inspection.content.page} checkpoint={inspection.content.checkpoint}

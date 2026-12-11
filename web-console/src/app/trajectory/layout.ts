@@ -3,7 +3,7 @@ import {canonicalLocatorKey} from '../../../../protocol/app-server/content-ident
 import { traceStateLabel } from '../../bindings/status-labels';
 import type { Translate } from '../../locale/translation';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/layout.ts; see PROVENANCE.md. */
-import type { TraceContextKind, TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v88';
+import type { AttemptId, CompactionMode, TraceContextKind, TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v88';
 import type { WorkflowNodes, WorkflowTraceNode } from './workflow';
 
 /** The Harness detail tab identities. Labels follow the locale; ids never do. */
@@ -52,10 +52,45 @@ export type TrajectoryDisplayItem = InspectableDisplayItem | StructuralDisplayIt
 export function isInspectable(item: TrajectoryDisplayItem): item is InspectableDisplayItem {
   return item.type !== 'HistoryBoundary' && item.type !== 'GroupHeader' && item.type !== 'TurnHeader' && item.type !== 'CallsSummary';
 }
-/** Compaction checkpoints and reused conversation material are between Turns.
- * Missing execution ownership alone does not give native activities that label. */
+/** Causal ownership of a compaction record. Only a Turn attempt in location grants
+ * Parent-Child ownership; operation status attribution is a Span Link, never a Turn. */
+export type CompactionOwnership =
+  | { kind: 'between-turns' }
+  | { kind: 'turn'; attemptKey: string }
+  | { kind: 'linked'; triggering?: AttemptId; waiting?: AttemptId };
+/** Read ownership from a compaction record's own facts. Manual compactions run
+ * outside any Turn; proactive ones link to the Attempt that triggered them and,
+ * only while a foreground Turn is blocked on them, to that waiting Attempt: the
+ * runtime clears `waiting_attempt_id` on settlement, so it is never history. */
+export function compactionOwnership(record: TraceRecord): CompactionOwnership {
+  const mode = record.compaction?.mode;
+  if (mode === 'proactive') {
+    const status = record.compaction?.status;
+    return {
+      kind: 'linked',
+      ...(status?.triggering_attempt_id ? { triggering: status.triggering_attempt_id } : {}),
+      ...(status?.phase === 'foreground_waiting' && status.waiting_attempt_id ? { waiting: status.waiting_attempt_id } : {}),
+    };
+  }
+  if (mode === 'manual') return { kind: 'between-turns' };
+  const attemptKey = traceAttemptKey(record.location);
+  return attemptKey == null ? { kind: 'between-turns' } : { kind: 'turn', attemptKey };
+}
+/** Trigger-mode label key per admission mode. */
+export const COMPACTION_MODE_KEY = {
+  manual: 'trajectory:compaction.mode.manual',
+  proactive: 'trajectory:compaction.mode.background',
+  blocking: 'trajectory:compaction.mode.blocking',
+  overflow: 'trajectory:compaction.mode.overflow',
+} as const satisfies Record<CompactionMode, string>;
+export function compactionModeLabel(tx: Translate, record: TraceRecord): string | undefined {
+  const mode = record.compaction?.mode;
+  return mode == null ? undefined : tx(COMPACTION_MODE_KEY[mode]);
+}
+/** Compaction checkpoints without a Turn attempt and reused conversation material
+ * are between Turns. Missing execution ownership alone does not give native activities that label. */
 export function isBetweenTurnsItem(item: InspectableDisplayItem): boolean {
-  if (item.record.kind === 'compaction') return true;
+  if (item.record.kind === 'compaction') return compactionOwnership(item.record).kind === 'between-turns';
   if (traceAttemptKey(item.record.location) != null) return false;
   return item.type === 'ContextRow' || item.type === 'RecordRow'
     && ['user', 'assistant', 'context', 'hook'].includes(item.record.kind);
