@@ -724,15 +724,11 @@ function toolBlock(
     return { kind: "text", key, text: role.meta(`◇ tool call ${callId}`) };
   }
   const loaded = tool.occurrence && context.codeModePages?.get(codeModeDomain(tool.occurrence));
-  const sameRun = loaded && tool.codeMode && loaded.total === tool.codeMode.total
-    && loaded.control_failure === tool.codeMode.control_failure;
   return {
     kind: "text",
     key,
     text: renderToolCard(
-      sameRun ? { ...tool, codeMode: { ...loaded, children: [
-        ...tool.codeMode!.children, ...loaded.children.slice(tool.codeMode!.children.length),
-      ] } } : tool,
+      loaded ? { ...tool, codeMode: loaded } : tool,
       {
         // One expansion state for the whole entity: expanding a split call
         // expands both of its parts, because they are one card.
