@@ -904,6 +904,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn canonical_message_rejects_provider_specific_roles_and_closes_schema() {
+        for forbidden_role in ["system", "developer", "function", "model", "tool_result"] {
+            let payload = serde_json::json!({
+                "role": forbidden_role,
+                "id": "msg-provider-role",
+                "content": [{"type": "text", "text": "must reject"}],
+            });
+            assert!(
+                serde_json::from_value::<MessageBlock>(payload).is_err(),
+                "provider-specific role `{forbidden_role}` must never deserialize as canonical MessageBlock"
+            );
+        }
+
+        let schema = serde_json::to_value(schemars::schema_for!(MessageBlock))
+            .expect("serialize MessageBlock schema");
+        let roles: std::collections::BTreeSet<&str> = schema["oneOf"]
+            .as_array()
+            .expect("MessageBlock schema must be a closed oneOf union")
+            .iter()
+            .map(|variant| {
+                variant["properties"]["role"]["const"]
+                    .as_str()
+                    .expect("each MessageBlock variant pins one const role")
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            std::collections::BTreeSet::from(["assistant", "tool", "user"]),
+            "canonical MessageBlock schema must remain closed to user/assistant/tool"
+        );
+    }
+
     /// An inbound message from another agent stays a `UserMessageBlock`.
     #[test]
     fn agent_to_agent_inbound_remains_user_role() {

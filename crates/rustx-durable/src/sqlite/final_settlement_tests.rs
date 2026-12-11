@@ -595,6 +595,164 @@ fn final_model_faults_roll_back_provider_frames_canonical_and_terminal_together(
     }
 }
 
+fn assert_committed_settlement_reopens_and_rejects_duplicate(
+    conversation: ConversationId,
+    path: &std::path::Path,
+    start: PublicationStreamStart,
+    message: MessageBlock,
+    frames: Vec<PublicationFrame>,
+    watermark: Option<InboundSequence>,
+) {
+    let with_pending = watermark.is_some();
+    let committed = SqliteConversationStore::open(conversation, path).unwrap();
+    let canonical = committed.load_canonical().unwrap();
+    assert_eq!(canonical.len(), if with_pending { 2 } else { 1 });
+    assert_eq!(canonical[0], message);
+    let events = committed.read_events(None, 64).unwrap().events;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, RuntimeEvent::ModelRequestCompleted { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, RuntimeEvent::AssistantMessageCommitted { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, RuntimeEvent::TurnCompleted))
+    );
+    let terminal_count = events
+        .iter()
+        .filter(|e| matches!(e.event, RuntimeEvent::AttemptCompleted { .. }))
+        .count();
+    assert_eq!(terminal_count, usize::from(!with_pending));
+    if with_pending {
+        assert_eq!(
+            committed.load_pending().unwrap(),
+            [] as [crate::PendingInboundItem; 0]
+        );
+    }
+    {
+        let connection = committed.lock().unwrap();
+        let record = super::publication::document::read(&connection, &start.stream_id)
+            .unwrap()
+            .expect("committed publication record must exist after reopen");
+        assert_eq!(record.terminal_sequence, Some(0));
+        assert_eq!(record.settlement, Some(PublicationSettlement::Canonical));
+    }
+
+    let event_count_before_dup = events.len();
+    let dup_fixture = FinalFixture {
+        store: committed,
+        start,
+        message,
+        frames,
+    };
+    let Err(dup_err) = dup_fixture.settle(watermark) else {
+        panic!("duplicate settlement after reopen must fail");
+    };
+    assert!(
+        matches!(dup_err, ConversationStoreError::PublicationViolation(_)),
+        "expected PublicationViolation on duplicate settlement, got {dup_err:?}"
+    );
+    assert_eq!(
+        dup_fixture.store.read_events(None, 64).unwrap().events.len(),
+        event_count_before_dup,
+        "rejected duplicate settlement must mutate nothing"
+    );
+}
+
+#[test]
+fn final_model_settlement_atomicity_survives_faults_reopen_and_duplicate_retry() {
+    for (stage, with_pending) in [(0, false), (1, false), (2, true), (3, false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join(format!("settlement-stage-{stage}.sqlite"));
+        let conversation = ConversationId::generate();
+        let fixture = FinalFixture::with_store(
+            SqliteConversationStore::open(conversation.clone(), &path).unwrap(),
+        );
+        let watermark = if with_pending {
+            fixture
+                .store
+                .accept_inbound(draft("steering input"))
+                .unwrap();
+            Some(
+                fixture
+                    .store
+                    .select_pending_batch()
+                    .unwrap()
+                    .unwrap()
+                    .watermark,
+            )
+        } else {
+            None
+        };
+        let baseline_events = fixture.store.read_events(None, 64).unwrap().events.len();
+        let fault = match stage {
+            0 => &fixture.store.fail_publication_terminal_remaining,
+            1 => &fixture.store.fail_event_remaining,
+            2 => &fixture.store.fail_adopt_remaining,
+            _ => &fixture.store.fail_terminal_event_remaining,
+        };
+        fault.store(1, Ordering::SeqCst);
+        assert!(fixture.settle(watermark).is_err());
+
+        let start = fixture.start.clone();
+        let message = fixture.message.clone();
+        let frames = fixture.frames.clone();
+        drop(fixture);
+
+        let reopened = SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+        assert_eq!(
+            reopened.load_canonical().unwrap(),
+            [] as [rustx_types::message::types::MessageBlock; 0],
+            "stage {stage}: rolled-back fault must not leave canonical messages after reopen"
+        );
+        assert_eq!(
+            reopened.read_events(None, 64).unwrap().events.len(),
+            baseline_events,
+            "stage {stage}: rolled-back fault must not leave provider/canonical/terminal events after reopen"
+        );
+        assert!(
+            reopened
+                .load_unsettled_publication_streams()
+                .unwrap()
+                .is_empty(),
+            "stage {stage}: rolled-back fault must not leave publication streams after reopen"
+        );
+        if with_pending {
+            assert_eq!(
+                reopened.load_pending().unwrap().len(),
+                1,
+                "stage {stage}: failed adoption must leave pending steering intact after reopen"
+            );
+        }
+
+        let retry_fixture = FinalFixture {
+            store: reopened,
+            start: start.clone(),
+            message: message.clone(),
+            frames: frames.clone(),
+        };
+        retry_fixture.settle(watermark).unwrap();
+        drop(retry_fixture);
+
+        assert_committed_settlement_reopens_and_rejects_duplicate(
+            conversation,
+            &path,
+            start,
+            message,
+            frames,
+            watermark,
+        );
+    }
+}
+
 fn assert_adopted_items(
     store: &SqliteConversationStore,
     mut selected: Vec<crate::PendingInboundItem>,
