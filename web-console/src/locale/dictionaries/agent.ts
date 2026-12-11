@@ -107,6 +107,7 @@ export const en = {
   "step-process.live.tools": "Calling tools",
 
   "retry.active": "Retrying model request",
+  "retry.waiting": "Retrying soon",
   "retry.cancelled": "Model request retry cancelled",
   "retry.started": "Model request retried",
   "retry.ordinal": " (attempt {n}/{max})",
@@ -537,6 +538,7 @@ export const zh = {
   "step-process.live.tools": "正在调用工具",
 
   "retry.active": "正在重试模型请求",
+  "retry.waiting": "即将重试",
   "retry.cancelled": "模型请求重试已取消",
   "retry.started": "已重试模型请求",
   "retry.ordinal": "（第 {n}/{max} 次）",

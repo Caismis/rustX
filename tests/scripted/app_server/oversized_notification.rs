@@ -41,6 +41,7 @@ async fn subscribe(
         registration_id,
         target: confirmed,
         after_cursor: confirmed_cursor,
+        ..
     } = call(
         client,
         id,

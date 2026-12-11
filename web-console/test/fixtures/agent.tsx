@@ -134,7 +134,7 @@ if (mode === 'retry-active' || mode === 'retry-settled') {
   drafts: [{ cursor: '2', step, request_id: 'request:9:attempt-a:6:step-1:0', provenance: 'superseded' }],
   chains: [{ step, entries: [{
    failed_request_id: 'request:9:attempt-a:6:step-1:0', failure_kind: 'timeout', failure_message: 'model request exceeded its stream-idle deadline',
-   scheduled_at: '2026-09-18T11:59:00Z', retry_delay_ms: '2000', retry_index: 1, retry_max: 3,
+   scheduled_at: '2026-09-18T11:59:00Z', scheduled_sequence: '1', retry_delay_ms: '2000', retry_index: 1, retry_max: 3,
    recovery: 'transient_backoff', state: running ? 'started' : 'closed', started_request_id: 'request:9:attempt-a:6:step-1:1',
   }] }],
  };

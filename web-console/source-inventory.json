@@ -466,6 +466,7 @@
         "../../../../protocol/app-server/attempt-identity",
         "../../../../protocol/app-server/v88",
         "../../bindings/model-retry",
+        "../../client/model-retry-timing",
         "../../locale/react",
         "../../presentation/primitives/TextShimmer",
         "./AgentTranscript",
@@ -476,7 +477,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "618fb66a7d30f1338f2aff4044c6c6125a0556b4135f313e26183edf80b377cc",
+      "local_sha256": "42390ea699d9a928cc1ee68e3507f87b6cb4063ea7fcabc5c06af3109dda280d",
       "classification": "A"
     },
     {
@@ -3253,7 +3254,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "ed264fd0628e36b0b6edd071733f040fc4b035afbc21a32293cdb54c8cd34e68"
+      "local_sha256": "eda9ed39defa727baaa48865fa0e18ad7a7624921825830d114e345bb4e45bd6"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",

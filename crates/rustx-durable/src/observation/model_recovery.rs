@@ -53,6 +53,8 @@ pub struct ModelRetryEntry {
     #[schemars(length(max = 256))]
     pub failure_message: String,
     pub scheduled_at: DateTime<Utc>,
+    /// The Journal position at which this schedule became durable.
+    pub scheduled_sequence: u64,
     pub retry_delay_ms: Option<u64>,
     pub retry_index: u32,
     pub retry_max: u32,

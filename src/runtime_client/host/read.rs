@@ -144,6 +144,12 @@ pub(super) fn source_domain_path(domain: &str) -> Option<(Vec<String>, bool)> {
 }
 
 impl ClientInner {
+    pub(crate) fn journal_frontier(&self) -> Result<u64, RuntimeClientError> {
+        self.read_store
+            .presentation_frontier()
+            .map_err(RuntimeClientError::observation_store_error)
+    }
+
     pub(crate) fn content_read(
         &self,
         reference: &crate::observation::content::ContentRef,

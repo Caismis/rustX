@@ -271,6 +271,7 @@ impl StepEvidence {
                     failure_kind: failure.kind,
                     failure_message: failure.message.chars().take(256).collect(),
                     scheduled_at: fact.timestamp,
+                    scheduled_sequence: fact.sequence,
                     retry_delay_ms,
                     recovery,
                     retry_index,

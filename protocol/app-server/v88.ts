@@ -3378,6 +3378,10 @@ export type MethodResult =
       registration_id: string;
       target: AttachmentTarget;
       after_cursor: RuntimeClientCursor;
+      /**
+       * Durable Journal frontier captured before subscription. Absent for an empty Journal.
+       */
+      journal_through?: string | null;
       type: 'subscribed';
     }
   | {
@@ -13345,6 +13349,10 @@ export interface ModelRetryEntry {
   failure_kind: ModelErrorKind;
   failure_message: string;
   scheduled_at: string;
+  /**
+   * The Journal position at which this schedule became durable.
+   */
+  scheduled_sequence: string;
   retry_delay_ms?: string | null;
   retry_index: number;
   retry_max: number;

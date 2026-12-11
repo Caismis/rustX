@@ -102,6 +102,7 @@ async fn checkpoint_and_subscribe(
         target: following,
         after_cursor,
         registration_id,
+        ..
     } = call(
         driver,
         id + 1,
