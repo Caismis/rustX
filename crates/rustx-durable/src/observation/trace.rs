@@ -1,6 +1,4 @@
-//! Finite Trace value vocabulary and the immutable request source encoding at
-//! the native request commit. Reads use indexed byte ranges; the Runtime
-//! Client's Trace reader pages these values and never reconstructs them.
+//! Trace display types and the allowlisted frozen request encoding.
 
 pub use types::TraceContributionPresentation;
 pub mod bounds;

@@ -337,26 +337,10 @@ pub(super) fn assert_deferred_text_remains_original(
         text.as_bytes()
     );
     assert!(chunk.complete && chunk.next_offset.is_none());
-    let inline = store
-        .request_field_header_at(
-            start,
-            start,
-            &["messages".into(), "0".into(), "content".into()],
-        )
+    let path = ["messages", "1", "blocks", "0", "text", "text"].map(str::to_owned);
+    let body = store
+        .request_value_read_at(start, start, &path, 0, 65_536)
         .unwrap();
-    assert_eq!(
-        inline.children_total, 0,
-        "complete inline text has no duplicate reference subtree"
-    );
-    let deferred = store
-        .request_field_header_at(
-            start,
-            start,
-            &["messages".into(), "1".into(), "content".into()],
-        )
-        .unwrap();
-    assert!(
-        deferred.children_total > 0,
-        "deferred original references retain selected evidence"
-    );
+    assert!(body.next_offset.is_none());
+    assert_eq!(serde_json::from_slice::<String>(&body.bytes).unwrap(), text);
 }

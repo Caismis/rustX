@@ -180,9 +180,17 @@ fn compaction_adoption_survives_a_cold_open_and_requires_a_committed_request() {
     );
     assert_eq!(start(&store, &adopted).started.sequence, started.sequence);
     let retry = retry(&adopted);
-    start(&store, &retry);
+    let retried = start(&store, &retry).started;
     assert_eq!(relation(&store, &retry), json!({"action":"reuse"}));
     assert!(document(&store, &retry).unwrap()["summary"]["compaction_adoption"].is_null());
+    for sequence in [started.sequence, retried.sequence] {
+        let page = store
+            .request_field_page_at(sequence, sequence, &["messages".into()], 0, 2)
+            .unwrap();
+        assert_eq!(page.fields[0].value["compaction_summary"], true);
+        assert_eq!(page.fields[0].value["role"], "user");
+        assert!(page.fields[1].value.get("compaction_summary").is_none());
+    }
 }
 
 fn freeze_with_headers(store: &SqliteConversationStore, request: &mut RequestSnapshot) {
@@ -196,7 +204,8 @@ fn freeze_with_headers(store: &SqliteConversationStore, request: &mut RequestSna
         messages: history.messages,
         images: ResolvedImages::new(),
         response_byte_limit: None,
-        prompt_fallback_authorization: Default::default(),
+        prompt_fallback_authorization:
+            rustx_types::model::types::PromptFallbackAuthorization::default(),
         continuation: None,
         continuation_source: None,
     };

@@ -75,25 +75,3 @@ impl Serialize for Raw<'_> {
         }
     }
 }
-pub struct Canonical<'a> {
-    pub value: &'a serde_json::Value,
-    pub provenance: Raw<'a>,
-}
-impl Serialize for Canonical<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::{Error as _, SerializeMap as _};
-        let value = self
-            .value
-            .as_object()
-            .ok_or_else(|| S::Error::custom("canonical request descriptor is not object"))?;
-        let mut map = serializer.serialize_map(Some(value.len()))?;
-        for (key, value) in value {
-            if key == "provenance" {
-                map.serialize_entry(key, &self.provenance)?;
-            } else {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        map.end()
-    }
-}
