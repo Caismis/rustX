@@ -1,9 +1,9 @@
 import { boundedSettings, sourceReceipt } from './fixture';
 import { displayText, translator } from '../src/locale/translation';
 import { workspaceApprovalBlock, approvalIdentity, approvalMutation } from '../src/app/new-conversation/approval';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { assign, createActor, setup, type ActorRefFrom, type InspectionEvent } from 'xstate';
-import type { ConfigurationApplication, SourceMutation, SourceSettings } from '../../protocol/app-server/v89';
+import type { ConfigurationApplication, SourceMutation, SourceSettings, WorkflowToolSource } from '../../protocol/app-server/v89';
 import { admitsSourceMutation, mutationOutcome, settingsTargetMachine } from '../src/app/settings/machines/settings-target';
 import { awaitingCommitObservation, discardable, requiresReview, unitTransactionMachine } from '../src/app/settings/machines/unit-transaction';
 import { applicationCurrent, applicationKnown, observationUnavailable, sessionConfigurationMachine } from '../src/app/settings/machines/session-configuration';
@@ -15,6 +15,7 @@ import type { ConfigurationPort, WriteOutcome } from '../src/app/settings/machin
 import { ConfigurationSystem } from '../src/app/settings/machines/system';
 import { revisionSelector, userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
+import { ToolCatalogReads } from '../src/client/tool-catalog';
 import type { AppServerClient } from '../src/client/app-server';
 import type { ClientView, ConnectionState } from '../src/client/contracts';
 import type { ProductHostWorkspaces, WorkspaceConfigurationOperation, WorkspaceConfigurationResult } from '../shared/workspaces/host';
@@ -1984,6 +1985,7 @@ function scriptedClient() {
   };
   const requests: { method: string; authority?: number; resolve: (value: unknown) => void; reject: (reason?: unknown) => void }[] = [];
   const client = {
+    toolCatalog: new ToolCatalogReads(),
     getSnapshot: () => view,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     // The configuration owner consumes a materialized read port.
@@ -1996,6 +1998,7 @@ function scriptedClient() {
   } as unknown as AppServerClient;
   return {
     system: new ConfigurationSystem(client),
+    toolCatalog: client.toolCatalog,
     pending: (method: string) => requests.filter(request => request.method === method),
     /** Every request issued under one exact authority revision. */
     issuedUnder: (authority: number) => requests.filter(request => request.authority === authority).map(request => request.method),
@@ -2121,6 +2124,41 @@ it.each(['acknowledged', 'conflicted', 'rejected', 'uncertain'] as const)('R26 a
   expect(isolated.context.units).toEqual({});
   expect(mutationOutcome(isolated)).toEqual({ kind: 'none' });
   expect(isolated.context.rejection).toBeUndefined();
+});
+
+it.each(['generation', 'authority'] as const)('an MCP write settles after %s replacement and refreshes only its authority’s tool catalog', async replacement => {
+  const native = scriptedClient();
+  onTestFinished(() => native.toolCatalog.invalidate());
+  const target = native.system.settingsTarget(userSettingsTarget, () => undefined);
+  target.send({ type: 'ATTACH' });
+  await flush();
+  const before = projection('r1');
+  native.pending('configuration/sourcesRead')[0].resolve({ type: 'source_settings', projection: boundedSettings(before) });
+  await flush();
+  const mutation: SourceMutation = { kind: 'mcp', id: 'notes', authored: null };
+  const selector = revisionSelector(mutation);
+  const identity = JSON.stringify(mutation);
+  const revision = before.user_mcp.revision;
+  target.send({ type: 'UNIT.EDIT', identity, selector, revision, value: null });
+  target.send({ type: 'UNIT.SUBMIT', identity, selector, revision, mutation });
+  await flush();
+  const [write] = native.pending('configuration/sourceWrite');
+  expect(write).toBeDefined();
+  const unit = target.getSnapshot().context.units[identity];
+
+  if (replacement === 'authority') native.replaceAuthority();
+  else native.replaceGeneration();
+  const source: WorkflowToolSource = { source_id: 'notes', kind: 'mcp', scope: 'user', state: 'listed', tools: [] };
+  const read = native.toolCatalog.scope(String(native.transport().authorityRevision), async () => ({ sources: [source] })).source('notes', 'user');
+  await read.load();
+  const listing = read.getSnapshot();
+  expect(listing).toEqual({ status: 'ready', value: source });
+
+  write.resolve({ type: 'sources_written', revision: 'mcp-committed', configuration_revision: null });
+  await flush();
+  expect(unit.getSnapshot().context.submitted?.committed).toBe('mcp-committed');
+  expect(mutationOutcome(target.getSnapshot()).kind).toBe('committed');
+  expect(read.getSnapshot()).toEqual(replacement === 'authority' ? listing : { status: 'idle' });
 });
 
 it('R26 the configuration system observes its client through exactly one subscription, and an unchanged authority retires nothing', async () => {

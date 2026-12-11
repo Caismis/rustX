@@ -77,7 +77,7 @@ it('failed cold selection keeps its local draft and preserves previous native at
   expect(f.server.client.isAttachmentControlCurrent('A', proof)).toBe(true);
   expect(f.actor.getSnapshot().context.error).toContain('refused');
   expect(mutations(f.server)).toHaveLength(count + 1); expect(f.server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(snapshots);
-  expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority', 'draftOwnership']);
+  expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority']);
 });
 it('an authoritatively attached destination commits synchronously and supersedes held cold settlement', async () => {
   const f = await fixture(); f.server.held.add('thread/resume');
@@ -129,7 +129,7 @@ for (const target of [userSettingsTarget, workspaceSettingsTarget('project', 'ru
   expect(f.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'C' });
   expect(f.actor.getSnapshot().context.error).toBeUndefined(); expect(controls()).toBe(false);
   expect(f.server.client.isAttachmentControlCurrent('A', f.server.client.getSnapshot().views.A.attachmentObservation)).toBe(true);
-  expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority', 'draftOwnership']);
+  expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority']);
 });
 it('drawer dismissal retains the exact selected target but not the right to close a reopened drawer', async () => {
   const f = await fixture(), original = f.server.client.target('A'); f.server.held.add('thread/resume');
@@ -172,7 +172,10 @@ it('authority replacement retires preparation and old controls without admitted-
   const request = await f.server.waitFor('thread/resume', 3);
   f.actor.send({ type: 'AUTHORITY', generation: f.server.client.getSnapshot().generation, authority: (f.server.client.getSnapshot().authorityRevision ?? 0) + 1 });
   f.server.reply(request); await f.server.client.waitForAttachment('C', () => true);
-  expect(controls()).toBe(false); expect(f.actor.getSnapshot().context.route.kind).toBe('new-conversation'); expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority', 'draftOwnership']);
+  expect(controls()).toBe(false);
+  expect(f.actor.getSnapshot().context).toMatchObject({ route: { kind: 'new-conversation' }, pending: undefined, draftSession: undefined });
+  expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority']);
+  expect(mutations(f.server).filter(request => request.method === 'thread/resume' && f.server.sessionForThread(request.params.threadId) === 'C')).toHaveLength(1);
 });
 
 it.each(['cancel', 'newer Session', 'new authority'] as const)('cold reconnect cannot revive a publication retired by %s', async outcome => {
@@ -200,8 +203,10 @@ it.each(['cancel', 'newer Session', 'new authority'] as const)('cold reconnect c
   expect(f.server.requests.filter(row => ['session/submissionIntent', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/detach'].includes(row.request.method))).toEqual([]);
 });
 
-it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('native draft creation keeps settlement while %s supersedes its route publication', async destination => {
+it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Send retains its creation receipt while %s supersedes route publication', async destination => {
   const f = await fixture(); f.actor.send({ type: 'DRAFT', workspaceId: 'workspace-a' });
+  const startupRequests = () => f.server.requests.filter(row => ['thread/start', 'session/submissionIntent', 'tools/catalog', 'inbound/queue'].includes(row.request.method));
+  expect(startupRequests()).toEqual([]);
   const control = f.actor.getSnapshot().context.control, generation = f.server.client.getSnapshot().generation, binding = String(f.actor.getSnapshot().context.binding);
   const { firstSubmitPort } = await import('../src/app/new-conversation/port');
   const host = { ...f.server.workspaceHost, resolveWorkspace: async () => ({ cwd: '/workspace/A' }) };
@@ -214,24 +219,31 @@ it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('native dr
   });
   const work = firstSubmissions(f.server.client).submit(binding, { workspaceId: 'workspace-a', text: 'Native execution intent', files: [] }, port);
   const request = await f.server.waitFor('thread/start', 1);
+  expect(request.params).toMatchObject({ submission: true, settings: { cwd: '/workspace/A' } });
   if (destination === 'Settings') f.actor.send({ type: 'SETTINGS', destination: { type: 'OPEN', target: userSettingsTarget } });
   else {
     if (destination === 'newer cold Session') f.server.held.add('thread/resume');
     f.actor.send({ type: 'OPEN', destination: { kind: 'session', sessionId: destination === 'newer cold Session' ? 'C' : 'B', sidebar: false } });
   }
   const cold = destination === 'newer cold Session' ? await f.server.waitFor('thread/resume', 3) : undefined;
-  f.server.reply(request); await work;
+  f.server.reply(request);
+  expect(await work).toBe(destination === 'Settings');
+  const createdAttachments = f.server.requests.filter(row => row.request.method === 'thread/resume' && f.server.sessionForThread(row.request.params.threadId) === 'A-created');
+  expect(createdAttachments).toHaveLength(destination === 'Settings' ? 1 : 0);
   if (cold) {
     expect(f.actor.getSnapshot().context.route).toEqual({ kind: 'session-draft', sessionId: 'C' });
     expect(f.actor.getSnapshot().context.pending?.destination).toMatchObject({ kind: 'session', sessionId: 'C' });
-    expect(f.server.requests.filter(row => row.request.method === 'thread/resume' && f.server.sessionForThread(row.request.params.threadId) === 'A-created')).toHaveLength(0);
     f.server.reply(cold); await idle(f.actor);
   }
-  expect(f.server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
   expect(f.actor.getSnapshot().context.route).toEqual(destination === 'Settings' ? { kind: 'settings' } : { kind: 'session', sessionId: destination === 'newer cold Session' ? 'C' : 'B' });
-  expect(f.actor.getSnapshot().context.error).toBeUndefined(); expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority', 'draftOwnership']);
-  expect(firstSubmissions(f.server.client).draft(binding)?.session?.id).toBe('A-created');
-  expect(f.server.requests.filter(row => row.request.method === 'inbound/queue')).toHaveLength(destination === 'Settings' ? 1 : 0);
+  expect(f.actor.getSnapshot().context.error).toBeUndefined();
+  expect(Object.keys(f.actor.getSnapshot().children)).toEqual(['nativeAuthority']);
+  const submissions = firstSubmissions(f.server.client);
+  const settled = submissions.draft(binding);
+  expect(settled).toMatchObject({ session: { id: 'A-created', conversation: 'created-conversation' }, phase: destination === 'Settings' ? 'admitted' : 'failed' });
+  expect(submissions.session('A-created')).toBe(settled);
+  expect(settled?.draft.text).toBe(destination === 'Settings' ? '' : 'Native execution intent');
+  expect(startupRequests().map(row => row.request.method)).toEqual(destination === 'Settings' ? ['thread/start', 'inbound/queue'] : ['thread/start']);
   if (destination === 'Settings') {
     f.settings.send({ type: 'SUSPEND' });
     f.actor.send({ type: 'DRAFT', workspaceId: 'workspace-b' });
