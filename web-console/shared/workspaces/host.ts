@@ -1,6 +1,6 @@
-import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v88.ts';
-import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v88.ts';
-import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v88.ts';
+import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnostic, PluginInventoryPage, PluginList, PluginRefresh, PluginRefreshResult, SourceMutation, SourceScope, SourceSettings, SourceTarget } from '../../../protocol/app-server/v89.ts';
+import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v89.ts';
+import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v89.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
 import type { DocumentRequest, DocumentResult } from '../documents.ts';
 import type { FileBytes, FileReadOptions } from '../file-preview.ts';

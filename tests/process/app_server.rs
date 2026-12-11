@@ -198,7 +198,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":88,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":89,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn app_server_stdio_real_process_shared_conformance() {
@@ -4448,12 +4448,15 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
     bounded(async {
         let f = Fixture::new().await;
         let (mut child, url, _stderr) = f.ws().await;
-        let old_offer = format!("rustx.app-server.v53, rustx-token.{}", driver::TOKEN);
+        let old_offer = format!(
+            "rustx.app-server.v88, {}",
+            driver::credential_offer(driver::TOKEN)
+        );
         for offer in [
             None,
-            Some("rustx.app-server.v88"),
+            Some("rustx.app-server.v89"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v88, rustx-token.wrong"),
+            Some("rustx.app-server.v89, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -4485,14 +4488,39 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
             )))
             .await
             .unwrap();
-        assert_eq!(json_response(&mut socket).await["id"], 1);
-        // The next two responses prove distinct messages and no duplicate fragment dispatch.
+        let initialized = json_response(&mut socket).await;
+        assert_eq!(initialized["id"], 1);
+        assert_eq!(
+            initialized["result"]["protocol_version"],
+            rustx::app_server::protocol::APP_SERVER_PROTOCOL_VERSION
+        );
+        // The next responses prove distinct messages and no duplicate fragment dispatch.
         for (record, code) in [
             ("{", -32700),
             (r#"{"jsonrpc":"2.0","id":2,"method":"bogus"}"#, -32601),
             (
                 r#"{"jsonrpc":"2.0","id":3,"method":"thread/start","params":{}}"#,
                 -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"session/unload","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":5,"method":"session/projectionDetail","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"method":"mcp/draftPrepare","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":7,"method":"mcp/draftCancel","params":{}}"#,
+                -32601,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":8,"method":"workflow/toolCatalog","params":{}}"#,
+                -32601,
             ),
             ("[]", -32600),
         ] {
@@ -5048,7 +5076,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v88".parse().unwrap(),
+                            "rustx.app-server.v89".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -6397,7 +6425,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v88, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v89, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )

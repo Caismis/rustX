@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
-import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v88';
+import type { McpWrite, ResourcePermissionSet, WorkflowToolChoice } from '../../../../../protocol/app-server/v89';
 import { CatalogIcon } from '../../../presentation/catalog/CatalogIcon';
 import { useTranslation } from '../../../locale/react';
 import { Badge } from '@/components/ui/badge';

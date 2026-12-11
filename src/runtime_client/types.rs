@@ -68,7 +68,8 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// Version 89 combines cursor-relative projection edits with native asynchronous Compaction inspection.
 /// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
 /// Version 92 removes the itemized historical projection detail read.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 92;
+/// Version 93 carries model retry recovery and Code Mode child observations.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 93;
 
 /// The external cursor of the Runtime Client observation stream.
 ///
@@ -1193,7 +1194,7 @@ mod tests {
     /// never implies anything about internal event types.
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 92);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 93);
         // Structural independence: no Runtime Client protocol type carries
         // a `schema_version` field, and serialized requests never embed it.
         let request = RuntimeClientRequest::Initialize {

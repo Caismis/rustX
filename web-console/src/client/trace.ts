@@ -2,7 +2,7 @@ import { checkpointReadCutKey } from '../../../protocol/app-server/content-ident
 export {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import type {TraceValueSelector} from '../../../protocol/app-server/trace-field';
-import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v88';
+import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v89';
 
 /** Records requested per older page. */
 export const TRACE_PAGE_SIZE = 32;
@@ -31,8 +31,8 @@ export interface TraceDetailEntry {
   /** One in-flight read; lifecycle refreshes may mark its result stale without cancelling it. */
   readonly read?: object;
   readonly stale?: boolean;
-  readonly content?:import('../../../protocol/app-server/v88').ContentBinding[];
-  readonly readContent?:(ref:import('../../../protocol/app-server/v88').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v88').ContentChunk>;
+  readonly content?:import('../../../protocol/app-server/v89').ContentBinding[];
+  readonly readContent?:(ref:import('../../../protocol/app-server/v89').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v89').ContentChunk>;
   /** A positive finite descriptor is not a complete TraceDetail. */
   readonly page?: CheckpointPage;
   readonly reader?: TraceFieldReader;

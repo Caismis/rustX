@@ -86,6 +86,7 @@ pub(super) async fn initialize(client: &impl AppServerConformanceDriver) {
 }
 #[tokio::test]
 async fn legacy_app_server_revision_is_refused_before_normal_admission() {
+    const PREVIOUS_VERSION: u16 = APP_SERVER_PROTOCOL_VERSION - 1;
     bounded(Box::pin(async {
         let fixture = Fixture::with_session_count(None, 1).await;
         let (client, server) = connected(&fixture, false).await;
@@ -94,7 +95,7 @@ async fn legacy_app_server_revision_is_refused_before_normal_admission() {
                 jsonrpc: JsonRpcVersion::V2,
                 id: RequestId::Integer(0),
                 call: Method::Initialize(InitializeParams {
-                    protocol_version: 80,
+                    protocol_version: PREVIOUS_VERSION,
                     client: ClientIdentity {
                         name: "old-host".into(),
                         version: "1".into(),
@@ -109,7 +110,7 @@ async fn legacy_app_server_revision_is_refused_before_normal_admission() {
         assert_eq!(
             failure.error.data,
             Some(ErrorData::UnsupportedVersion {
-                requested: 80,
+                requested: PREVIOUS_VERSION,
                 supported: APP_SERVER_PROTOCOL_VERSION,
             })
         );
@@ -942,7 +943,7 @@ async fn blocked_websocket_overflows_with_controlled_duplex_capacity() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v88, {}",
+                "rustx.app-server.v89, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()
@@ -1355,7 +1356,7 @@ async fn authenticated_websocket_capacity_is_released_after_client_reaping() {
         request.headers_mut().insert(
             "sec-websocket-protocol",
             format!(
-                "rustx.app-server.v88, {}",
+                "rustx.app-server.v89, {}",
                 driver::credential_offer(driver::TOKEN)
             )
             .parse()

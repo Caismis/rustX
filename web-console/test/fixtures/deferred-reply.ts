@@ -1,4 +1,4 @@
-import type { ContentRef, RuntimeClientSnapshot } from '../../../protocol/app-server/v88';
+import type { ContentRef, RuntimeClientSnapshot } from '../../../protocol/app-server/v89';
 import { checkpoint, type Server } from '../fixture';
 import { messageSource } from '../../../protocol/app-server/content-identity';
 

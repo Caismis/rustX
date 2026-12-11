@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CanonicalContentLocator, ContentBinding, ForegroundToolExecution } from '../../../../protocol/app-server/v88';
+import type { CanonicalContentLocator, ContentBinding, ForegroundToolExecution } from '../../../../protocol/app-server/v89';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
 import { readContentText } from '../../client/content-text';
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode';
-import type { CheckpointPage } from '../../../../protocol/app-server/v88';
+import type { CheckpointPage } from '../../../../protocol/app-server/v89';
 import { childHistoryReadCut, observationSourceIdentity, useContentSource, useObservationSource } from './ObservationSource';
 
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;

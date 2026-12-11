@@ -4,7 +4,7 @@ import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { Message } from '../src/app/agent/Message';
 import { installTranscriptWindow } from '../src/client/transcript';
 import { snapshot, readingWindow } from './fixture';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v88';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v89';
 
 const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { id: `m-${cursor}`, role: 'assistant', content: [{ type: 'text', text }] } } });
 afterEach(cleanup);

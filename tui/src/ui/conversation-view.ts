@@ -1,7 +1,7 @@
 import {threadStatusText} from '../../../protocol/app-server/thread-status.ts';
-import type {ThreadStatusEntry} from '../../../protocol/app-server/v88.ts';
+import type {ThreadStatusEntry} from '../../../protocol/app-server/v89.ts';
 import { Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
-import type { CodeModeObservation, CollectionFrontier } from "../../../protocol/app-server/v88.ts";
+import type { CodeModeObservation, CollectionFrontier } from "../../../protocol/app-server/v89.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import { correlateTools } from "../presentation/tools.ts";
 import { selectTodos } from "../presentation/todos.ts";

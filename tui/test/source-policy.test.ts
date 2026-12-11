@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { SourceSettings } from '../../protocol/app-server/v88.ts';
+import type { SourceSettings } from '../../protocol/app-server/v89.ts';
 import { editSourcePolicy } from '../src/commands/source-policy.ts';
 
 const workspace = { kind: 'workspace', directory: '/work/project' } as const;

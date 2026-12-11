@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { WorkflowModelPolicy, WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../../../../../../protocol/app-server/v88';
+import type { WorkflowModelPolicy, WorkflowModelChoices, WorkflowModelChoicesQuery } from '../../../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../../../locale/react';
 import { encodeField, type FieldAddress, type FieldStep } from '../../../document/fields';
 import type { WorkflowScopePort } from '../../../port';

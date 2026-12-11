@@ -637,8 +637,8 @@ the first available source, including when several parallel producers have
 completed. Native analysis exposes possible ancestors for these selectors.
 The compiler still requires matching types and proves at least one source on
 every activation, preserving rustX's definite-reference contract; ordinary
-nodes do not gain access to optional branch producers. The old flat named
-group output format is removed; App Server v81 requires the grouping flag.
+nodes do not gain access to optional branch producers. The App Server requires
+the grouping flag.
 
 ### Code Execution and Variable Assigner
 

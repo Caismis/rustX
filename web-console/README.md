@@ -74,7 +74,7 @@ that operator-owned integration. Use the launcher for complete local composition
 
 Native authentication admits trusted clients of one user's App Server. WebUI,
 TUI and external clients may share writable attachments to one Conversation.
-The browser sends subprotocols `rustx.app-server.v88` and `rustx-token.<base64url-no-pad(token bytes)>` in its
+The browser sends subprotocols `rustx.app-server.v89` and `rustx-token.<base64url-no-pad(token bytes)>` in its
 WebSocket handshake. No arbitrary authorization header, native URL credential,
 OAuth, tenancy, BFF or production hosting layer is introduced. Use the matching
 App Server transport token, never a provider key. Provider/MCP credentials are
@@ -135,7 +135,7 @@ and never rewrites an unsaved draft's base outside the explicit review workflow.
   come from `snapshot.messages`; current activity comes from `snapshot.attempt`.
   An in-flight message with an already committed ID is suppressed. No Harness
   event model, fake V3 Session log, optimistic conversation or event reducer exists.
-- `src/client/`: one WebSocket, generated `protocol/app-server/v88.ts` unions,
+- `src/client/`: one WebSocket, generated `protocol/app-server/v89.ts` unions,
   correlation IDs, initialize/capabilities, bounded requests, native routing,
   replaceable snapshots, connection/attachment fences and wire observer. Rust DTOs
   remain authoritative. The shared generator normalizes schema `$ref` siblings

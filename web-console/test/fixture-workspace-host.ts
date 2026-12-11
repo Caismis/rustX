@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import { LocalWorkspaceHost, type LocalHostConfig } from '../host/workspaces.ts';
-import type { SourceSettings } from '../../protocol/app-server/v88.ts';
+import type { SourceSettings } from '../../protocol/app-server/v89.ts';
 import type { ClientWorkspace } from '../host/workspace-picker.ts';
 import { WorkspaceHostError } from '../shared/workspaces/host.ts';
 

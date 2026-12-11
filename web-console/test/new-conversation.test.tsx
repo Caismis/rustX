@@ -8,7 +8,7 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { routeFixture } from './shell-navigation-fixture';
 import { RpcFailure } from '../src/client/errors';
 import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
-import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v88';
+import type { CatalogModelView, SourceSettings } from '../../protocol/app-server/v89';
 import { cfg3Source } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
 import { modelPreferences, NewSessionModelPreference } from '../src/app/model-preference';

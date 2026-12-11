@@ -1,6 +1,6 @@
 import type {
   PluginProvenance, RuntimeClientSnapshot, ResourceFamily, SourceInspection, SourceScope, SourceSettings, WorkflowInspection,
-} from '../../../../../protocol/app-server/v88';
+} from '../../../../../protocol/app-server/v89';
 type CapabilityInspection = NonNullable<NonNullable<RuntimeClientSnapshot['resources']>['inspection']>;
 import { resourceCapability, toolSourceId, type ResourceCapability } from '../../settings/capability';
 import type { ExtensionFamily } from '../../settings/projection';

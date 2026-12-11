@@ -7,7 +7,7 @@ import { CodeBlock } from '../../presentation/markdown/CodeBlock';
 import { ToolArtifacts } from '../components/Artifact';
 import { CodeModeChildren, useCodeModeRun } from './CodeModeChildren';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v88';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v89';
 import { codeModeReader, readToolOccurrence, type useToolInput } from './tool-source';
 
 export function CodeModeTool({ input, inspect, disclosure }: {

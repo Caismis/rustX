@@ -3,7 +3,7 @@ import { chooseCossOption } from './coss-select';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createActor } from 'xstate';
-import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v88';
+import type { WorkflowCandidateAnalysis, WorkflowAnalysisQuery, WorkflowAnalysisReport, WorkflowFileDocument, WorkflowToolChoice } from '../../protocol/app-server/v89';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
 import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkflowScopePort } from '../src/app/workflows/port';

@@ -1,4 +1,4 @@
-import type { PluginSourceId, SourceScope } from '../../../../protocol/app-server/v88';
+import type { PluginSourceId, SourceScope } from '../../../../protocol/app-server/v89';
 
 export type ResourceModule = 'subagents' | 'mcp' | 'skills' | 'hooks' | 'plugins';
 export interface PluginFocus { scope: SourceScope; binding: string; source?: PluginSourceId; workspaceId?: string }

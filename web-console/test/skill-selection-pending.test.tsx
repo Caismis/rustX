@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
-import type { MethodResult, SourceSettings } from '../../protocol/app-server/v88';
+import type { MethodResult, SourceSettings } from '../../protocol/app-server/v89';
 import { ResourceBrowser } from '../src/app/resources/shared/ResourceBrowser';
 import { useSkillCatalog } from '../src/app/resources/skills/useSkillCatalog';
 import { cfg3Source } from './cfg3-data';

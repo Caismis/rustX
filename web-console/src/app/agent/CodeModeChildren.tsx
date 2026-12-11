@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
-import type { CodeModeChild, CheckpointPage } from '../../../../protocol/app-server/v88';
+import type { CodeModeChild, CheckpointPage } from '../../../../protocol/app-server/v89';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';

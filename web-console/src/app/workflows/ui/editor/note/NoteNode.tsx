@@ -13,7 +13,7 @@ import { $getSelectionStyleValueForProperty, $isAtNodeEnd, $patchStyleText, $set
 import { $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $getSelection, $isParagraphNode, $isRangeSelection, FORMAT_TEXT_COMMAND, type EditorThemeClasses, type LexicalEditor, type RangeSelection } from 'lexical';
 import clsx from 'clsx';
 import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { WorkflowNote, WorkflowNoteTheme } from '../../../../../../../protocol/app-server/v88';
+import type { WorkflowNote, WorkflowNoteTheme } from '../../../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../../../locale/react';
 import { ShortcutKeys } from '../../../../../presentation/primitives/ShortcutKeys';
 import { IconCheckOutline16, IconEllipsisOutline16 } from '../../../../../presentation/primitives/icons';

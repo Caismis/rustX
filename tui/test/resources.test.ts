@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { renderSkills, renderTools } from "../src/commands/presentation.ts";
-import type { PluginProvenance } from "../../protocol/app-server/v88.ts";
+import type { PluginProvenance } from "../../protocol/app-server/v89.ts";
 import { reduce } from "../src/presentation/projection.ts";
 import { renderResourceBanner, displayPath } from "../src/ui/components/resources.ts";
 import { plainText } from "../src/ui/theme.ts";

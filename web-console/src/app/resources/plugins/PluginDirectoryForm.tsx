@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
-import type { PluginBindingKey, PluginDirectorySource } from '../../../../../protocol/app-server/v88';
+import type { PluginBindingKey, PluginDirectorySource } from '../../../../../protocol/app-server/v89';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';

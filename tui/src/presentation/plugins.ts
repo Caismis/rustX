@@ -1,4 +1,4 @@
-import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginRef, PluginProvenance } from '../../../protocol/app-server/v88.ts';
+import type { PluginComponent, PluginDiagnostic, PluginInventoryEntry, PluginRef, PluginProvenance } from '../../../protocol/app-server/v89.ts';
 import type { PluginInventory } from '../app-server/plugins.ts';
 import type { PresentationState } from './state.ts';
 import { sanitizeField } from '../sanitize.ts';

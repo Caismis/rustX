@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 import { chooseOption, openResourceModule, settingsReady, SettingsSurface } from './settings-harness';
 import { userSettingsTarget, workspaceSettingsTarget } from '../src/app/settings/projection';
-import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v88';
+import type { MethodResult, SkillDisplay } from '../../protocol/app-server/v89';
 import { RpcFailure } from '../src/client/errors';
 
 afterEach(cleanup);

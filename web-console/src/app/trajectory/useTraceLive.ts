@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { InFlightAssistantMessage, RuntimeClientToolOccurrence, TraceLiveInspection, TraceRecord } from '../../../../protocol/app-server/v88';
+import type { InFlightAssistantMessage, RuntimeClientToolOccurrence, TraceLiveInspection, TraceRecord } from '../../../../protocol/app-server/v89';
 
 export type TraceLiveReader = (request: string | null, tool: RuntimeClientToolOccurrence | null, after: TraceLiveInspection['revision'] | null, current: () => boolean) => Promise<TraceLiveInspection | undefined>;
 

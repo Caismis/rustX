@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { TraceToolDefinition } from '../../protocol/app-server/v88';
+import type { TraceToolDefinition } from '../../protocol/app-server/v89';
 import { completeTools } from '../src/client/request-system';
 import { readRequestField } from '../src/client/trace-content';
 import { traceRecord, requestDetail } from './trace-fixture';

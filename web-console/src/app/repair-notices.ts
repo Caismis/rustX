@@ -1,4 +1,4 @@
-import type { ConfigRepairReceipt } from '../../../protocol/app-server/v88';
+import type { ConfigRepairReceipt } from '../../../protocol/app-server/v89';
 import type { AppServerClient } from '../client/app-server';
 import type { SourceRepairObservation } from '../client/contracts';
 import { SOURCE_REPAIR_WORKSPACES } from '../../../protocol/app-server/source-repair';

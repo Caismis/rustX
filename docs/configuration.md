@@ -1632,8 +1632,8 @@ CAS conflicts preserve drafts. Rescan is a diagnostics action.
 TUI `/settings` authors explicit User/Workspace sources; `/session settings` inspects
 Session selections and application; the footer shows the same transient status
 and the transcript shows each committed change as a concise notice. `/model` changes Session selection. Neither client parses,
-merges or classifies configuration. App Server protocol 16 is generated from Rust; obsolete
-development protocols are rejected without compatibility decoding.
+merges or classifies configuration. Rust generates the App Server protocol, and
+both clients require the current version.
 
 CFG3 intentionally replaces the previous development configuration and durable
 formats. There are no compatibility readers, aliases, trust commands, migration

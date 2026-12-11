@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, SessionSummary } from '../../protocol/app-server/v88';
+import type { MethodResult, SessionSummary } from '../../protocol/app-server/v89';
 import { configurationSystem } from '../src/app/settings/machines/system';
 import { workspaceSettingsTarget } from '../src/app/settings/projection';
 import { ResourceSurface } from '../src/app/resources/ResourceSurface';

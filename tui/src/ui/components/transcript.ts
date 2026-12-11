@@ -1,5 +1,5 @@
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode.ts';
-import type { CodeModeObservation } from '../../../../protocol/app-server/v88.ts';
+import type { CodeModeObservation } from '../../../../protocol/app-server/v89.ts';
 import { attemptOwnerKey } from '../../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities, messageDescriptors } from '../../presentation/message-descriptors.ts';
 import { sameToolOccurrence, statusIdentity } from '../../../../protocol/app-server/projection.ts';

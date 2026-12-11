@@ -8,7 +8,7 @@ import {AvailabilityDetail} from '../src/app/resources/shared/AvailabilityDetail
 import {McpPermissionDetail} from '../src/app/resources/shared/McpPermissionDetail';
 import {chooseOption,renderEditor} from './settings-harness';
 import {cfg3Source} from './cfg3-data';
-import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v88';
+import type {SourceScope,SourceSettings,WorkflowToolChoice} from '../../protocol/app-server/v89';
 afterEach(cleanup);
 const toolChoice = (name: string, description: string): WorkflowToolChoice =>
   ({ name, description, input_schema: {}, result: { type: 'text' } });

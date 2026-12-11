@@ -1321,7 +1321,7 @@ never reopens.
 
 ### Host chunked results
 
-App Server v87 includes `uploadScope` on each delivered `item/tool/call`.
+App Server v89 includes `uploadScope` on each delivered `item/tool/call`.
 A Host combines that scope with the callback request ID, thread, turn, tool
 call and its own `UploadId` to address a candidate. Scope is specific to the
 receiving connection and subscription. Resubscription produces a new scope
