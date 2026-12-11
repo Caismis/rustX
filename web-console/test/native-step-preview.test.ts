@@ -13,7 +13,7 @@ import { readGeometrySource } from '../src/client/geometry-source';
 import { importGlb } from '../src/app/components/documents/geometry/glb';
 import { disposeScene, modelScene } from '../src/app/components/documents/geometry/scene-resources';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
-import type { WorkbenchCall } from '../src/workspaces/workbench';
+import type { WorkbenchCall } from '../shared/workspaces/workbench';
 import { stepRootCases } from './geometry-step-fixtures';
 
 const cleanup = vi.hoisted(() => ({ barrier: undefined as undefined | ((path: string) => Promise<void>) }));

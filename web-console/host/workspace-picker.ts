@@ -1,4 +1,4 @@
-import { WorkspaceHostError, WorkspaceRegisteredElsewhere } from '../src/workspaces/host.ts';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere } from '../shared/workspaces/host.ts';
 
 export interface ClientWorkspace {
   id: string;

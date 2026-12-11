@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readGeometrySource } from '../src/client/geometry-source';
-import { settlementFailureKind, WorkspaceHostError } from '../src/workspaces/host';
+import { settlementFailureKind, WorkspaceHostError } from '../shared/workspaces/host';
 import { PreviewDemand, SESSION_FILE_MAX_TRANSFERS } from '../src/client/session-files';
 import { PREVIEW_POLICY } from '../src/client/preview-policy';
 import { FILE_PREVIEW_LIMITS as L, type FileBytes, type FileReadOptions } from '../shared/file-preview';

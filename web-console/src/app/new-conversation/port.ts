@@ -2,10 +2,10 @@ import { UploadFailure } from '../../client/uploads';
 import { randomUuid } from '../../../../protocol/app-server/random';
 import { RequestNotDispatched } from '../../client/errors';
 import { modelPreferences } from '../model-preference';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import type { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { AttachmentTarget } from '../../../../protocol/app-server/v88';
 import type { FirstSubmitPort } from './first-submit';
 

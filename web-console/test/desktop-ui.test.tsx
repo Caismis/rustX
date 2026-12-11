@@ -2,8 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { OpenWorkspace } from '../src/app/agent/OpenWorkspace';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import { WorkspaceHostError, type ProductHostWorkspaces } from '../src/workspaces/host';
-import type { DesktopCatalog, DesktopLaunch } from '../src/workspaces/desktop';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../shared/workspaces/host';
+import type { DesktopCatalog, DesktopLaunch } from '../shared/workspaces/desktop';
 import type { AppServerClient } from '../src/client/app-server';
 import { localeController } from '../src/locale/controller';
 afterEach(cleanup);

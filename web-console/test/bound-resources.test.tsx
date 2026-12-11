@@ -8,7 +8,7 @@ import { ResourceSurface } from '../src/app/resources/ResourceSurface';
 import { bindResourceTransfer } from '../src/workspaces/resource-transfer';
 import { WorkspaceAssociations } from '../src/workspaces/associations';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 import { cfg3Client, cfg3Host } from './cfg3-fixture';
 
 afterEach(cleanup);

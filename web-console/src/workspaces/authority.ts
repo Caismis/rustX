@@ -1,5 +1,5 @@
-import { sameEndpoint } from './endpoint';
-import { WorkspaceHostError, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog } from './host';
+import { sameEndpoint } from '../../shared/workspaces/endpoint';
+import { WorkspaceHostError, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog } from '../../shared/workspaces/host';
 
 export interface WorkspaceAuthorityObservation {
   readonly scope: WorkspaceAuthorityScope;

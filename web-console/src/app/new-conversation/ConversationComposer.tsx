@@ -6,9 +6,9 @@ import { useEffect, useEffectEvent, useState, useSyncExternalStore, type Compone
 import type { SessionModelConfig } from '../../../../protocol/app-server/v88';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionView } from '../../client/contracts';
-import type { ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import { sameEndpoint } from '../../workspaces/endpoint';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Button } from '../../presentation/primitives/Button';
 import { IconChevronDownOutline14, IconFolderClose16 } from '../../presentation/primitives/icons';

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { HttpWorkspaceHost } from '../src/workspaces/http-host';
 import { WorkspaceSessionAdmission } from '../src/workspaces/session-admission';
-import type { WorkspaceCatalog } from '../src/workspaces/host';
+import type { WorkspaceCatalog } from '../shared/workspaces/host';
 import type { OperationAdmission } from '../src/client/contracts';
 import { Server, endpoint } from './fixture';
 

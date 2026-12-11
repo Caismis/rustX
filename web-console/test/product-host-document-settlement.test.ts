@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FixtureWorkspaceHost as LocalWorkspaceHost } from './fixture-workspace-host.ts';
 import { OfficeSettlementError } from '../host/documents/office-cgroup';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 
 const boundary = vi.hoisted(() => ({ read: vi.fn(), convert: vi.fn() }));
 vi.mock('../host/file-read', async original => ({ ...await original<typeof import('../host/file-read')>(), readNativeDelivery: boundary.read }));

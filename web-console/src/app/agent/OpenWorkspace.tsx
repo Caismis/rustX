@@ -2,9 +2,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import { WorkspaceHostError, type ProductHostWorkspaces } from '../../workspaces/host';
-import { sameEndpoint } from '../../workspaces/endpoint';
-import type { DesktopAppId, DesktopCatalog, DesktopTarget } from '../../workspaces/desktop';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../../../shared/workspaces/host';
+import { sameEndpoint } from '../../../shared/workspaces/endpoint';
+import type { DesktopAppId, DesktopCatalog, DesktopTarget } from '../../../shared/workspaces/desktop';
 import { useTranslation } from '../../locale/react';
 import { message } from '../../locale/translation';
 import { useToastNotice } from '../../locale/use-toast-notice';

@@ -1,8 +1,9 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
-import { resolve, relative, dirname } from 'node:path';
+import { resolve, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import { execFileSync } from 'node:child_process';
+import { checkLayerBoundaries, formatBoundaryViolations } from './boundaries.ts';
 const web = resolve(import.meta.dirname, '..');
 const repository = resolve(web, '..');
 const inventory = JSON.parse(readFileSync(resolve(web, 'source-inventory.json'), 'utf8'));
@@ -56,37 +57,9 @@ function walk(directory: string): string[] { return readdirSync(directory, { wit
 for (const file of [...walk(resolve(web, 'src')), ...walk(resolve(web, 'test'))]) {
   const content = readFileSync(file, 'utf8');
   if (content.includes('Copyright (c) 2026 DeepSeek')) assert(destinations.has(relative(repository, file)), `Uninventoried derived source ${file}`);
-  if (!/\.tsx?$/.test(file) || !file.includes('/src/presentation/')) continue;
-  assert(!/\b(localStorage|sessionStorage|indexedDB|WebSocket)\b|\bfetch\s*\(/.test(content), `Presentation authority or persistence API in ${file}`);
-  const ast = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
-  function check(node: ts.Node) {
-    let specifier: string | undefined;
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) specifier = node.moduleSpecifier.text;
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteral(node.arguments[0])) specifier = node.arguments[0].text;
-    if (specifier) {
-      assert(!/deepseek|cordis|protocol|client|bindings/.test(specifier), `Authority import ${specifier} in ${file}`);
-      if (specifier.startsWith('.')) {
-        const imported = resolve(dirname(file), specifier);
-        const localePresentation = ['react', 'translation'].some(name => imported === resolve(web, 'src/locale', name));
-        assert(localePresentation || imported.startsWith(resolve(web, 'src/presentation') + '/'), `Layer escape ${file}: ${specifier}`);
-      }
-    }
-    ts.forEachChild(node, check);
-  }
-  check(ast);
 }
-for (const file of walk(resolve(web, 'src/locale')).filter(file => /\.ts$/.test(file))) {
-  const ast = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-  function checkLocale(node: ts.Node) {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-      const specifier = node.moduleSpecifier.text;
-      assert(specifier === 'react' || (specifier.startsWith('.') && resolve(dirname(file), specifier).startsWith(resolve(web, 'src/locale') + '/')), `Native authority in locale layer ${file}`);
-    }
-    if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && ts.isIdentifier(node.expression)) assert(!['fetch', 'WebSocket'].includes(node.expression.text), `Network authority in locale layer ${file}`);
-    ts.forEachChild(node, checkLocale);
-  }
-  checkLocale(ast);
-}
+const { checkedFiles, violations } = checkLayerBoundaries({ webDir: web, repoDir: repository });
+assert(violations.length === 0, `Layer boundary violations:\n${formatBoundaryViolations(violations)}`);
 for (const entry of inventory.inspected_only) verifyReference(entry);
 const notice = inventory.files.find((entry: { upstream: string }) => entry.upstream === 'LICENSE');
 assert(createHash('sha256').update(readFileSync(resolve(repository, notice.destination))).digest('hex') === notice.upstream_sha256, 'Harness license changed');
@@ -96,4 +69,4 @@ if (process.argv.includes('--artifact')) {
   // the shipped bundle (see src/app/settings/forms/inert-devtools-event-client.ts).
   for (const file of walk(resolve(web, 'dist')).filter(path => path.endsWith('.js'))) assert(!readFileSync(file, 'utf8').includes('tanstack-connect'), `Form devtools channel shipped in ${file}`);
 }
-console.log(`Verified ${destinations.size} source records and presentation dependency boundary`);
+console.log(`Verified ${destinations.size} source records and ${checkedFiles} layered boundary files`);

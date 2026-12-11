@@ -2,8 +2,8 @@ import type { McpProbeResult, ModelProbeOutcome, ModelProbeSource, PluginDiagnos
 import type { AttachmentTarget, CanonicalContentLocator, SessionFileReference } from '../../../protocol/app-server/v88.ts';
 import type { ErrorData, WorkflowAnalysisReport, WorkflowAnalysisQuery, WorkflowCheckReport, WorkflowFileDocument, WorkflowLibrary, WorkflowModelChoices, WorkflowModelChoicesQuery, WorkflowToolCatalog, WorkflowToolCatalogCursor } from '../../../protocol/app-server/v88.ts';
 import type { WorkflowEdit, WorkflowSource } from '../../../protocol/app-server/workflow-documents.ts';
-import type { DocumentRequest, DocumentResult } from '../../shared/documents.ts';
-import type { FileBytes, FileReadOptions } from '../../shared/file-preview.ts';
+import type { DocumentRequest, DocumentResult } from '../documents.ts';
+import type { FileBytes, FileReadOptions } from '../file-preview.ts';
 export interface DeliveryRead { agent_id?: string; target: AttachmentTarget; locator: CanonicalContentLocator; delivery_index: number; read?: FileReadOptions }
 export interface DeliveryBytes extends FileBytes { file: SessionFileReference }
 export type ResourceTransferMutation = Extract<SourceMutation, { kind: 'resource_transfer' }>;
@@ -173,12 +173,12 @@ export function settlementFailureKind(cause: unknown): SettlementFailureKind | u
 }
 
 export interface ProductHostWorkspaces {
-  openDeliveryPreview?(scope: WorkspaceAuthorityScope, read: DeliveryRead, signal: AbortSignal): Promise<import('../../shared/file-preview.ts').FilePreviewOperation>;
-  openWorkspacePreview?(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, signal: AbortSignal): Promise<import('../../shared/file-preview.ts').FilePreviewOperation>;
+  openDeliveryPreview?(scope: WorkspaceAuthorityScope, read: DeliveryRead, signal: AbortSignal): Promise<import('../file-preview.ts').FilePreviewOperation>;
+  openWorkspacePreview?(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, signal: AbortSignal): Promise<import('../file-preview.ts').FilePreviewOperation>;
   /** Targeted change hints. Initial version is native-authorized after the
    * watcher is ready; every hint still requires a fresh authorized probe. */
-  observeDelivery?(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation>;
-  observeWorkspaceFile?(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation>;
+  observeDelivery?(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../file-observation.ts').PreviewObservation>;
+  observeWorkspaceFile?(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal): Promise<import('../file-observation.ts').PreviewObservation>;
   workbench?(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, signal?: AbortSignal): Promise<import('./workbench.ts').WorkbenchResult>;
   previewDocument?(scope: WorkspaceAuthorityScope, request: DocumentRequest, signal?: AbortSignal): Promise<DocumentResult>;
   desktopCatalog?(scope: WorkspaceAuthorityScope, refresh?: boolean): Promise<import('./desktop.ts').DesktopCatalog>;

@@ -10,7 +10,7 @@ import type { GeometryImportStage } from '../src/app/components/documents/geomet
 import { GeometryError } from '../src/app/components/documents/geometry/limits';
 import * as progressive from '../src/app/components/documents/geometry/progressive';
 import type { GeometrySource } from '../shared/geometry-source';
-import { WorkspaceHostError } from '../src/workspaces/host';
+import { WorkspaceHostError } from '../shared/workspaces/host';
 const graphics = vi.hoisted(() => vi.fn(() => ({ dispose: vi.fn() })));
 const imports = vi.hoisted(() => ({ pending: [] as { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[], cad: [] as { stage: (stage: GeometryImportStage) => void; resolve: (value: unknown) => void }[], mounts: [] as { fit: ReturnType<typeof vi.fn>; setOutlines: ReturnType<typeof vi.fn>; setProjection: ReturnType<typeof vi.fn>; setNavigationMode: ReturnType<typeof vi.fn>; focusAxis: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; publish: (patch: unknown) => void; pending?: unknown; saved?: unknown; flush: ReturnType<typeof vi.fn> }[] }));
 vi.mock('../src/app/components/documents/geometry/glb', () => ({ importGlb: () => new Promise((resolve, reject) => { imports.pending.push({ resolve, reject }); }) }));

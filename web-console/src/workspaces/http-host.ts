@@ -4,7 +4,7 @@ import { randomUuid } from '../../../protocol/app-server/random';
 import { fileResponse } from './file-response';
 import { FILE_PREVIEW_LIMITS } from '../../shared/file-preview.ts';
 import { FileObservationFeed } from './file-observation';
-import { WorkspaceHostError, WorkspaceRegisteredElsewhere, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from './host.ts';
+import { WorkspaceHostError, WorkspaceRegisteredElsewhere, settlementFailureKind, validateLocations, type ProductHostWorkspaces, type WorkspaceAuthorityScope, type WorkspaceCatalog, type WorkspaceConfigurationOperation, type WorkspaceConfigurationResult, type WorkspacePluginOperation, type WorkspacePluginResult, type DeliveryRead, type DeliveryBytes, type WorkflowHostOperation, type WorkflowHostResult } from '../../shared/workspaces/host.ts';
 
 export class HttpWorkspaceHost implements ProductHostWorkspaces {
   private observations?: FileObservationFeed;
@@ -12,7 +12,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   async observeDelivery(scope: WorkspaceAuthorityScope, read: DeliveryRead, file: import('../../../protocol/app-server/v88.ts').SessionFileReference, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
     return this.observeFile(scope, { read, file }, changed, signal);
   }
-  observeWorkspaceFile(scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal) {
+  observeWorkspaceFile(scope: WorkspaceAuthorityScope, call: import('../../shared/workspaces/workbench.ts').WorkbenchCall, changed: () => void, signal: AbortSignal) {
     return this.observeFile(scope, { call }, changed, signal);
   }
   private async observeFile(scope: WorkspaceAuthorityScope, coordinates: unknown, changed: () => void, signal: AbortSignal): Promise<import('../../shared/file-observation.ts').PreviewObservation> {
@@ -56,12 +56,12 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
     if (!response.ok) throw await responseFailure(response);
     return response.json();
   }
-  workbench = (scope: WorkspaceAuthorityScope, call: import('./workbench').WorkbenchCall, signal?: AbortSignal) => ['preview', 'office'].includes(call.request.kind)
-    ? this.settledFileCall<import('./workbench').WorkbenchResult>('workbench', scope, call, signal)
-    : this.call<import('./workbench').WorkbenchResult>('workbench', { scope, call }, signal);
-  desktopCatalog = (scope: WorkspaceAuthorityScope, refresh = false) => this.call<import('./desktop.ts').DesktopCatalog>('desktop-catalog', { scope, refresh });
-  openWorkspace = async (scope: WorkspaceAuthorityScope, target: import('./desktop.ts').DesktopTarget, application: import('./desktop.ts').DesktopAppId) => {
-    try { return await this.call<import('./desktop.ts').DesktopLaunch>('desktop-open', { scope, target, application }); }
+  workbench = (scope: WorkspaceAuthorityScope, call: import('../../shared/workspaces/workbench').WorkbenchCall, signal?: AbortSignal) => ['preview', 'office'].includes(call.request.kind)
+    ? this.settledFileCall<import('../../shared/workspaces/workbench').WorkbenchResult>('workbench', scope, call, signal)
+    : this.call<import('../../shared/workspaces/workbench').WorkbenchResult>('workbench', { scope, call }, signal);
+  desktopCatalog = (scope: WorkspaceAuthorityScope, refresh = false) => this.call<import('../../shared/workspaces/desktop.ts').DesktopCatalog>('desktop-catalog', { scope, refresh });
+  openWorkspace = async (scope: WorkspaceAuthorityScope, target: import('../../shared/workspaces/desktop.ts').DesktopTarget, application: import('../../shared/workspaces/desktop.ts').DesktopAppId) => {
+    try { return await this.call<import('../../shared/workspaces/desktop.ts').DesktopLaunch>('desktop-open', { scope, target, application }); }
     catch (cause) {
       if (cause instanceof WorkspaceHostError) throw cause;
       throw new WorkspaceHostError('Launch acknowledgement lost; the application may have started. Check the Host desktop before trying again.', undefined, true);
@@ -113,7 +113,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   readDelivery = (scope: WorkspaceAuthorityScope, read: DeliveryRead, signal?: AbortSignal) =>
     this.settledFileCall<DeliveryBytes>('file', scope, read, signal);
   openDeliveryPreview = (scope: WorkspaceAuthorityScope, read: DeliveryRead, signal: AbortSignal) => this.openPreview(scope, { source: 'delivery', read }, signal);
-  openWorkspacePreview = (scope: WorkspaceAuthorityScope, call: import('./workbench.ts').WorkbenchCall, signal: AbortSignal) => this.openPreview(scope, { source: 'workspace', call }, signal);
+  openWorkspacePreview = (scope: WorkspaceAuthorityScope, call: import('../../shared/workspaces/workbench.ts').WorkbenchCall, signal: AbortSignal) => this.openPreview(scope, { source: 'workspace', call }, signal);
   private async openPreview(scope: WorkspaceAuthorityScope, coordinates: object, signal: AbortSignal): Promise<import('../../shared/file-preview.ts').FilePreviewOperation> {
     const bound = await this.settledFileCall<Pick<import('../../shared/file-preview.ts').FilePreviewOperation, 'version' | 'bytes' | 'file' | 'nativeStep'> & { identity: string }>('file', scope, coordinates, signal, 'preview-open');
     if (!/^[a-f0-9-]{36}$/.test(bound.identity) || !bound.version || !Number.isSafeInteger(bound.bytes) || bound.bytes < 0) throw new Error('Invalid preview operation');
@@ -183,7 +183,7 @@ export class HttpWorkspaceHost implements ProductHostWorkspaces {
   }
   renameWorkspace = (scope: WorkspaceAuthorityScope, id: string, displayName: string) => this.call<void>('rename', { scope, id, displayName });
   reorderWorkspace = (scope: WorkspaceAuthorityScope, id: string, before?: string) => this.call<void>('reorder', { scope, id, before });
-  selectWorkspace = (scope: WorkspaceAuthorityScope, id: string, intent: import('./host.ts').WorkspaceSelectionIntent) => this.call<void>('select', { scope, id, intent }, undefined, true);
+  selectWorkspace = (scope: WorkspaceAuthorityScope, id: string, intent: import('../../shared/workspaces/host.ts').WorkspaceSelectionIntent) => this.call<void>('select', { scope, id, intent }, undefined, true);
   removeWorkspace = (scope: WorkspaceAuthorityScope, id: string) => this.workspaceMutation<void>('remove', { scope, id });
   resolveWorkspace = (id: string, endpoint: string) => this.call<{ cwd: string }>('resolve', { id, endpoint });
   classifyLocations = async (cwds: readonly string[], endpoint: string, authorityId?: string, signal?: AbortSignal) => {

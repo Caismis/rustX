@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { createActor } from 'xstate';
 import type { WorkflowLibrary } from '../../protocol/app-server/v88';
 import type { WorkflowEdit } from '../../protocol/app-server/workflow-documents.ts';
-import type { WorkflowCommit } from '../src/workspaces/host';
+import type { WorkflowCommit } from '../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../src/workspaces/authority';
 import { workflowSurfaceMachine } from '../src/app/workflows/machines/surface';
 import { WorkflowOperationError, type WorkflowScope, type WorkflowScopePort } from '../src/app/workflows/port';

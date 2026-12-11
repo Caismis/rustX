@@ -1,6 +1,6 @@
 import { SettingsNotice } from './SettingsFeedback';
 import { useEffect, useState } from 'react';
-import type { ProductHostWorkspace, ProductHostWorkspaces } from '../../workspaces/host';
+import type { ProductHostWorkspace, ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import { useTranslation } from '../../locale/react';
 import { Menu } from '../../presentation/primitives/Menu';
 import { IconChevronDownOutline14, IconFolderClose16 } from '../../presentation/primitives/icons';

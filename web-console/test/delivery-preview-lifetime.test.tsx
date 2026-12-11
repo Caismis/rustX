@@ -5,7 +5,7 @@ import { DeliveryCards } from '../src/app/components/Artifact';
 import { ArtifactPreview, PreviewContext, type PreviewArtifact } from '../src/app/components/ArtifactPreview';
 import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
 import { WorkspaceAuthority } from '../src/workspaces/authority';
-import type { DeliveryBytes, DeliveryRead, ProductHostWorkspaces } from '../src/workspaces/host';
+import type { DeliveryBytes, DeliveryRead, ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { PresentedDelivery } from '../src/bindings/present';
 import { Server } from './fixture';
 

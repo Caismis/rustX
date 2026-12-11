@@ -9,7 +9,7 @@ import { WorkspaceFile, fileTabView, type WorkbenchCall } from '../../src/app/co
 import { previewDemands } from '../../src/client/session-files';
 import type { FilePreviewOperation } from '../../shared/file-preview';
 import { WorkspaceAuthority } from '../../src/workspaces/authority';
-import { WorkspaceHostError, type ProductHostWorkspaces } from '../../src/workspaces/host';
+import { WorkspaceHostError, type ProductHostWorkspaces } from '../../shared/workspaces/host';
 import { localeController } from '../../src/locale/controller';
 import { applyTheme } from '../../src/app/appearance';
 import { geometryFormat } from '../../src/app/components/documents/geometry/format';

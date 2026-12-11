@@ -4,7 +4,7 @@ import { createActor } from 'xstate';
 import { statusSource } from './workflow-fixtures';
 import type { WorkflowFileDocument } from '../../protocol/app-server/v88';
 import type { WorkflowEdit, WorkflowSource } from '../../protocol/app-server/workflow-documents.ts';
-import type { WorkflowCommit } from '../src/workspaces/host';
+import type { WorkflowCommit } from '../shared/workspaces/host';
 import { blockAt } from '../src/app/workflows/document/model';
 import { renameNode } from '../src/app/workflows/document/commands';
 import { describeField, encodeField, nodeField } from '../src/app/workflows/document/fields';

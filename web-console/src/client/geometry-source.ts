@@ -1,7 +1,7 @@
 import { FILE_PREVIEW_LIMITS as L, isFileData, type FileBytes } from '../../shared/file-preview';
 import type { FilePreviewOperation, NativeStepPreviewTiming } from '../../shared/file-preview';
 import type { GeometrySourceConsumer } from '../../shared/geometry-source';
-import { settlementFailureKind, WorkspaceHostError } from '../workspaces/host';
+import { settlementFailureKind, WorkspaceHostError } from '../../shared/workspaces/host';
 
 type Open = (signal: AbortSignal) => Promise<FilePreviewOperation>;
 /** Internal policies: streamed STL defaults to bounded adaptive reads; complete-input GLB/CAD defaults to two reads. */
