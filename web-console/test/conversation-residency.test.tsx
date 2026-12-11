@@ -268,24 +268,24 @@ it.each(['cancelled', 'failed', 'timed_out', 'limit_exceeded'] as const)('execut
   terminal.attempt = { attempt_id: 'exact-attempt', turn: 2, phase: { type: 'settled', outcome:
     outcome === 'cancelled' ? { type: 'cancelled', reason: 'user_requested' } : outcome === 'limit_exceeded' ? { type: 'limit_exceeded', limit: 'max_turns' } : outcome === 'failed' ? { type: 'failed', error: { type: 'runtime', error: { type: 'internal', message: 'fixture' } } } : { type: 'timed_out' } } };
   await act(async () => server.update('A', terminal));
-  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Stopped' : 'Failed' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
   expect(calls()).toEqual(before);
   // Reconstruction removes the live Attempt; history remains entirely projected.
   delete terminal.attempt;
   await act(async () => server.update('A', terminal));
-  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Stopped' : 'Failed' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' })).toBeTruthy();
   const next = live('next attempt'); next.attempt!.attempt_id = 'next-attempt'; next.transcript.entries = terminal.transcript.entries;
   await act(async () => server.update('A', next));
   expect(screen.getByText('next attempt')).toBeTruthy();
-  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Stopped' : 'Failed' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   expect(calls()).toEqual(before);
   expect(input()).toBe(editor); expect(editor.value).toBe('');
   // Fresh subscription after disconnect retains the same native terminal identity.
-  const identity = screen.getByRole('button', { name: outcome === 'cancelled' ? 'Stopped' : 'Failed' }).getAttribute('data-turn-process');
+  const identity = screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' }).getAttribute('data-turn-process');
   await act(async () => { server.socket.close(); await server.connect(); });
-  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Stopped' : 'Failed' }).getAttribute('data-turn-process')).toBe(identity);
+  expect(screen.getByRole('button', { name: outcome === 'cancelled' ? 'Cancelled' : 'Failed' }).getAttribute('data-turn-process')).toBe(identity);
 });
 
 it('a settled live Attempt without a journal projection cannot manufacture terminal history', () => {

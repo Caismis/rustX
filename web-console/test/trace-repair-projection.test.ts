@@ -2,7 +2,6 @@ import {expect,it} from 'vitest';
 import type {CheckpointReadCut,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v88';
 import {traceAttemptKey,traceStepKey} from '../../protocol/app-server/trace-identity';
 import {beginTraceDetail,refreshTrace,replaceTrace,selectTrace} from '../src/client/trace';
-import {modelRetryPlacements} from '../src/bindings/model-retry';
 import {traceRecord,traceTool} from './trace-fixture';
 
 const cut=(revision:string):CheckpointReadCut=>({conversation_id:'original',revision,through:'10',domain_revisions:{},collection_cuts:{}});
@@ -55,18 +54,4 @@ it('inline key reuse observes changed aliases and never caches a deferred Source
  location.attempt_id=null;location.attempt_id_source={type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:20}};
  const deferred=traceAttemptKey(location);location.attempt_id_source.field.sequence=2;
  expect(traceAttemptKey(location)).not.toBe(deferred);
-});
-
-it('one grouped retry pass keeps native owners, predecessor matching and placement order',()=>{
- const a=traceRecord(1,{state:'failed'}),b=traceRecord(2,{state:'failed',location:{...a.location,attempt_id:'attempt-b'}}),retry=traceRecord(3,{state:'running'});
- a.request!.failure_kind='timeout';b.request!.failure_kind='timeout';
- retry.request!.previous_failure_kind='timeout';retry.request!.predecessor={availability:'available',request_id:a.request!.request_id,request_id_source:null};
- const clipped=traceRecord(4,{location:{...a.location,step_id:'later-step'},request:null});
- const records=Object.freeze([a,b,retry,clipped]);
- const result=modelRetryPlacements(records,new Set([retry.request!.assistant_message_id!]));
- expect(result).toHaveLength(2);
- expect(result[0]).toMatchObject({beforeMessageId:retry.request!.assistant_message_id,notice:{request:{id:retry.id},failure:{id:a.id}}});
- expect(result[0].notice.owner).toBe(clipped.location);
- expect(result[1].notice.failure?.id).toBe(b.id);
- expect(result[1].notice.owner).toBe(b.location);
 });
