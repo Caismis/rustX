@@ -80,7 +80,10 @@
     "AgentSkillSelection": {
       "anyOf": [
         {
-          "$ref": "#/$defs/AllTools"
+          "enum": [
+            "all"
+          ],
+          "type": "string"
         },
         {
           "items": {
@@ -1087,6 +1090,31 @@
         }
       ]
     },
+    "SourceExposure": {
+      "enum": [
+        "disabled",
+        "direct",
+        "code_mode"
+      ],
+      "type": "string"
+    },
+    "SourcePolicyDocument": {
+      "additionalProperties": false,
+      "description": "One authored Agent policy. A higher layer replaces this value as a unit.",
+      "properties": {
+        "exposure": {
+          "$ref": "#/$defs/SourceExposure"
+        },
+        "selection": {
+          "$ref": "#/$defs/SourceToolSelection"
+        }
+      },
+      "required": [
+        "exposure",
+        "selection"
+      ],
+      "type": "object"
+    },
     "SourceToolSelection": {
       "anyOf": [
         {
@@ -1094,12 +1122,15 @@
         },
         {
           "items": {
+            "minLength": 1,
             "type": "string"
           },
-          "type": "array"
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         }
       ],
-      "description": "Exactly two trust granularities for one source. This is also the authoring\nboundary: only the literal \"all\" or an exact array is accepted. `All`\ngrants source-wide Tools and negotiated Resources; `Exact` grants only\nthe named ordinary Tools and never source-wide Resources access."
+      "description": "Source-wide authority or a nonempty set of original tool names."
     },
     "SubagentName": {
       "description": "The canonical typed name of one admitted subagent definition.\n\nThe keyspace is deliberately narrow: lowercase ASCII letters, digits,\n`-`, and `_`, starting with a letter. A name is the model-facing routing\ntoken, the durable ownership identity, and the Runtime Client projection\nidentity, so an ambiguous or shell-shaped spelling is rejected at the\nconfiguration boundary rather than normalized later.",
@@ -1205,7 +1236,7 @@
         },
         "sources": {
           "additionalProperties": {
-            "$ref": "#/$defs/SourceToolSelection"
+            "$ref": "#/$defs/SourcePolicyDocument"
           },
           "type": [
             "object"
