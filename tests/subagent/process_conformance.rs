@@ -12,7 +12,7 @@
 //! child-owned frozen-definition installation boundary before it reaches the
 //! Agent Loop. A fully observed child request reaches a never-released header
 //! gate; the inherited 300ms deadline must settle the child before the outer
-//! guard, which is below the default 30s response-start timeout. HTTP bodies
+//! guard, which is below the default 300s response-start timeout. HTTP bodies
 //! are transport evidence, not retry cardinality: cancellation may interrupt
 //! body transfer. Exact timeout retries belong to the manual-clock test
 //! `repeated_runtime_timeouts_use_the_bounded_generic_retry_budget_without_cancellation`.
@@ -26,7 +26,7 @@ use crate::parent::{Parent, ParentBindings};
 /// The outer subprocess conformance guard. The inherited 300ms response-start
 /// policy completes the scripted run in roughly 16s (2s + 4s + 8s of real
 /// retry backoff plus four short deadlines). It is deliberately below the
-/// default 30s response-start timeout: if child composition re-defaults the
+/// default 300s response-start timeout: if child composition re-defaults the
 /// policy, the first gated request cannot settle before this guard expires.
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(27);
 
@@ -181,7 +181,7 @@ async fn a_real_child_inherits_the_frozen_timeout_policy_and_retries_locally() {
     )
     .await
     .expect(
-        "the inherited 300ms child timeout must settle within 27s; a default 30s timeout cannot",
+        "the inherited 300ms child timeout must settle within 27s; a default 300s timeout cannot",
     );
 }
 
