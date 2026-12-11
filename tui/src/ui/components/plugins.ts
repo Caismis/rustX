@@ -1,4 +1,5 @@
 import { fuzzyMatch, Input, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
+import { readToolCatalog } from '../../../../protocol/app-server/tool-catalog.ts';
 import type { ConfigMutation, PluginComponent, PluginDirectorySource, PluginListTarget, PluginRef, SessionPluginOverride, SourceMutation, SourcePolicyDocument } from '../../../../protocol/app-server/v88.ts';
 import type { AppServerClient } from '../../app-server/client.ts';
 import { readPluginInventory, type PluginInventory } from '../../app-server/plugins.ts';
@@ -243,23 +244,34 @@ export class PluginPanel implements PopupContent {
     return { label: `${selection === 'all' ? 'Keep only' : selected ? 'Clear' : 'Select'} tool ${name} · ${server.id}`,
       choose: () => this.#config({ unit: 'source_tools', id: server.id, authored }) };
   }
-  async #browse(server: Registration) {
+  async #browse(server: Registration, refresh = false) {
     const target = this.#inventory!.page.target;
+    const owner = server.provenance.reference.source.scope;
     if (target.kind === 'session' || !server.probe_revision) return;
     const epoch = ++this.#epoch;
+    const current = () => this.#current(epoch);
     this.#catalog = [];
     this.#message = 'Reading tool catalog…';
     this.#show('catalog');
+    const reload = { label: 'Refresh tool catalog', choose: () => { void this.#browse(server, true); } };
     try {
-      const { result } = await this.#options.client.call('mcp/catalog', {
-        target: target.kind === 'workspace' ? {kind: 'workspace', directory: target.directory} : target,
-        execution_session: this.#options.session?.sessionId, id: server.id, expected_revision: server.probe_revision, kind: 'tools',
-      }, 'mcp_probe');
-      if (!this.#current(epoch)) return;
-      this.#message = `Catalog · ${result.outcome}`;
-      if (result.page && server.selection_mode != null) this.#catalog = result.page.tools.map(tool => this.#toolChoice(server, tool.name));
-    } catch (error) { if (this.#current(epoch)) await this.#load(compactDiagnostic(error)); }
-    if (this.#current(epoch)) this.#options.render();
+      const { sources: [source] } = await readToolCatalog({ toolCatalog: async (source, cursor, expected_scope, _signal, refresh) => {
+        const response = await this.#options.client.call('tools/catalog', {
+          target, execution_session: this.#options.session?.sessionId, source, cursor, expected_scope, refresh,
+        }, 'workflow_tool_catalog');
+        return response.catalog;
+      } }, server.id, owner, { owns: current, refresh });
+      if (!current()) return;
+      if (!source) throw new Error('Missing source in tool catalog');
+      this.#message = `Catalog · ${source.state}`;
+      this.#catalog = [reload, ...(source.state === 'listed' && server.selection_mode != null
+        ? source.tools.map(tool => this.#toolChoice(server, tool.name)) : [])];
+    } catch (error) {
+      if (!current()) return;
+      this.#message = compactDiagnostic(error);
+      this.#catalog = [reload];
+    }
+    if (current()) this.#options.render();
   }
 
   async #machine(machine: 'server' | 'client') {
