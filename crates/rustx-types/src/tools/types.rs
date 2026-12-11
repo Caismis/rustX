@@ -377,10 +377,38 @@ pub struct ToolExecutionResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolResultProjection {
     parts: Vec<String>,
+    ordinary: Option<usize>,
+    truncated: bool,
     contains_non_text_content: bool,
 }
 
 impl ToolResultProjection {
+    /// Tool-owned text, excluding the projection's own truncation notice.
+    #[must_use]
+    pub fn ordinary_content(&self) -> &str {
+        let Some(index) = self.ordinary else {
+            return "";
+        };
+        let text = &self.parts[index];
+        if self.truncated {
+            &text[..text.len().saturating_sub(CONTENT_TRUNCATION_MARKER.len())]
+        } else {
+            text
+        }
+    }
+
+    /// Reserved status, truncation, artifact and continuation feedback.
+    pub fn feedback(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().enumerate().filter_map(|(index, text)| {
+            if Some(index) == self.ordinary {
+                self.truncated
+                    .then_some(CONTENT_TRUNCATION_MARKER.trim_start())
+            } else {
+                Some(text.as_str())
+            }
+        })
+    }
+
     /// Returns the already-bounded text parts in canonical order.
     #[must_use]
     pub fn parts(&self) -> &[String] {
@@ -476,12 +504,7 @@ impl ToolExecutionResult {
                 .map(ModelToolResultPart::Text)
                 .collect());
         }
-        let feedback = Self::project_result(
-            &[],
-            &self.status,
-            self.managed_output.as_deref(),
-            &self.artifacts,
-        );
+        let feedback = self.project_with_content(&[]);
         let mut remaining =
             crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES.saturating_sub(feedback.byte_len());
         let mut parts = Vec::new();
@@ -547,32 +570,43 @@ impl ToolExecutionResult {
 
     /// Apply the same projection and bounds when a native producer supplies a textual view.
     pub fn project_with_content(&self, content: &[ToolResultContent]) -> ToolResultProjection {
-        Self::project_result(
-            content,
-            &self.status,
-            self.managed_output.as_deref(),
-            &self.artifacts,
+        self.project_result(
+            content.iter(),
+            content.iter().any(|block| {
+                matches!(
+                    block,
+                    ToolResultContent::File(_) | ToolResultContent::Image(_)
+                )
+            }),
+        )
+    }
+
+    /// For consumers that represent media with separate typed references.
+    pub fn text_projection(&self) -> ToolResultProjection {
+        self.project_result(
+            self.content.iter().filter(|block| {
+                matches!(
+                    block,
+                    ToolResultContent::Text(_) | ToolResultContent::Json { .. }
+                )
+            }),
+            false,
         )
     }
 
     /// The single projection policy borrows only model-visible fields. Media
     /// segments never clone the full result or unrelated execution metadata.
-    fn project_result(
-        content: &[ToolResultContent],
-        status: &ToolExecutionStatus,
-        managed_output: Option<&ManagedOutputContinuation>,
-        artifacts: &[crate::message::content::FileReference],
+    fn project_result<'a>(
+        &self,
+        content: impl Iterator<Item = &'a ToolResultContent>,
+        contains_non_text_content: bool,
     ) -> ToolResultProjection {
         const STATUS_TRUNCATION_MARKER: &str = "\n...[tool status truncated]";
         let bound = crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
 
+        let status = &self.status;
+        let managed_output = self.managed_output.as_deref();
         let has_status = *status != ToolExecutionStatus::Success;
-        let contains_non_text_content = content.iter().any(|block| {
-            matches!(
-                block,
-                ToolResultContent::File(_) | ToolResultContent::Image(_)
-            )
-        });
         // Reserve the minimum truthful continuation before allowing a large
         // status diagnostic to consume the result budget. This makes the
         // locator/guidance structural rather than something that can be
@@ -602,7 +636,7 @@ impl ToolExecutionResult {
         // materialization. Derive their text here, never in canonical JSON or
         // managed output that cannot participate in reference remapping.
         let artifacts = render_artifact_references(
-            artifacts,
+            &self.artifacts,
             bound.saturating_sub(reserved + usize::from(reserved > 0)),
         );
         let reserved = reserved
@@ -614,7 +648,10 @@ impl ToolExecutionResult {
                 + usize::from(continuation.is_some())
                 + usize::from(artifacts.is_some()),
         );
-        let content = render_tool_owned_content(content, content_budget);
+        let prefix = render_content_prefix(content, content_budget);
+        let truncated = prefix.overflowed;
+        let content = prefix.finish(CONTENT_TRUNCATION_MARKER);
+        let ordinary = (!content.is_empty()).then_some(usize::from(has_status));
 
         let parts = [status, Some(content), artifacts, continuation]
             .into_iter()
@@ -623,6 +660,8 @@ impl ToolExecutionResult {
             .collect();
         let projection = ToolResultProjection {
             parts,
+            ordinary,
+            truncated,
             contains_non_text_content,
         };
         debug_assert!(
@@ -678,9 +717,12 @@ fn render_tool_owned_content(content: &[ToolResultContent], budget: usize) -> St
     render_content_prefix(content, budget).finish(CONTENT_TRUNCATION_MARKER)
 }
 
-fn render_content_prefix(content: &[ToolResultContent], budget: usize) -> ProjectionText {
+fn render_content_prefix<'a>(
+    content: impl IntoIterator<Item = &'a ToolResultContent>,
+    budget: usize,
+) -> ProjectionText {
     let mut text = ProjectionText::new(budget);
-    for (index, block) in content.iter().enumerate() {
+    for (index, block) in content.into_iter().enumerate() {
         if index > 0 {
             text.append("\n");
         }
