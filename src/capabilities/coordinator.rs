@@ -1508,9 +1508,14 @@ impl CapabilityCoordinator {
             .collect::<std::collections::BTreeSet<_>>();
         for source in &code_sources {
             let server = crate::tools::mcp::source_server_id(source);
+            // Workflow and hook demand keeps its own admission contract. An
+            // unavailable shared MCP source contributes no Code Mode binding.
+            let independently_demanded_mcp = matches!(source, ToolSourceId::Mcp(_))
+                && inputs.source_demand.live_mcp.contains(source);
             let unavailable = prepared_mcp
                 .get(&server)
                 .and_then(|outcome| outcome.as_ref().err())
+                .filter(|_| !independently_demanded_mcp)
                 .cloned();
             let missing = || format!("Code Mode source {source} has no prepared execution binding");
             if let Some(reason) =

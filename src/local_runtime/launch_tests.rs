@@ -1771,6 +1771,178 @@ async fn cfg3_optional_root_failures_publish_unavailable_without_evaluating_unus
     }
 }
 
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test]
+async fn unavailable_code_mode_source_disables_only_the_workflow_that_requires_it() {
+    use crate::capabilities::selection::{SourceResolutionFailure, ToolSelectionError};
+    use crate::runtime::workflow::{WorkflowDependencyFailure, WorkflowId, WorkflowRunError};
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+
+    let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
+    let f = Fixture::new();
+    let configure = |offline_defined| {
+        let mut sources = json!({"healthy": {"url": fixture.endpoint}});
+        if offline_defined {
+            sources["offline"] = json!({"command":"/does/not/exist"});
+        }
+        f.mcp(true, sources);
+    };
+    configure(true);
+    let healthy = format!(
+        "origin: source, source_id: healthy, name: {}",
+        fixture.control.echo()
+    );
+    let offline = "origin: source, source_id: offline, name: inspect";
+    let workflow = format!(
+        "description: Check two tools.\nblock:
+  input: {{type: object}}
+  nodes:
+    start: {{type: start}}
+    healthy:
+      type: tool
+      selector: {{{healthy}}}
+      arguments: {{type: literal, value: {{}}}}
+      result: {{type: text}}
+    required:
+      type: tool
+      selector: {{{offline}}}
+      arguments: {{type: literal, value: {{}}}}
+      result: {{type: text}}
+    done: {{type: return, outputs: []}}
+  edges: [{{from: start, to: healthy}}, {{from: healthy, to: required}}, {{from: required, to: done}}]
+"
+    );
+    let file = install_workflow(&f, &workflow);
+    std::fs::write(
+        file.with_file_name("sibling.yaml"),
+        workflow.replace(offline, &healthy),
+    )
+    .unwrap();
+    f.project(json!({"agent": {
+        "tools": {"builtin": ["read"], "sources": {
+            "offline": {"exposure": "code_mode", "selection": "all"},
+            "healthy": {"exposure": "code_mode", "selection": "all"}
+        }}, "workflows": ["example", "sibling"]
+    }}));
+
+    let launch = f.resolve();
+    let controller = super::session_controller::SessionController::open(&launch.runtime_root)
+        .expect("one catalog owner for both admissions");
+    let product = compose_admitted_with_controller(&launch, &controller)
+        .await
+        .unwrap();
+    let resources = product.runtime().runtime_resources();
+    let broken = WorkflowId::parse("example").unwrap();
+    let sibling = WorkflowId::parse("sibling").unwrap();
+    let Err(WorkflowRunError::Disabled { diagnostics, .. }) =
+        resources.workflows().executable(&broken)
+    else {
+        panic!("no part of a Workflow with an unavailable dependency may execute");
+    };
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].path, "block.nodes.required.selector");
+    assert!(matches!(
+        &diagnostics[0].reason,
+        WorkflowDependencyFailure::Tool(ToolSelectionError::SourceUnavailable {
+            reason: SourceResolutionFailure::Unavailable { .. },
+            ..
+        })
+    ));
+    assert!(resources.workflows().executable(&sibling).is_ok());
+    let snapshot = product.capability().current_snapshot();
+    let tools = snapshot.tool_registry().definitions();
+    for name in ["read", "sibling", crate::tools::code_mode::NAME] {
+        assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
+    }
+    assert!(!tools.iter().any(|tool| tool.name == "example"));
+    let directory = product.capability().build_code_directory(&snapshot);
+    let sources = directory.sources(None).unwrap();
+    let sources = sources["items"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["source"], "healthy");
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    product.shutdown().await.unwrap();
+
+    // Independent Workflow demand itself confers no authority to an undefined source.
+    configure(false);
+    let error = compose_admitted_with_controller(&f.resolve(), &controller)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Code Mode source offline"),
+        "{error}"
+    );
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "mcp-fixture")]
+#[tokio::test]
+async fn unavailable_code_mode_source_keeps_its_required_hook_fail_closed() {
+    use crate::message::{content::TextBlock, types::UserContentBlock};
+    use crate::runtime::conversation_runtime::InboundAdmissionError;
+    use crate::runtime::identity::McpServerId;
+    use crate::tools::mcp::fixture::streamable_http::{HttpFixture, HttpFixtureControl};
+
+    let fixture = HttpFixture::start(HttpFixtureControl::new()).await;
+    let f = Fixture::new();
+    f.mcp(
+        true,
+        json!({
+            "offline": {"command":"/does/not/exist"},
+            "healthy": {"url":fixture.endpoint}
+        }),
+    );
+    f.user(json!({
+        "agent": {"model": {"model":"host/one"}, "tools": {
+            "builtin": ["read"], "sources": {
+                "offline": {"exposure": "code_mode", "selection": "all"},
+                "healthy": {"exposure": "direct", "selection": [fixture.control.echo()]}
+            }
+        }},
+        "hooks": [{"id":"required", "phase":"user_prompt_submit", "deadline_ms":1000,
+            "handler":{"type":"mcp_tool", "server":"offline", "tool":"decide", "arguments":{}}}]
+    }));
+    let launch = f.resolve();
+    let config = launch.config();
+    assert!(crate::runtime::hooks::mcp_authority(config, &config.hooks[0]).is_some());
+    let product = compose_admitted(&launch).await.unwrap();
+    let offline = McpServerId::new("offline");
+    let healthy = McpServerId::new("healthy");
+    let availability = product.capability().availability();
+    assert!(matches!(
+        availability[&ToolSourceId::Mcp(offline.clone())],
+        CapabilitySourceState::Unavailable { .. }
+    ));
+    assert_eq!(
+        availability[&ToolSourceId::Mcp(healthy.clone())],
+        CapabilitySourceState::Ready
+    );
+    let snapshot = product.capability().current_snapshot();
+    assert!(snapshot.hook_mcp_binding(&offline).is_none());
+    let sibling = crate::tools::mcp::mcp_tool_id(&healthy, &fixture.control.echo());
+    assert!(
+        snapshot
+            .tool_registry()
+            .definitions()
+            .iter()
+            .any(|tool| tool.id.as_str() == sibling)
+    );
+    let result = product
+        .runtime()
+        .submit_inbound(vec![UserContentBlock::Text(TextBlock {
+            text: "Require the hook to authorize this prompt".into(),
+        })])
+        .await;
+    assert!(
+        matches!(result, Err(InboundAdmissionError::HookGate { reason }) if reason.contains("authorized current tool contract"))
+    );
+    assert_eq!(fixture.control.catalog_reads(), 1);
+    assert_eq!(fixture.control.accepted_calls(), 0);
+    product.shutdown().await.unwrap();
+    fixture.shutdown().await;
+}
+
 #[tokio::test]
 async fn cfg271_missing_empty_and_unprepared_python_allow_native_startup() {
     for populated in [None, Some(false), Some(true)] {
