@@ -528,10 +528,7 @@ pub(super) async fn dispatch_runtime(
             target: _,
             after_cursor,
         } => {
-            let journal_through = tokio::task::spawn_blocking(move || authority.journal_frontier())
-                .await
-                .map_err(|_| domain(ErrorData::OperationFailed))?
-                .map_err(client_error)?;
+            let journal_through = authority.subscription_journal_frontier();
             let registration = route.registration.replace(
                 || {
                     route
