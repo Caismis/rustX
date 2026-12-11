@@ -1314,6 +1314,7 @@ mod observation_identity;
 pub mod observation_members;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod observation_members;
+mod observation_model_recovery;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod observation_statistics;
 #[cfg(not(any(test, feature = "test-hooks")))]

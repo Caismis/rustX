@@ -3378,6 +3378,10 @@ export type MethodResult =
       registration_id: string;
       target: AttachmentTarget;
       after_cursor: RuntimeClientCursor;
+      /**
+       * Durable Journal frontier captured before subscription. Absent for an empty Journal.
+       */
+      journal_through?: string | null;
       type: 'subscribed';
     }
   | {
@@ -4383,6 +4387,25 @@ export type ConfigurationDomain =
  */
 export type RuntimeClientTranscriptCursor = string;
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AbortedDraftProvenance".
+ */
+export type AbortedDraftProvenance =
+  'superseded' | 'failed' | 'user_cancelled' | 'interrupted' | 'cancelled';
+/**
+ * The recovery budget that authorized a new primary model request.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelRetryRecovery".
+ */
+export type ModelRetryRecovery =
+  'transient_backoff' | 'context_overflow_compact' | 'corrective_generation';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelRetryState".
+ */
+export type ModelRetryState = 'scheduled' | 'started' | 'closed';
+/**
  * Identifies one durable runtime event.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4401,6 +4424,17 @@ export type TurnProcessOutcome =
   | 'failed'
   | 'timed_out'
   | 'limit_exceeded';
+/**
+ * Why an operation was cancelled.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CancellationReason".
+ */
+export type CancellationReason =
+  | 'user_requested'
+  | 'runtime_shutdown'
+  | 'parent_cancelled'
+  | 'subagent_execution_deadline_exceeded';
 /**
  * The normalized client-visible failure of one attempt.
  *
@@ -5778,7 +5812,7 @@ export type RuntimeClientEvent =
           }
         | {
             /**
-             * Why the attempt was cancelled.
+             * Why an operation was cancelled.
              */
             reason:
               | 'user_requested'
@@ -6029,7 +6063,7 @@ export type RuntimeClientEvent =
           }
         | {
             /**
-             * The first-winner cancellation cause from the owning attempt.
+             * Why an operation was cancelled.
              */
             reason:
               | 'user_requested'
@@ -6591,7 +6625,7 @@ export type RuntimeClientTranscriptItem =
           }
         | {
             /**
-             * The first-winner cancellation cause.
+             * Why an operation was cancelled.
              */
             reason:
               | 'user_requested'
@@ -9069,7 +9103,7 @@ export type ToolExecutionStatus =
     }
   | {
       /**
-       * Why the execution was cancelled.
+       * Why an operation was cancelled.
        */
       reason:
         | 'user_requested'
@@ -9096,17 +9130,6 @@ export type ToolExecutionStatus =
       detail: string;
       type: 'outcome_unknown';
     };
-/**
- * Why an operation was cancelled.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CancellationReason".
- */
-export type CancellationReason =
-  | 'user_requested'
-  | 'runtime_shutdown'
-  | 'parent_cancelled'
-  | 'subagent_execution_deadline_exceeded';
 /**
  * The semantic phase at which a tool call was cancelled.
  *
@@ -9226,7 +9249,7 @@ export type InteractionSettlement =
     }
   | {
       /**
-       * The first-winner cancellation cause.
+       * Why an operation was cancelled.
        */
       reason:
         | 'user_requested'
@@ -9295,7 +9318,7 @@ export type RuntimeClientAttemptPhase =
           }
         | {
             /**
-             * Why the attempt was cancelled.
+             * Why an operation was cancelled.
              */
             reason:
               | 'user_requested'
@@ -9514,7 +9537,7 @@ export type RuntimeClientOutcome =
     }
   | {
       /**
-       * Why the attempt was cancelled.
+       * Why an operation was cancelled.
        */
       reason:
         | 'user_requested'
@@ -10081,7 +10104,7 @@ export type InteractionOutcome =
     }
   | {
       /**
-       * The first-winner cancellation cause from the owning attempt.
+       * Why an operation was cancelled.
        */
       reason:
         | 'user_requested'
@@ -13244,6 +13267,10 @@ export interface ConversationWindow {
  */
 export interface RuntimeClientTranscriptPage {
   /**
+   * Logical model steps and retained drafts at the page Journal cut.
+   */
+  model_recovery?: ModelRecoveryView | null;
+  /**
    * The exact native source cut from which bodies and evidence were read.
    */
   source_cut?: ObservationReadCut | null;
@@ -13272,6 +13299,69 @@ export interface RuntimeClientTranscriptPage {
    * The exclusive cursor for the next older page.
    */
   next_cursor?: RuntimeClientTranscriptCursor | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelRecoveryView".
+ */
+export interface ModelRecoveryView {
+  drafts: AbortedAssistantDraft[];
+  chains: ModelRetryChain[];
+}
+/**
+ * The cursor identifies either the inline Assistant row or its deferred descriptor.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AbortedAssistantDraft".
+ */
+export interface AbortedAssistantDraft {
+  cursor: RuntimeClientTranscriptCursor;
+  step: ModelStepKey;
+  request_id: RequestId;
+  /**
+   * Pending until a retry schedule or Attempt terminal commits.
+   */
+  provenance?: AbortedDraftProvenance | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelStepKey".
+ */
+export interface ModelStepKey {
+  conversation_id: ConversationId;
+  attempt_id: AttemptId;
+  step_id: TurnId;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelRetryChain".
+ */
+export interface ModelRetryChain {
+  step: ModelStepKey;
+  entries: ModelRetryEntry[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelRetryEntry".
+ */
+export interface ModelRetryEntry {
+  failed_request_id: RequestId;
+  failure_kind: ModelErrorKind;
+  failure_message: string;
+  scheduled_at: string;
+  /**
+   * The Journal position at which this schedule became durable.
+   */
+  scheduled_sequence: string;
+  retry_delay_ms?: string | null;
+  retry_index: number;
+  retry_max: number;
+  recovery: ModelRetryRecovery;
+  state: ModelRetryState;
+  /**
+   * Preserved after closure. Absent when the retry never started.
+   */
+  started_request_id?: RequestId | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -13548,7 +13638,7 @@ export interface RuntimeClientTranscriptEntry {
             }
           | {
               /**
-               * The first-winner cancellation cause.
+               * Why an operation was cancelled.
                */
               reason:
                 | 'user_requested'
@@ -13604,6 +13694,7 @@ export interface TurnProcessView {
   message_count: number;
   tool_call_count: number;
   outcome: TurnProcessOutcome;
+  cancellation_reason?: CancellationReason | null;
   /**
    * Normalized terminal failure, retained at its durable transcript position.
    */
@@ -13814,7 +13905,7 @@ export interface ToolExecutionResult {
       }
     | {
         /**
-         * Why the execution was cancelled.
+         * Why an operation was cancelled.
          */
         reason:
           | 'user_requested'
@@ -14004,7 +14095,7 @@ export interface ToolExecutionResult1 {
       }
     | {
         /**
-         * Why the execution was cancelled.
+         * Why an operation was cancelled.
          */
         reason:
           | 'user_requested'
@@ -14430,7 +14521,7 @@ export interface ToolExecutionResult2 {
       }
     | {
         /**
-         * Why the execution was cancelled.
+         * Why an operation was cancelled.
          */
         reason:
           | 'user_requested'
@@ -15483,6 +15574,10 @@ export interface RuntimeClientDeliveryItem {
  */
 export interface RuntimeClientTranscriptPage1 {
   /**
+   * Logical model steps and retained drafts at the page Journal cut.
+   */
+  model_recovery?: ModelRecoveryView | null;
+  /**
    * The exact native source cut from which bodies and evidence were read.
    */
   source_cut?: ObservationReadCut | null;
@@ -15606,7 +15701,7 @@ export interface RuntimeClientAttempt {
             }
           | {
               /**
-               * Why the attempt was cancelled.
+               * Why an operation was cancelled.
                */
               reason:
                 | 'user_requested'
@@ -17815,7 +17910,7 @@ export interface RuntimeClientProtocolEvent {
             }
           | {
               /**
-               * Why the attempt was cancelled.
+               * Why an operation was cancelled.
                */
               reason:
                 | 'user_requested'
@@ -18066,7 +18161,7 @@ export interface RuntimeClientProtocolEvent {
             }
           | {
               /**
-               * The first-winner cancellation cause from the owning attempt.
+               * Why an operation was cancelled.
                */
               reason:
                 | 'user_requested'
@@ -18689,6 +18784,10 @@ export interface TranscriptDelta {
  * One bounded newest-or-older page of derived transcript history.
  */
 export interface RuntimeClientTranscriptPage2 {
+  /**
+   * Logical model steps and retained drafts at the page Journal cut.
+   */
+  model_recovery?: ModelRecoveryView | null;
   /**
    * The exact native source cut from which bodies and evidence were read.
    */
@@ -19558,7 +19657,7 @@ export interface RuntimeClientTranscriptInteractionSettled {
       }
     | {
         /**
-         * The first-winner cancellation cause.
+         * Why an operation was cancelled.
          */
         reason:
           | 'user_requested'
@@ -19868,7 +19967,7 @@ export interface ToolExecutionResult3 {
       }
     | {
         /**
-         * Why the execution was cancelled.
+         * Why an operation was cancelled.
          */
         reason:
           | 'user_requested'
@@ -23735,7 +23834,7 @@ export interface RuntimeClientTranscriptInteractionSettled1 {
       }
     | {
         /**
-         * The first-winner cancellation cause.
+         * Why an operation was cancelled.
          */
         reason:
           | 'user_requested'

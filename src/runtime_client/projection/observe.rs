@@ -84,6 +84,7 @@ pub(super) fn invalidates_event(event: &RuntimeEvent) -> bool {
         | RuntimeEvent::AttemptTimedOut { .. }
         | RuntimeEvent::AttemptLimitExceeded { .. }
         | RuntimeEvent::TurnStarted
+        | RuntimeEvent::ModelRetryScheduled { .. }
         | RuntimeEvent::AssistantMessageCommitted { .. }
         | RuntimeEvent::ToolMessageCommitted { .. }
         | RuntimeEvent::CompactionStarted { .. }

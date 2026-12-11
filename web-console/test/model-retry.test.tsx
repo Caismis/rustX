@@ -1,251 +1,209 @@
-import {attemptOwnerKey} from '../../protocol/app-server/attempt-identity';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
-import { modelRetryNotices, modelRetryPlacements } from '../src/bindings/model-retry';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { AbortedDraftProvenance, ModelRetryChain, ModelRetryEntry, TurnProcessView } from '../../protocol/app-server/v88';
+import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { useModelRetryFeedback } from '../src/app/agent/ModelRetry';
-import { ConversationLive } from '../src/app/agent/ConversationLive';
-import type { AppServerClient } from '../src/client/app-server';
-import type { RuntimeClientTranscriptEntry, TraceFieldSource, Request } from '../../protocol/app-server/v88';
-import { Server, checkpoint, snapshot } from './fixture';
-import { traceRecord } from './trace-fixture';
+import { modelRecovery, modelStepKey, retryMessageId, stoppedTurn } from '../src/bindings/model-retry';
+import { observeRetrySchedules, retryDeadline } from '../src/client/model-retry-timing';
 import { localeController } from '../src/locale/controller';
+import { Server, snapshot } from './fixture';
 
-afterEach(cleanup);
-const originalFailure=JSON.stringify({kind:'timeout',message:'Fixture model response timeout',retry_disposition:'never',timeout_phase:'stream_idle'});
-const failureField:Extract<TraceFieldSource,{type:'value'}>={type:'value',field:'failure',domain:'journal.5',item_offset:0,path:['event','error'],encoded_bytes:String(new TextEncoder().encode(originalFailure).length)};
-const failed = () => { const row = traceRecord(0, { state: 'failed',fields:[failureField] }); row.request!.failure_kind = 'timeout'; return row; };
-function originalFailureChunk(request:Request,text=originalFailure){
- if(request.method!=='conversation/checkpointValueRead')throw Error('Unexpected read');
- const p=request.params,bytes=new TextEncoder().encode(text),window=bytes.slice(p.offset,p.offset+p.max_bytes);
- return {type:'checkpoint_value_chunk' as const,chunk:{cut:p.cut,domain:p.domain,item_offset:p.item_offset,path:p.path,offset:p.offset,readable_end:bytes.length,next_offset:p.offset+window.length<bytes.length?p.offset+window.length:null,representation:'canonical_json_v1' as const,bytes_base64:btoa(String.fromCharCode(...window))}};
-}
-const retry = () => { const row = traceRecord(1, { state: 'running' }); row.request!.previous_failure_kind = 'timeout'; row.request!.predecessor = { availability: 'available', request_id: 'request-0' }; return row; };
-function RetryFeedback({ client, sessionId, attemptId, entries = [] }: { client: AppServerClient; sessionId: string; attemptId: string; entries?: RuntimeClientTranscriptEntry[] }) {
-  const feedback = useModelRetryFeedback(client, sessionId, entries);
-  return <>{feedback.attempts.get(attemptOwnerKey({conversation_id:`conversation-${sessionId}`,attempt_id:attemptId}))}{[...feedback.messages.values()]}</>;
+const step = { conversation_id: 'conversation-A', attempt_id: 'attempt-a', step_id: '1' };
+const failure: ModelRetryEntry = {
+  failed_request_id: 'request:9:attempt-a:1:1:0', failure_kind: 'rate_limit', failure_message: 'Fixture rate limit.',
+  scheduled_at: '2000-01-01T00:00:00Z', scheduled_sequence: '1', retry_delay_ms: '6000', retry_index: 1, retry_max: 3,
+  recovery: 'transient_backoff', state: 'scheduled',
+};
+const retryRequest = 'request:9:attempt-a:1:1:1';
+const retryMessage = 'attempt-a-agent-1-retry-1';
+const chain = (entries = [failure]): ModelRetryChain => ({ step, entries });
+const retryPage = (entries: ModelRetryEntry[]) => ({ entries: [], model_recovery: { drafts: [], chains: [chain(entries)] } });
+
+function RetryFeedback({ entries, attached = true }: { entries: ModelRetryEntry[]; attached?: boolean }) {
+  const { messages, attempts } = useModelRetryFeedback(new Map([[modelStepKey(step), chain(entries)]]), new Set([retryMessage]), attached);
+  return <><div>{[...attempts.values()]}</div><div>{[...messages.values()]}</div></>;
 }
 
-it('uses native ordinals and exact predecessor; clipped pages never invent missing schedules or failure ownership', () => {
-  const a = failed(), b = retry();
-  expect(modelRetryNotices([a], {attempt_id:'attempt-a',attempt_id_source:null})).toMatchObject([{ retry: 0, failure: { id: a.id } }]);
-  expect(modelRetryNotices([a, b], {attempt_id:'attempt-a',attempt_id_source:null})).toMatchObject([{ retry: 1, request: { id: b.id }, failure: { id: a.id } }]);
-  expect(modelRetryNotices([b], {attempt_id:'attempt-a',attempt_id_source:null})).toMatchObject([{ retry: 1, failure: undefined }]);
-  expect(modelRetryNotices([a, b], {attempt_id:'other-attempt',attempt_id_source:null})).toEqual([]);
-  b.request!.previous_failure_kind = 'context_window_exceeded';
-  expect(modelRetryNotices([b], {attempt_id:'attempt-a',attempt_id_source:null})).toEqual([]);
-  b.request!.previous_failure_kind = 'timeout'; b.request!.predecessor = { availability: 'available', request_id: 'unloaded' };
-  expect(modelRetryNotices([a, b], {attempt_id:'attempt-a',attempt_id_source:null})[0].failure).toBeUndefined();
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  localeController.setLocale('en');
 });
 
-it('shows timeout then active retry, loads only disclosed failure details and stops animation on settlement or disconnect', async () => {
+it('merges exact draft cursors and logical steps and uses the physical request ordinal', () => {
+  const draft = { cursor: '2', step, request_id: failure.failed_request_id };
+  const previous = { model_recovery: { drafts: [draft], chains: [chain()] } };
+  const latest = { model_recovery: { drafts: [{ ...draft, provenance: 'superseded' as const }], chains: [chain([{ ...failure, state: 'started' }])] } };
+  const recovery = modelRecovery(previous, latest);
+  expect(recovery.drafts.get('2')?.provenance).toBe('superseded');
+  expect([...recovery.chains.values()]).toEqual(latest.model_recovery.chains);
+  expect(retryMessageId(step, retryRequest)).toBe(retryMessage);
+  expect(retryMessageId(step, 'request:9:attempt-a:1:2:1')).toBeUndefined();
+});
+
+it.each(['en', 'zh'] as const)('shows non-numeric waiting on initial attach and remount in %s', locale => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  localeController.setLocale(locale);
+  const entry = { ...failure, retry_delay_ms: '60000' };
+  const expected = locale === 'en' ? 'Retrying soon (attempt 1/3)' : '即将重试（第 1/3 次）';
+  const view = render(<RetryFeedback entries={[entry]}/>);
+  expect(view.container.querySelector('summary')?.textContent).toBe(expected);
+  expect(view.container.querySelector('[data-retry-countdown]')).toBeNull();
+  act(() => vi.advanceTimersByTime(50_000));
+  observeRetrySchedules(retryPage([entry]), retryPage([{ ...entry }]), performance.now(), 0n);
+  view.unmount();
+  const remount = render(<RetryFeedback entries={[{ ...entry }]}/>);
+  expect(remount.container.querySelector('summary')?.textContent).toBe(expected);
+  expect(remount.container.querySelector('[data-retry-countdown]')).toBeNull();
+});
+
+it.each(['en', 'zh'] as const)('keeps the live countdown across remount and disclosure through start and close in %s', locale => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  localeController.setLocale(locale);
+  const entry = { ...failure, scheduled_sequence: locale === 'en' ? '2' : '3' };
+  observeRetrySchedules({ entries: [] }, retryPage([entry]), performance.now(), 0n);
+  const initial = render(<RetryFeedback entries={[entry]}/>);
+  expect(initial.container.querySelector('[data-retry-countdown]')?.textContent).toBe(locale === 'en' ? 'Retrying in 6s (attempt 1/3)' : '6 秒后重试（第 1/3 次）');
+  initial.unmount();
+  act(() => vi.advanceTimersByTime(2_000));
+  const view = render(<RetryFeedback entries={[{ ...entry }]}/>);
+  const countdown = () => view.container.querySelector('[data-retry-countdown]')?.textContent;
+  expect(countdown()).toBe(locale === 'en' ? 'Retrying in 4s (attempt 1/3)' : '4 秒后重试（第 1/3 次）');
+  const details = view.container.querySelector('details')!;
+  details.open = true;
+  fireEvent(details, new Event('toggle'));
+  expect(details.textContent).toContain('6000');
+  expect(details.textContent).toContain('rate_limit');
+  expect(details.textContent).toContain('Fixture rate limit.');
+  const started: ModelRetryEntry = { ...entry, state: 'started', started_request_id: retryRequest };
+  view.rerender(<RetryFeedback entries={[started]}/>);
+  expect(countdown()).toBeUndefined();
+  expect(view.container.querySelector('details')?.open).toBe(true);
+  view.rerender(<RetryFeedback entries={[{ ...started, state: 'closed' }]}/>);
+  expect(countdown()).toBeUndefined();
+  expect(view.container.querySelector('[data-active]')).toBeNull();
+  expect(view.container.querySelector('details')?.open).toBe(true);
+});
+
+it('anchors schedules only beyond the subscription Journal frontier', async () => {
   const server = new Server();
-  const state = snapshot(); state.attempt = { attempt_id: 'attempt-a', phase: { type: 'running' }, turn: 0 };
-  state.trace = { records: [failed()] }; server.snapshots.set('A', state);
-  server.handlers.set('session/traceDetail', () => {throw Error('Whole Trace detail is forbidden');});
-  server.handlers.set('conversation/checkpointValueRead',request=>originalFailureChunk(request));
-  await server.attached('A');
+  server.held.add('session/subscribe');
+  const attaching = server.attached('A');
+  const replay = { ...failure, scheduled_sequence: '10' };
+  const live: ModelRetryEntry = { ...replay, failed_request_id: retryRequest, scheduled_sequence: '11' };
   try {
-    const ui = render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-    expect(ui.container.querySelector('summary')?.textContent).toBe('Model request timed out');
-    expect(ui.container.querySelector('[data-active]')).toBeNull();
-    expect(server.socket.requests.filter(r => r.method === 'session/traceDetail')).toHaveLength(0);
-    const retryMessage = retry().request?.assistant_message_id;
-    expect(typeof retryMessage).toBe('string');
-    if (typeof retryMessage !== 'string') throw new Error('Retry fixture lacks its original publication identity.');
-    state.attempt!.in_flight = { message_id: retryMessage, blocks: [] };
-    state.trace = { records: [failed(), retry()] }; server.snapshots.set('A', structuredClone(state));
-    await act(() => server.client.refresh('A'));
-    expect(ui.getByText('Retrying model request (1)')).toBeTruthy();
-    expect(ui.container.querySelector('[data-shimmer="true"]')).toBeTruthy();
-    await act(async () => { const details = ui.container.querySelector('details')!; details.open = true; fireEvent(details, new Event('toggle')); });
-    await waitFor(() => expect(ui.getByText('Fixture model response timeout')).toBeTruthy());
-    expect(failureField.encoded_bytes).toBe('119');
-    const reads=server.socket.requests.filter(r=>r.method==='conversation/checkpointValueRead');
-    expect(reads).toHaveLength(1);
-    expect(reads[0].params).toMatchObject({cut:server.client.getSnapshot().views.A.trace!.readCuts!['trace:0'],domain:'journal.5',item_offset:0,path:['event','error'],offset:0,max_bytes:65536});
-    expect(server.socket.requests.filter(r => r.method === 'session/traceDetail')).toHaveLength(0);
-    state.attempt!.phase = { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } };
-    state.trace.records[1].state = 'completed'; server.snapshots.set('A', structuredClone(state));
-    await act(() => server.client.refresh('A'));
-    expect(ui.container.querySelector('[data-shimmer="true"]')).toBeNull();
-    expect(ui.getByText('Model request retried (1)')).toBeTruthy();
-    expect(ui.getByText('Fixture model response timeout')).toBeTruthy();
-    state.attempt!.phase = { type: 'running' }; state.trace.records[1].state = 'running';
-    server.snapshots.set('A', structuredClone(state)); await act(() => server.client.refresh('A'));
-    expect(ui.container.querySelector('[data-shimmer="true"]')).toBeTruthy();
-    await act(async () => server.client.disconnect());
-    expect(ui.container.querySelector('[data-shimmer="true"]')).toBeNull();
-    expect(ui.getByText('Model request retried (1)')).toBeTruthy();
-    expect(server.socket.requests.some(r => r.method === 'inbound/queue')).toBe(false);
-  } finally { server.client.disconnect(); }
+    const receipt = await server.waitFor('session/subscribe', 1);
+    if (receipt.method !== 'session/subscribe') throw new Error('Expected subscription request');
+    const { target, after_cursor } = receipt.params;
+    const replayCursor = String(BigInt(after_cursor) + 1n);
+    const liveCursor = String(BigInt(replayCursor) + 1n);
+    server.socket.success(receipt, { type: 'subscribed', after_cursor, journal_through: '10' });
+    await attaching;
+    const deliver = (cursor: string, entries: ModelRetryEntry[]) => server.socket.deliver({
+      jsonrpc: '2.0', method: 'session/event', params: { target, cursor, event: {
+        type: 'read_domains_updated', transcript: retryPage(entries),
+      } },
+    });
+    deliver(replayCursor, [replay]);
+    expect(server.client.getSnapshot().views.A.snapshot?.transcript.model_recovery?.chains[0].entries).toEqual([replay]);
+    expect(retryDeadline(step, replay)).toBeUndefined();
+    deliver(liveCursor, [{ ...replay, state: 'closed', started_request_id: retryRequest }, live]);
+    expect(retryDeadline(step, live)).toBeGreaterThan(performance.now());
+  } finally {
+    server.client.disconnect();
+  }
 });
 
-// The browser acceptance runs the native retry workflow once per locale
-// (model-retry.spec.ts: English light desktop, Chinese dark narrow); this
-// pins both locales' active and settled retry copy for every theme and width.
-it.each([
-  ['en', 'Retrying model request (1)', 'Model request retried (1)', 'Model request timed out'],
-  ['zh', '正在重试模型请求（1）', '已重试模型请求（1）', '模型请求超时'],
-] as const)('names the active and settled native retry chain in %s', async (locale, active, settled, timeout) => {
-  const server = new Server(), state = snapshot();
-  state.attempt = { attempt_id: 'attempt-a', phase: { type: 'running' }, turn: 0 };
-  state.trace = { records: [failed()] }; server.snapshots.set('A', state);
-  await server.attached('A');
-  act(() => localeController.setLocale(locale));
-  try {
-    const ui = render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-    expect(ui.container.querySelector('summary')?.textContent).toBe(timeout);
-    state.attempt.in_flight = { message_id: retry().request!.assistant_message_id!, blocks: [] };
-    state.trace = { records: [failed(), retry()] }; server.snapshots.set('A', structuredClone(state));
-    await act(() => server.client.refresh('A'));
-    expect(ui.container.querySelector('summary')?.textContent).toBe(active);
-    expect(ui.container.querySelector('[data-model-retry]')?.hasAttribute('data-active')).toBe(true);
-    state.attempt.phase = { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } };
-    state.trace.records[1].state = 'completed'; server.snapshots.set('A', structuredClone(state));
-    await act(() => server.client.refresh('A'));
-    expect(ui.container.querySelector('summary')?.textContent).toBe(settled);
-    expect(ui.container.querySelector('[data-model-retry]')?.hasAttribute('data-active')).toBe(false);
-  } finally { act(() => localeController.setLocale('en')); server.client.disconnect(); }
+it('stops ticking when detached and retains details for every recovery mode', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const entries: ModelRetryEntry[] = [
+    { ...failure, state: 'closed' },
+    { ...failure, failed_request_id: retryRequest, scheduled_sequence: '4', state: 'closed', recovery: 'context_overflow_compact', failure_kind: 'context_window_exceeded' },
+    { ...failure, failed_request_id: 'request:9:attempt-a:1:1:2', scheduled_sequence: '5', recovery: 'corrective_generation' },
+  ];
+  observeRetrySchedules(retryPage(entries.slice(0, -1)), retryPage(entries), performance.now(), 0n);
+  const view = render(<RetryFeedback entries={entries}/>);
+  expect(view.container.querySelector('[data-retry-countdown]')).toBeTruthy();
+  view.rerender(<RetryFeedback entries={entries} attached={false}/>);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(view.container.querySelector('[data-retry-countdown]')).toBeNull();
+  expect([...view.container.querySelectorAll('li')].map(row => row.firstChild?.textContent)).toEqual([
+    'Attempt 1/3 · Transient failure', 'Attempt 1/3 · Context compaction', 'Attempt 1/3 · Corrective generation',
+  ]);
 });
 
-it('exact native publication ownership activates an earlier incomplete retry without a Trace reread', async () => {
- const server = new Server(), state = snapshot(), request = retry();request.state='incomplete';
- state.attempt={attempt_id:'attempt-a',phase:{type:'running'},turn:0};
- state.trace={records:[failed(),request]};server.snapshots.set('A',state);await server.attached('A');
- try {
-  const ui=render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-  expect(ui.container.querySelector('[data-active]')).toBeNull();
-  const publish=async(message_id:string)=>act(async()=>{
-   server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'assistant_message_started',attempt_id:'attempt-a',message_id, request_id: 'request'}}});
-  });
-  await publish('another-request');expect(ui.container.querySelector('[data-active]')).toBeNull();
-  const retryMessage = request.request?.assistant_message_id;
-  expect(typeof retryMessage).toBe('string');
-  if (typeof retryMessage !== 'string') throw new Error('Retry fixture lacks its original publication identity.');
-  await publish(retryMessage);expect(ui.getByText('Retrying model request (1)')).toBeTruthy();
-  expect(server.requests.filter(row=>row.request.method==='session/trace')).toHaveLength(0);
- } finally {server.client.disconnect();}
+it.each<[AbortedDraftProvenance, boolean, boolean]>([
+  ['superseded', false, false], ['failed', true, false], ['user_cancelled', true, true],
+  ['interrupted', true, true], ['cancelled', true, false],
+])('renders an aborted draft according to %s provenance', (provenance, visible, stopped) => {
+  const state = snapshot();
+  const message = { role: 'assistant' as const, id: 'draft', aborted: true, content: [{ type: 'text' as const, text: 'Retained draft' }] };
+  state.messages = [message];
+  state.transcript = {
+    entries: [{ cursor: '2', item: { type: 'message', message } }],
+    model_recovery: { drafts: [{ cursor: '2', step, request_id: failure.failed_request_id, provenance }], chains: [] },
+  };
+  const view = render(<AgentTranscript snapshot={state}/>);
+  expect(!!view.queryByText('Retained draft')).toBe(visible);
+  expect(!!view.container.querySelector('[data-assistant-stopped]')).toBe(stopped);
 });
 
-it('places each native retry chain before its first retained publication without borrowing an adjacent message', () => {
-  const a = failed(), b = retry(), c = traceRecord(2), d = retry();
-  c.request!.previous_failure_kind = 'timeout';
-  d.id = 'another-step'; d.location.step_id = '2'; d.request!.assistant_message_id = 'step-two-reply';
-  const records = [a, b, c, d];
-  expect(modelRetryPlacements(records, new Set(['message-1', 'message-2', 'step-two-reply'])).map(row => row.beforeMessageId)).toEqual(['message-1', 'step-two-reply']);
-  expect(modelRetryPlacements(records, new Set(['message-2', 'unrelated-reply'])).map(row => row.beforeMessageId)).toEqual(['message-2', undefined]);
-  expect(modelRetryPlacements([b], new Set(['unrelated-reply']))[0].beforeMessageId).toBeUndefined();
-  const recovery = traceRecord(1), timeout = traceRecord(2), restarted = traceRecord(3);
-  recovery.request!.previous_failure_kind = 'context_window_exceeded'; timeout.request!.failure_kind = 'timeout'; restarted.request!.previous_failure_kind = 'timeout';
-  expect(modelRetryPlacements([recovery, timeout, restarted], new Set(['message-1', 'message-3']))[0].beforeMessageId).toBe('message-3');
+it('reuses the streamed reply anchor for the retry notice and the recovered reply', () => {
+  const state = snapshot();
+  state.messages = [];
+  state.transcript = { entries: [] };
+  const attempt = { attempt_id: step.attempt_id, turn: 1, phase: { type: 'running' as const } };
+  const draftId = 'attempt-a-agent-1';
+  state.attempt = { ...attempt, in_flight: { message_id: draftId, request_id: failure.failed_request_id, blocks: [{ type: 'text', text: 'Initial partial', block_index: 0 }] } };
+  const view = render(<AgentTranscript snapshot={state}/>);
+  const anchor = (element: Element | null) => element?.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key');
+  const initialAnchor = anchor(view.getByText('Initial partial'));
+  expect(initialAnchor).toBe(`message:${draftId}`);
+
+  const draft = { role: 'assistant' as const, id: draftId, aborted: true, content: [{ type: 'text' as const, text: 'Initial partial' }] };
+  const recovery = { drafts: [{ cursor: '2', step, request_id: failure.failed_request_id, provenance: 'superseded' as const }], chains: [chain()] };
+  const first = { cursor: '2', item: { type: 'message' as const, message: draft } };
+  view.rerender(<AgentTranscript snapshot={{ ...state, attempt, messages: [draft], transcript: { entries: [first], model_recovery: recovery } }}/>);
+  expect(view.queryByText('Initial partial')).toBeNull();
+  expect(anchor(view.container.querySelector('[data-model-retry]'))).toBe(initialAnchor);
+
+  const recovered = { role: 'assistant' as const, id: retryMessage, content: [{ type: 'text' as const, text: 'Recovered reply' }] };
+  const running = { ...state, attempt, messages: [draft, recovered], transcript: {
+    entries: [first, { cursor: '3', item: { type: 'message' as const, message: recovered } }],
+    model_recovery: { ...recovery, chains: [chain([{ ...failure, state: 'closed', started_request_id: retryRequest }])] },
+  } };
+  view.rerender(<AgentTranscript snapshot={running}/>);
+  expect(view.container.querySelector('[data-model-retry][data-active]')).toBeNull();
+  expect(view.queryByText('Initial partial')).toBeNull();
+  expect(anchor(view.getByText('Recovered reply'))).toBe(initialAnchor);
+  expect(anchor(view.container.querySelector('[data-model-retry]'))).toBe(initialAnchor);
 });
 
-it('retains independent collapsed retry records at their own message after completion, process expansion and reattachment', async () => {
-  const server = new Server(), state = snapshot();
-  const first = retry(), second = retry();
-  first.state = second.state = 'completed'; second.id = 'step-two-retry'; second.location.step_id = '2'; second.request!.assistant_message_id = 'step-two-reply';
-  second.request!.request_id = 'step-two-request-1'; second.request!.predecessor = { availability: 'available', request_id: 'step-two-request-0' };
-  state.trace = { records: [failed(), first, second] };
-  state.attempt = { attempt_id: 'attempt-a', phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } }, turn: 0 };
-  const process = {attempt_id_source:null, conversation_id: state.conversation_id, attempt_id: 'attempt-a', control_cursor: '1', final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,final_message_id: 'final-reply', outcome: 'completed' as const, tool_call_count: 0, message_count: 3 };
-  state.transcript = { entries: [
-    { cursor: '1', item: { type: 'message', message: { role: 'assistant', id: 'before-retry', content: [{ type: 'text', text: 'Earlier reply' }] } }, turn_process: process },
-    { cursor: '2', item: { type: 'message', message: { role: 'assistant', id: 'message-1', content: [{ type: 'text', text: 'First recovered reply' }] } }, turn_process: process },
-    { cursor: '3', item: { type: 'message', message: { role: 'assistant', id: 'step-two-reply', content: [{ type: 'reasoning', text: 'Second recovered reasoning' }] } }, turn_process: process },
-    { cursor: '4', item: { type: 'message', message: { role: 'assistant', id: 'final-reply', content: [{ type: 'text', text: 'Final reply' }] } }, turn_process: process },
-  ] };
-  server.snapshots.set('A', state); await server.attached('A');
-  try {
-    const ui = render(<ConversationLive client={server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/>);
-    const notices = () => [...ui.container.querySelectorAll<HTMLDetailsElement>('[data-model-retry]')];
-    expect(notices()).toHaveLength(2);
-    const anchors = notices().map(row => row.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key'));
-    expect(anchors).toEqual(['message:message-1', 'message:step-two-reply']);
-    for (const row of notices()) { expect(row.open).toBe(false); expect(row.closest('[hidden]')).toBeNull(); expect(row.hasAttribute('data-active')).toBe(false); }
-    const firstReply = ui.getByText('First recovered reply');
-    expect(notices()[0].compareDocumentPosition(firstReply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // A retry is an independent row even when its reasoning body is collapsed.
-    expect(ui.getByText('Second recovered reasoning').closest('[hidden]')).toBeTruthy();
-    await act(async () => fireEvent.click(ui.container.querySelector<HTMLButtonElement>('[data-turn-process]')!));
-    expect(notices().map(row => row.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key'))).toEqual(anchors);
-    expect(notices().every(row => !row.closest('[hidden]'))).toBe(true);
-    await act(async () => server.client.release('A'));
-    await act(async () => server.client.attach('A'));
-    expect(notices()).toHaveLength(2);
-    expect(notices().map(row => row.closest('[data-chat-anchor-key]')?.getAttribute('data-chat-anchor-key'))).toEqual(anchors);
-    expect(notices().every(row => !row.open && !row.hasAttribute('data-active'))).toBe(true);
-    expect(server.requests.some(row => row.request.method === 'inbound/queue')).toBe(false);
-  } finally { server.client.disconnect(); }
+it('shows one terminal failure reason and code after exhausting retries', () => {
+  const state = snapshot();
+  const turn: TurnProcessView = {
+    conversation_id: state.conversation_id, attempt_id: step.attempt_id, control_cursor: '2',
+    outcome: 'failed', message_count: 0, tool_call_count: 0, final_message_id_deferred: false,
+    failure: { type: 'model', kind: 'rate_limit', message: 'The provider is still rate limiting.' },
+  };
+  state.transcript = {
+    entries: [{ cursor: '2', item: { type: 'attempt_terminal', turn }, turn_process: turn }],
+    model_recovery: { drafts: [], chains: [chain([{ ...failure, state: 'closed', started_request_id: retryRequest }])] },
+  };
+  const view = render(<AgentTranscript snapshot={state}/>);
+  const errors = view.container.querySelectorAll('[data-turn-error]');
+  expect(errors).toHaveLength(1);
+  expect(errors[0].textContent).toContain('The provider is still rate limiting.');
+  expect(errors[0].querySelector('code')?.textContent).toBe('rate_limit');
+  expect(view.container.querySelector('[data-assistant-stopped]')).toBeNull();
+  expect(view.queryByText('Stopped')).toBeNull();
 });
 
-it('keeps an opened failure disclosure when native publication moves its retry into the message stream', async () => {
-  const server = new Server(), state = snapshot();
-  state.attempt = { attempt_id: 'attempt-a', phase: { type: 'running' }, turn: 0, in_flight: { message_id: 'message-1', blocks: [] } };
-  state.trace = { records: [failed(), retry()] }; server.snapshots.set('A', state);
-  server.handlers.set('conversation/checkpointValueRead',request=>originalFailureChunk(request));
-  server.handlers.set('session/traceDetail',()=>{throw Error('Whole Trace detail is forbidden');});
-  await server.attached('A');
-  try {
-    const ui = render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-    await act(async () => { const row = ui.container.querySelector('details')!; row.open = true; fireEvent(row, new Event('toggle')); });
-    const entries: RuntimeClientTranscriptEntry[] = [{ cursor: '1', item: { type: 'message', message: { role: 'assistant', id: 'message-1', content: [{ type: 'text', text: 'Recovered' }] } } }];
-    await act(async () => ui.rerender(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a" entries={entries}/>));
-    expect(ui.container.querySelector('details')?.open).toBe(true);
-    expect(ui.container.querySelectorAll('[data-model-retry]')).toHaveLength(1);
-    await waitFor(()=>expect(ui.getByText('Fixture model response timeout')).toBeTruthy());
-    expect(server.requests.filter(row => row.request.method === 'session/traceDetail')).toHaveLength(0);
-  } finally { server.client.disconnect(); }
-});
-
-it('a large original failure remains an explicit bounded window and never loads a whole Trace item',async()=>{
- const server=new Server(),state=snapshot(),text=JSON.stringify({kind:'timeout',message:'Native diagnostic '.repeat(6000),retry_disposition:'never'});
- const record=failed();record.fields=[{...failureField,encoded_bytes:String(new TextEncoder().encode(text).length)}];
- state.trace={records:[record]};server.snapshots.set('A',state);
- server.handlers.set('conversation/checkpointValueRead',request=>originalFailureChunk(request,text));
- server.handlers.set('session/traceDetail',()=>{throw Error('Whole Trace detail is forbidden');});
- await server.attached('A');
- try{
-  const ui=render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-  await act(async()=>{const details=ui.container.querySelector('details')!;details.open=true;fireEvent(details,new Event('toggle'));});
-  await waitFor(()=>expect(ui.container.querySelector('pre')?.textContent).toBe(text));
-  await waitFor(()=>expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(2));
-  const requests=server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead').map(row=>row.request);
-  expect(requests[1].params).toMatchObject({offset:65536,max_bytes:65536,domain:'journal.5',path:['event','error']});
-  expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(0);
- }finally{server.client.disconnect();}
-});
-
-it('a disclosed original failure cannot publish after its attachment was released',async()=>{
- const server=new Server(),state=snapshot();state.trace={records:[failed()]};server.snapshots.set('A',state);
- server.held.add('conversation/checkpointValueRead');await server.attached('A');
- try{
-  const ui=render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-  await act(async()=>{const details=ui.container.querySelector('details')!;details.open=true;fireEvent(details,new Event('toggle'));});
-  const request=await server.waitFor('conversation/checkpointValueRead',1);
-  await act(async()=>server.client.release('A'));
-  await act(async()=>server.socket.success(request,originalFailureChunk(request)));
-  expect(ui.queryByText('Fixture model response timeout')).toBeNull();
-  expect(ui.container.querySelector('button')).toBeNull();
-  expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(1);
- }finally{server.client.disconnect();}
-});
-
-it('retry progress retains the disclosed original failure cut while a newer native Trace head arrives',async()=>{
- const server=new Server(),state=snapshot(),old=checkpoint(state,'13').read_cut;
- server.cursor=13n;
- state.trace={records:[failed(),retry()]};server.snapshots.set('A',state);
- server.held.add('conversation/checkpointValueRead');await server.attached('A');
- try{
-  const ui=render(<RetryFeedback client={server.client} sessionId="A" attemptId="attempt-a"/>);
-  await act(async()=>{const details=ui.container.querySelector('details')!;details.open=true;fireEvent(details,new Event('toggle'));});
-  const request=await server.waitFor('conversation/checkpointValueRead',1);
-  expect(request.params).toMatchObject({cut:old,domain:'journal.5',path:['event','error'],max_bytes:65536});
-  const next=checkpoint(structuredClone(state),'14');
-  await act(async()=>server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:'14',event:{type:'checkpoint_advanced',transition:'native-next-head',checkpoint:next}}}));
-  expect(server.client.getSnapshot().views.A.trace!.readCuts!['trace:0']).toEqual(old);
-  await act(async()=>server.socket.success(request,originalFailureChunk(request)));
-  await waitFor(()=>expect(ui.getByText('Fixture model response timeout')).toBeTruthy());
-  expect(server.requests.filter(row=>row.request.method==='conversation/checkpointValueRead')).toHaveLength(1);
-  expect(server.requests.filter(row=>row.request.method==='session/traceDetail')).toHaveLength(0);
- }finally{server.client.disconnect();}
+it('reserves Stopped for user cancellation and interruption', () => {
+  expect(stoppedTurn('cancelled', 'user_requested')).toBe(true);
+  expect(stoppedTurn('cancelled', 'runtime_shutdown')).toBe(true);
+  expect(stoppedTurn('cancelled', 'parent_cancelled')).toBe(false);
+  expect(stoppedTurn('cancelled', undefined)).toBe(false);
+  expect(stoppedTurn('failed', undefined)).toBe(false);
+  expect(stoppedTurn('failed', undefined, { type: 'runtime', error: { type: 'restart_interrupted', message: 'Interrupted by restart.' } })).toBe(true);
 });

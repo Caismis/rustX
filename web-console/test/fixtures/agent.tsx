@@ -8,7 +8,6 @@ import { createRoot } from 'react-dom/client';
 import { RpcFailure } from '../../src/client/errors';
 import { App } from '../../src/app/App';
 import { Server, interaction, snapshot, projectionHead, endpoint } from '../fixture';
-import { traceRecord } from '../trace-fixture';
 import { deferredReplyFixture } from './deferred-reply';
 import { turnDeliveriesFixture } from './turn-deliveries';
 import { workspaceChangesFixture } from './workspace-changes';
@@ -18,7 +17,7 @@ import { workflowRunsFixture } from './workflow-runs';
 import { chatSpacingFixture } from './chat-spacing';
 import { workflowReviewHistoryFixture } from './workflow-review-history';
 import { questionHistoryFixture } from './question-history';
-import type { CatalogModelView, SourceSettings, SessionModelView } from '../../../protocol/app-server/v88';
+import type { CatalogModelView, SourceSettings, SessionModelView, TurnProcessView } from '../../../protocol/app-server/v88';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/gradient-shadow-text.css';
@@ -119,20 +118,36 @@ if (mode === 'fork') {
  server.handlers.set('session/node', () => ({ type: 'node', node: { ordinal: '1', id: 'node-A', conversation_id: 'conversation-A', origin: { type: 'fork', source_session: 'B', source_node: 'node-B', source_surface_revision: '2', source_message: 'answer-1', side: 'after' } } }));
 }
 if (mode === 'retry-active' || mode === 'retry-settled') {
- // One native timeout and its retry, as the Trace publishes them: the
- // presentation matrix of model-retry.spec.ts's native workflow.
- const failed = traceRecord(0, { state: 'failed' }); failed.request!.failure_kind = 'timeout';
- const retry = traceRecord(1, { state: mode === 'retry-active' ? 'running' : 'completed' });
- retry.request!.previous_failure_kind = 'timeout'; retry.request!.predecessor = { availability: 'available', request_id: 'request-0', request_id_source: null };
- s.trace = { records: [failed, retry] };
- const recovered = { role: 'assistant' as const, id: retry.request!.assistant_message_id!, content: [{ type: 'text' as const, text: 'Recovered after timeout.' }] };
- if (mode === 'retry-active') {
-  s.messages.pop(); s.transcript.entries.pop();
-  s.attempt = { attempt_id: 'attempt-a', phase: { type: 'running' }, turn: 1, in_flight: { message_id: recovered.id, blocks: [] }, execution_settings: { resource_revision: '1', approval_mode: 'plan' } };
- } else {
-  s.attempt = { attempt_id: 'attempt-a', phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } }, turn: 1 };
-  s.messages[1] = recovered; s.transcript.entries[1] = { cursor: '2', item: { type: 'message', message: recovered } };
- }
+ const running = mode === 'retry-active';
+ const step = { conversation_id: s.conversation_id, attempt_id: 'attempt-a', step_id: 'step-1' };
+ const draft = { role: 'assistant' as const, id: 'aborted-answer', aborted: true, content: [{ type: 'text' as const, text: 'Partial answer before the idle timeout.' }] };
+ const recovered = { role: 'assistant' as const, id: 'attempt-a-agent-step-1-retry-1', content: [{ type: 'text' as const, text: 'Recovered after timeout.' }] };
+ const turn: TurnProcessView = {
+  conversation_id: step.conversation_id, attempt_id: step.attempt_id, control_cursor: '1',
+  outcome: running ? 'running' : 'completed', message_count: running ? 2 : 3, tool_call_count: 0,
+  final_message_id: running ? null : recovered.id, final_message_id_deferred: false,
+  final_message_locator: running ? null : { type: 'by_message_id', message_id: recovered.id },
+ };
+ s.messages = [s.messages[0], draft, ...(running ? [] : [recovered])];
+ s.transcript.entries = s.messages.map((message, i) => ({ cursor: String(i + 1), item: { type: 'message', message }, turn_process: turn }));
+ s.transcript.model_recovery = {
+  drafts: [{ cursor: '2', step, request_id: 'request:9:attempt-a:6:step-1:0', provenance: 'superseded' }],
+  chains: [{ step, entries: [{
+   failed_request_id: 'request:9:attempt-a:6:step-1:0', failure_kind: 'timeout', failure_message: 'model request exceeded its stream-idle deadline',
+   scheduled_at: '2026-09-18T11:59:00Z', scheduled_sequence: '1', retry_delay_ms: '2000', retry_index: 1, retry_max: 3,
+   recovery: 'transient_backoff', state: running ? 'started' : 'closed', started_request_id: 'request:9:attempt-a:6:step-1:1',
+  }] }],
+ };
+ // The outline describes the transcript's cut, as the native owner does; the
+ // empty default would claim the running Turn is missing and re-read forever.
+ const total = String(s.transcript.entries.length);
+ server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: {
+  cut: { conversation_id: step.conversation_id, through: total, journal: total, transcript: total, mutation_revision: '0', ledger_through: total, surface_revision: '1', transcript_total: total, pending_through: '0', pending_total: '0' },
+  total: '1', offset: 0, turns: [{ id: { conversation_id: step.conversation_id, attempt_id: step.attempt_id, attempt_id_source: null }, ordinal: 1, cursor: '1', prompt: '', response: running ? '' : 'Recovered after timeout.' }],
+ } }));
+ s.attempt = running
+  ? { attempt_id: step.attempt_id, phase: { type: 'running' }, turn: 1, in_flight: { message_id: recovered.id, blocks: [] }, execution_settings: { resource_revision: '1', approval_mode: 'plan' } }
+  : { attempt_id: step.attempt_id, phase: { type: 'settled', outcome: { type: 'completed', finish_reason: { type: 'stop' } } }, turn: 1 };
 }
 if (mode === 'deferred-reply') deferredReplyFixture(server, s);
 if (mode === 'turn-deliveries') turnDeliveriesFixture(server, s);

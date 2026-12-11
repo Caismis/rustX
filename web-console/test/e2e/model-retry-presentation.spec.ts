@@ -1,13 +1,10 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 
-// The retry notice's presentation in every locale, theme and width, from
-// stable native Trace states (test/fixtures/agent.tsx retry modes). The native
-// timeout, retry, placement, Stop and late-output semantics are
-// model-retry.spec.ts's two real workflows (en light 1440, zh dark 390).
+// The presentation fixture supplies native model recovery metadata with an empty Trace.
 const copy = {
-  en: { active: 'Retrying model request (1)', settled: 'Model request retried (1)' },
-  zh: { active: '正在重试模型请求（1）', settled: '已重试模型请求（1）' },
+  en: { active: 'Retrying model request (attempt 1/3)', settled: 'Model request retried (attempt 1/3)' },
+  zh: { active: '正在重试模型请求（第 1/3 次）', settled: '已重试模型请求（第 1/3 次）' },
 } as const;
 
 /** Relative luminance of a computed CSS color, 0 (black) to 1 (white). */
@@ -37,6 +34,8 @@ async function open(page: Page, mode: 'retry-active' | 'retry-settled', locale: 
   await page.goto(`${origin}/test/fixtures/agent.html?mode=${mode}`);
   const notices = page.locator('[data-model-retry]');
   await expect(notices).toHaveCount(1);
+  await expect(page.getByText('Partial answer before the idle timeout.', { exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-assistant-stopped]')).toHaveCount(0);
   return notices.first();
 }
 
@@ -57,6 +56,7 @@ async function presented(page: Page, notice: Locator, theme: 'light' | 'dark') {
   await expect(notice).not.toHaveAttribute('open');
   await summary.click();
   await expect(notice).toHaveAttribute('open');
+  await expect(notice).toContainText('model request exceeded its stream-idle deadline');
   await summary.focus();
   await page.keyboard.press('Enter');
   await expect(notice).not.toHaveAttribute('open');

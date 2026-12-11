@@ -1371,6 +1371,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         assert_eq!(store.read_events(None,32).unwrap().events,original_journal);
         let MethodResult::Subscribed {
             registration_id: successor,
+            journal_through,
             ..
         } = call(
             &connection,
@@ -1385,6 +1386,7 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
             panic!("explicit recovery")
         };
         assert_ne!(successor, registration_id);
+        assert_eq!(journal_through, (original_cut.read.journal != 0).then_some(original_cut.read.journal));
         loop {
             match connection.next_notification().await.notification {
                 NotificationMethod::Event {

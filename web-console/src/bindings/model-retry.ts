@@ -1,61 +1,40 @@
-import {traceAttemptKey,traceStepKey,traceFieldKey} from '../../../protocol/app-server/trace-identity';
-import type { TraceLocation, TraceRecord } from '../../../protocol/app-server/v88';
+import type { AbortedDraftProvenance, ModelStepKey, RuntimeClientTranscriptPage, TurnProcessView } from '../../../protocol/app-server/v88';
 
-export interface ModelRetryNotice {
-  key: string;
-  ownerKey: string;
-  owner: Pick<TraceLocation,'attempt_id'|'attempt_id_source'>;
-  request: TraceRecord;
-  failure?: TraceRecord;
-  retry: number;
-  /** Native request publications in retry order, excluding the initial failure. */
-  messageIds: readonly string[];
+export function modelStepKey(step: ModelStepKey) {
+  return JSON.stringify([step.conversation_id, step.attempt_id, step.step_id]);
 }
 
-/** Read existing native request facts only. A failed request does not prove
- * that a retry was scheduled; only a new request proves that it started. */
-export function modelRetryNotices(records: readonly TraceRecord[], owner: ModelRetryNotice['owner']): ModelRetryNotice[] {
-  const ownerKey=traceAttemptKey(owner);
-  if(!ownerKey)return [];
-  const steps = new Map<string, TraceRecord[]>();
-  for (const record of records) {
-    if (record.kind !== 'request' || !record.request || traceAttemptKey(record.location) !== ownerKey) continue;
-    const step=traceStepKey(record.location);if(!step)continue;
-    const list = steps.get(step) ?? [];
-    list.push(record); steps.set(step, list);
+export function modelRecovery(page: RuntimeClientTranscriptPage, live: RuntimeClientTranscriptPage) {
+  const drafts = new Map((page.model_recovery?.drafts ?? []).map(draft => [draft.cursor, draft]));
+  const chains = new Map((page.model_recovery?.chains ?? []).map(chain => [modelStepKey(chain.step), chain]));
+  if (live !== page) {
+    for (const draft of live.model_recovery?.drafts ?? []) drafts.set(draft.cursor, draft);
+    for (const chain of live.model_recovery?.chains ?? []) chains.set(modelStepKey(chain.step), chain);
   }
-  return notices(steps,ownerKey,owner);
+  return { drafts, chains };
 }
 
-function notices(steps:Map<string,TraceRecord[]>,ownerKey:string,owner:ModelRetryNotice['owner']):ModelRetryNotice[] {
-  return [...steps].flatMap(([step, requests]) => {
-    const request = requests.at(-1)!;
-    const facts = request.request!;
-    const predecessor = facts.predecessor;
-    const failure = facts.failure_kind === 'timeout' ? request
-      : facts.previous_failure_kind === 'timeout' && predecessor.availability === 'available'
-        ? requests.find(row => row.request?.failure_kind === 'timeout' && (predecessor.request_id!=null ? row.request.request_id===predecessor.request_id : predecessor.request_id_source!=null && row.request.request_id_source!=null && traceFieldKey(row.request.request_id_source)===traceFieldKey(predecessor.request_id_source))) : undefined;
-    if (!failure && facts.previous_failure_kind !== 'timeout') return [];
-    const firstRetry = requests.findIndex(row => row.request!.previous_failure_kind === 'timeout');
-    return [{ key: JSON.stringify([ownerKey, step]), ownerKey,owner, request, failure, retry: facts.retry_number,
-      messageIds: firstRetry < 0 ? [] : requests.slice(firstRetry).flatMap(row => row.request!.assistant_message_id!=null?[row.request!.assistant_message_id]:[]) }];
-  });
+export function stoppedDraft(provenance: AbortedDraftProvenance | null | undefined) {
+  return provenance === 'user_cancelled' || provenance === 'interrupted';
 }
 
-/** Retry rows precede their first retained native publication. A request with
- * no publication retains its Attempt feedback seat; adjacency proves nothing. */
-export function modelRetryPlacements(records: readonly TraceRecord[], messageIds: ReadonlySet<string>) {
-  const attempts = new Map<string,{owner:ModelRetryNotice['owner'];steps:Map<string,TraceRecord[]>}>();
-  for(const record of records){
-    if(record.kind!=='request')continue;
-    const key=traceAttemptKey(record.location);if(!key)continue;
-    const attempt=attempts.get(key)??{owner:record.location,steps:new Map<string,TraceRecord[]>()};
-    attempt.owner=record.location;attempts.set(key,attempt);
-    if(!record.request)continue;
-    const step=traceStepKey(record.location);if(!step)continue;
-    const requests=attempt.steps.get(step)??[];requests.push(record);attempt.steps.set(step,requests);
-  }
-  return [...attempts].flatMap(([key,attempt]) => notices(attempt.steps,key,attempt.owner).map(notice => ({
-    notice, beforeMessageId: notice.messageIds.find(id => messageIds.has(id)),
-  })));
+export function stoppedTurn(outcome: TurnProcessView['outcome'] | undefined, reason: TurnProcessView['cancellation_reason'], failure?: TurnProcessView['failure']) {
+  return outcome === 'cancelled' && (reason === 'user_requested' || reason === 'runtime_shutdown')
+    || outcome === 'failed' && failure?.type === 'runtime' && failure.error.type === 'restart_interrupted';
+}
+
+export function modelStepMessageId(step: ModelStepKey) {
+  return `${step.attempt_id}-agent-${step.step_id}`;
+}
+
+export function retryMessageId(step: ModelStepKey, requestId: string) {
+  const { attempt_id: attempt, step_id: turn } = step;
+  // RequestIdentity in rustx-types freezes both IDs from the same physical
+  // ordinal. The budget-local retry_index can reset when recovery mode changes.
+  const bytes = new TextEncoder();
+  const prefix = `request:${bytes.encode(attempt).length}:${attempt}:${bytes.encode(turn).length}:${turn}:`;
+  if (!requestId.startsWith(prefix)) return undefined;
+  const ordinal = requestId.slice(prefix.length);
+  if (!/^(0|[1-9]\d*)$/.test(ordinal)) return undefined;
+  return `${modelStepMessageId(step)}${ordinal === '0' ? '' : `-retry-${ordinal}`}`;
 }

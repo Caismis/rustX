@@ -122,6 +122,8 @@ pub struct TurnProcessView {
     pub message_count: u32,
     pub tool_call_count: u32,
     pub outcome: TurnProcessOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancellation_reason: Option<rustx_types::runtime::types::CancellationReason>,
     /// Normalized terminal failure, retained at its durable transcript position.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<super::failure::RuntimeClientAttemptFailure>,
@@ -140,6 +142,10 @@ pub fn terminal_turn(
         RuntimeEvent::AttemptFailed { error, .. } => {
             Some(super::failure::finite_attempt_failure(error).0)
         }
+        _ => None,
+    };
+    let cancellation_reason = match &event.event {
+        RuntimeEvent::AttemptCancelled { reason, .. } => Some(*reason),
         _ => None,
     };
     let outcome = match event.event {
@@ -172,6 +178,7 @@ pub fn terminal_turn(
         message_count: 0,
         tool_call_count: 0,
         outcome,
+        cancellation_reason,
         failure,
         started_at: None,
         ended_at: Some(event.timestamp),

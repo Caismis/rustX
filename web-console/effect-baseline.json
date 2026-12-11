@@ -212,12 +212,6 @@
         "hash": "c4e4e9721878"
       }
     ],
-    "src/app/agent/ModelRetry.tsx": [
-      {
-        "owner": "RetryNotice",
-        "hash": "ec478e52202d"
-      }
-    ],
     "src/app/agent/OpenWorkspace.tsx": [
       {
         "owner": "WorkspaceAction",

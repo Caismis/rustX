@@ -119,7 +119,7 @@ it.each(['failed', 'cancelled', 'timed_out', 'limit_exceeded'] as const)('native
   const result: RuntimeClientTranscriptEntry = { cursor: '3', turn_process: owner, item: { type: 'message', message: { role: 'tool', id: 'result', occurrence: { assistant_message_id: 'reasoning-and-call', block_index: 2 }, tool_call_id: 'call', tool_id: 'bash', result: { status: { type: 'success' }, duration_ms: "1", content: [] } } } };
   const intermediate = row('intermediate', owner); intermediate.cursor = '4';
   const terminal: RuntimeClientTranscriptEntry = { cursor: '5', turn_process: owner, item: { type: 'attempt_terminal', turn: owner } };
-  const label = outcome === 'cancelled' ? 'Stopped' : 'Failed';
+  const label = outcome === 'cancelled' ? 'Cancelled' : 'Failed';
   const state = { ...snapshot(), conversation_id: 'c' };
   const ui = render(<AgentTranscript snapshot={{ ...state, transcript: { entries: [terminal] } }}/>);
   const control = screen.getByRole('button', { name: label });

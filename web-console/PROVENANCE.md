@@ -2889,29 +2889,15 @@ The row remains at the terminal cursor after partial output, later turns and
 reconnection. Manual cancellation is still Stopped, without an error row.
 
 
-Timeout retry presentation follows Harness `MessageItem.tsx::ModelRetryItem`,
-`MessageItem.module.css`, `conversation-nodes/retry.ts`, `locale.ts` and
-ui-primitives `TextShimmer` at `5badb15009ae1756c3afe0ae0cef1faafc290ccc`.
-Only Web presentation consumes existing Trace summaries and explicitly disclosed
-request detail. Exact native Attempt/Step/request/predecessor identities determine
-which timeout and subsequent request are shown. Scheduled delays, retry ceilings
-and pending retry cancellation are not exposed by this API and are not invented:
-there is no countdown or maximum; a timeout alone is not labelled an active retry.
-Actual started retries shimmer while attached and running. Settled or disconnected
-observations stop the animation. No runtime, protocol or retry policy is changed.
-
-Retry placement was rechecked against the same Harness revision's
-`conversation-nodes/retry.ts`, `conversation-nodes/process-groups.ts` and
-`chat-branch-tails.client.spec.tsx`: completed retries remain independent durable
-rows with collapsed failure disclosures. rustX now seats each Step's retry before
-its first retained native request publication, instead of collecting the whole
-Attempt's retries beneath its completion summary. No-publication requests keep
-their exact Attempt feedback seat. Retry boundaries close the preceding process
-group so later reasoning and Tools cannot fold ahead of the independent retry.
-Native MessageIds determine placement across
-streaming, canonical settlement, clipped history and reattachment; neighboring
-messages supply no ownership. Disclosure state follows the native retry chain
-when its publication changes render seats, without automatic detail reads.
+Retry presentation follows Harness `MessageItem.tsx::ModelRetryItem`,
+`conversation-nodes/retry.ts` and `conversation-nodes/assistant.ts` at
+`5badb15009ae1756c3afe0ae0cef1faafc290ccc`. The native transcript's recovery
+chains supply the attempt budget and the delay, failure kind and message for each
+entry. Chat measures scheduled delays from first local observation. Disclosure
+state follows the logical model step, and the notice sits before the replacement
+reply when the request publishes a message. Draft provenance keeps superseded
+output in Trajectory and reserves the Chat Stopped label for user cancellation
+and interruption.
 
 
 Appearance preferences follow local Harness `ui-theme` at
