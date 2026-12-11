@@ -245,9 +245,12 @@ execute in the foreground.
 Workflow authority comes from the invoking attempt's immutable available
 capability registrations, **not** its model-visible registry. Source availability,
 absent exact Tools and ineligible leaves disable the whole Workflow before
-execution. Exact identity changes at invocation fail closed. Available-but-inactive capabilities remain invisible to the
-parent model. Admission rejects background-only capabilities, composites,
-Workflow dispatch, subagents and execution control. Ordinary ask_user is eligible.
+execution. Exact identity changes at invocation fail closed. An exact Workflow
+Tool selector establishes its own source demand regardless of the Root policy.
+Tools prepared for that demand stay outside the Root model's Tool definitions
+unless Root selects them independently. Admission rejects background-only
+capabilities, composites, Workflow dispatch, subagents and execution control.
+Ordinary `ask_user` is eligible.
 An extension-provided Tool such as `todo` is not an ordinary capability at all
 and is refused at compile time, naming the extension that owns it; an Agent
 profile composes Todo through its Plugins, never as a capability.

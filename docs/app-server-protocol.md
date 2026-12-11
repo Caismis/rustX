@@ -123,8 +123,9 @@ A Workspace request uses its directory and eligible Execution Client.
 writing. After a receipt or `configuration/changed`, reread Session inventory
 and `session/configuration` for pending, failed or adopted capabilities.
 `applied_to_session` and `adopted_ref` report exact adoption evidence.
-`skills/read` and `mcp/sourceRead` expose package provenance. An explicit
-`mcp/catalog` or `mcp/probe` uses the registration and probe revision.
+`skills/read` and `mcp/sourceRead` expose package provenance. Use `tools/catalog`
+with the plugin registration for Tool declarations. Explicit `mcp/probe` or
+`mcp/catalog` diagnostics use the registration and probe revision.
 See the [v89 wire types](../protocol/app-server/v89.ts).
 
 ## Cursor-relative projection edits
@@ -801,7 +802,7 @@ an ID does not deduplicate a mutation. Integer correlation IDs must fit the
 JavaScript safe integer range. String IDs are recommended for arbitrary IDs.
 
 ```json
-{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocol_version":58,"client":{"name":"example","version":"1"},"presentation":{"images":true,"questionnaires":true,"reviews":true}}}
+{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocol_version":89,"client":{"name":"example","version":"1"},"presentation":{"images":true,"questionnaires":true,"reviews":true}}}
 ```
 
 `APP_SERVER_PROTOCOL_VERSION` is independent of crate, manifest, journal,
@@ -893,8 +894,12 @@ If an earlier receipt is recognized after a later Send, the shared deadline can
 only tighten. For load receipt T0 and Send at T10, the provisional T25 deadline
 becomes T15 with the default policy; no new budget is granted.
 
-The selected Root/enabled-Workflow batch shares that deadline across queueing,
-negotiation, every discovery page and validation. Concurrent intent calls,
+The preparation batch for Root, admitted Workflows and authorized hooks shares
+that deadline
+across queueing, negotiation, every discovery page and validation. A qualified
+catalog hit can settle Direct declarations without connecting. MCP Code Mode
+alone adds no discovery to this batch. Its catalog binds when a script first
+searches, describes or calls a Tool. Concurrent intent calls,
 reconnection, ownership handoff and phase changes cannot extend it. Later
 ordinary messages within the same initialization do not rearm it. A cold
 Conversation load after unload starts a new physical initialization, whose first
@@ -1779,9 +1784,9 @@ There are at most four native probes in flight, with no retained native queue;
 excess admission is rejected. Initialization and tool discovery share a 15-second
 deadline. Cancellation requests shutdown and cleanup is awaited, including when
 the RPC waiter disappears. A successful response requires cleanup settlement.
-No diagnostic connection is retained or installed in a Session. The WebUI starts
-checks from the MCP list and its existing Refresh control; ordinary source reads
-and configuration reconciliation remain inert.
+The MCP page's Test connection action starts a diagnostic connection and closes
+it before reporting success. Explicit Tool listing and refresh use `tools/catalog`.
+Ordinary configuration reads remain inert.
 
 There are no `mcp/connect`, `mcp/status` or `mcp/disconnect` settings methods.
 Configuration reads never acquire external MCP resources; runtime

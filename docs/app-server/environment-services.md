@@ -222,7 +222,8 @@ callback destruction.
 | Skills effective catalog, metadata and content | `skills/list`, `skills/read`; the existing bounded Skill discovery/source owner with revision-checked instruction chunks. Selection remains `configuration/sourceWrite` with native Skills/Agent mutations. |
 | MCP configuration and secret inputs | `configuration/sourceWrite` with native MCP mutation, redacted source reads and retained secret references. |
 | MCP connection/preparation and reload | `resources/read`, effective configuration and application projections, `configuration/reconcile`, `mcp/probe`; existing Capability Coordinator, probe, transport, credentials and physical cleanup. |
-| MCP tool/resource/template inventory | `mcp/catalog` gathers a complete finite inventory at the source revision on one native probe connection, then physically closes it; no remote continuation token escapes that owner. |
+| Tool directory | `tools/catalog` lists sources and pages through qualified Tool snapshots for settings and Workflow authoring. |
+| MCP diagnostic inventory | `mcp/catalog` reads bounded Tools, Resources or Templates at the declared source revision. Resource and template traversal stays on one native probe connection. |
 | MCP business calls and resource content | Existing authorized native Tool Runtime, including MCP Resource tools; management provides no unrestricted tools/call or content shortcut. |
 
 Skills reads resolve effective names through native source authority, rather than
@@ -247,13 +248,18 @@ shared root. A missing or detached binding reports
 revisions and optional display files. The explicit source-authoring view keeps
 its separate document roots.
 
-MCP resource and template inventories follow up to 32 bounded remote
-continuations on the same native connection, including an empty opaque token.
-Cycles or more than 128 descriptors fail as `list_failed`. Tools use complete
-native discovery, bounded to 64 pages, 1,024 entries and 1 MiB. Every inventory
-returned by `mcp/catalog` must fit 64 KiB. The catalog API provides discovery
-only. Ordinary Tool names, descriptions and input and output schemas come from
-the trusted MCP peer and retain their decoded values.
+The shared `tools/catalog` route accepts a source identity and an opaque native
+continuation for its snapshot. A qualified MCP snapshot can be reused across
+management and runtime admission. Explicit refresh revokes the old shared
+snapshot before discovery. Management returns metadata and confers no Agent
+Tool or Resource authority.
+
+For diagnostic `mcp/catalog` requests, resource and template inventories follow
+up to 32 bounded remote continuations on one native connection, including an
+empty opaque token. Cycles or more than 128 descriptors fail as `list_failed`.
+Tool discovery is bounded to 64 pages, 1,024 entries and 1 MiB. Every inventory
+returned by `mcp/catalog` must fit 64 KiB. Ordinary Tool names, descriptions and
+input and output schemas retain their decoded values from the trusted MCP peer.
 
 `mcp/catalog` and `mcp/probe` accept an `execution_session` for the exact
 Workspace. HTTP diagnostics for a registered Workspace read its authored document

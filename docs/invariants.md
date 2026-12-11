@@ -7889,9 +7889,10 @@ never the internal frozen workset. See [Session deletion lifecycle](session-dele
 
 ### Agent and source identity domains
 
-MCP and Managed Python selections use typed `ToolSourceId` and all/exact/empty
-semantics per source. Whole resources shadow by identity. Root Tool policy is not
-child authority; independent named profiles freeze at child admission.
+MCP and Managed Python policies use typed `ToolSourceId`, explicit exposure and
+All or nonempty Exact selection. Whole policies and whole resources shadow by
+identity. Independent Named Agent profiles and bindings freeze at instance
+admission, and first-bound Code Mode catalogs persist across activations.
 
 
 ## Native Trace semantic cut and history continuity (#306)

@@ -4002,18 +4002,17 @@ The candidate owns a new `ToolRegistry`; a committed `CapabilitySnapshot`
 owns that exact registry. A duplicate model-facing name rejects the complete
 candidate.
 
-MCP Resources use this same Tool Plane. Discovery records negotiated Tools and
-Resources support with the candidate's source bindings; a resource-only peer is
-valid and needs no `tools/list` call. A profile grants Resources only through an
-`All` selection of a ready source that negotiated support. `Exact` ordinary-tool
-selection and Workflow preparation demand grant no resource access. A nonempty
-authorized source set composes exactly one native group:
-`list_mcp_resources`, `list_mcp_resource_templates`, and `read_mcp_resource`.
-An empty set composes none. The helpers capture that snapshot's typed source
-identities and runtimes, including resource-only sources in its manifest. Catalog
-epochs, last-good publication and the existing adoption boundary govern these
-facts together with ordinary Tools. Composition fetches no resource bodies;
-only an explicit helper invocation introduces a normal Tool result into Context.
+MCP Resources use this same Tool Plane. An enabled All policy with an admitted
+source binding grants Resources, including for a lazy Code Mode source. Exact
+and disabled policies, Workflow-only demand and hook-only demand confer no
+Resource authority. A nonempty grant set composes one native helper group
+containing `list_mcp_resources`, `list_mcp_resource_templates`, and
+`read_mcp_resource`. Helpers retain the snapshot's typed source identities and
+bindings. Each call checks Resources support on its own transport before dispatch,
+negotiating the source if needed. A peer without Resources reports `unsupported`
+for its source. A resource-only peer can serve helpers with no ordinary Tool
+catalog. Composition fetches no resource lists or bodies. A helper introduces
+content through an ordinary Tool result.
 
 `McpServerRuntime` owns one configured server's rmcp peer, transport, progress
 dispatcher, list-change invalidation mechanism, and supervised stdio owner
@@ -7337,12 +7336,11 @@ when the named profile omits model selection. Child admission uses captured
 resources and finite demand; no current-file reread occurs.
 
 The frozen child selection carries resource-authorized source identities
-separately from ordinary Tool identities. A resource-only selection therefore
-still retains its exact required server binding. Child preparation connects only
-those frozen required sources and verifies negotiated Resources support before
-composing its own helper group. Missing bindings or lost support refuse admission;
-neither the parent's helper executor nor its source selection supplies child
-authority.
+separately from ordinary Tool identities. A resource-only selection retains its
+source binding. The child's own grant set composes its helpers, which check
+peer support on each request. A Named Agent instance retains its admitted
+profile and bindings across activations, including Code Mode catalogs after
+their first binding.
 
 Agent Tool selection and global invocation policy remain different domains.
 Skills are prompt visibility. Closed Plugins default off. See the exact typed

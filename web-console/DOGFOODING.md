@@ -194,10 +194,11 @@ focused Session header.
 - Add/edit/delete Providers and Models independently in both authored scopes.
   Workspace replaces the complete same-name object; omitted credentials never
   come from User. Effective shows native values and provenance read-only.
-- Edit Root Native Tools as an exact whitelist; MCP/Python source selections and
-  Skill prompt visibility support all/exact/none. Resource existence grants no
-  Root authority. Inspect the actual User config binding separately from fixed
-  User resource roots.
+- Edit Root Native Tools as an exact whitelist. Set MCP and Managed Python
+  policies to Direct, Code Mode or Disabled, with All or exact Tool names.
+  Restore inheritance by clearing a Workspace policy. Skill prompt visibility
+  supports All, exact and none. Resource existence grants no Root authority.
+  Inspect the User config binding separately from fixed User resource roots.
 - Enable a closed Plugin explicitly; all default off. Plugin selection never
   mutates current Todo/Goal domain state.
 - Add an inert MCP definition, then a complete same-name Workspace replacement.

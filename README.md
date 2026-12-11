@@ -116,12 +116,14 @@ Root authority. Root Native Tools use the explicit `agent.tools.builtin` whiteli
 MCP and Managed Python Tools use `agent.tools.sources`. Named Agents own independent
 complete Tool profiles.
 
-For MCP and Managed Python sources, `"all"` grants source-wide access to both
-ordinary Tools and advertised MCP Resources. Exact Tool-name arrays grant only
-those Tools. A negotiated, authorized Resources source automatically composes
-`list_mcp_resources`, `list_mcp_resource_templates`, and `read_mcp_resource` once
-per Agent, including when the source publishes no Tools. Resource contents enter
-context only through an explicit Tool call.
+In each source policy, `exposure` selects Direct, Code Mode or disabled, and
+`selection` names the raw Tools or uses `"all"`. An enabled All policy with an
+admitted binding also grants MCP Resources, including for Managed Python. One
+or more grants automatically compose `list_mcp_resources`,
+`list_mcp_resource_templates`, and `read_mcp_resource`. Calls check peer support
+on the bound connection and can negotiate it on demand. Resource contents enter
+context through an explicit Tool call. See [Tool source policies and Code
+Mode](docs/tool-source-selection.md).
 
 Skills are discovered in `<workspace>/.agents/skills` and
 `~/rustx/.agents/skills`. Discovery is recursive, follows file and directory

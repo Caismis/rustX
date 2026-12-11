@@ -1,112 +1,131 @@
-# Ordinary Tool source selection
+# Tool source policies and Code Mode
 
-MCP configuration and canonical Managed Python packages define two concrete kinds
-of `ToolSourceId`: a configured MCP identity such as `github`, and a Managed
-Python identity such as `python:data-analysis`. Namespace parsing happens at the
-strict authoring boundary. Resolution and materialization dispatch use typed
-identities, never display names or prefix matching.
-
-Agents and `subagent` invocation overrides share one selection document:
+MCP definitions use their configured source IDs, such as `github`. Managed Python
+packages use `python:<package>`, such as `python:data-analysis`. A policy selects
+access to one source for one Agent. Use `[agent.tools.sources]` in Root
+`rustx.toml` and `[tools.sources]` in a Named Agent file. `subagent` and Workflow
+Agent overrides use the same policy shape. A supplied `tools` override replaces
+the entire Tool dimension for that invocation.
 
 ```toml
+description = "Review issues and data"
+instructions = "Inspect the changes and check the indexed references."
+
 [tools]
 builtin = ["read", "grep"]
 
 [tools.sources]
-github = "all"
-"python:data-analysis" = ["run_python", "inspect_dataframe"]
+github = { exposure = "direct", selection = ["get_issue"] }
+reference = { exposure = "code_mode", selection = "all" }
+"python:data-analysis" = { exposure = "direct", selection = ["run_python", "inspect_dataframe"] }
+unused = { exposure = "disabled", selection = "all" }
 ```
 
-Root uses `[agent.tools]` and `[agent.tools.sources]`; named files use the
-same profile directly. See [Agent Profiles](agent-profiles.md) for shared
-resolution, defaults, diagnostics and delegation authority. Catalog discovery
-never grants caller exposure; `agent.agents` and `agent.workflows` select the
-root's delegation and Workflow capabilities.
+| `exposure` | Effect |
+| --- | --- |
+| `direct` | Advertise the selected Tools individually in the model's Tool definitions. |
+| `code_mode` | Make the selected Tools available to scripts through the Agent's single `code_mode` Tool. |
+| `disabled` | Grant no Tool or Resource access through this policy and contribute no preparation demand. |
 
-`All` selects every eligible ordinary Tool published by that
-exact source in the admitted resource generation. `Exact` selects only the source-qualified names in the array. Arrays reject malformed and
-duplicate names. There are no wildcard, exclusion, inheritance, or alternate
-Python selectors. Native Tools remain an explicit list. Agent Plugin packages
-generate MCP registrations such as `plugin:cad:tools`. Select the raw tool
-with `"plugin:cad:tools" = ["search"]` under `[agent.tools.sources]`. The model
-sees `mcp__cad__tools__search`. The allocator sanitizes unsupported characters
-and adds a deterministic suffix on collision or when a name would exceed 64
-ASCII bytes. MCP dispatch and permissions use the original raw tool name.
+Every entry requires both fields. Use `selection = "all"` for source-wide
+access or a nonempty array of distinct raw Tool names for an exact selection.
+Names are literal, including spaces, Unicode and punctuation. MCP source IDs
+are nonempty and kept as authored. The `python:` prefix is reserved for Managed
+Python packages, whose names use lowercase ASCII letters and digits separated
+by single hyphens. Disabled policies can retain a valid selection for later use.
+Bare selections and empty arrays are rejected. Native Tools use an explicit
+`builtin` list.
 
-Tools supplied by Rust-owned Extensions belong to native composition. Extension ownership is
-provenance, not a globally reserved Tool-name namespace. `builtin = ["todo"]`
-cannot select the Todo Plugin, but a source-owned Tool named `todo` is an
-ordinary source Tool: both All and Exact can select it. If an enabled Plugin
-and a selected source Tool have the same model-facing name, final ToolRegistry
-composition rejects that collision explicitly; selection neither hides nor
-renames either Tool.
+A Workspace policy replaces the full User policy for that source. To turn off
+inherited access, use a complete `disabled` policy. To restore inheritance,
+remove the Workspace entry. An empty source map contributes no replacements.
+Named profiles are complete files. A same-name Workspace profile shadows the
+User file as a whole. See [Agent profiles](agent-profiles.md).
 
-All and Exact address the same canonical Tool identity universe. Configured MCP
-source identities are non-empty strings, preserved exactly, except that the
-`python:` prefix belongs exclusively to Managed Python. Its package suffix is
-validated by the existing Python package identity owner: lowercase ASCII
-letters and digits separated by single hyphens, without leading/trailing hyphens. Canonical source Tool
-names are non-empty strings, also preserved exactly. Exact arrays reject empty
-names and duplicates; spaces, Unicode and punctuation are literal characters,
-not wildcard or pattern syntax. TOML quoting/escaping represents these strings;
-there is no separate selector-only identity language.
+To select a Plugin Tool, address its registered source and use the original Tool
+name. For example, under `[agent.tools.sources]`, use
+`"plugin:cad:tools" = { exposure = "direct", selection = ["search"] }`. The
+model-facing Direct name is `mcp__cad__tools__search`. The allocator sanitizes
+unsupported characters and adds a deterministic suffix on collision or when the
+name would exceed 64 ASCII bytes. Dispatch and permissions use the raw Tool name.
 
-`SourceToolSelection::All | Exact` owns Agent capability selection in the shared
-`ToolSelectionDocument`, lowered to typed `AgentToolSelection` requests for
-admission and immutable generation projection.
+Rust-owned Extension Tools enter through native composition, while a Tool named
+`todo` published by a source is an ordinary source Tool. The Todo Extension is
+selected through `plugins.todo`. Final registry composition rejects a
+model-facing name collision.
 
-A Workflow Tool node uses `ExactToolSelector`: either `origin: builtin` with
-`name`, or `origin: source` with `source_id` and `name`. Both MCP and Managed
-Python use that same source-qualified shape. This type also owns the Workflow's
-direct Tool allowlist. Neither the Rust type, deserialization nor the generated
-schema can represent source-wide `All` at these exact executable locations.
+## Preparation and frozen access
 
-## Demand and ownership
+Definition discovery is inert. First Send starts the native startup budget for
+preparation already required by the Session. Direct MCP needs complete qualified
+declarations before the first model request. It can reuse a qualified catalog
+snapshot without a Session connection. A miss needs live discovery, and a
+missing Exact name fails that source's admission. The startup deadline also
+covers required Workflow and hook preparation. Merely browsing configuration,
+creating a Session without submission, or attaching does not arm that deadline.
+See [MCP startup policy](configuration.md#runtime-policies).
 
-Source definition/discovery is distinct from selection, materialization, frozen
-admission, and invocation approval. Selecting a source cannot define it or bypass
-global invocation policy. There is no MCP activation switch or Workspace trust gate.
+An MCP Code Mode policy on its own binds lazily on first search, schema lookup
+or call. `sources()` lists admitted identities without connecting. When a source
+binds, rustX checks every Exact name against the complete catalog and freezes
+that catalog for the execution scope. Managed Python packages selected in either
+mode use native package preparation. Unreferenced packages stay inert.
 
-Root composition collects finite demand from Root selection and its admitted
-Workflow references. Named-Agent-only demand begins at child admission. A sorted set coalesces
-multiple references to one semantic source. The existing capability coordinator
-prepares one off-side candidate:
+A Root Attempt pins its admitted capability generation. A Named Agent instance
+freezes its effective profile, grants and source bindings at creation, and
+reuses them across activations through `send_message`. Its Code Mode sources
+bind their catalogs on first use and retain those catalogs across activations.
+Profile edits and catalog refreshes can affect later admissions. An existing
+instance uses its retained authority, and execution still checks the live
+Tool contract before dispatch.
 
-- Selected MCP definitions are connected only when demanded, by the
-  existing MCP connection and generation owner.
-- `.agents/tools/<package>` discovery records inert identities and paths.
-  Only demanded discovered packages enter the existing `PythonToolStore`
-  preparation owner. Unreferenced package code and dependencies are not parsed;
-  no environment, uv operation, credentials, import, or process is requested.
-  Discovery captures bounded inert bytes for generation freezing.
-- Python's prepared execution binding may use MCP internally. Its published
-  ordinary Tool provenance remains Managed Python. This does not create a
-  generic plugin runtime or a second connection manager.
+A Workflow Tool node and its direct Tool allowlist use exact selectors with
+`origin: builtin` and `name`, or `origin: source` with `source_id` and the raw
+`name`. Workflow Agent steps have their own admitted profile. Authorized MCP
+hooks prepare and call their exact `server` and `tool` independently. Neither
+Workflow Tool nor hook demand grants access to an Agent profile.
 
-Materialization alone does not expose Tools to main. Each Agent/Workflow resolves
-its own source selection against the committed available catalog. Same-name
-Tools from different sources never substitute for each other. Unused invalid sources produce bounded diagnostics. Failure preparing a required
-source rejects the complete candidate and preserves the published generation.
+## MCP Resources
 
-## Frozen generations and children
+An admitted source with an enabled All policy grants access through the native
+`list_mcp_resources`, `list_mcp_resource_templates`, and `read_mcp_resource`
+helpers. One or more grants compose one helper set. Exact and disabled policies
+grant no Resources. A helper negotiates the granted source if needed and checks
+Resources support on its transport before dispatch. A source without support
+reports `unsupported` and the frozen helper set stays available. Resource-only
+peers can serve the helpers even with zero ordinary Tools. See [Root Agent
+configuration](configuration.md#root-agent) for the helper arguments and paging.
 
-The existing resource publication owner commits capability and resource state
-atomically. Selection uses only the immutable generation admitted to that
-attempt or Workflow. R1 publishing `{a,b}` freezes `All` to `{a,b}`. R2 publishing
-`{a,b,c}` lets a future `All` admission select `{a,b,c}` while R1 stays unchanged.
-`Exact([a])` stays `{a}` in both generations.
+## Code Mode script API
 
-Child plans contain the finite selected source Tools and their canonical
-cross-process identities. They do not contain an instruction to expand `All`
-again. Child materialization connects only the frozen bindings and verifies each
-expected identity before constructing an executor. Missing or changed definitions
-fail preparation; a later same-name Tool cannot replace a parent-authorized one.
+Call `code_mode` with `{"code":"..."}`, where `code` is an async JavaScript
+function body executed in a supervised QuickJS worker. The worker has ordinary
+JavaScript computation and the following host APIs.
 
-## Resolution facts and policy
+| API | Result or effect |
+| --- | --- |
+| `await sources()` or `await sources({cursor})` | Lists admitted Code Mode sources with description and binding state. Returns a page with `items` and an optional continuation `cursor`. |
+| `await api({source, query?, cursor?})` | Lists Tool names, descriptions and `{source, tool}` references for that source. `query` is a case-insensitive substring match on name or description. Continue with the same source and query. |
+| `await api({source, tool})` | Returns the exact Tool declaration with `inputSchema` and `outputSchema` when the peer provides one. |
+| `await tools.call({source, tool}, args)` | Calls a granted Tool with an arguments object. A typed result includes `status`, `settlement` and `projection`. A `complete` projection includes `content` and any `structuredContent`. Each call uses native validation, approval, scheduling, cancellation and observation. |
+| `text(value)` or `return value` | Emits a selected JSON-compatible value to the Agent. An undefined return emits nothing. |
+| `image({artifact_id, alt?})` | Emits a managed image from a Tool result produced in this script. |
 
-`resolve_source` returns typed facts: undefined source; unprepared source; materialization unavailable
-with a bounded reason; or a ready source with selected definitions and missing
-Exact names. Offline checks retain unprepared facts and never invent online Tool
-metadata. The shared Agent Profile resolver records typed diagnostics. Selected invalid
-requirements fail admission instead of producing a silently narrowed executable.
-Workflow whole-program validation remains a separate static admission concern.
+```js
+const reference = { source: 'reference', tool: 'lookup' };
+const declaration = await api(reference);
+const result = await tools.call(reference, { key: 'release-notes' });
+return { name: declaration.name, status: result.status, data: result.structuredContent ?? result.content ?? null };
+```
+
+Catalog cursors are opaque and scoped to the issuing directory or query.
+Pages target 256 KiB, subject to the 1 MiB bridge frame limit. Large Tool
+results can report `projection: "programmatic_result_too_large"`. Settled Tool
+failures are represented by their typed status. A bridge rejection carries a
+bounded error with `code` and `message`. Await calls before returning. Use
+`Promise.all` for up to four pending Tool calls. Each script is limited to 256
+Tool calls, 64 pending bridge requests, 64 KiB of emitted output, a 64 MiB
+JavaScript heap and a 512 KiB stack. Bridge values have a nesting limit of 64.
+Use `BigInt` for integers outside JavaScript's safe integer range, within the
+signed or unsigned 64-bit range. Tool deadlines and cancellation apply. The
+worker provides no filesystem, network or subprocess API.
