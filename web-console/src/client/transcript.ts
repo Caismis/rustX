@@ -64,7 +64,13 @@ function mergePages(older: RuntimeClientTranscriptPage, newer: RuntimeClientTran
   for (const entry of entries) deferred.delete(entry.cursor);
   const collections = new Map((older.collections ?? []).map(frontier => [frontier.domain, frontier]));
   for (const frontier of newer.collections ?? []) collections.set(frontier.domain, frontier);
+  const drafts = new Map((older.model_recovery?.drafts ?? []).filter(draft => !fresh.has(draft.cursor)).map(draft => [draft.cursor, draft]));
+  for (const draft of newer.model_recovery?.drafts ?? []) drafts.set(draft.cursor, draft);
+  const chains = new Map([...(older.model_recovery?.chains ?? []), ...(newer.model_recovery?.chains ?? [])].map(chain => [
+    JSON.stringify([chain.step.conversation_id, chain.step.attempt_id, chain.step.step_id]), chain,
+  ]));
   return { ...newer, entries, deferred_entries: [...deferred.values()].sort((a,b) => BigInt(a.offset) < BigInt(b.offset) ? -1 : 1),
+    ...(drafts.size || chains.size ? { model_recovery: { drafts: [...drafts.values()], chains: [...chains.values()] } } : {}),
     collections: [...collections.values()], content: pageBindings(entries, [older, newer]) };
 }
 /** Preserve exact source references while remapping only local loaded row paths. */

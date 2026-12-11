@@ -54,7 +54,7 @@ it('only settled work has a duration header and missing end times never run a br
   expect(view.getByRole('button', { name: 'Worked' })).toBeTruthy();
   view.rerender(<TurnProcess {...props} outcome="completed" end="2026-11-03T01:01:05Z"/>);
   expect(view.getByRole('button').textContent).toBe(translator('en')('agent:copy.took-value', { p0: translator('en')('agent:duration.minutes-seconds', { m: 1, s: 5 }) }));
-  view.rerender(<TurnProcess {...props} outcome="cancelled" end="2026-11-03T01:01:05Z"/>);
+  view.rerender(<TurnProcess {...props} outcome="cancelled" stopped end="2026-11-03T01:01:05Z"/>);
   expect(view.getByRole('button', { name: 'Stopped' })).toBeTruthy();
 });
 

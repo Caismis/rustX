@@ -632,7 +632,8 @@ Context compaction adjusts automatically to the selected model. Remove the obsol
 `[context]` table, including `reserve_tokens`, `keep_recent_tokens` and
 `summary_output_cap`, from existing configuration files.
 `model_timeout_policy` has positive `response_start_timeout_ms` and
-`stream_idle_timeout_ms`. `tool_deadline_policy` has positive `hard_deadline_ms`
+`stream_idle_timeout_ms`, each defaulting to 300000 ms (five minutes).
+`tool_deadline_policy` has positive `hard_deadline_ms`
 (default 120000) and `idle_liveness_ms`, either `{ mode = "disabled" }` or
 `{ mode = "window", milliseconds = N }`. Meaningful progress can satisfy an
 idle window but cannot extend a hard deadline.

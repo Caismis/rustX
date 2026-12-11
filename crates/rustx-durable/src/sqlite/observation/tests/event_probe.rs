@@ -296,6 +296,9 @@ fn t08_t14_t19_event_probe_pruning_preserves_native_request_terminals_and_option
                     failed_request_id: snapshot.request_id.clone(),
                     retry_number: 1,
                     retry_delay_ms: Some(2),
+                    recovery: rustx_types::events::types::ModelRetryRecovery::TransientBackoff,
+                    retry_index: 1,
+                    retry_max: 3,
                 };
                 let retry = store.append_event(retry).unwrap();
                 assert_event_probe_oracle(&store, &retry);

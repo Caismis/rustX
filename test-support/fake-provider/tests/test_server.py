@@ -91,6 +91,32 @@ def test_artifact_preview_scenario_rejects_every_model_request():
     asyncio.run(scenario())
 
 
+def test_web_retry_fixture_serves_exhaustion_and_retry_after():
+    async def scenario() -> None:
+        fixture = build("web_timeout_retry")
+        assert isinstance(fixture, Scenario)
+        harness = await serve(Scenario(fixture.name, *fixture.steps[2:7]))
+        try:
+            for attempt in range(1, 5):
+                response = await harness.post(
+                    CHAT, {"model": "console-model", "messages": ["Exhaust retries"]}
+                )
+                assert response.status == 503
+                assert response.json["error"]["message"] == f"Fixture service unavailable {attempt}."
+            response = await harness.post(
+                CHAT, {"model": "console-model", "messages": ["Wait for the provider"]}
+            )
+            assert response.status == 429
+            assert response.headers["retry-after"] == "6"
+            assert response.json["error"]["type"] == "rate_limit_error"
+            assert harness.run.report()["ok"] is True
+        finally:
+            harness.run.shutdown_requested.set()
+            await harness.server.serve_until_shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_steps_are_consumed_in_order_and_the_scenario_completes():
     async def scenario() -> None:
         harness = await serve(

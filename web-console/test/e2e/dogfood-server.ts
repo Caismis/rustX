@@ -154,7 +154,8 @@ timezone = "UTC"
       : 'plan';
     // The reading fixture builds real text-only history, with no Tool calls.
     // Omit its unused Tool setup; retain all 300 durable Attempts and gates.
-    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = 600000\n[agent.tools]\nbuiltin = ${scenario === 'web_reading_surface' ? '[]' : '["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_list", "job_status", "job_wait", "job_cancel"]'}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + imageSource);
+    const streamIdleTimeoutMs = scenario === 'web_timeout_retry' ? 5_000 : 600_000;
+    const writeSettings = (model = primaryModel, modelFields = '') => writeFileSync(settings, `approval_mode = "${rootApprovalMode}"\n` + catalog + `[model_timeout_policy]\nresponse_start_timeout_ms = 600000\nstream_idle_timeout_ms = ${streamIdleTimeoutMs}\n[agent.tools]\nbuiltin = ${scenario === 'web_reading_surface' ? '[]' : '["read", "write", "edit", "glob", "grep", "bash", "present", "ask_user", "job_list", "job_status", "job_wait", "job_cancel"]'}\n[agent.model]\nmodel = "fixture/${model}"\n${modelFields}` + imageSource);
     writeSettings(primaryModel, chunked ? compactionModelFields : '');
     if (options.serverPluginImports) {
       writeFileSync(settings, readFileSync(settings, 'utf8') + `\n[app_server]\nenvironment_roots = ${JSON.stringify([workspaceB])}\n`);

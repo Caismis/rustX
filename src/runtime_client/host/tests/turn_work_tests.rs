@@ -53,7 +53,7 @@ fn fixed_tool() -> ToolDefinition {
     }
 }
 
-fn tool_call_step(turn: usize, definition: &ToolDefinition) -> Vec<GatedStep> {
+pub(super) fn tool_call_step(turn: usize, definition: &ToolDefinition) -> Vec<GatedStep> {
     let id = ToolCallId::new(format!("read-{turn:08}"));
     let arguments = r#"{"arguments":{"path":"fixture.txt"}}"#;
     vec![

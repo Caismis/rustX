@@ -692,6 +692,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
                 target: None,
                 target_cursor: None,
                 page: crate::observation::transcript::RuntimeClientTranscriptPage {
+                    model_recovery: None,
                     source_cut: None,
                     content: Vec::new().into(),
                     collections: Vec::new().into(),

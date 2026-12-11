@@ -528,6 +528,7 @@ pub(super) async fn dispatch_runtime(
             target: _,
             after_cursor,
         } => {
+            let journal_through = authority.subscription_journal_frontier();
             let registration = route.registration.replace(
                 || {
                     route
@@ -542,6 +543,7 @@ pub(super) async fn dispatch_runtime(
                 registration_id: registration.id,
                 target: route.target.clone(),
                 after_cursor,
+                journal_through: (journal_through != 0).then_some(journal_through),
             })
         }
         method @ (Method::TurnStart { .. }

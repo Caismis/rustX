@@ -53,6 +53,9 @@ impl RuntimeClientMessageDescriptor {
 #[derive(schemars :: JsonSchema)] // Loaded arrays share immutable owners across published cuts. Mutation detaches
 // the changed array; serialization remains the same bounded transcript page.
 pub struct RuntimeClientTranscriptPage {
+    /// Logical model steps and retained drafts at the page Journal cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_recovery: Option<std::sync::Arc<super::model_recovery::ModelRecoveryView>>,
     /// The exact native source cut from which bodies and evidence were read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_cut: Option<crate::observation::ObservationReadCut>,
@@ -247,6 +250,7 @@ pub fn transcript_page_view(
         entries.push(std::sync::Arc::new(transcript_entry_view(entry)?));
     }
     Ok(RuntimeClientTranscriptPage {
+        model_recovery: None,
         source_cut: None,
         content: Vec::new().into(),
         collections: Vec::new().into(),
@@ -262,6 +266,7 @@ pub fn transcript_header_view(
     page: crate::observation::TranscriptHeaderPage,
 ) -> RuntimeClientTranscriptPage {
     let mut result = RuntimeClientTranscriptPage {
+        model_recovery: page.model_recovery,
         source_cut: Some(page.cut.clone()),
         inherited_through: Some(page.cut.inherited_through.into()),
         next_cursor: page.next_cursor.map(Into::into),
@@ -458,6 +463,7 @@ fn inherited_terminal(
         message_count: 0,
         tool_call_count: 0,
         outcome: provenance.outcome.into(),
+        cancellation_reason: None,
         failure: None,
         started_at: provenance.started_at,
         ended_at: provenance.ended_at,

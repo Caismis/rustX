@@ -329,10 +329,8 @@ fn transcript_at(
     )>,
 ) -> Result<TranscriptHeaderPage, ConversationStoreError> {
     let limit = limit(requested)?;
-    let before = before.map_or(
-        at.read.transcript.saturating_add(1),
-        crate::TranscriptCursor::get,
-    );
+    let head = at.read.transcript.saturating_add(1);
+    let before = before.map_or(head, crate::TranscriptCursor::get);
     let mut statement=connection.prepare_cached("SELECT t.position,t.native_reference_kind,CASE WHEN t.native_reference_kind='message' THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position) ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,t.header_json,t.ledger_position,t.journal_position FROM visible_transcript t WHERE t.position<?1 AND t.position<=?2 ORDER BY t.position DESC LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let rows = statement
         .query_map(
@@ -354,6 +352,7 @@ fn transcript_at(
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     let mut headers = Vec::new();
+    let mut recovery_sources = Vec::new();
     let mut retained_proof_bytes = 0;
     let mut more = false;
     for row in rows {
@@ -492,13 +491,21 @@ fn transcript_at(
                 proofs.push(proof);
             }
         }
+        recovery_sources.push(journal);
         headers.push(header);
     }
     let next_cursor = more
         .then(|| headers.last().map(|header| header.cursor))
         .flatten();
+    let model_recovery = super::observation_model_recovery::read(
+        connection,
+        at,
+        headers.iter().zip(recovery_sources),
+        before == head,
+    )?;
     headers.reverse();
     Ok(TranscriptHeaderPage {
+        model_recovery: model_recovery.map(std::sync::Arc::new),
         cut: at.clone(),
         total: at.transcript_total,
         headers,

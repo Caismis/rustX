@@ -2,25 +2,23 @@
 //!
 //! Anthropic has no official Rust SDK, and the evaluated community SDK has
 //! stale typed stop-reason coverage relative to the current Messages API, so
-//! the adapter talks to `/v1/messages` directly with `reqwest` and
-//! `eventsource-stream`. The wire representation lives in `wire.rs`, the
-//! request/error/finish mapping in `mapping.rs`, and no Anthropic SDK type
-//! exists anywhere in rustX.
+//! the adapter talks to `/v1/messages` directly with `reqwest` and the shared
+//! SSE decoder. The wire representation lives in `wire.rs` and
+//! request/error/finish mapping lives in `mapping.rs`.
 //!
 //! The transport performs exactly one HTTP request per adapter invocation:
 //! no retry, no reconnect, no failover.
 
 use std::collections::BTreeMap;
-use std::pin::Pin;
 
-use eventsource_stream::Eventsource;
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 use reqwest::header::HeaderValue;
 
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
 use crate::model::adapter::gateway_headers::{GatewaySessionId, apply_gateway_headers};
 use crate::model::adapter::proposal::{accept_tool_call_arguments, resolve_tool_identity};
+use crate::model::adapter::sse::{self, SseError, SseFrame};
 use crate::model::adapter::validation::{PreparedModelRequest, ValidatedTools, prepare_request};
 use crate::model::adapter::{
     ModelAdapter, ModelStream, ModelStreamItem, ModelStreamProgress, cancelled_error, is_terminal,
@@ -43,17 +41,7 @@ use super::mapping::{
 };
 use super::wire::{WireEvent, WireUsage, parse_event};
 
-/// The boxed provider SSE stream type.
-type SseStream = Pin<
-    Box<
-        dyn Stream<
-                Item = Result<
-                    eventsource_stream::Event,
-                    eventsource_stream::EventStreamError<reqwest::Error>,
-                >,
-            > + Send,
-    >,
->;
+type SseStream = sse::SseStream<reqwest::Error>;
 
 fn messages_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
@@ -315,10 +303,7 @@ async fn open_stream(
                 native_format,
             ))
         }
-        Ok(response) => {
-            let stream: SseStream = Box::pin(response.bytes_stream().eventsource());
-            OpeningOutcome::Streaming(stream)
-        }
+        Ok(response) => OpeningOutcome::Streaming(sse::decode(response.bytes_stream())),
         Err(reqwest_error) => {
             let kind = if reqwest_error.is_timeout() {
                 ModelErrorKind::Timeout
@@ -362,10 +347,16 @@ async fn streaming_pull(
             item = stream.next() => item,
         };
         match item {
-            Some(Ok(event)) => match normalizer.push_event(&event.data) {
+            Some(Ok(SseFrame::Comment)) => {
+                pending.push_back(ModelStreamItem::Progress(ModelStreamProgress::Liveness));
+            }
+            Some(Ok(SseFrame::Event {
+                data: Some(data), ..
+            })) => match normalizer.push_event(&data) {
                 Ok(events) => pending.extend(events),
                 Err(error) => extend_events(pending, normalizer.failure_events(error)),
             },
+            Some(Ok(SseFrame::Event { data: None, .. })) => {}
             Some(Err(error)) => {
                 extend_events(pending, normalizer.failure_events(sse_failure(&error)));
                 break;
@@ -390,7 +381,7 @@ fn extend_events(
     pending.extend(events.into_iter().map(ModelStreamItem::Event));
 }
 
-fn sse_failure(error: &eventsource_stream::EventStreamError<reqwest::Error>) -> ModelError {
+fn sse_failure(error: &SseError<reqwest::Error>) -> ModelError {
     ModelError {
         kind: ModelErrorKind::Transport,
         message: format!("Anthropic SSE stream failed: {error}"),
@@ -399,9 +390,8 @@ fn sse_failure(error: &eventsource_stream::EventStreamError<reqwest::Error>) -> 
             // successful response. A Transport variant therefore comes from
             // the already-opened response body stream (including a body
             // disconnect/reset), not from provider prose or SSE parsing.
-            eventsource_stream::EventStreamError::Transport(_) => ModelRetryDisposition::Transient,
-            eventsource_stream::EventStreamError::Utf8(_)
-            | eventsource_stream::EventStreamError::Parser(_) => ModelRetryDisposition::Never,
+            SseError::Transport(_) => ModelRetryDisposition::Transient,
+            SseError::Utf8(_) => ModelRetryDisposition::Never,
         },
         retry_after_ms: None,
         provider_code: None,

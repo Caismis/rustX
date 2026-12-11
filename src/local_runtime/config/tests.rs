@@ -1,5 +1,4 @@
 use super::{CurrentRuntimeConfig, CurrentRuntimeConfigError, ModelTimeoutPolicyDocument};
-use crate::model::deadline::{DEFAULT_RESPONSE_START_TIMEOUT, DEFAULT_STREAM_IDLE_TIMEOUT};
 
 pub(super) const MINIMAL: &str = r#"agent_id = "agent-a"
 
@@ -23,11 +22,11 @@ fn minimal_configuration_parses() {
     let timeout_policy = config.timeout_policy().expect("finite timeout policy");
     assert_eq!(
         timeout_policy.response_start_timeout,
-        DEFAULT_RESPONSE_START_TIMEOUT
+        std::time::Duration::from_secs(300)
     );
     assert_eq!(
         timeout_policy.stream_idle_timeout,
-        DEFAULT_STREAM_IDLE_TIMEOUT
+        std::time::Duration::from_secs(300)
     );
     assert!(config.mcp_bindings().expect("bindings").is_empty());
     assert_eq!(

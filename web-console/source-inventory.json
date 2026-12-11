@@ -464,16 +464,11 @@
       "upstream_sha256": "c9e3bffd724e93ffe7fcb3566d02d2300ae6ab55678bd094f26e4e58d6c24713",
       "retained_dependencies": [
         "../../../../protocol/app-server/attempt-identity",
-        "../../../../protocol/app-server/trace-field",
-        "../../../../protocol/app-server/trace-identity",
         "../../../../protocol/app-server/v88",
         "../../bindings/model-retry",
-        "../../client/app-server",
-        "../../client/contracts",
-        "../../client/selectors",
+        "../../client/model-retry-timing",
         "../../locale/react",
         "../../presentation/primitives/TextShimmer",
-        "../trajectory/TraceFields",
         "./AgentTranscript",
         "react"
       ],
@@ -482,7 +477,7 @@
         "Harness retry event protocol and runtime authority"
       ],
       "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "local_sha256": "882fcac575a70eba48824588defbb1748e2c37f8854b931d728605d3c2d0fc56",
+      "local_sha256": "5059a92b5541bf2e40fcd154b5e64e36bd959a9ffef85f30be2c739947f49876",
       "classification": "A"
     },
     {
@@ -3260,7 +3255,7 @@
           "treatment": "Add the English/Chinese pending-message label for the Harness-style sending progress, driven by rustX native admission state."
         }
       ],
-      "local_sha256": "077c37793b99e156eaa8dcde5462dfd384f3a5eb93fb9a954f67a32c031fd5b5"
+      "local_sha256": "eda9ed39defa727baaa48865fa0e18ad7a7624921825830d114e345bb4e45bd6"
     },
     {
       "upstream": "packages/client/ui-conversation/src/client/locales.ts",
@@ -3934,7 +3929,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "17acb70c823c7a16604c05cb4f483139b34c91ef2d932792f439bd83d70c0b7c",
+      "local_sha256": "bd4623c120fc4a42c152f4cffdc095d9da9b8078ef590061f02197a7a9072932",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",

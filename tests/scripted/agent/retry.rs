@@ -198,6 +198,7 @@ fn retry_schedules(events: &[RuntimeEvent]) -> Vec<(RequestId, u32, Option<u64>)
                 failed_request_id,
                 retry_number,
                 retry_delay_ms,
+                ..
             } => Some((failed_request_id.clone(), *retry_number, *retry_delay_ms)),
             _ => None,
         })
@@ -520,11 +521,17 @@ async fn retry_after_hint_overrides_default_and_is_capped() {
 /// failure is terminal and no fifth request is started.
 #[tokio::test]
 async fn transient_retry_budget_exhaustion_is_terminal() {
+    use crate::observation::model_recovery::{AbortedDraftProvenance, ModelRetryState};
+
     let model = fake_model(
         (0..4)
             .map(|number| {
                 vec![
                     FakeStep::Emit(ModelEvent::Started),
+                    FakeStep::Emit(ModelEvent::TextDelta {
+                        block_index: ContentBlockIndex::new(0),
+                        text: format!("draft {number}"),
+                    }),
                     FakeStep::Emit(transient_failure(&format!("failure {number}"), Some(0))),
                 ]
             })
@@ -546,6 +553,31 @@ async fn transient_retry_budget_exhaustion_is_terminal() {
     assert_eq!(model.requests().len(), 4);
     assert_eq!(started_ids(&audit.event_history).len(), 4);
     assert_eq!(retry_schedules(&audit.event_history).len(), 3);
+    let store = tool_runtime.durable_store();
+    let cut = store.observation_read_cut().unwrap();
+    let page = store.transcript_header_page(&cut, None, 32).unwrap();
+    let recovery = page.model_recovery.expect("retry evidence");
+    assert_eq!(recovery.drafts.len(), 4);
+    assert!(
+        recovery.drafts[..3]
+            .iter()
+            .all(|draft| draft.provenance == Some(AbortedDraftProvenance::Superseded))
+    );
+    assert_eq!(
+        recovery.drafts[3].provenance,
+        Some(AbortedDraftProvenance::Failed)
+    );
+    let [chain] = recovery.chains.as_slice() else {
+        panic!("expected one chain")
+    };
+    assert_eq!(chain.entries.len(), 3);
+    assert!(
+        chain
+            .entries
+            .iter()
+            .all(|retry| retry.state == ModelRetryState::Closed
+                && retry.started_request_id.is_some())
+    );
     assert!(matches!(
         audit.outcome,
         AttemptOutcome::Failed {
@@ -1430,6 +1462,9 @@ fn retry_schedule_wire_shape_has_failed_request_and_no_next_request_id() {
         failed_request_id: RequestId::new("request-r0"),
         retry_number: 1,
         retry_delay_ms: Some(2_000),
+        recovery: rustx::events::types::ModelRetryRecovery::TransientBackoff,
+        retry_index: 1,
+        retry_max: 3,
     };
     let value = serde_json::to_value(event).expect("serialize retry schedule");
     assert_eq!(value["failed_request_id"], "request-r0");

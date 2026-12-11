@@ -2022,6 +2022,9 @@ pub enum MethodResult {
         registration_id: String,
         target: AttachmentTarget,
         after_cursor: RuntimeClientCursor,
+        /// Durable Journal frontier captured before subscription. Absent for an empty Journal.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        journal_through: Option<u64>,
     },
     InboundAccepted {
         message_id: MessageId,

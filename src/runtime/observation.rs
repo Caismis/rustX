@@ -1311,6 +1311,13 @@ impl PendingObservations {
         }
     }
 
+    /// Journal commits can be ahead of the worker's replay cursor. Both
+    /// positions are tracked here without admitting a presentation read.
+    pub(crate) fn committed_journal_frontier(&self) -> u64 {
+        let state = self.state.lock().expect("native source cursor");
+        state.journal_read.max(state.committed_through.unwrap_or(0))
+    }
+
     fn journal_source_window(&self) -> Result<Option<(u64, u64)>, ()> {
         let _admission = self
             .admission_publication

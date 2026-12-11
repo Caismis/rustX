@@ -363,6 +363,7 @@ impl CheckpointSeed {
                 });
         let (transcript_entries, entries_budget) = self.transcript_head.capture(&mut capture);
         let mut transcript_budget = prepared_capture::FitBudget::new();
+        transcript_budget.value("model_recovery", &source.transcript.model_recovery);
         transcript_budget.value("source_cut", &source.transcript.source_cut);
         transcript_budget.field("content", self.transcript_bindings.budget());
         transcript_budget.value("collections", &source.transcript.collections);
@@ -460,6 +461,7 @@ impl CheckpointSeed {
                     messages: messages.into_owned(),
                     message_descriptors: message_descriptors.into_owned(),
                     transcript: crate::observation::transcript::RuntimeClientTranscriptPage {
+                        model_recovery: source.transcript.model_recovery.clone(),
                         source_cut: source.transcript.source_cut.clone(),
                         content: source.transcript.content.clone(),
                         collections: source.transcript.collections.clone(),
@@ -670,6 +672,7 @@ impl CheckpointSeed {
     ) -> crate::observation::transcript::RuntimeClientTranscriptPage {
         let source = &self.snapshot;
         crate::observation::transcript::RuntimeClientTranscriptPage {
+            model_recovery: source.transcript.model_recovery.clone(),
             source_cut: source.transcript.source_cut.clone(),
             content: source.transcript.content.clone(),
             collections: source.transcript.collections.clone(),

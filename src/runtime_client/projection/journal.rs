@@ -321,8 +321,8 @@ impl RuntimeClientProjection {
     ///   [`RuntimeClientProjection::fold_publication_frame`];
     /// - PROJECT: turn counting and final request usage, carrying the exact
     ///   values folded into the attempt view;
-    /// - TRACE: request boundaries and retries remain internal; `JournalBatch`
-    ///   independently invalidates the represented durable Trace cut;
+    /// - READ DOMAIN: primary request boundaries and retry schedules refresh
+    ///   the transcript retry projection at the committed Journal cut;
     /// - PROJECT: compaction start/failure and committed completion, carrying
     ///   attempt attribution when automatic and no attempt identity when
     ///   manual.
@@ -422,8 +422,7 @@ impl RuntimeClientProjection {
                 }
                 Vec::new()
             }
-            // Request mechanics are private. The JournalBatch owner publishes
-            // one independent Trace invalidation for the represented cut.
+            // Read-domain projection joins request facts at the native cut.
             RuntimeEvent::TurnCompleted
             | RuntimeEvent::ModelRequestStarted { .. }
             | RuntimeEvent::ModelRequestFailed { .. }

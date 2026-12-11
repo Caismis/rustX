@@ -742,6 +742,9 @@ mod tests {
                 failed_request_id: RequestId::new("req-1"),
                 retry_number: 1,
                 retry_delay_ms: Some(250),
+                recovery: crate::events::types::ModelRetryRecovery::TransientBackoff,
+                retry_index: 1,
+                retry_max: 3,
             }),
         );
         assert_eq!(
@@ -822,6 +825,9 @@ mod tests {
                 failed_request_id: RequestId::new("req-1"),
                 retry_number: 1,
                 retry_delay_ms: Some(250),
+                recovery: crate::events::types::ModelRetryRecovery::TransientBackoff,
+                retry_index: 1,
+                retry_max: 3,
             }),
         );
         assert_folded(

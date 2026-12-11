@@ -71,8 +71,12 @@ fn publication_moves_the_original_delta_allocations() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn generation_bridge_survives_settlement_and_reopen() {
+    use crate::durable::CanonicalStore;
+    use crate::message::types::{AssistantContentBlock, MessageBlock};
+    use crate::model::adapter::ModelStreamProgress;
     use crate::model::types::ModelUsage;
     use crate::observation::trace::TraceKind;
+    use crate::publication::PublicationPayload;
     use crate::runtime::monotonic::{ManualMonotonicClock, MonotonicClock};
     use crate::runtime_client::trace::TraceProjection;
     fn events(store: &dyn ConversationStore) -> Vec<RuntimeEvent> {
@@ -106,23 +110,30 @@ async fn generation_bridge_survives_settlement_and_reopen() {
             let clock = self.clock.clone();
             let mut index = 0;
             Box::pin(futures_util::stream::poll_fn(move |_| {
-                let item = match index {
+                index += 1;
+                let item = match index - 1 {
                     0 => Some(ModelEvent::Started),
-                    1 => {
-                        clock.advance(320);
+                    1 | 4 => {
+                        clock.advance(40);
+                        return std::task::Poll::Ready(Some(ModelStreamItem::Progress(
+                            ModelStreamProgress::Liveness,
+                        )));
+                    }
+                    2 => {
+                        clock.advance(280);
                         Some(ModelEvent::TextDelta {
                             block_index: ContentBlockIndex::new(0),
                             text: "hello".into(),
                         })
                     }
-                    2 => {
+                    3 => {
                         clock.advance(1_200);
                         Some(ModelEvent::TextDelta {
                             block_index: ContentBlockIndex::new(0),
                             text: " world".into(),
                         })
                     }
-                    3 => Some(ModelEvent::UsageUpdate {
+                    5 => Some(ModelEvent::UsageUpdate {
                         usage: ModelUsage {
                             input_tokens: Some(40),
                             output_tokens: Some(120),
@@ -130,8 +141,8 @@ async fn generation_bridge_survives_settlement_and_reopen() {
                             details: None,
                         },
                     }),
-                    4 => {
-                        clock.advance(80);
+                    6 => {
+                        clock.advance(40);
                         Some(ModelEvent::Completed {
                             finish_reason: ModelFinishReason::Stop,
                             usage: None,
@@ -142,7 +153,6 @@ async fn generation_bridge_survives_settlement_and_reopen() {
                         None
                     }
                 };
-                index += 1;
                 std::task::Poll::Ready(item.map(ModelStreamItem::Event))
             }))
         }
@@ -195,6 +205,21 @@ async fn generation_bridge_survives_settlement_and_reopen() {
     assert_eq!(evidence.last_output_ms, Some(1_520));
     assert_eq!(evidence.terminal_ms, 1_600);
     assert_eq!(evidence.generation_ms(), Some(1_280));
+    {
+        let frames = observer.frames.lock().unwrap();
+        let mut text = String::new();
+        for frame in frames.iter() {
+            match &frame.payload {
+                PublicationPayload::TextSuffix { suffix, .. } => {
+                    assert_ne!(suffix, "");
+                    text.push_str(suffix);
+                }
+                PublicationPayload::TerminalOnly => {}
+                other => panic!("unexpected publication payload {other:?}"),
+            }
+        }
+        assert_eq!(text, "hello world");
+    }
     let page = TraceProjection::new(store.as_ref())
         .unwrap()
         .page(None, 32)
@@ -223,6 +248,21 @@ async fn generation_bridge_survives_settlement_and_reopen() {
     drop(store);
     clock.advance(100_000);
     let reopened = crate::durable::SqliteConversationStore::open(id, &path).unwrap();
+    let history = reopened.load_canonical().unwrap();
+    let assistants: Vec<_> = history
+        .iter()
+        .filter_map(|message| match message {
+            MessageBlock::Assistant(assistant) => Some(assistant),
+            _ => None,
+        })
+        .collect();
+    let [assistant] = assistants.as_slice() else {
+        panic!("expected exactly one committed assistant message");
+    };
+    assert!(matches!(
+        assistant.content.as_slice(),
+        [AssistantContentBlock::Text(block)] if block.text == "hello world"
+    ));
     assert_eq!(
         TraceProjection::new(&reopened)
             .unwrap()

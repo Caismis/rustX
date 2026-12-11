@@ -3,7 +3,6 @@ import type {AttemptIdentitySource,CheckpointReadCut,TraceFieldSource} from '../
 import {sameTraceOwner,sameTraceStep,traceAttemptKey,traceOccurrenceKey,traceRequestAccepts} from '../../protocol/app-server/trace-identity';
 import {refreshTrace,replaceTrace,selectTrace,standaloneTraceCut,traceInterestBatches,inlineTraceDetail} from '../src/client/trace';
 import {projectTrajectory} from '../src/app/trajectory/layout';
-import {modelRetryNotices} from '../src/bindings/model-retry';
 import {traceRecord} from './trace-fixture';
 import {translator} from '../src/locale/translation';
 
@@ -21,16 +20,6 @@ it('deferred original owners and steps group by exact immutable source while mis
  expect(sameTraceOwner(missing,missing)).toBe(false);expect(sameTraceStep(missing,missing)).toBe(false);
  expect(traceAttemptKey({...location,attempt_id_source:{...owner,domain:'journal.9'}})).not.toBe(traceAttemptKey(location));
  expect(traceOccurrenceKey({locator:{type:'by_ledger_position',position:9},block_index:0})).not.toBe(traceOccurrenceKey({locator:{type:'by_ledger_position',position:9},block_index:1}));
-});
-it('deferred retry predecessors reuse original request source and do not match unrelated null request aliases',()=>{
- const source:TraceFieldSource={type:'value',field:'request_id',domain:'journal.3',item_offset:0,path:['event','request_id'],encoded_bytes:'9000'};
- const first=traceRecord(3,{location}),retry=traceRecord(4,{location});
- first.request!.request_id=null;first.request!.request_id_source=source;first.request!.failure_kind='timeout';
- retry.request!.request_id=null;retry.request!.request_id_source={...source,domain:'journal.4'};retry.request!.previous_failure_kind='timeout';
- retry.request!.predecessor={availability:'available',request_id:null,request_id_source:source};
- expect(modelRetryNotices([first,retry],location)[0]?.failure).toBe(first);
- retry.request!.predecessor={availability:'available',request_id:null,request_id_source:{...source,domain:'journal.8'}};
- expect(modelRetryNotices([first,retry],location)[0]?.failure).toBeUndefined();
 });
 it('standalone page field cuts replace only represented rows; older selection keeps its original cut',()=>{
  const first=traceRecord(1),second=traceRecord(2),later=traceRecord(3);

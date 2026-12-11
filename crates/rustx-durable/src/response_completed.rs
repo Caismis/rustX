@@ -877,6 +877,7 @@ fn terminal_process_fallback(
             ConversationStoreError::Storage("native Tool count exceeds protocol".into())
         })?,
         outcome: outcome.clone(),
+        cancellation_reason: counts.process.and_then(|owner| owner.cancellation_reason),
         failure: None,
         started_at: summary.started_at,
         ended_at: summary.ended_at,
@@ -1289,6 +1290,7 @@ fn process_view(
         message_count,
         tool_call_count,
         outcome,
+        cancellation_reason: counts.process.and_then(|owner| owner.cancellation_reason),
         failure: None,
         started_at,
         ended_at,

@@ -4873,6 +4873,7 @@ async fn attach(
         target: following,
         after_cursor,
         registration_id,
+        ..
     } = subscription_response.result
     else {
         panic!("subscription receipt")

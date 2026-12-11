@@ -36,7 +36,7 @@ use super::{
 use crate::model::snapshot::RequestSnapshot;
 use crate::process_death;
 use crate::{ConversationStoreError, EventPage, JournalStore, TranscriptCursor};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use rustx_types::events::interaction::InteractionSubject;
 use rustx_types::events::types::{EphemeralObservation, RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{MessageBlock, UserMessageBlock};
@@ -538,43 +538,7 @@ impl JournalStore for SqliteConversationStore {
         &self,
         query: &crate::presentation::FactQuery,
     ) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
-        let statements = presentation_statements(query)?;
-        let connection = self.lock()?;
-        let mut events: Vec<RuntimeEventEnvelope> = Vec::new();
-        for (sql, params) in statements {
-            let mut statement = connection.prepare(&sql).map_err(|error| {
-                crate::sqlite::sqlite_error(&error, "presentation query preparation failed")
-            })?;
-            let mut rows = statement
-                .query(rusqlite::params_from_iter(params))
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(&error, "presentation query failed")
-                })?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation row failed"))?
-            {
-                let event = if matches!(query.scope, crate::presentation::FactScope::All) {
-                    decode_journal_row(row, &self.conversation_id)?
-                } else {
-                    let json: String =
-                        row.get(0).map_err(|_| storage("presentation row failed"))?;
-                    decode(&json, "presentation fact")?
-                };
-                events.push(event);
-            }
-        }
-        events.sort_by_key(|event| event.sequence);
-        if !query.ascending {
-            events.reverse();
-        }
-        events.truncate(query.limit);
-        if matches!(query.scope, crate::presentation::FactScope::AgentRequest) {
-            for event in &events {
-                validate_primary_request_owner_event(&connection, event)?;
-            }
-        }
-        Ok(events)
+        read_presentation_at(&*self.lock()?, &self.conversation_id, query)
     }
     fn recovery_frontier(
         &self,
@@ -614,6 +578,46 @@ impl JournalStore for SqliteConversationStore {
             next_sequence: next,
         })
     }
+}
+
+pub(super) fn read_presentation_at(
+    connection: &Connection,
+    conversation: &ConversationId,
+    query: &crate::presentation::FactQuery,
+) -> Result<Vec<RuntimeEventEnvelope>, ConversationStoreError> {
+    let statements = presentation_statements(query)?;
+    let mut events: Vec<RuntimeEventEnvelope> = Vec::new();
+    for (sql, params) in statements {
+        let mut statement = connection.prepare(&sql).map_err(|error| {
+            crate::sqlite::sqlite_error(&error, "presentation query preparation failed")
+        })?;
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(params))
+            .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation query failed"))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| crate::sqlite::sqlite_error(&error, "presentation row failed"))?
+        {
+            let event = if matches!(query.scope, crate::presentation::FactScope::All) {
+                decode_journal_row(row, conversation)?
+            } else {
+                let json: String = row.get(0).map_err(|_| storage("presentation row failed"))?;
+                decode(&json, "presentation fact")?
+            };
+            events.push(event);
+        }
+    }
+    events.sort_by_key(|event| event.sequence);
+    if !query.ascending {
+        events.reverse();
+    }
+    events.truncate(query.limit);
+    if matches!(query.scope, crate::presentation::FactScope::AgentRequest) {
+        for event in &events {
+            validate_primary_request_owner_event(connection, event)?;
+        }
+    }
+    Ok(events)
 }
 
 /// The `documents` kind that owns one admitted Agent's private authority.

@@ -20,6 +20,7 @@ import { ColdReads, isDurableColdRead } from './cold-reads';
 import { TraceReads } from './trace-reads';
 import { SessionControls } from './session-controls';
 import { observeCompactionNotices } from './compaction-notices';
+import { observeRetrySchedules } from './model-retry-timing';
 import { ModelSelection } from './model-selection';
 import { Interactions } from './interactions';
 import { SessionUploads, uploadFileRefKey, uploadReceiptKey, type UploadAttachmentKey } from './session-uploads';
@@ -113,6 +114,7 @@ export class AppServerClient {
   private acquiring = new Set<string>();
   private resubscribe = new Set<string>();
   private observationChains = new Map<string, ObservationChain<RuntimeClientEvent>>();
+  private retryJournalFrontiers = new WeakMap<ObservationChain<RuntimeClientEvent>, bigint>();
   private resumeSeeds = new Map<string,{target:AttachmentTarget;snapshot:RuntimeClientSnapshot;checkpoint:import('../../../protocol/app-server/v88').RuntimeClientCheckpoint;bytes:number}>();
   /** A disconnect or a retired claim can leave the native runtime resident.
    * Keep each view's last contiguous applied observation so a later attach
@@ -343,6 +345,7 @@ export class AppServerClient {
         try {
           const receipt=await this.request({method:'session/subscribe',params:{target:result.target,after_cursor:chain.applied!}},'subscribed',undefined,current);
           if(!current()||this.observationChains.get(id)!==chain)return;
+          this.retryJournalFrontiers.set(chain, BigInt(receipt.journal_through ?? '0'));
           if(!sameTarget(receipt.target,result.target)||!chain.acceptReceipt(receipt.registration_id,receipt.after_cursor))throw new Error('Subscription recovery required.');
         } catch(error) {
           if(!current())return;
@@ -658,8 +661,7 @@ export class AppServerClient {
       const chain = this.observationChains.get(target.session_id);
       if (!chain) return;
       if (value.method === 'session/observationUnavailable') {
-        const result = chain.deliver({ registrationId: value.params.registration_id, unavailable: true },
-          (event, cursor) => this.applyObservation(target.session_id, target, event, cursor));
+        const result = chain.deliver({ registrationId: value.params.registration_id, unavailable: true }, () => {});
         if (result === 'unavailable' && observation.current() && this.observationChains.get(target.session_id) === chain) {
           this.reading.invalidateReading(target.session_id); this.reading.retireOutline(target.session_id);
           this.resubscribe.delete(target.session_id); this.dirty.delete(target.session_id);
@@ -669,10 +671,11 @@ export class AppServerClient {
         return;
       }
       const repairResync=value.method==='session/resyncRequired'&&chain.phase==='resyncRequired'&&chain.registrationId===value.params.registration_id;
+      const receivedAt = performance.now();
       const result = chain.deliver(value.method === 'session/resyncRequired'
         ? { registrationId: value.params.registration_id, resync: true }
         : { registrationId: value.params.registration_id, cursor: value.params.cursor, event: value.params.event },
-      (event, cursor) => this.applyObservation(target.session_id, target, event, cursor));
+      (event, cursor) => this.applyObservation(target.session_id, target, event, cursor, receivedAt, this.retryJournalFrontiers.get(chain)!));
       if ((result === 'recovery'||repairResync) && observation.current() && this.observationChains.get(target.session_id)===chain) {
         this.reading.invalidateReading(target.session_id);this.reading.retireOutline(target.session_id);
         if(!observation.current())return;
@@ -685,7 +688,7 @@ export class AppServerClient {
       }
     }
   }
-  private applyObservation(id: string, target: AttachmentTarget, event: RuntimeClientEvent, cursor: string) {
+  private applyObservation(id: string, target: AttachmentTarget, event: RuntimeClientEvent, cursor: string, receivedAt: number, journalThrough: bigint) {
     const view = this.state.views[id], observation = this.lifecycles.observe(id);
     if (!observation?.current() || !sameTarget(observation.proof.target, target) || !view?.snapshot) throw new Error('Observation view was replaced.');
     event = expandRuntimeEvent(view.snapshot, event);
@@ -703,6 +706,7 @@ export class AppServerClient {
     // Presentation subscribers may retire this exact observation synchronously.
     if(!observation.current()||!sameTarget(this.state.views[id]?.target,target))throw new Error('Observation view was replaced during publication.');
     const snapshot = foldRuntimeEvent(view.snapshot, event);
+    observeRetrySchedules(view.snapshot.transcript, snapshot.transcript, receivedAt, journalThrough);
     const checkpointAdvanced = transitionFacts(event).some(fact => fact.type === 'checkpoint_advanced');
     const publishedCut = observationCheckpoint(snapshot,cursor)?.read_cut;
     const traceAdvanced = (checkpointAdvanced && publishedCut != null && snapshot.trace.read_cut?.revision === publishedCut.revision)
@@ -1033,6 +1037,7 @@ export class AppServerClient {
         try {
           const receipt = await this.request({ method: 'session/subscribe', params: { target, after_cursor: checkpoint.cursor } }, 'subscribed', undefined, current);
           if (!current() || this.observationChains.get(id) !== chain) return;
+          this.retryJournalFrontiers.set(chain, BigInt(receipt.journal_through ?? '0'));
           if (!sameTarget(receipt.target, target) || !chain.acceptReceipt(receipt.registration_id, receipt.after_cursor)) throw new Error('Subscription recovery required.');
           this.setSession(id, { observationState: chain.phase });
         } catch (error) {

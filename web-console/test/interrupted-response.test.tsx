@@ -32,7 +32,7 @@ it('shows the committed interrupted response and its reasoning after reconnect',
       { type: 'reasoning', text: 'Reasoning before the interruption' },
       { type: 'text', text: '## Unfinished answer\n\nPreserved response.' },
     ],
-  } } }] };
+  } } }], model_recovery: { drafts: [{ cursor: '2', step: { conversation_id: state.conversation_id, attempt_id: 'attempt', step_id: '1' }, request_id: 'request', provenance: 'interrupted' }], chains: [] } };
   const ui = render(<AgentTranscript snapshot={JSON.parse(JSON.stringify(state))}/>);
   const heading = ui.getByRole('heading', { name: 'Unfinished answer' });
   const marker = ui.getByText('Stopped');

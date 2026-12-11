@@ -6,6 +6,8 @@
 use std::time::Duration;
 
 use crate::common::{error_fixture, simple_request, sse_fixture};
+use futures_util::StreamExt as _;
+use rustx::model::adapter::ModelStreamProgress;
 use rustx::model::{
     AnthropicAdapterConfig, AnthropicMessagesAdapter, ModelAdapter, ModelErrorKind, ModelEvent,
     ModelProtocol, ModelRequest, ModelStreamItem, OpenAiAdapterConfig,
@@ -16,8 +18,11 @@ use rustx::model::{
     RenderedCarryoverText, RenderedUnresolvedOutputCarryover, RequestOnlyModelContext,
     UnresolvedOutputSettlement,
 };
-use rustx::runtime::CancellationSignal;
+use rustx::model::{GenerationSafetyPolicy, ModelTimeoutPhase, ModelTimeoutPolicy};
+use rustx::runtime::auxiliary::stream::{AuxiliaryStreamExit, AuxiliaryStreamFold, poll_stream};
 use rustx::runtime::identity::PublicationStreamId;
+use rustx::runtime::identity::RequestId;
+use rustx::runtime::{CancellationSignal, ManualMonotonicClock, MonotonicClock as _};
 
 fn openai_chat(server: &crate::common::FixtureServer) -> OpenAiChatCompletionsAdapter {
     OpenAiChatCompletionsAdapter::new(OpenAiAdapterConfig::new("test-key", server.url("/v1")))
@@ -41,6 +46,173 @@ fn responses_request() -> ModelRequest {
 
 fn anthropic_request() -> ModelRequest {
     simple_request(ModelProtocol::AnthropicMessages, "claude-test", "hi")
+}
+
+const HEARTBEAT_FIXTURES: [(ModelProtocol, &str, &str); 3] = [
+    (
+        ModelProtocol::OpenAiChatCompletions,
+        "openai_chat",
+        "plain_text.sse",
+    ),
+    (
+        ModelProtocol::OpenAiResponses,
+        "openai_responses",
+        "plain_text.sse",
+    ),
+    (ModelProtocol::AnthropicMessages, "anthropic", "text.sse"),
+];
+
+fn heartbeat_stream(
+    server: &crate::common::FixtureServer,
+    protocol: ModelProtocol,
+    cancellation: CancellationSignal,
+) -> rustx::model::ModelStream {
+    match protocol {
+        ModelProtocol::OpenAiChatCompletions => {
+            openai_chat(server).stream(chat_request(), cancellation)
+        }
+        ModelProtocol::OpenAiResponses => {
+            openai_responses(server).stream(responses_request(), cancellation)
+        }
+        ModelProtocol::AnthropicMessages => {
+            anthropic(server).stream(anthropic_request(), cancellation)
+        }
+    }
+}
+
+fn heartbeat_fold() -> AuxiliaryStreamFold {
+    AuxiliaryStreamFold::new(
+        RequestId::new("heartbeat-test"),
+        0,
+        0,
+        100,
+        ModelTimeoutPolicy::new(Duration::from_millis(20), Duration::from_millis(10)),
+        GenerationSafetyPolicy {
+            max_generated_bytes: 1024,
+            max_reasoning_bytes: None,
+        },
+    )
+}
+
+const HEARTBEAT_INTERVAL_MS: u64 = 6;
+
+fn heartbeat_chunks(protocol: ModelProtocol) -> impl Iterator<Item = (u64, Vec<u8>)> {
+    let frames = if protocol == ModelProtocol::AnthropicMessages {
+        [
+            ": keep-alive\r\n",
+            ": OPENROUTER PROCESSING\n",
+            ": keep-alive\n",
+        ]
+    } else {
+        [
+            "event: keepalive\ndata: {}\n\n",
+            ": keep-alive\r\n",
+            "event: keepalive\n\n",
+        ]
+    };
+    frames
+        .into_iter()
+        .map(|frame| (HEARTBEAT_INTERVAL_MS, frame.as_bytes().to_vec()))
+}
+
+#[tokio::test]
+async fn sse_heartbeats_keep_streaming_alive_without_changing_output_timing() {
+    for (protocol, dir, name) in HEARTBEAT_FIXTURES {
+        let server = crate::common::FixtureServer::start(move |_, _| {
+            let fixture = sse_fixture(dir, name).chunks.remove(0).bytes;
+            let body = String::from_utf8(fixture).unwrap().replace("\r\n", "\n");
+            let last_delta = body.find("\" world\"").unwrap();
+            let event_end = last_delta + body[last_delta..].find("\n\n").unwrap() + 2;
+            let (before, after) = body.split_at(event_end);
+            let mut chunks = vec![(0, before.as_bytes().to_vec())];
+            chunks.extend(heartbeat_chunks(protocol));
+            chunks.push((HEARTBEAT_INTERVAL_MS, after.as_bytes().to_vec()));
+            crate::common::FixtureReply::chunked(200, "OK", "text/event-stream", chunks)
+        })
+        .await;
+        let cancellation = CancellationSignal::new();
+        let clock = std::sync::Arc::new(ManualMonotonicClock::new());
+        // Use the fixture's scheduled intervals, independent of socket scheduling.
+        let stream_clock = clock.clone();
+        let mut deltas = 0;
+        let mut in_silence = false;
+        let stream = heartbeat_stream(&server, protocol, cancellation.clone()).inspect(
+            move |item| match item {
+                ModelStreamItem::Event(ModelEvent::TextDelta { .. }) => {
+                    stream_clock.advance(2);
+                    deltas += 1;
+                    in_silence = deltas == 2;
+                }
+                ModelStreamItem::Progress(ModelStreamProgress::Liveness) if in_silence => {
+                    stream_clock.advance(HEARTBEAT_INTERVAL_MS);
+                }
+                _ if in_silence => {
+                    stream_clock.advance(HEARTBEAT_INTERVAL_MS);
+                    in_silence = false;
+                }
+                _ => {}
+            },
+        );
+        let result = poll_stream(
+            Box::pin(stream),
+            heartbeat_fold(),
+            &cancellation,
+            clock.as_ref(),
+        )
+        .await;
+        let AuxiliaryStreamExit::Eof(fold) = result else {
+            panic!("{protocol:?} timed out during the 24ms output gap");
+        };
+        assert_eq!(clock.now_millis(), 28, "{protocol:?}");
+        let sealed = fold.finish(clock.now_millis());
+        assert_eq!(sealed.output.unwrap().text, "Hello world", "{protocol:?}");
+        assert_eq!(sealed.generation.first_output_ms, Some(2));
+        assert_eq!(sealed.generation.last_output_ms, Some(4));
+    }
+}
+
+#[tokio::test]
+async fn sse_heartbeats_cannot_extend_response_start() {
+    for (protocol, ..) in HEARTBEAT_FIXTURES {
+        let server = crate::common::FixtureServer::start(move |_, _| {
+            let mut chunks: Vec<_> = heartbeat_chunks(protocol).collect();
+            chunks.push((60_000, b"\n".to_vec()));
+            crate::common::FixtureReply::chunked(200, "OK", "text/event-stream", chunks)
+        })
+        .await;
+        let cancellation = CancellationSignal::new();
+        let clock = ManualMonotonicClock::new();
+        let mut stream = heartbeat_stream(&server, protocol, cancellation.clone());
+        let mut fold = heartbeat_fold();
+        let started = stream.next().await.unwrap();
+        assert_eq!(started, ModelStreamItem::Event(ModelEvent::Started));
+        fold.accept(&started, clock.now_millis()).unwrap();
+        for _ in 0..3 {
+            let item = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                item,
+                ModelStreamItem::Progress(ModelStreamProgress::Liveness)
+            );
+            clock.advance(HEARTBEAT_INTERVAL_MS);
+            fold.accept(&item, clock.now_millis()).unwrap();
+            assert_eq!(fold.deadline_millis(), 20);
+        }
+        clock.advance(2);
+        let AuxiliaryStreamExit::Failed(sealed) =
+            poll_stream(stream, fold, &cancellation, &clock).await
+        else {
+            panic!("{protocol:?} did not time out before generation");
+        };
+        assert_eq!(
+            sealed.output.unwrap_err().timeout_phase,
+            Some(ModelTimeoutPhase::ResponseStart)
+        );
+        assert_eq!(sealed.generation.first_output_ms, None);
+        assert_eq!(sealed.generation.last_output_ms, None);
+    }
 }
 
 fn request_with_carryover(mut request: ModelRequest) -> ModelRequest {

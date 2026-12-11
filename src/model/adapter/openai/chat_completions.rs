@@ -22,7 +22,7 @@ use crate::message::types::AssistantContentBlock;
 use crate::message::types::ContentBlockIndex;
 use crate::model::adapter::block_index::BlockAllocator;
 use crate::model::adapter::gateway_headers::GatewaySessionId;
-use crate::model::adapter::openai::client::OpenAiTransport;
+use crate::model::adapter::openai::client::{OpenAiSseFrame, OpenAiSseStream, OpenAiTransport};
 use crate::model::adapter::openai::config::OpenAiAdapterConfig;
 use crate::model::adapter::openai::mapping::{
     is_explicit_format_rejection, map_chat_finish_reason, normalize_chat_usage, normalize_error,
@@ -212,7 +212,7 @@ async fn chat_phase_next(phase: ChatPhase) -> Option<(ModelStreamItem, ChatPhase
 /// Pulls provider wire events into `pending` until at least one stream item is
 /// ready or the invocation is over.
 async fn chat_pull(
-    stream: &mut async_openai::types::stream::StreamResponse<serde_json::Value>,
+    stream: &mut OpenAiSseStream,
     normalizer: &mut ChatStreamNormalizer,
     cancellation: &CancellationSignal,
     pending: &mut VecDeque<ModelStreamItem>,
@@ -226,7 +226,10 @@ async fn chat_pull(
             }
         };
         match item {
-            Some(Ok(chunk)) => match normalizer.push(chunk) {
+            Some(Ok(OpenAiSseFrame::Liveness)) => {
+                pending.push_back(ModelStreamItem::Progress(ModelStreamProgress::Liveness));
+            }
+            Some(Ok(OpenAiSseFrame::Json(chunk))) => match normalizer.push(chunk) {
                 Ok(events) => pending.extend(events),
                 Err(error) => pending.push_back(failed(error)),
             },
@@ -290,7 +293,7 @@ enum ChatPhase {
         cancellation: CancellationSignal,
     },
     Streaming {
-        stream: async_openai::types::stream::StreamResponse<serde_json::Value>,
+        stream: OpenAiSseStream,
         normalizer: ChatStreamNormalizer,
         cancellation: CancellationSignal,
         pending: VecDeque<ModelStreamItem>,

@@ -76,6 +76,7 @@ fn process_event(
             },
             event_id: None,
             outcome: Outcome::Running,
+            cancellation_reason: None,
             started_at: started
                 .as_ref()
                 .map(|(_, timestamp)| {
@@ -102,6 +103,9 @@ fn process_event(
     };
     if let Some(outcome) = outcome {
         owner.outcome = outcome;
+        if let RuntimeEvent::AttemptCancelled { reason, .. } = event.event {
+            owner.cancellation_reason = Some(reason);
+        }
         owner.event_id = (event.event_id.as_str().len() <= 256).then(|| event.event_id.clone());
         owner.ended_at = Some(event.timestamp);
         owner.native_terminal = Some(event.sequence);
@@ -293,6 +297,7 @@ pub(super) fn inherited_turn_members(
 ) -> Result<Captured, ConversationStoreError> {
     let mut counts = crate::observation::AttemptMemberCounts {
         process: Some(crate::observation::MemberProcessHeader {
+            cancellation_reason: None,
             conversation_id: turn.id.conversation_id.clone(),
             attempt_id: attempt_id_source
                 .is_none()
@@ -621,6 +626,7 @@ fn process_view_with_failure(
         tool_call_count: u32::try_from(counts.tool_call_count)
             .map_err(|_| storage("native Tool count exceeds protocol"))?,
         outcome: owner.outcome,
+        cancellation_reason: owner.cancellation_reason,
         failure,
         started_at: owner.started_at,
         ended_at: owner.ended_at,

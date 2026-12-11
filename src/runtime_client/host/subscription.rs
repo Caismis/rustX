@@ -102,6 +102,10 @@ impl ClientInner {
         })
     }
 
+    pub(crate) fn subscription_journal_frontier(&self) -> u64 {
+        self.pending.committed_journal_frontier()
+    }
+
     /// Subscribes one attachment to the observation stream after a
     /// serviceable cursor.
     ///

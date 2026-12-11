@@ -14,11 +14,11 @@ use crate::model::event::ModelEvent;
 
 /// The finite response-start timeout used when a runtime configuration does
 /// not provide another value.
-pub const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_RESPONSE_START_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The finite stream-idle timeout used when a runtime configuration does not
 /// provide another value.
-pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Runtime/session execution policy for one admitted model request.
 ///
