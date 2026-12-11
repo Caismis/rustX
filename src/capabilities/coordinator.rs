@@ -4183,6 +4183,89 @@ mod mcp_race_tests {
         }
     }
 
+    #[tokio::test]
+    async fn direct_exact_admits_from_warm_catalog_and_rejects_a_missing_name() {
+        use super::startup::McpStartupDeadline;
+        use crate::capabilities::selection::{
+            SourceExposure, SourcePolicyDocument, SourceToolSelection,
+        };
+        use crate::runtime::CancellationSignal;
+
+        let (dir, coordinator, fixtures, mut inputs) = http_preparation_fixture(1).await;
+        let fixture = &fixtures[0];
+        let name = fixture.control.echo();
+        let policy = |names| SourcePolicyDocument {
+            exposure: SourceExposure::Direct,
+            selection: SourceToolSelection::exact(names).unwrap(),
+        };
+        let profile = &mut inputs.agent_activation.profile.tools.sources;
+        let source = profile.keys().next().unwrap().clone();
+        profile.insert(source.clone(), policy(vec![name.clone()]));
+        let discovery = || {
+            crate::skills::SkillDiscovery::with_config(
+                crate::skills::SkillDiscoveryConfig::default(),
+            )
+            .discover()
+        };
+        *coordinator.inner.resource_inputs.lock().unwrap() = inputs.clone();
+        let cold = coordinator
+            .prepare_startup_candidate(
+                discovery(),
+                McpStartupDeadline::default(),
+                &CancellationSignal::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.control.catalog_reads(), 1);
+        cold.retire_uncommitted().await;
+
+        let (next, _) = coordinator_with_fixture(&dir, "unused", "unused");
+        *next.inner.resource_inputs.lock().unwrap() = inputs.clone();
+        let _held = next
+            .inner
+            .source_preparation_slots
+            .acquire_many(4)
+            .await
+            .unwrap();
+        let cancellation = CancellationSignal::new();
+        let prepare = || {
+            next.prepare_startup_candidate(
+                discovery(),
+                McpStartupDeadline::default(),
+                &cancellation,
+            )
+        };
+        let warm = tokio::time::timeout(std::time::Duration::from_secs(5), prepare())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            warm.available_tools()
+                .tools()
+                .iter()
+                .any(|tool| tool.definition.source_local_name() == name)
+        );
+        warm.retire_uncommitted().await;
+
+        inputs
+            .agent_activation
+            .profile
+            .tools
+            .sources
+            .insert(source, policy(vec![name, "missing".into()]));
+        *next.inner.resource_inputs.lock().unwrap() = inputs;
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), prepare())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(error, super::CapabilityPreparationError::ToolActivation(detail) if detail.contains("ExactToolAbsent"))
+        );
+        assert_eq!(fixture.control.catalog_reads(), 1);
+        assert_eq!(fixture.control.accepted_calls(), 0);
+        fixtures.into_iter().next().unwrap().shutdown().await;
+    }
+
     async fn http_preparation_fixture(
         count: usize,
     ) -> (

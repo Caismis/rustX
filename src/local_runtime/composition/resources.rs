@@ -197,8 +197,6 @@ pub(in crate::local_runtime) fn admitted_source_demand(
     workflows: &WorkflowCatalog,
     python: crate::runtime::resources::ManagedPythonCatalog,
 ) -> crate::capabilities::source::ToolSourceDemand {
-    use crate::capabilities::selection::{SourceExposure, SourceToolSelection};
-
     let mut sources: BTreeSet<_> = config
         .agent
         .tools
@@ -207,19 +205,6 @@ pub(in crate::local_runtime) fn admitted_source_demand(
         .filter_map(|selector| selector.preparation_source().cloned())
         .collect();
     let mut live_mcp = workflow_source_demand(config, agents, workflows);
-    // The current Direct admission path validates exact names against the live peer.
-    live_mcp.extend(
-        config
-            .agent
-            .tools
-            .sources
-            .iter()
-            .filter(|(_, policy)| {
-                policy.exposure == SourceExposure::Direct
-                    && matches!(policy.selection, SourceToolSelection::Exact(_))
-            })
-            .map(|(source, _)| source.clone()),
-    );
     live_mcp.extend(config.hooks.iter().filter_map(|rule| {
         let crate::runtime::hooks::HookHandler::McpTool { server, .. } = &rule.handler else {
             return None;
@@ -519,9 +504,9 @@ mod tests {
         let direct = ToolSourceId::Mcp(crate::runtime::identity::McpServerId::new("direct"));
         assert_eq!(
             demand.sources,
-            [direct.clone(), ToolSourceId::ManagedPython("script".into())].into()
+            [direct, ToolSourceId::ManagedPython("script".into())].into()
         );
-        assert_eq!(demand.live_mcp, [direct].into());
+        assert!(demand.live_mcp.is_empty());
     }
 
     #[test]
