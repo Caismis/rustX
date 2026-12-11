@@ -141,6 +141,7 @@ fn running_process(messages: u32, text: usize) -> crate::observation::turn::Turn
         message_count: messages,
         tool_call_count: 1,
         outcome: crate::reading::TurnProcessOutcome::Running,
+        cancellation_reason: None,
         failure: Some(
             crate::observation::failure::RuntimeClientAttemptFailure::Runtime {
                 error: rustx_types::runtime::types::RuntimeError::Internal {

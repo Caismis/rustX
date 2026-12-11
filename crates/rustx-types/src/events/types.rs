@@ -234,6 +234,15 @@ impl PartialEq for RuntimeEventEnvelope {
     }
 }
 
+/// The recovery budget that authorized a new primary model request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRetryRecovery {
+    TransientBackoff,
+    ContextOverflowCompact,
+    CorrectiveGeneration,
+}
+
 /// An execution/process fact produced by the runtime.
 ///
 /// Event payloads are self-describing: they carry the identities they need
@@ -436,6 +445,11 @@ pub enum RuntimeEvent {
         retry_number: u32,
         /// Delay before the retry, in milliseconds.
         retry_delay_ms: Option<u64>,
+        /// Recovery policy that authorized this retry.
+        recovery: ModelRetryRecovery,
+        /// One-based position and capacity within that policy's budget.
+        retry_index: u32,
+        retry_max: u32,
     },
 
     /// One inbound batch crossed the canonical-adoption linearization point

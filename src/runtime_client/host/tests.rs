@@ -8,6 +8,7 @@ mod compaction_head_tests;
 mod delivery_tests;
 mod initial_cut_tests;
 mod member_tests;
+mod model_recovery_tests;
 mod native_cancellation_tests;
 mod owner_tests;
 mod pure_read_tests;

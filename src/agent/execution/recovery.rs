@@ -11,7 +11,7 @@ use super::{
 };
 use crate::context::engine::EstimateCorrection;
 use crate::context::error::{ContextError, ContextErrorKind};
-use crate::events::types::{AttemptFailure, RuntimeEvent};
+use crate::events::types::{AttemptFailure, ModelRetryRecovery, RuntimeEvent};
 use crate::model::assembly::ModelEventAssembler;
 use crate::model::error::{ModelError, ModelErrorKind};
 use crate::model::generation::GenerationFailure;
@@ -290,6 +290,9 @@ impl AgentExecution<'_> {
             failed_request_id: failed_request_id.clone(),
             retry_number,
             retry_delay_ms: None,
+            recovery: ModelRetryRecovery::CorrectiveGeneration,
+            retry_index: self.logical_step.semantic_recovery.corrective_generations,
+            retry_max: MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP,
         });
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
@@ -435,6 +438,9 @@ impl AgentExecution<'_> {
             failed_request_id: failed_request_id.clone(),
             retry_number,
             retry_delay_ms: None,
+            recovery: ModelRetryRecovery::ContextOverflowCompact,
+            retry_index: 1,
+            retry_max: super::MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN,
         });
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);
@@ -486,6 +492,7 @@ impl AgentExecution<'_> {
         failed_request_id: RequestId,
         retry_number: u32,
         retry_delay_ms: u64,
+        retry_index: u32,
     ) -> Result<(), Terminal> {
         if let Err(error) = self.abort_publication() {
             return Err(Terminal::Failed {
@@ -499,6 +506,9 @@ impl AgentExecution<'_> {
             failed_request_id,
             retry_number,
             retry_delay_ms: Some(retry_delay_ms),
+            recovery: ModelRetryRecovery::TransientBackoff,
+            retry_index,
+            retry_max: super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
         });
         if let Some(terminal) = self.durable_failure_terminal_from_state() {
             return Err(terminal);

@@ -559,6 +559,7 @@ impl<'a> AgentExecution<'a> {
                             failed_request_id,
                             retry_number,
                             retry_delay_ms,
+                            transient_retries,
                         ) {
                             return Some(terminal);
                         }

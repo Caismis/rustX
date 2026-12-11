@@ -13,5 +13,6 @@ pub(crate) mod workflow_source;
 
 pub use rustx_durable::observation::{
     bounded, capture, content, cut, delivery, failure, goal, head, interaction, metadata,
-    occupancy, preflight, statistics, status, structural_json, tool, trace, transcript, turn,
+    model_recovery, occupancy, preflight, statistics, status, structural_json, tool, trace,
+    transcript, turn,
 };

@@ -1327,6 +1327,9 @@ async fn overflow_compact_and_retry_succeeds() {
             failed_request_id: RequestId::new("request:9:attempt-1:1:1:0"),
             retry_number: 1,
             retry_delay_ms: None,
+            recovery: rustx::events::types::ModelRetryRecovery::ContextOverflowCompact,
+            retry_index: 1,
+            retry_max: 1,
         },
         RuntimeEvent::ModelRequestStarted {
             owner: rustx::model::ModelRequestOwner::Agent {

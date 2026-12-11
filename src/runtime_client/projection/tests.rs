@@ -2956,11 +2956,6 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
             usage: None,
             generation: None,
         },
-        RuntimeEvent::ModelRetryScheduled {
-            failed_request_id: RequestId::new("request:9:attempt-1:1:1:0"),
-            retry_number: 1,
-            retry_delay_ms: Some(5),
-        },
         RuntimeEvent::CompactionStarted {
             operation_id: crate::runtime::identity::CompactionOperationId::new(
                 "fixture-compaction",

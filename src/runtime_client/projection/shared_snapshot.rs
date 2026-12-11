@@ -277,6 +277,7 @@ impl PartialEq<RuntimeClientSnapshot> for SharedSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct SharedTranscript {
+    pub(crate) model_recovery: Option<Arc<crate::observation::model_recovery::ModelRecoveryView>>,
     pub(crate) source_cut: Option<crate::durable::observation::ObservationReadCut>,
     pub(crate) content: crate::observation::metadata::MetadataFragment<
         Vec<crate::observation::cut::ContentBinding>,
@@ -297,6 +298,7 @@ pub(crate) struct SharedTranscript {
 impl From<RuntimeClientTranscriptPage> for SharedTranscript {
     fn from(value: RuntimeClientTranscriptPage) -> Self {
         let RuntimeClientTranscriptPage {
+            model_recovery,
             source_cut,
             content,
             collections,
@@ -307,6 +309,7 @@ impl From<RuntimeClientTranscriptPage> for SharedTranscript {
             next_cursor,
         } = value;
         Self {
+            model_recovery,
             source_cut,
             content,
             collections,
@@ -320,6 +323,7 @@ impl From<RuntimeClientTranscriptPage> for SharedTranscript {
 }
 impl SharedTranscript {
     pub(super) fn install(&mut self, transcript: &RuntimeClientTranscriptPage) {
+        self.model_recovery.clone_from(&transcript.model_recovery);
         self.source_cut.clone_from(&transcript.source_cut);
         if self.content != transcript.content {
             self.content.clone_from(&transcript.content);
@@ -344,6 +348,7 @@ impl SharedTranscript {
     }
     pub(crate) fn owned(&self) -> RuntimeClientTranscriptPage {
         RuntimeClientTranscriptPage {
+            model_recovery: self.model_recovery.clone(),
             source_cut: self.source_cut.clone(),
             content: self.content.clone(),
             collections: self.collections.clone(),
@@ -357,7 +362,8 @@ impl SharedTranscript {
 }
 impl PartialEq<RuntimeClientTranscriptPage> for SharedTranscript {
     fn eq(&self, other: &RuntimeClientTranscriptPage) -> bool {
-        self.source_cut == other.source_cut
+        self.model_recovery == other.model_recovery
+            && self.source_cut == other.source_cut
             && self.content == other.content
             && self.collections == other.collections
             && self.deferred_entries == other.deferred_entries

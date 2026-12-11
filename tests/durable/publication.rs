@@ -2728,6 +2728,42 @@ fn interruption_commits_held_partial_output_and_excludes_it_from_model_input() {
 }
 
 #[test]
+fn restart_interruption_classifies_the_retained_draft() {
+    use rustx::observation::model_recovery::AbortedDraftProvenance;
+
+    let durable = Durable::new();
+    let store = durable.open();
+    store.initialize(&[]).unwrap();
+    store
+        .append_event(envelope(
+            "restart-start",
+            "restart-draft",
+            RuntimeEvent::AttemptStarted {
+                attempt_id: attempt(),
+            },
+        ))
+        .unwrap();
+    let (request_id, start) = prepared_test_stream(&store, "restart-draft");
+    store
+        .stage_publication_frames(&start, &[text(0, &start, "interrupted draft")])
+        .unwrap();
+    drop(store);
+
+    recover_reopened(&durable);
+    let store = durable.open();
+    let cut = store.observation_read_cut().unwrap();
+    let page = store.transcript_header_page(&cut, None, 16).unwrap();
+    let recovery = page.model_recovery.unwrap();
+    let [draft] = recovery.drafts.as_slice() else {
+        panic!("expected one interrupted draft: {recovery:?}");
+    };
+    assert_eq!(draft.provenance, Some(AbortedDraftProvenance::Interrupted));
+    assert_eq!(draft.request_id, request_id);
+    assert_eq!(draft.step.attempt_id, attempt());
+    assert_eq!(recovery.chains, []);
+}
+
+#[test]
 fn first_publication_frame_failure_rolls_back_admission_and_all_partial_sources() {
     let durable = Durable::new();
     let store = durable.open();

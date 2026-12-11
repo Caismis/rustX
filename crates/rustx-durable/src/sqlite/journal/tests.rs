@@ -1536,6 +1536,10 @@ fn event_journal_enforces_dependencies_order_and_terminal_absorption() {
                     failed_request_id: RequestId::new("request:attempt-events:turn-events:0"),
                     retry_number: 1,
                     retry_delay_ms: None,
+                    recovery:
+                        rustx_types::events::types::ModelRetryRecovery::ContextOverflowCompact,
+                    retry_index: 1,
+                    retry_max: 1,
                 },
             );
             late.turn_id = Some(TurnId::new("turn-events"));

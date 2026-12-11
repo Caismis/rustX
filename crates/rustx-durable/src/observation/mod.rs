@@ -20,6 +20,7 @@ pub mod failure;
 pub mod head;
 pub mod interaction;
 pub mod metadata;
+pub mod model_recovery;
 pub mod occupancy;
 pub mod statistics;
 pub mod status;
@@ -191,6 +192,8 @@ pub struct TranscriptHeader {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptHeaderPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_recovery: Option<std::sync::Arc<model_recovery::ModelRecoveryView>>,
     pub cut: ObservationReadCut,
     pub total: u64,
     pub headers: Vec<TranscriptHeader>,
@@ -407,6 +410,8 @@ pub struct AttemptMemberCounts {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberProcessHeader {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation_reason: Option<rustx_types::runtime::types::CancellationReason>,
     pub conversation_id: rustx_types::runtime::identity::ConversationId,
     pub attempt_id: Option<rustx_types::runtime::identity::AttemptId>,
     pub attempt_id_source: Option<crate::observation::turn::AttemptIdentitySource>,
