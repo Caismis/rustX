@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
-import { startupWait } from '../../../tui/test/support/mcp-startup-gate';
+import { startupWait } from '../../../tui/test/support/mcp-startup-gate.ts';
 
 interface Session {
   id: string;
