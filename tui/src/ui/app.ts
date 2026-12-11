@@ -82,6 +82,8 @@ import {
 } from "./subagent-navigation.ts";
 import { SelectorSurfaces } from "./selectors.ts";
 import { compactDiagnostic } from "../diagnostic-text.ts";
+import { inputBoundaries, type InputBoundary } from '../presentation/input-boundaries.ts';
+import { RequestInputView } from './components/request-input.ts';
 import { InspectionView } from "./components/inspection-view.ts";
 import { SessionDeletionWorkflow } from "./session-deletion-workflow.ts";
 import type { ResumeSelector } from "./components/resume-selector.ts";
@@ -163,6 +165,8 @@ export class RustxTuiApp {
   readonly #view: ConversationView;
   #compactionOwner?: AppServerSession;
   #compactionConversation?: string;
+  #requestInput?: RequestInputView;
+  #inputBoundaries: InputBoundary[] = [];
   #compactionHeads = new Map<string, RuntimeClientProjectionHeadView>();
   readonly #transient = new TransientFeedbackSurface();
   /** Newly observed configuration repairs of the current App Server
@@ -444,6 +448,7 @@ export class RustxTuiApp {
     this.#removeClosedListener?.();
     this.#session = session;
     this.#sessionInfo = undefined;
+    this.#inputBoundaries = inputBoundaries(session?.checkpoint?.snapshot.trace.records ?? []);
     this.#dispatcher.setSession(session);
     const deletion = new SessionDeletionWorkflow(
       this.#host,
@@ -469,9 +474,18 @@ export class RustxTuiApp {
       // the subsequent state publication still renders the new projection.
       if (this.#session !== session || this.#finished) return;
       const child = this.#childInspection?.reader.selected;
-      this.#invalidatePresentation();
+      this.#invalidatePresentation(this.#requestInput !== undefined);
       if (child !== undefined) this.#openChildTranscript(child);
     });
+    let requestCount = session.state.statistics?.model_requests;
+    const refreshBoundaries = async (count: typeof requestCount) => {
+      const page = await session.requestChoices();
+      if (this.#session !== session || requestCount !== count || this.#finished) return;
+      const rows = new Map(this.#inputBoundaries.map(row => [row.id, row]));
+      for (const row of inputBoundaries(page.records)) rows.set(row.id, row);
+      this.#inputBoundaries = [...rows.values()].slice(-32);
+      this.#renderState(session.state);
+    };
     let configurationNotice:string|undefined;
     let observationNotice:string|undefined;
     this.#removeStateListener = session.onState((state) => {
@@ -479,6 +493,11 @@ export class RustxTuiApp {
       // presentation epoch: the state published immediately after a snapshot
       // replacement is the authoritative state we must render.
       if (this.#session !== session || this.#finished) return;
+      const count = state.statistics?.model_requests;
+      if (count != null && count !== requestCount) {
+        requestCount = count;
+        void refreshBoundaries(count).catch(() => {});
+      }
       this.#renderState(state);
       if (session.observationError !== observationNotice) {
         observationNotice = session.observationError;
@@ -1124,6 +1143,18 @@ export class RustxTuiApp {
         retire = panel.start();
         break;
       }
+      case 'request_input': {
+        if (!lease.session) return;
+        const view = new RequestInputView(lease.session, () => this.#tui.requestRender(), () => {
+          this.#closeOverlay();
+          if (this.#session) this.#renderState(this.#session.state);
+        });
+        this.#showPopup(view, { width: '95%', heightPercent: 80 }, () => { view.retire(); this.#requestInput = undefined; });
+        this.#requestInput = view;
+        const boundaryIds = outcome.time ? new Set(this.#inputBoundaries.filter(row => row.time === outcome.time).map(row => row.id)) : undefined;
+        view.start(boundaryIds);
+        return;
+      }
       case "inspect":
         this.#showInspection(outcome.title, outcome.body, lease);
         break;
@@ -1510,11 +1541,11 @@ export class RustxTuiApp {
   }
 
   /** Invalidates attachment-local presentation work at one central boundary. */
-  #invalidatePresentation(): void {
+  #invalidatePresentation(keepRequestInput = false): void {
     // Submitted approval requests retain their tokens until completion. The
     // old lease becomes stale; it neither blocks nor clears a new owner's work.
     this.#presentationEpoch += 1;
-    this.#resetLocalSurfaces();
+    this.#resetLocalSurfaces(keepRequestInput);
   }
 
   /**
@@ -1558,8 +1589,8 @@ export class RustxTuiApp {
     this.#tui.requestRender();
   }
 
-  #resetLocalSurfaces(): void {
-    this.#closeOverlay(true);
+  #resetLocalSurfaces(keepRequestInput: boolean): void {
+    if (!keepRequestInput) this.#closeOverlay(true);
     // An authoritative replacement re-derives presentation focus from the
     // new projection: no stale overlay or dismissed marker may submit
     // against, or hide, an interaction the runtime owns now.
@@ -1616,6 +1647,7 @@ export class RustxTuiApp {
     this.#view.render(state, {
       preferences: this.#preferences,
       threadStatus:this.#session?this.#host.threadStatus(this.#session.target.conversation_id):undefined,
+      boundaries: this.#inputBoundaries,
       compactions: [...this.#compactionHeads.values()],
       sessionInfo: this.#sessionInfo,
       workspace: this.#workspace,
@@ -1623,7 +1655,8 @@ export class RustxTuiApp {
       interactionFocus: this.#humanInput.focus,
       collections: this.#session?.checkpoint?.collections,
     });
-    this.#humanInput.sync(state);
+    if (this.#requestInput) this.#requestInput.responseNeeded = state.pendingInteractions.length > 0;
+    else this.#humanInput.sync(state);
     this.#syncDeletionPresentation();
     this.#tui.requestRender();
   }

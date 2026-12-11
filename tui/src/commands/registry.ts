@@ -93,7 +93,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   },
   {
     name: "/context",
-    description: "Inspect historical model projections: history [activation].",
+    description: "View frozen request input or projection history: input [time] | history [activation].",
   },
   {
     name: "/compact",

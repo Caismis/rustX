@@ -351,11 +351,12 @@ export class CommandDispatcher {
           return inspect("Agent Status", renderStatus(state));
         case "/context": {
           const [action = "history", value] = argument.trim().split(/\s+/);
+          if (action === 'input' && argument.trim().split(/\s+/).length <= 2) return { kind: 'request_input', time: value };
           if (action === "history") {
             const page = await session.projections(value ?? "0");
             return inspect("Historical model projections", page.records.map(head => `${head.activation_id} · ${head.checkpoint_id} · base ${head.base_frontier} · activation Ledger ${head.activation_ledger} · ${head.destination_installation == null ? "local" : "inherited"} from ${head.origin.conversation_id}/${head.origin.activation}\n${head.summary_preview?.text ?? ""}`).join("\n\n") + (page.next_activation ? `\n\n/context history ${page.next_activation}` : ""));
           }
-          return usage("/context history [activation]");
+          return usage("/context input [time] | history [activation]");
         }
         case "/compact":
           return await this.#compact(session, argument);
@@ -537,10 +538,7 @@ export class CommandDispatcher {
     }
     const receipt = await session.compactContext(argument || undefined);
     if (!receipt) return transient("info", "No eligible conversation context to compact.");
-    return transient(
-      "info",
-      `context compacted to generation ${receipt.generation}: ${receipt.tokens_before.input_tokens} → ${receipt.estimated_tokens_after} tokens`,
-    );
+    return transient('info', 'Compaction complete');
   }
 
   async #goal(session: AppServerSession, argument: string): Promise<CommandOutcome> {
